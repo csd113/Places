@@ -9,6 +9,10 @@ use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
 
 pub const FACES: u32 = 6;
+// A half-resolution cube packs its first four faces into one layer
+// and the remaining pair into another. Each layer has exactly one owner.
+const COMPACT_LAYERS: u32 = 2;
+const SETS_PER_CUBE: usize = 3;
 pub const NEAR: f32 = 0.015;
 /// Overscan keeps the comparison footprint inside each face.
 pub const GUARD: f32 = 1.04;
@@ -80,7 +84,7 @@ impl Budget {
         }
     }
 
-    /// Rings around the hardware-filtered centre. Low and Medium use a
+    /// Rings around the four centre texels. Low and Medium use a
     /// symmetric subset so moving edges retain the same centre of mass.
     pub const fn filter_taps(quality: QualityLevel) -> u32 {
         match quality {
@@ -245,6 +249,7 @@ struct Entry {
     /// A pending set must never sample depth from the previous occupant.
     pending: u8,
     age: u32,
+    selected: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +257,15 @@ pub struct Resident {
     pub layer: u32,
     pub mask: u8,
     pub projection: Projection,
+}
+
+impl Resident {
+    /// A complete layer can use a single attachment clear. A partial
+    /// update must preserve every other face on the same layer.
+    pub const fn replaces_layer(self, face: u32) -> bool {
+        let layer = if face < 4 { 0x0f } else { 0x30 };
+        self.mask & layer == self.projection.faces() & layer
+    }
 }
 
 struct Candidate {
@@ -263,7 +277,10 @@ struct Candidate {
 
 pub struct ShadowCache {
     pub budget: Budget,
-    slots: Vec<Option<Entry>>,
+    // Full sets grow from layer zero. Half-size local cubes grow from
+    // the other end so a changing mix only displaces boundary entries.
+    full: Vec<Option<Entry>>,
+    compact: Vec<Option<Entry>>,
     candidates: Vec<Candidate>,
     pub assignments: Vec<Option<Resident>>,
     pub updates: Vec<Resident>,
@@ -274,7 +291,8 @@ impl ShadowCache {
     pub fn new(budget: Budget) -> Self {
         Self {
             budget,
-            slots: vec![None; budget.sets],
+            full: vec![None; budget.sets],
+            compact: Vec::new(),
             candidates: Vec::new(),
             assignments: Vec::new(),
             updates: Vec::new(),
@@ -282,14 +300,16 @@ impl ShadowCache {
         }
     }
 
-    fn slot(&self, id: LightId) -> Option<usize> {
-        self.slots
+    fn resident(&self, id: LightId) -> Option<&Entry> {
+        self.full
             .iter()
-            .position(|entry| entry.is_some_and(|value| value.id == id))
+            .chain(&self.compact)
+            .flatten()
+            .find(|entry| entry.id == id)
     }
 
     pub fn invalidate(&mut self, regions: Option<&[Aabb]>) {
-        for entry in self.slots.iter_mut().flatten() {
+        for entry in self.full.iter_mut().chain(&mut self.compact).flatten() {
             if let Some(changes) = regions {
                 for &bounds in changes {
                     entry.pending |= entry.projection.affected(bounds);
@@ -307,11 +327,7 @@ impl ShadowCache {
     fn select(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) {
         self.candidates.clear();
         for (index, light) in lights.iter().enumerate().filter(|(_, light)| light.casts()) {
-            let resident = self
-                .slot(light.id)
-                .and_then(|i| self.slots.get(i))
-                .copied()
-                .flatten();
+            let resident = self.resident(light.id);
             let (priority, edge) = match light.emitter {
                 Emitter::Spot(_) => {
                     if light.id == LightId::Beam(Spotlight::Local) {
@@ -359,7 +375,12 @@ impl ShadowCache {
             self.candidates.push(Candidate {
                 index,
                 id: light.id,
-                priority: priority * if resident.is_some() { 1.15 } else { 1.0 },
+                priority: priority
+                    * if resident.is_some_and(|entry| entry.selected) {
+                        1.15
+                    } else {
+                        1.0
+                    },
                 projection: Projection::for_light(light.emitter, eye, edge),
             });
         }
@@ -368,10 +389,45 @@ impl ShadowCache {
                 .total_cmp(&a.priority)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        self.candidates.truncate(self.budget.sets);
-        for slot in &mut self.slots {
-            if slot.is_some_and(|entry| !self.candidates.iter().any(|item| item.id == entry.id)) {
+        self.partition_layers();
+    }
+
+    fn partition_layers(&mut self) {
+        let mut full = 0_usize;
+        let mut compact = 0_usize;
+        self.candidates.retain(|item| {
+            let small = item.projection.edge < self.budget.edge;
+            let large_count = full.saturating_add(usize::from(!small));
+            let small_count = compact.saturating_add(usize::from(small));
+            if large_count.saturating_add(small_count.div_ceil(SETS_PER_CUBE)) > self.budget.sets {
+                return false;
+            }
+            full = large_count;
+            compact = small_count;
+            true
+        });
+        let available = self
+            .budget
+            .sets
+            .saturating_sub(compact.div_ceil(SETS_PER_CUBE));
+        let split = self.full.len().max(full).min(available);
+        self.full.resize(split, None);
+        self.compact.resize(
+            self.budget
+                .sets
+                .saturating_sub(split)
+                .saturating_mul(SETS_PER_CUBE),
+            None,
+        );
+        // Park switched-off depth only in spare space. It receives the
+        // same invalidations as active depth and never blocks an eviction.
+        for slot in self.full.iter_mut().chain(&mut self.compact) {
+            let Some(entry) = slot else { continue };
+            let candidate = self.candidates.iter().find(|item| item.id == entry.id);
+            if candidate.is_some_and(|item| item.projection.edge != entry.projection.edge) {
                 *slot = None;
+            } else {
+                entry.selected = candidate.is_some();
             }
         }
     }
@@ -389,18 +445,22 @@ impl ShadowCache {
     /// invalidation and fairness rules so motion cannot resurrect stale depth.
     pub fn prefill(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) -> bool {
         self.schedule(lights, eye, frustum, 2);
-        self.slots.iter().flatten().all(|entry| entry.pending == 0)
+        self.assignments.iter().flatten().count() == self.candidates.len()
     }
 
     fn schedule(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum, limit: usize) {
+        // Packing saves depth layers, but each rendered face still needs
+        // its own camera. The upload holds one full set per budgeted cube.
+        let upload_limit = limit.min(self.budget.sets);
         self.assignments.clear();
         self.assignments.resize(lights.len(), None);
         self.updates.clear();
         self.select(lights, eye, frustum);
         // Carry pending work ahead of a fresh request after a bounded wait.
         let age = |id| {
-            self.slots
+            self.full
                 .iter()
+                .chain(&self.compact)
                 .flatten()
                 .find(|e| e.id == id)
                 .map_or(0, |e| e.age)
@@ -408,12 +468,13 @@ impl ShadowCache {
         self.candidates
             .sort_by_key(|item| std::cmp::Reverse(age(item.id) / 2));
         for candidate in &self.candidates {
-            let index = self
-                .slot(candidate.id)
-                .or_else(|| self.slots.iter().position(Option::is_none));
-            let Some((slot, target)) =
-                index.and_then(|i| self.slots.get_mut(i).map(|target| (i, target)))
-            else {
+            let compact = candidate.projection.edge < self.budget.edge;
+            let slots = if compact {
+                &mut self.compact
+            } else {
+                &mut self.full
+            };
+            let Some((slot, target)) = claim(slots, candidate.id) else {
                 continue;
             };
             let entry = target.get_or_insert(Entry {
@@ -421,18 +482,25 @@ impl ShadowCache {
                 projection: candidate.projection,
                 pending: candidate.projection.faces(),
                 age: 0,
+                selected: true,
             });
             if entry.projection != candidate.projection {
                 entry.projection = candidate.projection;
                 entry.pending = candidate.projection.faces();
             }
             let record = Resident {
-                layer: u32::try_from(slot).unwrap_or(0).saturating_mul(FACES),
+                layer: if compact {
+                    self.budget
+                        .layers()
+                        .saturating_sub(slot.saturating_add(1).saturating_mul(COMPACT_LAYERS))
+                } else {
+                    slot.saturating_mul(FACES)
+                },
                 projection: entry.projection,
                 mask: entry.pending,
             };
             if entry.pending != 0 {
-                if self.updates.len() >= limit {
+                if self.updates.len() >= upload_limit {
                     entry.age = entry.age.saturating_add(1);
                     continue;
                 }
@@ -446,4 +514,21 @@ impl ShadowCache {
         }
         self.initialized = true;
     }
+}
+
+fn claim(slots: &mut [Option<Entry>], id: LightId) -> Option<(u32, &mut Option<Entry>)> {
+    let index = slots
+        .iter()
+        .position(|slot| slot.is_some_and(|e| e.id == id))
+        .or_else(|| slots.iter().position(Option::is_none))
+        .or_else(|| {
+            slots
+                .iter()
+                .position(|slot| slot.is_some_and(|e| !e.selected))
+        })?;
+    let slot = slots.get_mut(index)?;
+    if slot.is_some_and(|entry| entry.id != id) {
+        *slot = None;
+    }
+    Some((u32::try_from(index).ok()?, slot))
 }

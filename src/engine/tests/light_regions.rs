@@ -1,9 +1,35 @@
-//! Protects conservative visibility between receiver lattice rays. These pure
-//! geometry regressions cover a thin blocker, sloping finite/directional bounds
-//! and fail-closed invalid inputs. They allocate no assets, maps or GPU state;
-//! each case executes at most fifteen finite or six directional axis tests.
+//! Conservative caster bounds, thin blockers between receiver lattice rays,
+//! sloping light regions and fail-closed invalid inputs.
 
-use super::{Aabb, directional_light_region_overlaps, finite_light_region_overlaps};
+use super::{
+    Aabb, directional_light_region_overlaps, finite_light_region_overlaps, transform_bounds,
+};
+
+#[test]
+fn transformed_caster_bounds_enclose_the_exact_corners_after_shear_and_reflection() {
+    use glam::{Mat4, Vec3};
+
+    let transform = Mat4::from_cols_array_2d(&[
+        [-0.03, 0.02, 0.0, 0.0],
+        [0.1, 1.7, -0.4, 0.0],
+        [-0.8, 0.0, 1.25, 0.0],
+        [30_000.0, -20_000.0, 0.5, 1.0],
+    ]);
+    let local = Aabb {
+        min: [999_999.94, -0.25, 0.0],
+        max: [1_000_000.0, 0.6, 0.001],
+    };
+    let mut corners = Aabb::EMPTY;
+    for x in [local.min[0], local.max[0]] {
+        for y in [local.min[1], local.max[1]] {
+            for z in [local.min[2], local.max[2]] {
+                corners.expand(transform.transform_point3(Vec3::new(x, y, z)).to_array());
+            }
+        }
+    }
+    assert_eq!(transform_bounds(&local, &transform), corners);
+    assert_eq!(transform_bounds(&Aabb::EMPTY, &transform), Aabb::EMPTY);
+}
 
 #[test]
 fn thin_blocker_between_receiver_columns_intersects_both_light_regions() {

@@ -1,6 +1,6 @@
 //! Geometry-derived reflection routing and capture integration.
 
-use super::mesh::{LevelMesh, LevelMeshRange, SurfaceKind};
+use super::mesh::{LevelMesh, LevelMeshRange, MATERIAL_NONE, SurfaceKind};
 use super::view::{DrawableSize, PLANAR_REFLECTION_SCALE_DIVISOR};
 use crate::engine::materials::MaterialReflection;
 use crate::engine::quality::ReflectionQuality;
@@ -65,7 +65,16 @@ fn route_mesh(
             .enumerate()
             .map(|(index, range)| ReflectionSurface {
                 pool: is_pool(index, range),
-                material: range.key.material,
+                // Keep range indices aligned, but never use a fixture or
+                // decal sheet index to select a level material's reflection.
+                material: match range.key.kind {
+                    SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall => {
+                        range.key.material
+                    }
+                    SurfaceKind::Light | SurfaceKind::Decal | SurfaceKind::PropFallback => {
+                        MATERIAL_NONE
+                    }
+                },
                 bounds: range.bounds,
                 normal: range.vertices.first().map(|vertex| vertex.normal),
                 positions: range.vertices.iter().map(|vertex| vertex.pos),

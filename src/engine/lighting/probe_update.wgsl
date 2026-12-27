@@ -24,15 +24,22 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
     let tile = probe_tile(view,job.xyz,outer);
     let point = probe_position(view,job.xyz,outer);
     let work = vec2<i32>(i32(group.x%32u)*8,i32(group.x/32u)*12);
-    let tag = textureLoad(history,tile+vec2<i32>(3,8),0);
-    let prior = textureLoad(history,tile+vec2<i32>(4,8),0);
-    let reset = (job.w & 6)!=0 || tag.w<=0.0 || any(tag.xyz!=probe_tag(job.xyz)) || prior.x==0.0;
+    let tag = textureLoad(history,tile+vec2<i32>(3,0),0);
+    let prior = textureLoad(history,tile+vec2<i32>(4,0),0);
+    // A switch changes irradiance, not the room's visibility. Only seed
+    // coarse planes for a new cell, a changed caster or invalid history.
+    let missing = tag.w<=0.0 || any(tag.xyz!=probe_tag(job.xyz)) || prior.x==0.0;
+    let rebuild = missing || (u32(job.w)>>3u)!=0u;
+    let reset = (job.w & 6)!=0 || rebuild;
     let coord = vec2<u32>(lane&7u,lane>>3u);
     // Each phase replaces exactly the same solid-angle samples on subsequent
     // circuits. Converged, stationary lighting cannot drift with the frame.
     let count = select(u32(prior.z),0u,reset);
     let phase = count & 7u;
-    let jitter = (fract(vec2<f32>(0.7548777,0.5698403)*f32(phase)+0.5)-0.5)*0.72;
+    var jitter = (fract(vec2<f32>(0.7548777,0.5698403)*f32(phase)+0.5)-0.5)*0.72;
+    if phase>=1u && phase<=4u {
+        jitter = vec2<f32>(probe_subcell(phase))*0.5-0.25;
+    }
     let direction = probe_direction(coord,jitter);
     let distance_limit = select(14.0,28.0,outer);
     let ray = Ray(point,0.001,direction.xyz,probe_reach(distance_limit,view.sky.rgb));
@@ -61,11 +68,9 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
         radiance=vec3<f32>(0.0);
     }
     let depth = clamp(hit.params.x,0.0,distance_limit);
-    let old = textureLoad(history,tile+vec2<i32>(coord),0);
-    let observed = vec4<f32>(min(dot(plane,plane),65504.0),plane);
-    // Preserve centre-ray planes across angular jitter. Refresh it immediately
-    // on geometry changes and once per cycle on background refresh.
-    textureStore(results,work+vec2<i32>(coord),select(old,observed,phase==0u));
+    if rebuild || (phase>=1u && phase<=4u) {
+        textureStore(results,work+vec2<i32>(coord),vec4<f32>(min(dot(plane,plane),65504.0),plane));
+    }
     // Cosine-convolved first-order radiance. The zeroth term is mean
     // radiance; the three directional terms are twice its first moments.
     let bounded = clamp(radiance,vec3<f32>(0.0),vec3<f32>(5.0));
@@ -98,12 +103,13 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
             // half-precision history from the already rounded running total.
             var sum = current;
             for (var i = 0u; i < samples; i++) {
-                if i != phase {sum += textureLoad(history,tile+vec2<i32>(i32(i),9+channel),0);}
+                if i != phase {sum += textureLoad(history,tile+probe_stratum(i32(i),channel),0);}
             }
             textureStore(results,work+vec2<i32>(channel,8),sum*(valid/f32(samples)));
         }
         let next = select(count+1u,8u,count>=15u);
         textureStore(results,work+vec2<i32>(3,8),vec4<f32>(probe_tag(job.xyz),probe_stamp(view)*valid));
-        textureStore(results,work+vec2<i32>(4,8),vec4<f32>(valid,q.z/64.0,f32(next),f32(phase)));
+        let publish_phase = select(f32(phase),-1.0,missing);
+        textureStore(results,work+vec2<i32>(4,8),vec4<f32>(valid,q.z/64.0,f32(next),publish_phase));
     }
 }

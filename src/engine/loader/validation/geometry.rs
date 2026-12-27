@@ -407,7 +407,17 @@ fn validate_water_footprint(
         }
     }
     for (x, z) in samples {
-        let Some(floor) = surfaces.floor_y_at(x, z) else {
+        // Room selection allows a narrow seam. A water sample on the
+        // outside of that seam must not snap onto a raised bank. Prefer
+        // the actual footprint, retaining the room datum for edge contact.
+        let covering = surfaces.rooms().iter().find(|room| {
+            let (left, right, front, back) = room.bounds();
+            (left..=right).contains(&x) && (front..=back).contains(&z)
+        });
+        let Some(floor) = covering.map_or_else(
+            || surfaces.room_floor_y_at(x, z),
+            |room| Some(room.floor_y + surfaces.walkable_offset_in(room, x, z)),
+        ) else {
             continue;
         };
         overlaps_room = true;

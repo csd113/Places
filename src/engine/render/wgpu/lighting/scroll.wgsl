@@ -14,6 +14,6 @@ fn scroll(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = probe_minimum(view,outer) + vec3<i32>(offset);
     if all(cell >= old) && all(cell < old + vec3<i32>(size)) { return; }
     let tile = probe_tile(view,cell,outer);
-    textureStore(pool,tile+vec2<i32>(3,8),vec4<f32>(0.0));
-    textureStore(pool,tile+vec2<i32>(4,8),vec4<f32>(0.0));
+    textureStore(pool,tile+vec2<i32>(3,0),vec4<f32>(0.0));
+    textureStore(pool,tile+vec2<i32>(4,0),vec4<f32>(0.0));
 }

@@ -124,11 +124,30 @@ impl Aabb {
 
 /// World-space bounds of a local-space box placed by `transform`.
 ///
-/// Only the eight corners are transformed: the result is the AABB of the
-/// rotated box, which is conservative (never smaller than the real geometry),
-/// which is exactly what a culling test needs.
+/// For each world axis, select the extreme contribution of each local axis
+/// before adding them in the same order as `Mat4::transform_point3`. This
+/// gives the eight-corner bounds even for mirrored and sheared poses, without
+/// rounding a thin box inward through a centre/extent conversion.
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Affine interval endpoints use floating-point vector arithmetic only."
+)]
 pub fn transform_bounds(local: &Aabb, transform: &glam::Mat4) -> Aabb {
+    let [x0, y0, z0] = local.min;
+    let [x1, y1, z1] = local.max;
+    let (xa, xb) = (transform.x_axis * x0, transform.x_axis * x1);
+    let (ya, yb) = (transform.y_axis * y0, transform.y_axis * y1);
+    let (za, zb) = (transform.z_axis * z0, transform.z_axis * z1);
+    let low = (xa.min(xb) + ya.min(yb) + za.min(zb) + transform.w_axis).truncate();
+    let high = (xa.max(xb) + ya.max(yb) + za.max(zb) + transform.w_axis).truncate();
+    if low.is_finite() && high.is_finite() {
+        return Aabb {
+            min: low.to_array(),
+            max: high.to_array(),
+        };
+    }
+    // Preserve expand's per-coordinate handling of empty or overflowing boxes.
     let mut bounds = Aabb::EMPTY;
     for x in [local.min[0], local.max[0]] {
         for y in [local.min[1], local.max[1]] {

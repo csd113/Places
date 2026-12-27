@@ -22,7 +22,7 @@ use super::world::WorldFrame;
 use crate::engine::lighting::attached_lights::DynamicLight;
 use crate::engine::lighting::clusters::Grid;
 use crate::engine::lighting::flashlight::Flashlight;
-use crate::engine::lighting::indirect::Field;
+use crate::engine::lighting::indirect::{Change, Field};
 use crate::engine::lighting::shadows::ShadowCache;
 use crate::engine::lighting::sources::Sources;
 use crate::engine::render::common::character::CharacterScene;
@@ -31,6 +31,7 @@ use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 /// Pipelines outlive map-sized buffers. Cloning a wgpu handle keeps the
 /// native program and its inferred layout, without recompiling WGSL.
 pub struct Programs {
+    tile_clear: wgpu::RenderPipeline,
     clusters: wgpu::ComputePipeline,
     probes: probes::Programs,
 }
@@ -38,6 +39,7 @@ pub struct Programs {
 impl Programs {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
+            tile_clear: shadows::tile_clear(device),
             clusters: super::compute::pipeline(
                 device,
                 "lighting-clusters",
@@ -121,7 +123,7 @@ impl Staged {
         );
         let probes =
             probes::Probes::new(device, field, geometry, &bindings, plan, &programs.probes);
-        let atlas = shadows::Atlas::new(device, budget, &depth);
+        let atlas = shadows::Atlas::new(device, budget, &depth, &programs.tile_clear);
         let clusters = clusters::Clusters::new(device, plan.grid, &bindings, &programs.clusters);
         queue.write_buffer(&bindings.lights, 0, bytemuck::bytes_of(&plan.header));
         let [x, y, z, _] = plan.header.grid;
@@ -336,7 +338,7 @@ impl Lighting {
         if let Some(work) = &mut self.warmup {
             work.staged.cache.invalidate(changed);
         }
-        self.probes.field.changed(Some(bounds), false);
+        self.probes.field.changed(Some(bounds), Change::Geometry);
     }
 
     pub fn relight(&mut self, replacement: Sources) -> Result<(), String> {
@@ -344,7 +346,7 @@ impl Lighting {
             self.changed = true;
             self.clusters.invalidate();
             self.probes.source_changed();
-            self.probes.field.changed(Some(bounds), true);
+            self.probes.field.changed(Some(bounds), Change::Power);
             // ShadowCache checks the projection itself. Changing colour or
             // brightness alone leaves the previous depth valid.
         }
@@ -365,7 +367,7 @@ impl Lighting {
             self.changed = true;
             self.clusters.invalidate();
             self.probes.source_changed();
-            self.probes.field.changed(Some(bounds), true);
+            self.probes.field.changed(Some(bounds), Change::Power);
         }
     }
 
@@ -416,7 +418,7 @@ impl Lighting {
                 self.probes.source_changed();
                 self.probes
                     .field
-                    .changed(Some(motion.bounds), motion.switched);
+                    .changed(Some(motion.bounds), Change::emitter(motion.switched));
             }
         }
         Ok(())
@@ -438,7 +440,7 @@ impl Lighting {
             self.probes.source_changed();
             self.probes
                 .field
-                .changed(Some(motion.bounds), motion.switched);
+                .changed(Some(motion.bounds), Change::emitter(motion.switched));
         }
         // A replacement can finish shadow prefill after the last membership
         // change. Its staged header may be stale even on a motionless frame.
@@ -477,11 +479,11 @@ impl Lighting {
         }
         if let Some(regions) = changes {
             for &bounds in regions {
-                self.probes.field.changed(Some(bounds), false);
+                self.probes.field.changed(Some(bounds), Change::Geometry);
             }
         } else {
             // Multiple updates between views can outlive the bounded motion history.
-            self.probes.field.changed(None, false);
+            self.probes.field.changed(None, Change::Geometry);
         }
         self.cache
             .prepare(&self.sources.lights, frame.eye, &frame.frustum);

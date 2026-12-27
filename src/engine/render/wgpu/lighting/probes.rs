@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use super::super::compute::{group, pipeline};
 use super::super::{gpu_timing::GpuTimer, posed_visibility::PosedVisibility, world::WorldFrame};
 use super::Bindings;
-use crate::engine::lighting::indirect::{Field, MAX_UPDATES, RAYS, TILE_HEIGHT, TILE_WIDTH};
+use crate::engine::lighting::indirect::{Change, Field, MAX_UPDATES, RAYS};
 use crate::engine::lighting::transport::tracing::bodies::{Branch, Tree};
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 
@@ -55,7 +55,9 @@ struct View {
     reflections: [[f32; 4]; 2],
     previous: [[i32; 4]; 2],
 }
-pub(super) const SCRATCH: [u32; 2] = [TILE_WIDTH * 32, TILE_HEIGHT * 16];
+// Each workgroup produces 8² directions and four rows of data. Only
+// publication interleaves those directions into the persistent map.
+pub(super) const SCRATCH: [u32; 2] = [8 * 32, 12 * 16];
 pub(super) fn job_bytes() -> u64 {
     VIEW_BYTES.saturating_add(
         u64::try_from(MAX_UPDATES)
@@ -187,7 +189,6 @@ pub struct Probes {
     albedo_revision: u64,
     pose_generation: Option<u64>,
     scratch: wgpu::TextureView,
-    sampler: wgpu::Sampler,
     masks: wgpu::Buffer,
     region: Option<[f32; 4]>,
     surface_response: f32,
@@ -280,13 +281,6 @@ impl Probes {
         let scratch = texture(device, "lighting-probe-updates", SCRATCH);
         let publish = Self::publish_pass(device, pool, &scratch, programs);
         let trace = programs.trace.clone();
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("lighting-hit-visibility"),
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let [width, height] = field.profile.texture_size();
         #[cfg(feature = "visual-diagnostics")]
         let mode = u32::from(
@@ -319,7 +313,6 @@ impl Probes {
             albedo_revision: 0,
             pose_generation: None,
             scratch,
-            sampler,
             masks,
             region: None,
             surface_response: f32::from(plan.quality.draws_surface_response()),
@@ -400,8 +393,10 @@ impl Probes {
                 self.trace_group = None;
             }
             if retinted {
-                self.field
-                    .changed(dynamic.albedo_region_since(self.albedo_revision), false);
+                self.field.changed(
+                    dynamic.albedo_region_since(self.albedo_revision),
+                    Change::Radiance,
+                );
                 self.albedo_revision = dynamic.albedo_revision();
             }
             self.revision = Some(dynamic.revision());
@@ -441,7 +436,7 @@ impl Probes {
                     bindings.lights.as_entire_binding(),
                     self.masks.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&bindings.depth),
-                    wgpu::BindingResource::Sampler(&self.sampler),
+                    wgpu::BindingResource::Sampler(&bindings.volume.sampler),
                     bindings.volume.info.as_entire_binding(),
                     wgpu::BindingResource::TextureView(&bindings.volume.pool),
                     wgpu::BindingResource::TextureView(&self.scratch),

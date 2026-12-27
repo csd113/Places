@@ -20,8 +20,7 @@ fn directional_sample(light: LiveLight, position: vec3<f32>, n: vec3<f32>, level
     let uv = sample.uv*edge - 0.5;
     let corner = floor(uv);
     let t = uv-corner;
-    let axis = vec2<f32>(dot(n,light.axis_u.xyz),-dot(n,light.axis_v.xyz));
-    let gradient = texel*axis/max(0.015,dot(n,light.direction_far.xyz));
+    let gradient = sun_gradient(light,n,texel);
     let far = light.direction_far.w;
     let origin = sample.linear_z-0.0012-0.015*texel;
     // A continuous disc footprint avoids rounding each tap to a new texel
@@ -42,9 +41,10 @@ fn directional_sample(light: LiveLight, position: vec3<f32>, n: vec3<f32>, level
         let separation = origin+dot(pixel-uv,gradient)-depth;
         weights += weight;
         if separation>0.0 {
-            linear += ramp.x*ramp.y;
-            occlusion += weight;
-            gap += weight*separation;
+            let cover = smoothstep(0.0,min(texel,0.008),separation);
+            linear += ramp.x*ramp.y*cover;
+            occlusion += weight*cover;
+            gap += weight*cover*separation;
         }
     }
     let radius = gap*light.radiance_extent.w/max(texel*occlusion,0.0001);
@@ -66,67 +66,86 @@ fn sun_visibility(light: LiveLight, position: vec3<f32>, normal: vec3<f32>) -> f
     return mix(result,next,smoothstep(0.84,0.96,radius));
 }
 
-fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, incident: vec3<f32>) -> f32 {
+// Each quality step adds a complete, balanced set of four samples.
+fn filter_cross(sample: ShadowReceiver, uv: vec2<f32>, axis: vec2<f32>, limit: vec2<f32>, atlas_edge: f32) -> f32 {
+    let perpendicular = vec2<f32>(-axis.y,axis.x);
+    let a = clamp(uv+axis,limit.xx,limit.yy);
+    let b = clamp(uv+perpendicular,limit.xx,limit.yy);
+    let c = clamp(uv-axis,limit.xx,limit.yy);
+    let d = clamp(uv-perpendicular,limit.xx,limit.yy);
+    let g = sample.gradient;
+    let origin = sample.reference-0.7*dot(abs(g),vec2<f32>(1.0));
+    let reference = min(vec4<f32>(1.0),origin+vec4<f32>(dot(g,a-uv),dot(g,b-uv),dot(g,c-uv),dot(g,d-uv)));
+    return textureSampleCompareLevel(shadow_maps,flashlight_sampler,(sample.tile+a)/atlas_edge,sample.layer,reference.x)
+        + textureSampleCompareLevel(shadow_maps,flashlight_sampler,(sample.tile+b)/atlas_edge,sample.layer,reference.y)
+        + textureSampleCompareLevel(shadow_maps,flashlight_sampler,(sample.tile+c)/atlas_edge,sample.layer,reference.z)
+        + textureSampleCompareLevel(shadow_maps,flashlight_sampler,(sample.tile+d)/atlas_edge,sample.layer,reference.w);
+}
+
+fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>) -> f32 {
     if light.flags.x == 0u { return -1.0; }
     if (light.flags.z & 255u)==2u {return sun_visibility(light,position,geometric);}
-    let origin = light.position_range.xyz;
     let edge = f32(light.flags.y);
     let atlas_edge = f32(live_lights.counts.z);
-    let cos_theta = clamp(dot(incident, geometric), 0.0, 1.0);
-    let slope = sqrt(1.0 - cos_theta * cos_theta);
-    let size = distance(position, origin) * SHADOW_GUARD * 2.0 / edge;
-    let bias = min(0.024, 0.0006 + size * (0.35 + 1.25 * slope));
-    let sample = shadow_point(light, position + geometric * bias);
+    let sample = local_shadow(light,position,geometric,live_lights.counts.z);
     if sample.linear_z < SHADOW_NEAR { return 1.0; }
-    if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) {
-        return -1.0;
-    }
-    let far = light.direction_far.w;
-    let z = max(SHADOW_NEAR, sample.linear_z - (0.0005 + size * 0.12));
-    let reference = (1.0 - SHADOW_NEAR / z) * far / (far - SHADOW_NEAR);
-    let uv = sample.uv * edge;
+    if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) { return -1.0; }
     let lo = vec2<f32>(0.5);
     let hi = vec2<f32>(edge - 0.5);
+    let uv = clamp(sample.uv*edge,lo,hi);
+    let center = shadow_quad(sample,uv,atlas_edge);
     let search = min(5.5, edge * 0.016);
-    let footprint = min(search, 0.6 * light.radiance_extent.w / size);
-    // Search on both sides of the silhouette. Using only the centre texel
-    // doubles the apparent edge and gives the lit side no penumbra.
-    let layer = sample.layer;
-    let center = textureLoad(shadow_maps, vec2<i32>(clamp(uv, lo, hi)), layer, 0);
-    let diagonal = vec2<f32>(footprint, footprint);
-    let opposite = vec2<f32>(-footprint, footprint);
-    let corners = vec4<f32>(
-        textureLoad(shadow_maps, vec2<i32>(clamp(uv + diagonal, lo, hi)), layer, 0),
-        textureLoad(shadow_maps, vec2<i32>(clamp(uv - diagonal, lo, hi)), layer, 0),
-        textureLoad(shadow_maps, vec2<i32>(clamp(uv + opposite, lo, hi)), layer, 0),
-        textureLoad(shadow_maps, vec2<i32>(clamp(uv - opposite, lo, hi)), layer, 0));
-    let depth = min(center, min(min(corners.x, corners.y), min(corners.z, corners.w)));
-    let midpoint = textureSampleCompareLevel(shadow_maps, flashlight_sampler, clamp(uv, lo, hi) / atlas_edge, layer, reference);
-    if depth >= reference || (center < reference && all(corners < vec4<f32>(reference))) { return midpoint; }
-    let blocker = SHADOW_NEAR * far / (far - depth * (far - SHADOW_NEAR));
-    let separation = max(0.0, z - blocker - size * slope * footprint / max(0.15, cos_theta));
-    let penumbra = light.radiance_extent.w * separation / max(blocker, 0.20);
-    let radius = min(search, 0.7 + 0.42 * penumbra / max(size, 0.0001));
-    if radius < 0.85 { return midpoint; }
-    let disk = array<vec2<f32>, 12>(
-        vec2<f32>(0.34, 0.14), vec2<f32>(-0.14, 0.34), vec2<f32>(-0.34, -0.14), vec2<f32>(0.14, -0.34),
-        vec2<f32>(0.85, 0.07), vec2<f32>(0.55, 0.65), vec2<f32>(-0.07, 0.85), vec2<f32>(-0.65, 0.55),
-        vec2<f32>(-0.85, -0.07), vec2<f32>(-0.55, -0.65), vec2<f32>(0.07, -0.85), vec2<f32>(0.65, -0.55));
-    var taps = midpoint;
-    let count = live_lights.counts.w;
-    for (var i = 0u; i < count; i++) {
-        let outer = 4u + 2u * (i & 3u);
-        let index = select(i, outer, count == 4u || (count == 8u && i >= 4u));
-        taps += textureSampleCompareLevel(shadow_maps, flashlight_sampler, clamp(uv + disk[index] * radius, lo, hi) / atlas_edge, sample.layer, reference);
+    let extent = light.radiance_extent.w/sample.pitch;
+    let footprint = min(search,0.6*extent/sample.linear_z);
+    // Each pair of corners shares one receiver-plane offset. Issue the
+    // independent depth reads together before reducing the blocker gaps.
+    var separation = max(max(center.x,center.y),max(center.z,center.w));
+    var blocked = all(center>vec4<f32>(0.0));
+    if footprint>=0.5 {
+        let low = floor(clamp(uv-footprint,lo,hi));
+        let high = floor(clamp(uv+footprint,lo,hi));
+        let a = vec2<i32>(sample.tile+low);
+        let b = vec2<i32>(sample.tile+high);
+        let depth = vec4<f32>(
+            textureLoad(shadow_maps,a,sample.layer,0),
+            textureLoad(shadow_maps,vec2<i32>(b.x,a.y),sample.layer,0),
+            textureLoad(shadow_maps,vec2<i32>(a.x,b.y),sample.layer,0),
+            textureLoad(shadow_maps,b,sample.layer,0));
+        let g0 = sample.gradient*(low+0.5-uv);
+        let g1 = sample.gradient*(high+0.5-uv);
+        let gaps = min(vec4<f32>(1.0),sample.reference+
+            vec4<f32>(g0.x+g0.y,g1.x+g0.y,g0.x+g1.y,g1.x+g1.y))-depth;
+        separation = max(separation,max(max(gaps.x,gaps.y),max(gaps.z,gaps.w)));
+        blocked = blocked && all(gaps>vec4<f32>(0.0));
     }
-    return taps / f32(count + 1u);
+    if separation<=0.0 {return 1.0;}
+    // Resolve very small gaps continuously across the projected texel.
+    // Limit the transition in world units to preserve thin occluders.
+    let width = min(0.008,sample.pitch*sample.linear_z)*SHADOW_NEAR/(sample.linear_z*sample.linear_z);
+    let midpoint = 1.0-quad_filter(smoothstep(vec4<f32>(0.0),vec4<f32>(width),center),uv);
+    if footprint<0.5 || blocked {return midpoint;}
+    // Difference of inverse depths gives the penumbra in texels directly.
+    let far = light.direction_far.w;
+    let penumbra = extent*separation*(far-SHADOW_NEAR)/(far*SHADOW_NEAR);
+    let radius = min(search,0.42*penumbra);
+    if radius<0.35 {return midpoint;}
+    let count = live_lights.counts.w;
+    let limit = vec2<f32>(0.5,edge-0.5);
+    var taps = midpoint+filter_cross(sample,uv,vec2<f32>(0.85,0.07)*radius,limit,atlas_edge);
+    if count>=8u {
+        taps += filter_cross(sample,uv,vec2<f32>(0.34,0.14)*radius,limit,atlas_edge);
+    }
+    if count>=12u {
+        taps += filter_cross(sample,uv,vec2<f32>(0.55,0.65)*radius,limit,atlas_edge);
+    }
+    return mix(midpoint,taps/f32(count+1u),smoothstep(0.35,1.0,radius));
 }
 
 fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, incident: vec3<f32>) -> f32 {
     if light.flags.w == 2u { return 1.0; }
     let kind = light.flags.z & 255u;
     if kind == 5u { return flashlight_visibility(position, geometric, incident); }
-    let shadow = atlas_visibility(light, position, geometric, incident);
+    let shadow = atlas_visibility(light, position, geometric);
     let skip = excluded_root();
     // An atlas depth can belong to the receiver itself. With body shadows
     // disabled, recheck occluded points against the rest of the scene.

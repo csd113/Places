@@ -7670,11 +7670,10 @@ impl WgpuRenderer {
             if let ReflectionView::Plane(plane_index) = view
                 && let Some(plane) = self.reflections.routing.planes.get(plane_index)
                 && let Some(planar) = self.reflection_targets.planar()
-                && plane.pool
             {
                 let matrix = capture_frame.view_projection;
                 let ([x, y], extent) =
-                    super::refraction::pool_capture_region(matrix, planar.size, plane.bounds);
+                    super::refraction::planar_capture_region(matrix, planar.size, plane);
                 pass.set_scissor_rect(x, y, extent.width, extent.height);
             }
             if let (Some(sky), Some(sky_pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_ref())

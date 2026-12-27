@@ -325,6 +325,8 @@ fn shadow_eviction_and_refresh_never_expose_stale_layers() -> Result<(), String>
         };
         if let Emitter::Local(local) = &mut lamp.emitter {
             local.source.position = [f32::from(source), 0.0, 0.0];
+            // Keep every light at full resolution across the camera move.
+            local.source.range = 10.0;
         }
         lamps.push(lamp);
     }
@@ -399,7 +401,7 @@ fn grid_allocates_even_the_last_partial_word_or_fails_before_publication() -> Re
 #[test]
 fn stable_residency_tracks_vacated_bounds_and_switches() -> Result<(), String> {
     let mut scene = sources()?;
-    let _enabled = scene.set_enabled(0, true);
+    assert!(scene.set_enabled(0, true).is_some());
     let mut cache = ShadowCache::new(Budget::new(QualityLevel::High, scene.lights.len()));
     let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
     cache.prepare(&scene.lights, Vec3::ZERO, &frustum);
@@ -426,11 +428,131 @@ fn stable_residency_tracks_vacated_bounds_and_switches() -> Result<(), String> {
     ]));
     cache.prepare(&scene.lights, Vec3::X, &frustum);
     assert_eq!(cache.updates.len(), 2, "old occupancy must clear");
-    let _disabled = scene.set_enabled(0, false);
+    assert!(scene.set_enabled(0, false).is_some());
     cache.prepare(&scene.lights, Vec3::X, &frustum);
     assert!(
         layers(&cache).is_empty(),
-        "inactive sources relinquish their slots"
+        "inactive sources must not sample the atlas"
     );
+    assert!(scene.set_enabled(0, true).is_some());
+    cache.prepare(&scene.lights, Vec3::X, &frustum);
+    assert_eq!(layers(&cache), first);
+    assert!(
+        cache.updates.is_empty(),
+        "a power cycle alone cannot move a caster"
+    );
+    assert!(scene.set_enabled(0, false).is_some());
+    cache.prepare(&scene.lights, Vec3::X, &frustum);
+    cache.invalidate(Some(&[Aabb::from_point([2.0, 1.0, 0.5])]));
+    assert!(cache.prefill(&scene.lights, Vec3::X, &frustum));
+    assert!(scene.set_enabled(0, true).is_some());
+    cache.prepare(&scene.lights, Vec3::X, &frustum);
+    assert_eq!(
+        cache.updates.len(),
+        2,
+        "motion in the dark invalidates parked depth"
+    );
+    Ok(())
+}
+
+#[test]
+fn compact_shadows_cannot_overrun_a_small_maps_camera_upload() -> Result<(), String> {
+    use crate::engine::lighting::sources::Attachment;
+
+    let mut scene = sources()?;
+    assert!(scene.set_enabled(0, true).is_some());
+    // Two distant apertures leave room for three full-size moving lights.
+    // The camera buffer was admitted for two fixed sources and two beams.
+    let mut lamps = scene.lights.get(..2).ok_or("missing strips")?.to_vec();
+    let template = *lamps.first().ok_or("missing light")?;
+    for key in 0_u8..3 {
+        let mut lamp = template;
+        lamp.id = LightId::Attachment(u64::from(key));
+        lamp.emitter = Emitter::Attachment(Attachment {
+            position: Vec3::new(100.0, 1.0, f32::from(key)),
+            color: [1.0; 3],
+            intensity: 1.0,
+            radius: 2.0,
+            enclosure: None,
+        });
+        lamps.push(lamp);
+    }
+    let eye = Vec3::X * 100.0;
+    let view = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
+    let budget = Budget::new(QualityLevel::High, 4);
+    let mut cache = ShadowCache::new(budget);
+    cache.prepare(&lamps, eye, &view);
+    cache.invalidate(None);
+    cache.prepare(&lamps, eye, &view);
+    let faces = cache
+        .updates
+        .iter()
+        .map(|e| e.mask.count_ones())
+        .sum::<u32>();
+    assert!(
+        faces <= budget.layers(),
+        "upload would contain {faces} faces"
+    );
+    cache.prepare(&lamps, eye, &view);
+    assert_eq!(cache.assignments.iter().flatten().count(), lamps.len());
+    Ok(())
+}
+
+#[test]
+fn distant_lights_share_the_budget_without_aliasing_a_promoted_cube() -> Result<(), String> {
+    let mut scene = sources()?;
+    let _enabled = scene.set_enabled(0, true);
+    let template = *scene.lights.first().ok_or("missing aperture")?;
+    let lamps = (0_u16..18)
+        .map(|index| {
+            let mut lamp = template;
+            lamp.id = LightId::Prop {
+                index: usize::from(index),
+                source: 0,
+            };
+            if let Emitter::Local(local) = &mut lamp.emitter {
+                local.source.position = [if index < 9 { 0.0 } else { 20.0 }, 0.0, 0.0];
+                local.source.range = 2.0;
+            }
+            lamp
+        })
+        .collect::<Vec<_>>();
+    let budget = Budget::new(QualityLevel::Low, lamps.len());
+    let mut cache = ShadowCache::new(budget);
+    let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
+    for eye in [Vec3::ZERO, Vec3::X * 20.0] {
+        for _ in 0_u32..8 {
+            cache.prepare(&lamps, eye, &frustum);
+            let mut occupied = std::collections::BTreeSet::new();
+            for entry in cache.assignments.iter().flatten() {
+                let count = if entry.projection.edge == budget.edge {
+                    6
+                } else {
+                    2
+                };
+                for layer in entry.layer..entry.layer.saturating_add(count) {
+                    assert!(
+                        layer < budget.layers() && occupied.insert(layer),
+                        "layer {layer}"
+                    );
+                }
+            }
+        }
+        assert_eq!(cache.assignments.iter().flatten().count(), 18);
+        assert!(
+            cache.updates.is_empty(),
+            "stable full and compact assignments"
+        );
+        cache.invalidate(Some(&[Aabb::from_point([20.0 - eye.x, 0.0, 1.0])]));
+        cache.prepare(&lamps, eye, &frustum);
+        assert!(!cache.updates.is_empty());
+        assert!(
+            cache
+                .updates
+                .iter()
+                .all(|entry| entry.mask == 0b01_0000 && !entry.replaces_layer(4)),
+            "a +Z blocker must leave the -Z tile intact"
+        );
+    }
     Ok(())
 }

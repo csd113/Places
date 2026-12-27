@@ -2,7 +2,7 @@
 
 use super::{PUBLISH, SCROLL, TRACE, VIEW_BYTES, WORLD_GRID};
 use crate::engine::level::LevelDef;
-use crate::engine::lighting::indirect::{Field, MAX_UPDATES};
+use crate::engine::lighting::indirect::{Change, Field, MAX_UPDATES};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
 use glam::{Mat4, Vec3};
@@ -179,16 +179,31 @@ fn stationary_coverage_scroll_and_invalidation_are_bounded() -> Result<(), Strin
         }
     }
     assert_ne!(previous, field.lower, "near lattice scrolled");
-    field.changed(Some(Aabb::from_point(shifted.to_array())), false);
+    let area = Some(Aabb::from_point(shifted.to_array()));
+    field.changed(area, Change::Radiance);
     field.schedule(shifted, &view);
+    assert!(field.jobs.iter().any(|job| job[3] & 4_i32 != 0_i32));
     assert!(
-        field
-            .jobs
-            .iter()
-            .any(|[_, _, _, flags]| flags & 4_i32 != 0_i32),
-        "react to movement"
+        field.jobs.iter().all(|job| job[3] >> 3_u32 == 0_i32),
+        "moving a light keeps the visibility map"
     );
-    field.changed(None, true);
+    field.changed(area, Change::Geometry);
+    // At the near cell (0,0,0) the first change is mostly +X, the
+    // second mostly -Z. Neither can invalidate the other side of the room.
+    field.changed(Some(Aabb::from_point([0.7, 0.5, 0.0])), Change::Geometry);
+    field.changed(area, Change::Power);
+    field.schedule(shifted, &view);
+    let origin = field
+        .jobs
+        .iter()
+        .find(|&&[x, y, z, flags]| [x, y, z] == [0_i32; 3] && flags & 1_i32 == 0_i32);
+    let changed_sectors = (1_i32 << 3_u32) | (1_i32 << 16_u32);
+    assert_eq!(
+        origin.map(|job| job[3]),
+        Some((changed_sectors << 3_u32) | 0b110_i32),
+        "retain both caster regions and the switch without resetting unrelated directions"
+    );
+    field.changed(None, Change::Power);
     field.schedule(shifted, &view);
     assert!(
         !field.jobs.is_empty()

@@ -4,23 +4,29 @@ fn probe_shadow(light: LiveLight, point: vec3<f32>, normal: vec3<f32>, wi: vec3<
     if light.flags.w == 2u { return 1.0; }
     let sun = (light.flags.z & 255u) == 2u;
     let reach = select(distance(point,light.position_range.xyz),128.0,sun);
-    let edge = f32(light.flags.y);
-    var texel = 2.0*reach/edge;
-    if sun {texel = 2.0*sun_extent(light,sun_level(light,point))/edge;}
-    let position = point + normal * min(0.03,0.0015+1.35*texel);
-    let projected = shadow_point(light,position);
-    if light.flags.x == 0u || any(abs(projected.uv-0.5)>=vec2<f32>(0.5))
-        || (sun && (projected.linear_z<=0.0 || projected.linear_z>=light.direction_far.w)) {
-        if reach<=0.03 {return 1.0;}
-        let obstruction = trace_scene(Ray(point+normal*0.003,0.0001,wi,reach-0.02),updates.view.counts.xyz,0u);
-        return select(0.0,obstruction.params.w,obstruction.key.x==RAY_MISS);
+    if light.flags.x != 0u {
+        let edge = f32(light.flags.y);
+        var sample: ShadowReceiver;
+        if sun {
+            let level = sun_level(light,point);
+            let texel = 2.0*sun_extent(light,level)/edge;
+            let projected = sunlight_projection(light,point,level);
+            let far = light.direction_far.w;
+            sample = ShadowReceiver(projected.uv,projected.linear_z,projected.layer,
+                sun_gradient(light,normal,texel)/far,(projected.linear_z-0.0012-0.015*texel)/far,
+                texel,vec2<f32>(0.0));
+        } else {
+            sample = local_shadow(light,point,normal,sources.counts.z);
+            if sample.linear_z<SHADOW_NEAR {return 1.0;}
+        }
+        if all(abs(sample.uv-0.5)<vec2<f32>(0.5)) && sample.linear_z>0.0 && sample.linear_z<light.direction_far.w {
+            let uv = clamp(sample.uv*edge,vec2<f32>(0.5),vec2<f32>(edge-0.5));
+            return shadow_visibility(shadow_quad(sample,uv,f32(sources.counts.z)),uv);
+        }
     }
-    let near = SHADOW_NEAR;
-    let far = light.direction_far.w;
-    let z = max(near,projected.linear_z-0.0006);
-    let reference = select((1.0-near/z)*far/(far-near),z/far,sun);
-    let texels = clamp(projected.uv*edge,vec2<f32>(0.5),vec2<f32>(edge-0.5));
-    return textureSampleCompareLevel(shadow_maps,depth_sampler,texels/f32(sources.counts.z),projected.layer,reference);
+    if reach<=0.03 {return 1.0;}
+    let obstruction = trace_scene(Ray(point+normal*0.003,0.0001,wi,reach-0.02),updates.view.counts.xyz,0u);
+    return select(0.0,obstruction.params.w,obstruction.key.x==RAY_MISS);
 }
 
 fn bounce_light(light: LiveLight, point: vec3<f32>, surface: Receiver) -> vec3<f32> {
@@ -43,17 +49,17 @@ fn previous_bounce(point: vec3<f32>, normal: vec3<f32>, outer: bool) -> vec3<f32
     let minimum = probe_minimum(view,outer);
     if any(cell<minimum) || any(cell>=minimum+vec3<i32>(view.size_frame.xyz)) {return vec3<f32>(0.0);}
     let tile = probe_tile(view,cell,outer);
-    let tag = textureLoad(history,tile+vec2<i32>(3,8),0);
-    let status = textureLoad(history,tile+vec2<i32>(4,8),0);
+    let tag = textureLoad(history,tile+vec2<i32>(3,0),0);
+    let status = textureLoad(history,tile+vec2<i32>(4,0),0);
     if status.x<=0.0 || tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {return vec3<f32>(0.0);}
     let delta = receiver_to_probe(probe_position(view,cell,outer)-point,normal);
     if dot(normal,delta) <= 0.0 {return vec3<f32>(0.0);}
-    let lookup = min(vec2<i32>(probe_oct(-delta)*8.0),vec2<i32>(7));
+    let lookup = PLANE_START+min(vec2<i32>(probe_oct(-delta)*16.0),vec2<i32>(15));
     let nearest = textureLoad(history,tile+lookup,0);
     if probe_clearance(nearest,-delta)<0.95 {return vec3<f32>(0.0);}
-    let red = textureLoad(history,tile+vec2<i32>(0,8),0);
-    let green = textureLoad(history,tile+vec2<i32>(1,8),0);
-    let blue = textureLoad(history,tile+vec2<i32>(2,8),0);
+    let red = textureLoad(history,tile+vec2<i32>(0,0),0);
+    let green = textureLoad(history,tile+vec2<i32>(1,0),0);
+    let blue = textureLoad(history,tile+vec2<i32>(2,0),0);
     return later_bounce(probe_lobe(red,green,blue,normal));
 }
 

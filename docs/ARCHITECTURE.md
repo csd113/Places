@@ -221,8 +221,10 @@ The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
 surface across mesh boundaries during geometry preparation.
-[Lighting](../src/engine/lighting/) owns placement, visibility, shadow
-invalidation and probe scheduling. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
+[Real-time lighting](ENGINE.md#real-time-lighting) owns placement, visibility,
+[shadow residency](../src/engine/lighting/shadows.rs) and
+[probe scheduling](../src/engine/lighting/indirect.rs). Power changes reuse
+visibility where the geometry is unchanged. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
 use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
 share the planar capture with mirrors and can use live environment probes.
@@ -230,6 +232,8 @@ Common geometry groups water by height and recovers triangle membership
 from the prepared volume definitions and indexed mesh. The GPU upload
 keeps distinct wet and dry corners even on a shared edge. The renderer
 checks individual sheet bounds when choosing a visible reflection plane.
+[Reflection routing](../src/engine/render/common/reflections.rs) keeps
+fixture and decal sheet indices separate from level material indices.
 
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The

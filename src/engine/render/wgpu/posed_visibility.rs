@@ -304,8 +304,8 @@ impl PosedVisibility {
         paint_limit: Option<u64>,
     ) -> Result<PreparedGeometry, String> {
         let mut frame = PreparedGeometry {
-            nodes: Vec::new(),
-            triangles: Vec::new(),
+            nodes: Vec::with_capacity(self.node_count),
+            triangles: Vec::with_capacity(self.triangle_count),
             materials: None,
             ambient: Vec::new(),
         };

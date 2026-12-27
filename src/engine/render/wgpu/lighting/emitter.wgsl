@@ -44,33 +44,87 @@ fn sunlight_projection(light: LiveLight, position: vec3<f32>, level: u32) -> Sha
     return ShadowPoint(0.5+0.5*plane/half,z,i32(light.flags.x+layer)-1);
 }
 
-fn shadow_point(light: LiveLight, point: vec3<f32>) -> ShadowPoint {
+struct ShadowReceiver {
+    uv: vec2<f32>,
+    linear_z: f32,
+    layer: i32,
+    gradient: vec2<f32>,
+    reference: f32,
+    pitch: f32,
+    tile: vec2<f32>,
+};
+
+// Project the receiver plane as well as its position. Perspective depth
+// is affine on this plane, so a filter tap can compare against the depth
+// at its own texel without displacing the contact along the normal.
+fn local_shadow(light: LiveLight, point: vec3<f32>, normal: vec3<f32>, atlas_edge: u32) -> ShadowReceiver {
     let base = i32(light.flags.x) - 1;
     let offset = point - light.position_range.xyz;
-    if (light.flags.z & 255u) == 2u {
-        return sunlight_projection(light,point,sun_level(light,point));
-    }
-    if (light.flags.z & 255u) == 6u {
-        let plane = vec2<f32>(dot(offset,light.axis_u.xyz),-dot(offset,light.axis_v.xyz));
-        let z = dot(offset,light.direction_far.xyz);
-        return ShadowPoint(0.5+0.5*plane/max(z,SHADOW_NEAR),z,base);
-    }
     let size = abs(offset);
     let sign_axis = select(vec3<f32>(-1.0), vec3<f32>(1.0), offset >= vec3<f32>(0.0));
-    var uv: vec2<f32>;
-    var face: i32;
-    if size.x >= max(size.y, size.z) {
-        uv = vec2<f32>(offset.z * sign_axis.x, -offset.y);
+    var axis: vec2<f32>;
+    var plane: vec2<f32>;
+    var face = 0;
+    var z = max(max(size.x,size.y),size.z);
+    var half = SHADOW_GUARD;
+    if (light.flags.z & 255u)==6u {
+        let u = light.axis_u.xyz;
+        let v = light.axis_v.xyz;
+        half = inverseSqrt(dot(u,u));
+        plane = vec2<f32>(dot(offset,u),-dot(offset,v))*half;
+        axis = vec2<f32>(dot(normal,u),-dot(normal,v))*half;
+        z = dot(offset,light.direction_far.xyz);
+    } else if size.x >= max(size.y, size.z) {
+        plane = vec2<f32>(offset.z * sign_axis.x, -offset.y);
+        axis = vec2<f32>(normal.z * sign_axis.x, -normal.y);
         face = select(1, 0, offset.x >= 0.0);
     } else if size.y >= size.z {
-        uv = vec2<f32>(offset.x * sign_axis.y, -offset.z);
+        plane = vec2<f32>(offset.x * sign_axis.y, -offset.z);
+        axis = vec2<f32>(normal.x * sign_axis.y, -normal.z);
         face = select(3, 2, offset.y >= 0.0);
     } else {
-        uv = vec2<f32>(-offset.x * sign_axis.z, -offset.y);
+        plane = vec2<f32>(-offset.x * sign_axis.z, -offset.y);
+        axis = vec2<f32>(-normal.x * sign_axis.z, -normal.y);
         face = select(5, 4, offset.z >= 0.0);
     }
-    let z = max(max(size.x, size.y), size.z);
-    return ShadowPoint(0.5 + 0.5 * uv / (max(z, SHADOW_NEAR) * SHADOW_GUARD), z, base + face);
+    let far = light.direction_far.w;
+    let scale = far/(far-SHADOW_NEAR);
+    let depth = max(z,SHADOW_NEAR);
+    let pitch = 2.0*half/f32(light.flags.y);
+    let rate = SHADOW_NEAR*scale/max(0.01*depth,-dot(normal,offset));
+    let reference = (1.0-SHADOW_NEAR/depth)*scale - 0.0008*rate/depth;
+    let compact = light.flags.y < atlas_edge;
+    let layer = base+select(face,face>>2u,compact);
+    let tile = select(vec2<i32>(0),vec2<i32>(face&1,(face>>1u)&1),compact);
+    return ShadowReceiver(0.5+0.5*plane/(depth*half),z,layer,axis*(pitch*rate),reference,pitch,
+        vec2<f32>(tile)*f32(light.flags.y));
+}
+
+fn sun_gradient(light: LiveLight, n: vec3<f32>, texel: f32) -> vec2<f32> {
+    let axis = vec2<f32>(dot(n,light.axis_u.xyz),-dot(n,light.axis_v.xyz));
+    return texel*axis/max(0.015,dot(n,light.direction_far.xyz));
+}
+
+// A gather makes the four centre comparisons at individual texel depths.
+// Component order is lower left, lower right, upper right, upper left.
+fn shadow_quad(sample: ShadowReceiver, uv: vec2<f32>, atlas_edge: f32) -> vec4<f32> {
+    // Centre the gather between the four texels. Rounding at a hardware
+    // sub-texel boundary must not shift the taps relative to the weights.
+    let center = floor(uv-0.5)+1.0;
+    let depth = textureGather(shadow_maps,probe_sampler,(sample.tile+center)/atlas_edge,sample.layer);
+    let g = sample.gradient;
+    let base = sample.reference-dot(g,fract(uv-0.5));
+    return min(vec4<f32>(1.0),base+vec4<f32>(g.y,g.x+g.y,g.x,0.0))-depth;
+}
+
+fn quad_filter(values: vec4<f32>, uv: vec2<f32>) -> f32 {
+    let f = fract(uv-0.5);
+    let column = mix(values.wx,values.zy,vec2<f32>(f.x));
+    return mix(column.x,column.y,f.y);
+}
+
+fn shadow_visibility(gap: vec4<f32>, uv: vec2<f32>) -> f32 {
+    return quad_filter(select(vec4<f32>(0.0),vec4<f32>(1.0),gap<=vec4<f32>(0.0)),uv);
 }
 
 struct LightSample {

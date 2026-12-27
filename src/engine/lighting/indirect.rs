@@ -10,13 +10,36 @@ use crate::engine::spatial::{Aabb, Frustum};
 
 pub const MAX_UPDATES: usize = 512;
 pub const RAYS: u32 = 64;
-pub const TILE_WIDTH: u32 = 8;
-// Eight rows of moments, one for the diffuse lobe and classification,
-// then a three-channel history of the eight quadrature strata.
-pub const TILE_HEIGHT: u32 = 12;
+// Two rows of diffuse coefficients, metadata and history, then a 16²
+// octahedral visibility map with a one-texel folded border on every side.
+const TILE_WIDTH: u32 = 18;
+const TILE_HEIGHT: u32 = 20;
 const RESET: u32 = 2;
 const MOVED: u32 = 4;
+// One bit per octant and dominant axis of the first-hit direction.
+const SECTOR_SHIFT: u32 = 3;
+const ALL_SECTORS: u32 = 0xff_ffff << SECTOR_SHIFT;
 const COARSE: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Invalidate later bounces and prioritize the whole lighting circuit.
+    Power,
+    /// A moving emitter or changed albedo can reuse the first-hit geometry.
+    Radiance,
+    /// A caster can invalidate both diffuse energy and first-hit geometry.
+    Geometry,
+}
+
+impl Change {
+    pub const fn emitter(switched: bool) -> Self {
+        if switched {
+            Self::Power
+        } else {
+            Self::Radiance
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
@@ -69,6 +92,32 @@ struct Site {
     flags: u32,
     last: u32,
     samples: u16,
+}
+
+/// Exclude directions that cannot reach the box. X, Y and Z contribute
+/// the three sign bits of a sector in each of the three axis masks. A
+/// component can dominate only if it can reach the nearest other two.
+/// Include ties and touching faces so changes can safely be unioned.
+fn changed_sectors(point: Vec3, region: Aabb) -> u32 {
+    let axis = |min: f32, max: f32, origin: f32, positive: u32| {
+        let signs = if min > origin {
+            positive
+        } else if max < origin {
+            0xff ^ positive
+        } else {
+            0xff
+        };
+        let near = (min - origin).max(origin - max).max(0.0);
+        let far = (max - origin).max(origin - min);
+        (signs, near, far)
+    };
+    let (sx, near_x, far_x) = axis(region.min[0], region.max[0], point.x, 0xaa);
+    let (sy, near_y, far_y) = axis(region.min[1], region.max[1], point.y, 0xcc);
+    let (sz, near_z, far_z) = axis(region.min[2], region.max[2], point.z, 0xf0);
+    let octants = sx & sy & sz;
+    let closest = near_x.max(near_y).max(near_z);
+    let mask = |far: f32| if far >= closest { octants } else { 0 };
+    (mask(far_x) | (mask(far_y) << 8) | (mask(far_z) << 16)) << SECTOR_SHIFT
 }
 
 struct Candidate {
@@ -132,7 +181,7 @@ impl Field {
 
     /// A switched aperture invalidates history in its entire influence plus
     /// the adjacent bounce region. Moving occluders increase local urgency.
-    pub fn changed(&mut self, bounds: Option<Aabb>, reset: bool) {
+    pub fn changed(&mut self, bounds: Option<Aabb>, change: Change) {
         // Unknown coverage means everything may have changed. Never clamp
         // against a non-finite or inverted AABB.
         let coverage =
@@ -140,7 +189,7 @@ impl Field {
         let mut dirty = false;
         for site in self.slots.iter_mut().filter(|site| site.active) {
             if let Some(region) = coverage {
-                let radius = if reset {
+                let radius = if change == Change::Power {
                     4.5
                 } else if site.flags & COARSE == 0 {
                     1.8
@@ -154,10 +203,17 @@ impl Field {
                     continue;
                 }
             }
-            site.flags |= if reset { RESET } else { MOVED };
+            site.flags |= match change {
+                Change::Power => RESET,
+                Change::Radiance => MOVED,
+                Change::Geometry => {
+                    MOVED
+                        | coverage.map_or(ALL_SECTORS, |region| changed_sectors(site.point, region))
+                }
+            };
             dirty = true;
         }
-        if dirty && reset {
+        if dirty && change == Change::Power {
             self.burst = 3;
         }
     }
@@ -249,7 +305,7 @@ impl Field {
                     cell,
                     point,
                     active,
-                    flags: RESET | if level == 0 { 0 } else { COARSE },
+                    flags: RESET | ALL_SECTORS | if level == 0 { 0 } else { COARSE },
                     last: self.frame,
                     ..Site::default()
                 };

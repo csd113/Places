@@ -29,6 +29,26 @@ fn pools() -> Result<LevelDef, String> {
     .map_err(|e| e.to_string())
 }
 
+#[test]
+fn water_touching_a_room_does_not_cover_its_raised_bank() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"bank","name":"Bank",
+        "spawn":{"x":2,"z":2},"rooms":[{"width":4,"depth":4,"height":4}],
+        "floor_regions":[{"x":0,"z":0,"width":1,"depth":4,"offset_y":1}],
+        "water":[{"x":-2,"z":1,"width":2,"depth":2,"surface_y":0.5,"bottom_y":0}]
+    }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    validate_level(&level)?;
+    level.water.first_mut().ok_or("water")?.width = Some(2.1);
+    assert!(
+        validate_level(&level).is_err_and(|e| e.contains("below the floor")),
+        "overlapping the bank must still fail"
+    );
+    Ok(())
+}
+
 fn prepared(level: &LevelDef) -> Result<(LevelMesh, MaterialTable, u32), String> {
     validate_level(level)?;
     let catalog = AssetCatalog::from_json_str(

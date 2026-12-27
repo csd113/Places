@@ -1,4 +1,4 @@
-//! A layer per cube face, with a guard region and no cross-tile filtering.
+//! Shadow layers with guarded full-size faces or 2×2 half-size tiles.
 //! Every pass uses the normal geometry, including off-camera casters.
 
 use glam::{Mat4, Vec3};
@@ -223,14 +223,54 @@ fn view(projection: Projection, face: u32) -> WorldFrame {
     }
 }
 
+/// WebGPU load operations apply to the entire attachment. A depth-only
+/// triangle clears a single dirty tile without erasing cached neighbours.
+pub(super) fn tile_clear(device: &wgpu::Device) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("lighting-shadow-tile-clear"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let xy = vec2<f32>(f32(i&1u),f32(i>>1u))*4.0-1.0;
+                return vec4<f32>(xy,1.0,1.0);
+            }"
+            .into(),
+        ),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("lighting-shadow-tile-clear"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("clear"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: super::super::surface::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 struct Face {
     frame: WorldFrame,
     handheld: bool,
     layer: u32,
     edge: u32,
+    tile: u32,
+    clear_tile: bool,
 }
 
 pub struct Atlas {
+    clear_tile: wgpu::RenderPipeline,
     views: Vec<wgpu::TextureView>,
     cameras: wgpu::Buffer,
     uniforms: Vec<CameraUniform>,
@@ -238,7 +278,12 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    pub fn new(device: &wgpu::Device, budget: Budget, texture: &wgpu::Texture) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        budget: Budget,
+        texture: &wgpu::Texture,
+        clear_tile: &wgpu::RenderPipeline,
+    ) -> Self {
         let views = (0..budget.layers())
             .map(|base_array_layer| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -256,6 +301,7 @@ impl Atlas {
             mapped_at_creation: false,
         });
         Self {
+            clear_tile: clear_tile.clone(),
             views,
             cameras,
             uniforms: Vec::new(),
@@ -274,10 +320,15 @@ impl Atlas {
                 let frame = view(update.projection, face);
                 self.uniforms
                     .push(CameraUniform::new(frame.view_projection, frame.eye));
+                let compact = update.projection.edge < cache.budget.edge;
                 self.faces.push(Face {
                     frame,
-                    layer: update.layer.saturating_add(face),
+                    layer: update
+                        .layer
+                        .saturating_add(if compact { face / 4 } else { face }),
                     edge: update.projection.edge,
+                    tile: if compact { face % 4 } else { 0 },
+                    clear_tile: compact && !update.replaces_layer(face),
                     handheld: update.projection.spot.is_some(),
                 });
             }
@@ -330,7 +381,11 @@ impl Atlas {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: target,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if face.tile == 0 && !face.clear_tile {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -339,8 +394,16 @@ impl Atlas {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let edge = f32::from(u16::try_from(face.edge).unwrap_or(1));
-            pass.set_viewport(0.0, 0.0, edge, edge, 0.0, 1.0);
+            let edge = u16::try_from(face.edge).unwrap_or(1);
+            let x = if face.tile & 1 == 0 { 0 } else { edge };
+            let y = if face.tile & 2 == 0 { 0 } else { edge };
+            pass.set_viewport(x.into(), y.into(), edge.into(), edge.into(), 0.0, 1.0);
+            if face.clear_tile {
+                pass.set_scissor_rect(x.into(), y.into(), face.edge, face.edge);
+                pass.set_pipeline(&self.clear_tile);
+                pass.draw(0..3, 0..1);
+                draws = draws.saturating_add(1);
+            }
             let totals = pipeline.encode(
                 &mut pass,
                 WorldEncodeInputs {

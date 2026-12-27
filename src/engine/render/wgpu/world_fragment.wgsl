@@ -41,12 +41,15 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         discard;
     }
     let normals = surface_normals(in, front_facing, selected_water);
+    // Only reflection captures have a clipping plane. Keep the main
+    // opaque receiver free of discard so hidden fragments can be culled.
+    if !screen && dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 { discard; }
     let normal = normals.material;
     let view = unit_direction_or_zero(camera.position - in.world_position);
     // The author can inspect pigment and relief in an unpowered room.
     // Keep cutout, alpha and cutaway coverage, with no indirect or SSR input.
     if camera.view_mode < 0.0 {
-        if dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 || editor_ceiling_hidden(in) { discard; }
+        if editor_ceiling_hidden(in) { discard; }
         var studio: Shaded;
         studio.alpha = alpha;
         let tint = in.color.rgb;
@@ -117,7 +120,6 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         out.color = glass.rgb;
         out.alpha = glass.a;
     }
-    if (dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) { discard; }
     if (editor_ceiling_hidden(in)) { discard; }
     return out;
 }

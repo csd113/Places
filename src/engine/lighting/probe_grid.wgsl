@@ -26,11 +26,24 @@ fn probe_tag(cell: vec3<i32>) -> vec3<f32> {
 fn probe_stamp(view: ProbeView) -> f32 {
     return f32((view.size_frame.w & 1023u) + 1u);
 }
+const PLANE_START = vec2<i32>(1,3);
+fn probe_tile_at(size: vec3<i32>, slot: vec3<i32>, outer: bool) -> vec2<i32> {
+    return vec2<i32>((slot.x+size.x*slot.y)*18,(slot.z+select(0,size.z,outer))*20);
+}
+fn probe_stratum(phase: i32, channel: i32) -> vec2<i32> {
+    // First eight texels are reserved for the filtered lobe and status.
+    let row = channel + 1;
+    return vec2<i32>((row&1)*8 + phase,row>>1);
+}
+fn probe_subcell(phase: u32) -> vec2<i32> {
+    let index = phase-1u;
+    return vec2<i32>(i32(index&1u),i32(index>>1u));
+}
 fn probe_tile(view: ProbeView, cell: vec3<i32>, outer: bool) -> vec2<i32> {
     let size = vec3<i32>(view.size_frame.xyz);
     let rem = cell % size;
     let slot = select(rem, rem + size, rem < vec3<i32>(0));
-    return vec2<i32>((slot.x+size.x*slot.y)*8,(slot.z+select(0,size.z,outer))*12);
+    return probe_tile_at(size,slot,outer);
 }
 fn probe_position(view: ProbeView, cell: vec3<i32>, outer: bool) -> vec3<f32> {
     return (vec3<f32>(cell)+PROBE_CENTER)*probe_step(view,outer);

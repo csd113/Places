@@ -8,6 +8,48 @@ use crate::engine::spatial::Aabb;
 use glam::{Mat4, Vec3, Vec4};
 
 #[test]
+fn fixture_and_decal_sheets_cannot_claim_reflective_material_slots() {
+    use crate::engine::materials::{MaterialReflection, ReflectionMode};
+    use crate::engine::render::{
+        LevelMesh, LevelMeshBatches, LevelMeshRange, SurfaceKey, SurfaceKind, Vertex,
+        common::reflections::routing_from_mesh,
+    };
+
+    let range = |kind, slot, z| LevelMeshRange {
+        key: SurfaceKey::new(kind, slot),
+        vertices: [[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]]
+            .map(|pos| Vertex {
+                pos,
+                ..Vertex::UNLIT
+            })
+            .to_vec(),
+        indices: vec![0, 1, 2],
+        bounds: Aabb {
+            min: [0.0, 0.0, z],
+            max: [1.0, 1.0, z],
+        },
+    };
+    let mesh = LevelMesh {
+        ranges: vec![
+            range(SurfaceKind::Light, 0, 3.0),
+            range(SurfaceKind::Decal, 1, 2.0),
+            range(SurfaceKind::Wall, 0, 0.0),
+        ],
+        batches: LevelMeshBatches::default(),
+        vertex_count: 9,
+        index_count: 9,
+    };
+    let materials =
+        [ReflectionMode::Planar, ReflectionMode::Probe].map(|mode| MaterialReflection {
+            mode,
+            strength: 1.0,
+        });
+    let routing = routing_from_mesh(&mesh, &materials, materials.len());
+    assert_eq!(routing.plane_for_range, [None, None, Some(0)]);
+    assert_eq!(routing.probe_points, Vec::<[f32; 3]>::new());
+}
+
+#[test]
 fn pool_keeps_probe_fallback_and_yields_to_visible_mirrors() {
     use crate::engine::lighting::reflections::{
         ReflectionSurface, nearest_visible_plane, route_surfaces,

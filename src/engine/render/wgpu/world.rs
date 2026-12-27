@@ -1159,6 +1159,7 @@ fn append_world_draws(
 /// per-frame rebuild. Dropping it releases the GPU buffers.
 pub struct WgpuWorldGeometry {
     chunks: Vec<WorldChunk>,
+    editor_cutaway: bool,
     draws: Vec<WorldDraw>,
     pass_indices: WorldPassIndices,
     water_surfaces: Vec<super::water::WaterSurface>,
@@ -1246,6 +1247,7 @@ impl WorldUpload {
         let pass_indices = WorldPassIndices::new(&draws);
         let world = WgpuWorldGeometry {
             chunks,
+            editor_cutaway,
             draws,
             pass_indices,
             water_surfaces: Vec::new(),
@@ -2278,7 +2280,9 @@ const fn world_depth_state(shadow: bool, variant: WorldPipelineVariant) -> wgpu:
         bias: if shadow {
             wgpu::DepthBiasState {
                 constant: 2,
-                slope_scale: 2.0,
+                // Projected receiver depths handle the filter radius.
+                // Cover just the one-texel bilinear comparison footprint.
+                slope_scale: 1.0,
                 clamp: 0.0,
             }
         } else {
@@ -4158,6 +4162,10 @@ impl WorldPipeline {
         let mut totals = WorldDrawTotals::default();
         if emission_only {
             pass.set_pipeline(self.emission_pipeline_for(pass_kind));
+        } else if pass_kind == BatchPass::Opaque && !geometry.editor_cutaway {
+            // Gameplay architecture uses the same two-sided vertex layout
+            // and shading as models, without the editor ceiling discard.
+            pass.set_pipeline(&self.programs.models.opaque);
         } else {
             pass.set_pipeline(self.pipeline_for(pass_kind));
         }

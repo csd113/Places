@@ -431,21 +431,43 @@ The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads the
 current sources, selects cached shadow faces and builds a local-light
 bitset for each frustum cell. Global sources apply across cells. Raster
 depth uses the current geometry, including posed actors and door leaves.
-Source and caster changes invalidate affected faces. A missing shadow set
-uses geometry visibility. Ambient contact occlusion modulates only the
-indirect share of an opaque pixel.
+The [shadow cache](../src/engine/lighting/shadows.rs) allocates six depth
+layers per full-size set. Distant local lights use half-size faces. Four
+faces fit in one layer and the remaining pair share a second, so three
+such lights fit in the space of one full set. Each layer belongs to one
+light. A complete refresh clears the layer once. A partial refresh
+clears only the affected tiles with a scissored depth draw, preserving
+their neighbours. Changes to a projection or either the old or new caster
+bounds invalidate affected depth. A switched-off source can keep depth
+in spare space and still receives invalidations. Pending and nonresident
+lights test geometry directly.
+
+[Shadow sampling](../src/engine/render/wgpu/lighting/emitter.wgsl) projects
+the receiver plane into the light's depth map. The four central taps
+compare the plane at each texel centre. The wider direct-light filter
+uses source extent and blocker separation to soften distant silhouettes
+while keeping contacts sharp. Ambient contact occlusion modulates only
+the indirect share of an opaque pixel.
 
 [Diffuse transport](../src/engine/lighting/indirect.rs) uses two scrolling
 world-space grids. A compute pass traces 64 directions per updated probe
 through static triangles, transformed instances and posed meshes. It tests
 material coverage, shades hits against the live lights and takes a bounded
 later bounce from valid history. A sky contribution requires an unobstructed
-ray. The field stores directional radiance and first-hit planes. Receivers
-test the planes separately before filtering visibility so a floor and wall
-cannot average into a diagonal opening. Newly visible cells, light changes
-and moving casters get priority. History converges over multiple frames.
+ray. The field stores directional radiance and first-hit planes. A new
+probe seeds all directions from an 8 × 8 sample grid.
+Four phases of the normal update cycle refine those same directions into
+a 16 × 16 visibility map. A folded border keeps neighbouring directions
+continuous across the octahedral map seams. Receivers test the planes
+separately before filtering visibility so a floor and wall cannot average
+into a diagonal opening. Switches, moving lights and albedo changes can
+refresh radiance while retaining the refined geometry. For a moving
+caster the scheduler combines the affected directions by octant and
+dominant axis. Only those sectors need new coarse planes. Unknown
+coverage invalidates every direction. Newly visible cells, light
+changes and moving casters get priority.
 
-| Lighting | Shadow edge in pixels | Maximum sets | Probe updates per frame, steady / burst |
+| Lighting | Full shadow edge in pixels | Capacity in full sets | Probe updates per frame, steady / burst |
 | --- | ---: | ---: | ---: |
 | Low | 256 | 12 | 24 / 96 |
 | Medium | 384 | 16 | 40 / 144 |
@@ -471,6 +493,11 @@ With Full reflections and water optics enabled, the renderer can spend its
 single half-resolution planar capture on a visible pool below the camera.
 [Reflection routing](../src/engine/render/common/reflections.rs) matches
 upward-facing ranges of the default pool material to authored water volumes.
+Only floor, wall and ceiling ranges index the level material table. Fixture
+and decal sheets have independent indices and cannot claim a reflection.
+When [validating the footprint](../src/engine/loader/validation/geometry.rs),
+samples on an adjoining room seam use the room datum. A raised bank affects
+water height only where a sample actually lies inside its footprint.
 [Water surfaces](../src/engine/render/common/water.rs) keep separate draws
 for each surface height and for dry floors, even in a single material and
 spatial cell. The mesh format stays the same. Installation matches
@@ -485,9 +512,10 @@ rim of the drawn disc. Upload separates shared wet and dry vertices
 so the tag cannot interpolate onto the dry floor. Swimming still uses the
 disc's open interior.
 The reflected camera clips geometry below the waterline and omits the
-reflecting surface. The renderer limits drawing to the projected pool bounds
-plus a margin for ripples and filtering. It draws the full capture if a
-corner reaches or crosses the camera plane.
+reflecting surface. For pools and mirrors the renderer limits drawing to
+the projected bounds of the selected plane, including a margin for ripples
+or roughness filtering. It draws the full capture if a corner reaches or
+crosses the camera plane.
 The water shader perturbs the projected image with the
 existing wave and interaction normals. Refraction still reads the direct
 view's opaque colour and depth.
