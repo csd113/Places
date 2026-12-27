@@ -1,17 +1,18 @@
 //! Shadow layers with guarded full-size faces or 2×2 half-size tiles.
 //! Every pass uses the normal geometry, including off-camera casters.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, UVec2, Vec2, Vec3};
 
 use super::super::character::WgpuCharacters;
 use super::super::gpu_timing::GpuTimer;
 use super::super::world::{
     CAMERA_UNIFORM_SIZE, CameraUniform, WorldEncodeInputs, WorldFrame, WorldPipeline,
-    clip_correction,
+    clip_correction, projected_region,
 };
 use crate::engine::lighting::shadows::{
     Budget, GUARD, NEAR, Projection, SUN_DEPTH, ShadowCache, sun_frame, sun_tile,
 };
+use crate::engine::render::DrawableSize;
 use crate::engine::render::common::character::CharacterScene;
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
@@ -30,7 +31,6 @@ struct Pose {
 #[derive(Default)]
 pub struct Casters {
     dynamic_revision: u64,
-    actor_revision: u64,
     poses: Vec<Pose>,
     changes: Vec<Aabb>,
 }
@@ -52,16 +52,11 @@ impl Casters {
             }
             self.dynamic_revision = dynamic.revision();
         }
-        let generation = actors.runtime_generation();
-        let mut count = 0_usize;
-        for (character, bounds) in uploaded
+        let poses = uploaded
             .into_iter()
             .flat_map(|gpu| gpu.posed_characters(actors))
-        {
-            if !character.casts_flashlight_shadow() {
-                continue;
-            }
-            let pose = Pose {
+            .filter(|(character, _)| character.casts_flashlight_shadow())
+            .map(|(character, bounds)| Pose {
                 actor: character.blood_identity(),
                 revision: character.animator().revision(),
                 transform: character.transform(),
@@ -69,24 +64,45 @@ impl Casters {
                 albedo: character.albedo_revision(),
                 world: character.casts_world_shadow(),
                 bounds,
-            };
-            if let Some(previous) = self.poses.get_mut(count) {
-                if *previous != pose || generation != self.actor_revision {
-                    self.changes.extend([previous.bounds, bounds]);
+            });
+        self.record_poses(poses);
+        complete.then_some(&self.changes)
+    }
+
+    fn record_poses(&mut self, poses: impl Iterator<Item = Pose>) {
+        let mut count = 0_usize;
+        for (index, pose) in poses.enumerate() {
+            // The prefix already matches the next frame. Normally the
+            // first remaining entry is the right one. Only a membership
+            // change can move a surviving caster farther along the list.
+            let found = self
+                .poses
+                .iter_mut()
+                .enumerate()
+                .skip(index)
+                .find(|(_, old)| old.actor == pose.actor);
+            if let Some((slot, previous)) = found {
+                if *previous != pose {
+                    self.changes.extend([previous.bounds, pose.bounds]);
                     *previous = pose;
                 }
+                if slot != index {
+                    self.poses.swap(index, slot);
+                }
             } else {
-                self.changes.push(bounds);
-                self.poses.push(pose);
+                self.changes.push(pose.bounds);
+                self.poses.insert(index, pose);
             }
-            count = count.saturating_add(1);
+            count = index.saturating_add(1);
         }
         self.changes
             .extend(self.poses.drain(count..).map(|entry| entry.bounds));
-        self.actor_revision = generation;
-        complete.then_some(&self.changes)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/shadow_casters.rs"]
+mod tests;
 
 /// Metal can fault hundreds of MiB into a fresh array on the first draw.
 /// Recycle only the largest allocations briefly while stepping through presets.
@@ -260,13 +276,49 @@ pub(super) fn tile_clear(device: &wgpu::Device) -> wgpu::RenderPipeline {
     })
 }
 
+// Keep the exact same depth projection and viewport. Only the broad-phase
+// draw culling and the subrectangle cleared and written by the GPU change.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Finite world bounds and nonempty viewport rectangles use vector arithmetic."
+)]
+fn restrict_face(
+    frame: &mut WorldFrame,
+    size: DrawableSize,
+    bounds: Aabb,
+) -> Option<([u32; 2], DrawableSize)> {
+    let low = Vec3::from_array(bounds.min);
+    let high = Vec3::from_array(bounds.max);
+    let margin = (low.abs().max(high.abs()) * 0.00001).max(Vec3::splat(0.001));
+    let padded = Aabb {
+        min: (low - margin).to_array(),
+        max: (high + margin).to_array(),
+    };
+    let (origin, extent) = projected_region(frame.view_projection, size, padded, 2.0);
+    if extent == size {
+        return None;
+    }
+    // Guard the cull by an additional two texels on each side. The Y
+    // axis increases down the viewport and up in clip space.
+    let dims = UVec2::new(size.width, size.height).as_vec2();
+    let pixels = UVec2::new(extent.width, extent.height).as_vec2();
+    let center = (UVec2::from_array(origin).as_vec2() * 2.0 + pixels) / dims - Vec2::ONE;
+    let scale = dims / (pixels + Vec2::splat(4.0));
+    let shift = Vec2::new(-center.x, center.y) * scale;
+    let mut crop = Mat4::from_scale(scale.extend(1.0));
+    crop.w_axis = shift.extend(0.0).extend(1.0);
+    frame.frustum =
+        Frustum::from_view_projection(&(crop * frame.view_projection), DepthRange::ZeroToOne);
+    Some((origin, extent))
+}
+
 struct Face {
     frame: WorldFrame,
     handheld: bool,
     layer: u32,
     edge: u32,
     tile: u32,
-    clear_tile: bool,
+    clear: Option<([u32; 2], DrawableSize)>,
 }
 
 pub struct Atlas {
@@ -317,19 +369,30 @@ impl Atlas {
                 if update.mask & (1 << face) == 0 {
                     continue;
                 }
-                let frame = view(update.projection, face);
+                let resident = update.resident;
+                let edge = resident.projection.edge;
+                let size = DrawableSize::new(edge, edge);
+                let compact = edge < cache.budget.edge;
+                let mut frame = view(resident.projection, face);
+                let region = usize::try_from(face)
+                    .ok()
+                    .and_then(|i| update.regions.get(i).copied().flatten());
+                let clear = region
+                    .and_then(|bounds| restrict_face(&mut frame, size, bounds))
+                    .or_else(|| {
+                        (compact && !update.replaces_layer(face)).then_some(([0, 0], size))
+                    });
                 self.uniforms
                     .push(CameraUniform::new(frame.view_projection, frame.eye));
-                let compact = update.projection.edge < cache.budget.edge;
                 self.faces.push(Face {
                     frame,
-                    layer: update
+                    layer: resident
                         .layer
                         .saturating_add(if compact { face / 4 } else { face }),
-                    edge: update.projection.edge,
+                    edge,
                     tile: if compact { face % 4 } else { 0 },
-                    clear_tile: compact && !update.replaces_layer(face),
-                    handheld: update.projection.spot.is_some(),
+                    clear,
+                    handheld: resident.projection.spot.is_some(),
                 });
             }
         }
@@ -381,7 +444,7 @@ impl Atlas {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: target,
                     depth_ops: Some(wgpu::Operations {
-                        load: if face.tile == 0 && !face.clear_tile {
+                        load: if face.tile == 0 && face.clear.is_none() {
                             wgpu::LoadOp::Clear(1.0)
                         } else {
                             wgpu::LoadOp::Load
@@ -398,8 +461,13 @@ impl Atlas {
             let x = if face.tile & 1 == 0 { 0 } else { edge };
             let y = if face.tile & 2 == 0 { 0 } else { edge };
             pass.set_viewport(x.into(), y.into(), edge.into(), edge.into(), 0.0, 1.0);
-            if face.clear_tile {
-                pass.set_scissor_rect(x.into(), y.into(), face.edge, face.edge);
+            if let Some(([left, top], size)) = face.clear {
+                pass.set_scissor_rect(
+                    u32::from(x).saturating_add(left),
+                    u32::from(y).saturating_add(top),
+                    size.width,
+                    size.height,
+                );
                 pass.set_pipeline(&self.clear_tile);
                 pass.draw(0..3, 0..1);
                 draws = draws.saturating_add(1);

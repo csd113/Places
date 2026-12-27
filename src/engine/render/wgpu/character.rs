@@ -728,6 +728,7 @@ impl WgpuCharacters {
                     alpha: source.alpha,
                     response: cavity.material_response(source.material, source.response),
                     response_enabled: true,
+                    local_probes: true,
                 },
             ));
             materials.push(value.materials.len().saturating_sub(1));

@@ -17,7 +17,6 @@ impl GeometryKey {
 
 #[derive(PartialEq)]
 pub(in crate::engine) struct PoseKey {
-    pub identity: usize,
     pub geometry: GeometryKey,
     pub transform: [f32; 16],
     pub opacity: u32,
@@ -28,18 +27,14 @@ pub(in crate::engine) struct PoseKey {
 pub(in crate::engine) fn materials_changed(previous: &[PoseKey], current: &[PoseKey]) -> bool {
     previous.len() != current.len()
         || previous.iter().zip(current).any(|(old, new)| {
-            old.identity != new.identity
-                || !old.geometry.can_refit(&new.geometry)
-                || old.tint != new.tint
-                || old.image != new.image
+            !old.geometry.can_refit(&new.geometry) || old.tint != new.tint || old.image != new.image
         })
 }
 
 pub(in crate::engine) fn ambient_changed(previous: &[PoseKey], current: &[PoseKey]) -> bool {
     previous.len() != current.len()
         || previous.iter().zip(current).any(|(old, new)| {
-            old.identity != new.identity
-                || old.geometry != new.geometry
+            old.geometry != new.geometry
                 || old.image != new.image
                 || old.opacity != new.opacity
                 || old.tint != new.tint

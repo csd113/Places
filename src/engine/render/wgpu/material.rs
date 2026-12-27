@@ -55,12 +55,16 @@ pub const MATERIAL_FLAG_EDITOR_CEILING: u32 = 1 << 3;
 /// Only the installed ribbed wall glass receives live scene refraction.
 pub const MATERIAL_FLAG_RIBBED_GLASS: u32 = 1 << 4;
 
+/// The model can use the two local trilinear footprints for diffuse bounce.
+pub const MATERIAL_FLAG_LOCAL_PROBES: u32 = 1 << 5;
+
 /// Every flag bit the material path defines. No other bit is written.
 pub const MATERIAL_FLAG_MASK: u32 = MATERIAL_FLAG_NORMAL_ENABLED
     | MATERIAL_FLAG_RESPONSE_ENABLED
     | MATERIAL_FLAG_REFLECTION_ELIGIBLE
     | MATERIAL_FLAG_EDITOR_CEILING
-    | MATERIAL_FLAG_RIBBED_GLASS;
+    | MATERIAL_FLAG_RIBBED_GLASS
+    | MATERIAL_FLAG_LOCAL_PROBES;
 
 /// The per-material uniform, in the exact layout the WGSL `Material` struct
 /// declares.
@@ -1054,6 +1058,7 @@ pub struct ModelMaterial {
     pub alpha: crate::engine::materials::MaterialAlpha,
     pub response: crate::engine::materials::MaterialResponse,
     pub response_enabled: bool,
+    pub local_probes: bool,
 }
 
 impl GpuMaterial {
@@ -1078,6 +1083,9 @@ impl GpuMaterial {
         state.response_enabled = parameters.response_enabled;
         let mut uniform =
             MaterialUniform::from_state_with_emission(&state, false, parameters.emission);
+        if parameters.local_probes {
+            uniform.flags |= MATERIAL_FLAG_LOCAL_PROBES;
+        }
         let [red, green, blue] = parameters.albedo_tint;
         uniform.albedo_tint = [red, green, blue, 1.0];
         Self::new(

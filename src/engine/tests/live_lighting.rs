@@ -6,7 +6,7 @@ use crate::engine::level::LevelDef;
 use crate::engine::lighting::FixturePlacement;
 use crate::engine::lighting::clusters::Grid;
 use crate::engine::lighting::shadows::{Budget, ShadowCache};
-use crate::engine::lighting::sources::{Emitter, LightId, LiveLight, Sources};
+use crate::engine::lighting::sources::{Attachment, Emitter, LightId, LiveLight, Sources};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
 
@@ -285,7 +285,7 @@ fn directional_cascades_are_stable_and_invalidate_in_light_space() -> Result<(),
     )
     .map_err(|error| error.to_string())?;
     let scene = Sources::resolve(&level, &FixturePlacement::new(&level));
-    let mut cache = ShadowCache::new(Budget::new(QualityLevel::High, scene.lights.len()));
+    let mut cache = ShadowCache::new(Budget::new(QualityLevel::High, scene.lights.len(), 256));
     let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
     let origin = Vec3::ZERO;
     cache.prepare(&scene.lights, origin, &frustum);
@@ -304,8 +304,32 @@ fn directional_cascades_are_stable_and_invalidate_in_light_space() -> Result<(),
         cache.prepare(&scene.lights, origin, &frustum);
         assert_eq!(dirty(&cache), mask, "caster at {distance}");
     }
+    let old = Aabb::from_point([2.0, 12.0, 0.0]);
+    let new = Aabb::from_point([6.0, 12.0, 0.0]);
+    cache.invalidate(Some(&[old]));
+    cache.invalidate(Some(&[new]));
+    cache.prepare(&scene.lights, origin, &frustum);
+    let regions = cache
+        .updates
+        .first()
+        .ok_or("missing bounded redraw")?
+        .regions;
+    assert_eq!(regions[0], Some(old), "vacated quadrant");
+    assert_eq!(regions[4], Some(old.union(&new)), "both positions");
+    cache.invalidate(None);
+    cache.invalidate(Some(&[new]));
+    cache.prepare(&scene.lights, origin, &frustum);
+    assert_eq!(
+        cache.updates.first().map(|update| update.regions),
+        Some([None; 6])
+    );
+    cache.invalidate(Some(&[old]));
     cache.prepare(&scene.lights, Vec3::new(3.0, 0.0, 0.0), &frustum);
     assert_eq!(dirty(&cache), 0b11_1111, "new world footprint");
+    assert_eq!(
+        cache.updates.first().map(|update| update.regions),
+        Some([None; 6])
+    );
     Ok(())
 }
 
@@ -319,18 +343,19 @@ fn shadow_eviction_and_refresh_never_expose_stale_layers() -> Result<(), String>
     let mut lamps = Vec::new();
     for source in 0_u16..14 {
         let mut lamp = template;
-        lamp.id = LightId::Prop {
-            index: 0,
-            source: usize::from(source),
-        };
-        if let Emitter::Local(local) = &mut lamp.emitter {
-            local.source.position = [f32::from(source), 0.0, 0.0];
-            // Keep every light at full resolution across the camera move.
-            local.source.range = 10.0;
-        }
+        // Moving lights require full projections, so fourteen of them
+        // must compete for twelve slots even with compact packing enabled.
+        lamp.id = LightId::Attachment(u64::from(source));
+        lamp.emitter = Emitter::Attachment(Attachment {
+            position: Vec3::new(f32::from(source), 0.0, 0.0),
+            color: [1.0; 3],
+            intensity: 1.0,
+            radius: 10.0,
+            enclosure: None,
+        });
         lamps.push(lamp);
     }
-    let mut cache = ShadowCache::new(Budget::new(QualityLevel::Low, lamps.len()));
+    let mut cache = ShadowCache::new(Budget::new(QualityLevel::Low, lamps.len(), 72));
     let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
     cache.prepare(&lamps, Vec3::ZERO, &frustum);
     assert_eq!(
@@ -348,7 +373,7 @@ fn shadow_eviction_and_refresh_never_expose_stale_layers() -> Result<(), String>
     for _frame in 0_u32..4 {
         cache.prepare(&lamps, eye, &frustum);
         assert_eq!(cache.updates.len(), 3, "bounded background work");
-        serviced.extend(cache.updates.iter().map(|record| record.layer));
+        serviced.extend(cache.updates.iter().map(|record| record.resident.layer));
         assert_eq!(
             cache.assignments.iter().flatten().count(),
             serviced.len(),
@@ -357,7 +382,7 @@ fn shadow_eviction_and_refresh_never_expose_stale_layers() -> Result<(), String>
     }
     assert_eq!(serviced.len(), 12, "no starvation");
 
-    let mut next = ShadowCache::new(Budget::new(QualityLevel::High, lamps.len()));
+    let mut next = ShadowCache::new(Budget::new(QualityLevel::High, lamps.len(), 256));
     assert!(!next.prefill(&lamps, eye, &frustum));
     next.invalidate(None);
     for frame in 1_u8..=7 {
@@ -402,7 +427,7 @@ fn grid_allocates_even_the_last_partial_word_or_fails_before_publication() -> Re
 fn stable_residency_tracks_vacated_bounds_and_switches() -> Result<(), String> {
     let mut scene = sources()?;
     assert!(scene.set_enabled(0, true).is_some());
-    let mut cache = ShadowCache::new(Budget::new(QualityLevel::High, scene.lights.len()));
+    let mut cache = ShadowCache::new(Budget::new(QualityLevel::High, scene.lights.len(), 256));
     let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
     cache.prepare(&scene.lights, Vec3::ZERO, &frustum);
     let layers = |c: &ShadowCache| {
@@ -414,6 +439,14 @@ fn stable_residency_tracks_vacated_bounds_and_switches() -> Result<(), String> {
     };
     let first = layers(&cache);
     assert_eq!(first.len(), 2, "both strips have coverage");
+    for eye in [Vec3::X * 80.0, Vec3::X] {
+        cache.prepare(&scene.lights, eye, &frustum);
+        assert_eq!(layers(&cache), first, "camera move changed sampling");
+        assert!(
+            cache.updates.is_empty(),
+            "camera move redrew a local shadow"
+        );
+    }
     cache.invalidate(Some(&[Aabb::from_point([99.0, 99.0, 99.0])]));
     cache.prepare(&scene.lights, Vec3::X, &frustum);
     assert!(cache.updates.is_empty(), "distant motion does not redraw");
@@ -457,8 +490,6 @@ fn stable_residency_tracks_vacated_bounds_and_switches() -> Result<(), String> {
 
 #[test]
 fn compact_shadows_cannot_overrun_a_small_maps_camera_upload() -> Result<(), String> {
-    use crate::engine::lighting::sources::Attachment;
-
     let mut scene = sources()?;
     assert!(scene.set_enabled(0, true).is_some());
     // Two distant apertures leave room for three full-size moving lights.
@@ -479,7 +510,7 @@ fn compact_shadows_cannot_overrun_a_small_maps_camera_upload() -> Result<(), Str
     }
     let eye = Vec3::X * 100.0;
     let view = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
-    let budget = Budget::new(QualityLevel::High, 4);
+    let budget = Budget::new(QualityLevel::High, 4, 256);
     let mut cache = ShadowCache::new(budget);
     cache.prepare(&lamps, eye, &view);
     cache.invalidate(None);
@@ -499,7 +530,7 @@ fn compact_shadows_cannot_overrun_a_small_maps_camera_upload() -> Result<(), Str
 }
 
 #[test]
-fn distant_lights_share_the_budget_without_aliasing_a_promoted_cube() -> Result<(), String> {
+fn packed_lights_share_the_budget_without_aliasing_or_changing_pitch() -> Result<(), String> {
     let mut scene = sources()?;
     let _enabled = scene.set_enabled(0, true);
     let template = *scene.lights.first().ok_or("missing aperture")?;
@@ -517,9 +548,10 @@ fn distant_lights_share_the_budget_without_aliasing_a_promoted_cube() -> Result<
             lamp
         })
         .collect::<Vec<_>>();
-    let budget = Budget::new(QualityLevel::Low, lamps.len());
+    let budget = Budget::new(QualityLevel::Low, lamps.len(), 72);
     let mut cache = ShadowCache::new(budget);
     let frustum = Frustum::from_view_projection(&Mat4::IDENTITY, DepthRange::NegativeOneToOne);
+    let mut assignments = Vec::new();
     for eye in [Vec3::ZERO, Vec3::X * 20.0] {
         for _ in 0_u32..8 {
             cache.prepare(&lamps, eye, &frustum);
@@ -538,14 +570,36 @@ fn distant_lights_share_the_budget_without_aliasing_a_promoted_cube() -> Result<
                 }
             }
         }
-        assert_eq!(cache.assignments.iter().flatten().count(), 18);
+        let current: Vec<_> = cache
+            .assignments
+            .iter()
+            .flatten()
+            .map(|s| (s.layer, s.projection.edge))
+            .collect();
+        assert_eq!(current.len(), 18);
+        assert_eq!(
+            current
+                .iter()
+                .filter(|(_, edge)| *edge == budget.edge)
+                .count(),
+            9
+        );
+        if !assignments.is_empty() {
+            assert_eq!(assignments, current, "projection changed on approach");
+        }
+        assignments = current;
         assert!(
             cache.updates.is_empty(),
             "stable full and compact assignments"
         );
         cache.invalidate(Some(&[Aabb::from_point([20.0 - eye.x, 0.0, 1.0])]));
         cache.prepare(&lamps, eye, &frustum);
-        assert!(!cache.updates.is_empty());
+        assert_eq!(
+            cache.updates.len(),
+            9,
+            "nine dirty faces fit in three cubes"
+        );
+        assert_eq!(cache.assignments.iter().flatten().count(), lamps.len());
         assert!(
             cache
                 .updates

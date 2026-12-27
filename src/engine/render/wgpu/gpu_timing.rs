@@ -13,9 +13,9 @@ use crate::engine::render::common::stats::{GpuTiming, GpuTimingSample, GpuTiming
 const READBACK_SLOTS: usize = 3;
 // Includes deformation, shadows, assignment and all secondary views.
 // One mask bit per pass. Keep readback sized in whole resolve blocks.
-const MAX_QUERIES: u32 = 64;
-const MAX_PASS_LABELS: usize = 32;
-const QUERY_BYTES: u64 = 512;
+const MAX_QUERIES: u32 = 128;
+const MAX_PASS_LABELS: usize = 64;
+const QUERY_BYTES: u64 = 1024;
 const RAW_TRACE_FIRST_FRAME: u64 = 600;
 const RAW_TRACE_MAX_SAMPLES: u8 = 64;
 
@@ -28,7 +28,7 @@ pub(super) fn required_features(available: wgpu::Features) -> wgpu::Features {
 struct FrameQueries {
     queries: u32,
     frame: u64,
-    empty_pairs: u32,
+    empty_pairs: u64,
     labels: [&'static str; MAX_PASS_LABELS],
     draws: [Option<usize>; MAX_PASS_LABELS],
 }
@@ -161,7 +161,7 @@ pub struct GpuTimer {
     slots: Vec<Slot>,
     active: Option<usize>,
     used_queries: Cell<u32>,
-    empty_pairs: Cell<u32>,
+    empty_pairs: Cell<u64>,
     pass_labels: Cell<[&'static str; MAX_PASS_LABELS]>,
     pass_draws: Cell<[Option<usize>; MAX_PASS_LABELS]>,
     period_ns: f32,
@@ -297,7 +297,7 @@ impl GpuTimer {
         }
         if draws == 0
             && self.used_queries.get() == beginning.saturating_add(2)
-            && let Some(bit) = 1_u32.checked_shl(beginning / 2)
+            && let Some(bit) = 1_u64.checked_shl(beginning / 2)
         {
             self.empty_pairs.set(self.empty_pairs.get() | bit);
         }
@@ -341,6 +341,24 @@ impl GpuTimer {
                 beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
                 end_of_pass_write_index: writes.end_of_pass_write_index,
             })
+    }
+
+    /// Use one query pair for a contiguous sequence of compute passes.
+    /// Large initial views can require more batches than the per-frame
+    /// timing ring could describe separately.
+    pub fn compute_span(
+        &self,
+        label: &'static str,
+    ) -> [Option<wgpu::ComputePassTimestampWrites<'_>>; 2] {
+        let Some(mut first) = self.compute_writes(label) else {
+            return [None, None];
+        };
+        let last = wgpu::ComputePassTimestampWrites {
+            query_set: first.query_set,
+            beginning_of_pass_write_index: None,
+            end_of_pass_write_index: first.end_of_pass_write_index.take(),
+        };
+        [Some(first), Some(last)]
     }
 
     /// Registers completion after submission of the frame's final render pass.
@@ -494,7 +512,7 @@ fn trace_raw_sample(bytes: &[u8], frame: &FrameQueries, period_ns: f32) {
             let end = chunks.next().map_or(0, |value| u64::from_ne_bytes(*value));
             let empty = u32::try_from(index)
                 .ok()
-                .and_then(|shift| 1_u32.checked_shl(shift))
+                .and_then(|shift| 1_u64.checked_shl(shift))
                 .is_some_and(|bit| frame.empty_pairs & bit != 0);
             let duration_ms = end
                 .checked_sub(beginning)
@@ -590,10 +608,10 @@ enum TimestampDecodeError {
     MappedRange(String),
 }
 
-fn pair_mask(queries: u32) -> u32 {
-    1_u32
+fn pair_mask(queries: u32) -> u64 {
+    1_u64
         .checked_shl(queries / 2)
-        .map_or(u32::MAX, |next| next.saturating_sub(1))
+        .map_or(u64::MAX, |next| next.saturating_sub(1))
 }
 
 /// Converts hardware tick differences, never absolute timestamps or CPU time.
@@ -601,7 +619,7 @@ fn decode_milliseconds(
     bytes: &[u8],
     queries: u32,
     period_ns: f32,
-    empty_pairs: u32,
+    empty_pairs: u64,
 ) -> Result<f32, TimestampDecodeError> {
     if queries == 0 || queries > MAX_QUERIES || !queries.is_multiple_of(2) {
         return Err(TimestampDecodeError::InvalidLayout);
@@ -622,7 +640,7 @@ fn decode_milliseconds(
     let mut intervals = [(0_u64, 0_u64); MAX_PASS_LABELS];
     let mut count = 0_usize;
     for (pair_index, pair) in bytes.as_chunks::<16>().0.iter().enumerate() {
-        if 1_u32
+        if 1_u64
             .checked_shl(u32::try_from(pair_index).unwrap_or(u32::MAX))
             .is_some_and(|bit| empty_pairs & bit != 0)
         {
@@ -704,3 +722,7 @@ fn decode_milliseconds(
         Err(TimestampDecodeError::NonFiniteDuration)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/gpu_timing.rs"]
+mod tests;

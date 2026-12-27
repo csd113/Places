@@ -38,6 +38,11 @@ fn live_world_layout_matches_host_and_both_instance_paths() -> Result<(), String
             "fs_shadow_blend",
             "fs_receiver",
             "fs_receiver_cutout",
+            "fs_probe",
+            "fs_probe_main",
+            "fs_probe_cutout",
+            "fs_reflection",
+            "fs_reflection_cutout",
         ];
         check_passes(&module, world::WORLD_VERTEX_ENTRY, &passes)?;
         if instanced {
@@ -98,6 +103,10 @@ fn live_world_layout_matches_host_and_both_instance_paths() -> Result<(), String
         assert_eq!(
             offset("Environment", "posed_root")?,
             std::mem::offset_of!(EnvironmentUniform, posed_root)
+        );
+        assert_eq!(
+            offset("Environment", "local_probes")?,
+            std::mem::offset_of!(EnvironmentUniform, local_probes)
         );
         assert_eq!(
             offset("Environment", "normal_model")?,
@@ -284,6 +293,15 @@ fn check_resources(module: &Module, instanced: bool, decal: bool) {
     }
     assert_eq!(slots.contains_key(&(4, 7)), !decal);
     assert_eq!(slots.contains_key(&(2, 0)), !decal);
+    if !decal {
+        for (binding, name) in [
+            (4, "path_positions"),
+            (5, "path_directions"),
+            (6, "path_answers"),
+        ] {
+            assert_eq!(slots.get(&(0, binding)), Some(&Some(name)));
+        }
+    }
 }
 
 #[test]
@@ -332,6 +350,7 @@ fn packed_attributes_match_world_decals_blend_and_skin_writes() -> Result<(), St
         &[
             world::WORLD_FRAGMENT_ENTRY,
             world::WORLD_FRAGMENT_ENTRY_RAW,
+            "fs_probe",
             "fs_shadow_blend",
             "fs_emission_blend",
         ],

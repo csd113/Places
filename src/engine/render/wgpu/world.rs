@@ -227,6 +227,60 @@ pub const fn clip_correction() -> Mat4 {
     )
 }
 
+/// Project conservative world bounds to a padded, clamped rectangle.
+/// Use the whole attachment when any corner crosses the eye plane.
+pub(super) fn projected_region(
+    matrix: Mat4,
+    size: DrawableSize,
+    bounds: Aabb,
+    padding: f32,
+) -> ([u32; 2], DrawableSize) {
+    let full = ([0, 0], size);
+    let mut minimum = [1.0_f32; 2];
+    let mut maximum = [0.0_f32; 2];
+    for x in [bounds.min[0], bounds.max[0]] {
+        for y in [bounds.min[1], bounds.max[1]] {
+            for z in [bounds.min[2], bounds.max[2]] {
+                let clip = matrix.mul_vec4(glam::Vec4::new(x, y, z, 1.0));
+                if !clip.is_finite() || clip.w <= 0.0001 {
+                    return full;
+                }
+                let uv = [
+                    (clip.x / clip.w).mul_add(0.5, 0.5),
+                    (clip.y / clip.w).mul_add(-0.5, 0.5),
+                ];
+                for ((low, high), value) in minimum.iter_mut().zip(&mut maximum).zip(uv) {
+                    *low = low.min(value);
+                    *high = high.max(value);
+                }
+            }
+        }
+    }
+    // GPU texture dimensions fit exact f32 integers. Conversion back is
+    // bounded to the image before the external numeric conversion.
+    let dimensions = glam::UVec2::new(size.width, size.height).as_vec2();
+    let low = glam::Vec2::new(
+        minimum[0].mul_add(dimensions.x, -padding),
+        minimum[1].mul_add(dimensions.y, -padding),
+    )
+    .floor()
+    .clamp(glam::Vec2::ZERO, dimensions)
+    .as_uvec2();
+    let high = glam::Vec2::new(
+        maximum[0].mul_add(dimensions.x, padding),
+        maximum[1].mul_add(dimensions.y, padding),
+    )
+    .ceil()
+    .clamp(glam::Vec2::ZERO, dimensions)
+    .as_uvec2();
+    let extent = DrawableSize::new(high.x.saturating_sub(low.x), high.y.saturating_sub(low.y));
+    if extent.is_empty() {
+        full
+    } else {
+        ([low.x, low.y], extent)
+    }
+}
+
 /// One frame's world-space matrices, in the spaces the GPU path consumes.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldFrame {
@@ -506,7 +560,9 @@ pub struct EnvironmentUniform {
     /// shader loop is bounded by this word, so a preset change is a uniform
     /// write with no rebuild.
     pub fog_region_count: u32,
-    pub fog_region_padding: [u32; 2],
+    /// Rigid instances can change scale without rebuilding the material.
+    pub local_probes: u32,
+    pub fog_region_padding: u32,
     /// The level's regional fog volumes, the live ones first in authoring
     /// order. Every unused slot is [`FogRegionUniform::ZERO`], so a shader that
     /// read past `fog_region_count` would add no fog.
@@ -536,7 +592,8 @@ impl EnvironmentUniform {
             ],
             opacity: 1.0,
             fog_region_count: 0,
-            fog_region_padding: [0; 2],
+            local_probes: 0,
+            fog_region_padding: 0,
             fog_regions: [FogRegionUniform::ZERO; crate::engine::level::MAX_FOG_REGIONS],
             storm: crate::engine::render::common::storm::StormUniform {
                 color_density: [0.0; 4],
@@ -699,6 +756,36 @@ fn world_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -2112,7 +2199,14 @@ fn build_character_blend_pipelines(
     Some([scene, emission].map(|mut variant| {
         variant.vertex_kind = WorldVertexKind::CharacterBlend;
         variant.shader_kind = WorldShaderKind::Model;
-        build_world_pipeline(device, &layout, &shader, format, front, raw, variant)
+        build_world_pipeline(
+            device,
+            &layout,
+            &shader,
+            (format, front, raw),
+            front,
+            variant,
+        )
     }))
 }
 
@@ -2157,15 +2251,12 @@ fn world_fragment_constants(
     ]
 }
 
-fn build_world_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+fn world_fragment_entry(
     format: wgpu::TextureFormat,
     front_face: wgpu::FrontFace,
     raw_target: bool,
     variant: WorldPipelineVariant,
-) -> wgpu::RenderPipeline {
+) -> (&'static str, bool, bool) {
     let shadow = format == DEPTH_FORMAT;
     // Only the main opaque pass produces screen-space inputs. Reflected
     // projections reverse winding, and transparent draws use forward shading.
@@ -2173,11 +2264,16 @@ fn build_world_pipeline(
         && raw_target
         && front_face == wgpu::FrontFace::Ccw
         && variant.depth_write;
-    let fragment_entry = if receiver {
-        if variant.fragment_entry == WORLD_CUTOUT_FRAGMENT_ENTRY {
-            "fs_receiver_cutout"
-        } else {
-            "fs_receiver"
+    let beam = format == wgpu::TextureFormat::Rgba32Uint;
+    let fragment_entry = if receiver || beam {
+        match (beam, variant.fragment_entry == WORLD_CUTOUT_FRAGMENT_ENTRY) {
+            (true, true) => "fs_probe_cutout",
+            (true, false) if variant.depth_write && front_face == wgpu::FrontFace::Ccw => {
+                "fs_probe_main"
+            }
+            (true, false) => "fs_probe",
+            (false, true) => "fs_receiver_cutout",
+            (false, false) => "fs_receiver",
         }
     } else if shadow {
         if variant.blend.is_some() {
@@ -2187,18 +2283,43 @@ fn build_world_pipeline(
         } else {
             "fs_shadow"
         }
+    } else if raw_target && front_face == wgpu::FrontFace::Cw && variant.depth_write {
+        if variant.fragment_entry == WORLD_CUTOUT_FRAGMENT_ENTRY {
+            "fs_reflection_cutout"
+        } else {
+            "fs_reflection"
+        }
     } else if raw_target {
         variant.fragment_entry_raw
     } else {
         variant.fragment_entry
     };
+    (fragment_entry, receiver, beam)
+}
+
+fn build_world_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    target: (wgpu::TextureFormat, wgpu::FrontFace, bool),
+    front_face: wgpu::FrontFace,
+    variant: WorldPipelineVariant,
+) -> wgpu::RenderPipeline {
+    // Mirroring a model changes raster winding without changing the view,
+    // its clipping plane or its output attachments.
+    let (format, view_face, raw_target) = target;
+    let shadow = format == DEPTH_FORMAT;
+    let (fragment_entry, receiver, beam) =
+        world_fragment_entry(format, view_face, raw_target, variant);
     let color = Some(wgpu::ColorTargetState {
         format,
-        blend: variant.blend,
+        blend: if beam { None } else { variant.blend },
         write_mask: wgpu::ColorWrites::ALL,
     });
     let targets: &[Option<wgpu::ColorTargetState>] = if shadow {
         &[]
+    } else if beam {
+        &[color.clone(), color]
     } else if receiver {
         &[color, Some(super::screen::target(wgpu::ColorWrites::ALL))]
     } else {
@@ -2308,7 +2429,12 @@ fn build_world_variants(
     ] = world_pipeline_variants(cull_opaque);
     let build = |variant| {
         build_world_pipeline(
-            device, layout, shader, format, front_face, raw_target, variant,
+            device,
+            layout,
+            shader,
+            (format, front_face, raw_target),
+            front_face,
+            variant,
         )
     };
     let opaque = build(opaque_variant);
@@ -2376,9 +2502,8 @@ fn build_prop_pipelines(
             device,
             &instance_pipeline_layout,
             shader,
-            format,
+            state,
             front_face,
-            raw_target,
             variant,
         )
     });
@@ -2536,8 +2661,9 @@ fn build_entity_pipelines(
         wgpu::FrontFace::Ccw => wgpu::FrontFace::Cw,
         wgpu::FrontFace::Cw => wgpu::FrontFace::Ccw,
     };
-    let build =
-        |face, variant| build_world_pipeline(device, layout, shader, format, face, raw, variant);
+    let build = |face, variant| {
+        build_world_pipeline(device, layout, shader, (format, front, raw), face, variant)
+    };
     if format == DEPTH_FORMAT {
         let regular = build(front, opaque);
         let mirrored = build(reflected, opaque);
@@ -2572,8 +2698,16 @@ fn build_model_pipelines(
     let [mut opaque, _, _, mut emission, _, _] = world_pipeline_variants(false);
     opaque.shader_kind = WorldShaderKind::Model;
     emission.shader_kind = WorldShaderKind::Model;
-    let build =
-        |variant| build_world_pipeline(device, layout, shader, format, state.0, state.1, variant);
+    let build = |variant| {
+        build_world_pipeline(
+            device,
+            layout,
+            shader,
+            (format, state.0, state.1),
+            state.0,
+            variant,
+        )
+    };
     let scene = build(opaque);
     let bloom = if format == DEPTH_FORMAT {
         scene.clone()
@@ -2672,7 +2806,9 @@ pub struct WorldPipeline {
     bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     water_buffer: wgpu::Buffer,
-    _refraction_fallback: super::refraction::Snapshot,
+    refraction_fallback: super::refraction::Snapshot,
+    path_fallback: wgpu::TextureView,
+    path_views: [wgpu::TextureView; 3],
     refraction_binding: Option<wgpu::BindGroup>,
     refraction_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
     /// The group-4 attached-light uniform, shared across this pipeline's draws.
@@ -2805,12 +2941,35 @@ impl WorldPipeline {
         let camera_buffer = Self::camera_buffer(device);
         let water_buffer = super::water::uniform_buffer(device);
         let refraction_fallback = super::refraction::Snapshot::fallback(device);
+        let zero = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("empty-paths"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Uint,
+                texture_binding_view_dimension: None,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let path_views = [
+            zero.clone(),
+            zero.clone(),
+            refraction_fallback.color_view.clone(),
+        ];
         let bind_group = Self::camera_binding(
             device,
             &programs.camera_layout,
             &camera_buffer,
             &water_buffer,
             &refraction_fallback,
+            &path_views,
         );
         // Zero-initialized capture buffers see no attached lights.
         let (lights_buffer, lights_bind_group, lights_sampler) =
@@ -2820,7 +2979,9 @@ impl WorldPipeline {
             bind_group,
             camera_buffer,
             water_buffer,
-            _refraction_fallback: refraction_fallback,
+            refraction_fallback,
+            path_fallback: zero,
+            path_views,
             refraction_binding: None,
             refraction_views: None,
             lights_buffer,
@@ -2916,6 +3077,7 @@ impl WorldPipeline {
         camera: &wgpu::Buffer,
         water: &wgpu::Buffer,
         snapshot: &super::refraction::Snapshot,
+        [positions, directions, answers]: &[wgpu::TextureView; 3],
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("places-world-refraction-camera"),
@@ -2937,8 +3099,49 @@ impl WorldPipeline {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&snapshot.depth_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(positions),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(directions),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(answers),
+                },
             ],
         })
+    }
+
+    pub(super) fn bind_receivers(
+        &mut self,
+        device: &wgpu::Device,
+        paths: Option<&super::lighting::receivers::Receivers>,
+    ) {
+        let [input, normals, answers] = paths.map_or(
+            [
+                &self.path_fallback,
+                &self.path_fallback,
+                &self.refraction_fallback.color_view,
+            ],
+            |image| [&image.input, &image.normals, &image.answers],
+        );
+        if &self.path_views[0] == input {
+            return;
+        }
+        self.path_views = [input.clone(), normals.clone(), answers.clone()];
+        self.refraction_binding = None;
+        self.refraction_views = None;
+        self.bind_group = Self::camera_binding(
+            device,
+            &self.programs.camera_layout,
+            &self.camera_buffer,
+            &self.water_buffer,
+            &self.refraction_fallback,
+            &self.path_views,
+        );
     }
 
     /// Rebinds only on snapshot lifetime/size changes, never per object or frame.
@@ -2964,6 +3167,7 @@ impl WorldPipeline {
                 &self.camera_buffer,
                 &self.water_buffer,
                 image,
+                &self.path_views,
             )
         });
         self.refraction_views =

@@ -22,6 +22,7 @@
 //! no exposure, display curve or sRGB encode, and sampling returns linear HDR.
 
 mod filter;
+use super::lighting::receivers;
 use crate::engine::lighting::reflection_probe::mip_levels_for;
 use crate::engine::lighting::reflection_probe::{CUBE_FACE_DIRECTIONS, CUBE_FACE_UPS};
 use crate::engine::lighting::reflections::refresh::Face;
@@ -268,6 +269,7 @@ impl ProbeCube {
 
 /// The planar mirror target: half the render size, its own depth.
 pub struct PlanarTarget {
+    pub(super) paths: Option<receivers::Receivers>,
     /// Kept for ownership; the view references it.
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -322,6 +324,11 @@ impl PlanarTarget {
             _depth_texture: depth_texture,
             depth_view,
             size: DrawableSize::new(width, height),
+            paths: receivers::Receivers::new(
+                device,
+                DrawableSize::new(width, height),
+                receivers::View::Capture,
+            ),
         }
     }
 
@@ -345,13 +352,14 @@ impl PlanarTarget {
 /// size change. Nothing here is created per frame.
 #[derive(Default)]
 pub struct ReflectionTargets {
+    pub(super) paths: Option<receivers::Receivers>,
     probes: Vec<ProbeCube>,
     filter: Option<filter::Filter>,
     planar: Option<PlanarTarget>,
 }
 
 /// Persistent HDR cubes plus one reusable raw cube, one filtered chain,
-/// a shared face depth target and the filtering uniforms.
+/// a shared face depth target, receiver scratch and filtering uniforms.
 pub(super) fn capture_bytes(quality: ReflectionQuality, points: usize) -> u64 {
     let Some(edge) = probe_face_size(quality).filter(|_| points != 0) else {
         return 0;
@@ -370,6 +378,10 @@ pub(super) fn capture_bytes(quality: ReflectionQuality, points: usize) -> u64 {
         .saturating_add(base)
         .saturating_mul(6 * 8)
         .saturating_add(base.saturating_mul(4))
+        .saturating_add(receivers::bytes(
+            DrawableSize::new(edge, edge),
+            receivers::View::Capture,
+        ))
         .saturating_add(u64::from(levels).saturating_add(1).saturating_mul(16))
 }
 
@@ -401,6 +413,13 @@ impl ReflectionTargets {
                 .collect()
         });
         Self {
+            paths: probes.first().and_then(|p| {
+                receivers::Receivers::new(
+                    device,
+                    DrawableSize::new(p.face_size, p.face_size),
+                    receivers::View::Capture,
+                )
+            }),
             filter: filter::Filter::new(device, quality, &probes, cached),
             probes,
             planar: None,
@@ -496,11 +515,14 @@ impl ReflectionTargets {
     }
 }
 
-/// One HDR colour image and one depth attachment, at their actual capture extent.
+/// One HDR image, depth attachment and receiver scratch at the capture extent.
 pub(super) fn planar_bytes(size: DrawableSize) -> u64 {
-    super::postprocess::target_bytes(size, REFLECTION_FORMAT).saturating_add(
-        super::postprocess::target_bytes(size, REFLECTION_DEPTH_FORMAT),
-    )
+    super::postprocess::target_bytes(size, REFLECTION_FORMAT)
+        .saturating_add(super::postprocess::target_bytes(
+            size,
+            REFLECTION_DEPTH_FORMAT,
+        ))
+        .saturating_add(receivers::bytes(size, receivers::View::Capture))
 }
 
 /// The planar target size for the current render size.

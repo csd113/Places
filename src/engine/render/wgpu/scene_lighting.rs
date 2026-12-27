@@ -370,6 +370,7 @@ impl WgpuRenderer {
         environment: super::EnvironmentBindings,
         quality: ReflectionQuality,
     ) {
+        self.release_capture_receivers();
         if let Some(target) = self.reflection_targets.take_planar() {
             self.retiring_planar_bytes = self
                 .retiring_planar_bytes

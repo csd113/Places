@@ -15,6 +15,9 @@ fn rigid_instancing_ignores_only_pose_and_preserves_every_fragment_lighting_bit(
         "pose differences alone can share a submission"
     );
     let mut changed = moved;
+    changed.local_probes = 1;
+    assert!(!same_fragment_environment(&first, &changed));
+    changed = moved;
     changed.fog_color[0] = f32::from_bits(1);
     assert!(
         !same_fragment_environment(&first, &changed),

@@ -223,8 +223,14 @@ and keeps the scene and HUD on the same output path.
 surface across mesh boundaries during geometry preparation.
 [Real-time lighting](ENGINE.md#real-time-lighting) owns placement, visibility,
 [shadow residency](../src/engine/lighting/shadows.rs) and
-[probe scheduling](../src/engine/lighting/indirect.rs). Power changes reuse
-visibility where the geometry is unchanged. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
+[probe scheduling](../src/engine/lighting/indirect.rs). Light reach and
+capacity determine shadow resolution. Both probe grids retain world-space
+samples as the view moves. [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
+checks live geometry when a plane test is inconclusive. Characters and
+small props use the nearest probe neighbourhood on each grid. Structural
+surfaces can seek additional support through openings. The
+[receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
+static triangle searches and retest moving occluders. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
 use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
 share the planar capture with mirrors and can use live environment probes.

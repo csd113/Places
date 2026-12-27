@@ -1,8 +1,7 @@
 // Eight-by-eight stratification of the octahedron with its solid angle
 // Jacobian. A complete set of directions is integrated per workgroup.
-var<workgroup> red: array<vec4<f32>,64>;
-var<workgroup> green: array<vec4<f32>,64>;
-var<workgroup> blue: array<vec4<f32>,64>;
+var<workgroup> lighting: array<mat3x4<f32>,64>;
+var<workgroup> reference: array<mat3x4<f32>,64>;
 var<workgroup> quality: array<vec4<f32>,64>;
 
 fn probe_direction(index: vec2<u32>, jitter: vec2<f32>) -> vec4<f32> {
@@ -16,26 +15,71 @@ fn probe_direction(index: vec2<u32>, jitter: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(point*inv,inv*inv*inv);
 }
 
+// Only the immutable intersection survives across frames. The switch
+// scratch is separate. It lasts just until the second pass of the same
+// submission, with identical rigid transforms, pose data and materials.
+struct ProbeIntersections {
+    key: vec4<i32>,
+    touched: atomic<u32>,
+    hits: array<Hit,64>,
+    switched: array<Hit,64>,
+    transmission: array<f32,64>,
+};
+@group(0) @binding(13) var<storage,read_write> visible_hits: array<ProbeIntersections>;
+var<workgroup> grant: u32;
+
+fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32) -> Hit {
+    let key = vec4<i32>(job.xyz,i32(phase+1u) | ((job.w&1)<<4u) | select(0,32,ray.end>28.0));
+    let words = vec4<u32>(key);
+    let hash = (words.x*0x8da6b343u)^(words.y*0xd8163841u)^(words.z*0xcb1ab31fu)^(words.w*0x9e3779b9u);
+    let index=((hash^(hash>>16u))*0x7feb352du)>>20u;
+    if lane==0u && (job.w&4)!=0 {
+        let stamp=updates.view.size_frame.w;
+        // The first group to claim this page in a frame has sole access.
+        // Collisions use the full query without touching the entry.
+        if atomicExchange(&visible_hits[index].touched,stamp)!=stamp {
+            grant=select(1u,2u,all(visible_hits[index].key==key));
+            visible_hits[index].key=key;
+        }
+    }
+    workgroupBarrier();
+    if grant==2u {return visible_hits[index].hits[lane];}
+    let found=trace_mesh(ray,0u,0u,false);
+    if grant==1u {visible_hits[index].hits[lane]=found;}
+    return found;
+}
+
 @compute @workgroup_size(64)
-fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocation_index) lane: u32) {
-    let job = updates.jobs[group.x];
+fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>,
+                @builtin(local_invocation_index) lane: u32) {
     let view = updates.view;
+    // One workgroup per probe plus seven for each complete update at
+    // the front of the list. Each stratum writes to its own scratch texels.
+    // A switch prepass covers only the switched prefix, one row per
+    // stratum. Its publication precedes all subsequent history reads.
+    let prepass = groups.y>1u;
+    let extra = group.x>=view.counts.w || group.y>0u;
+    let lane_group = group.x - min(group.x,view.counts.w);
+    let index = select(group.x,lane_group/7u,group.x>=view.counts.w);
+    let job = updates.jobs[index];
     let outer = (job.w & 1) != 0;
     let tile = probe_tile(view,job.xyz,outer);
     let point = probe_position(view,job.xyz,outer);
-    let work = vec2<i32>(i32(group.x%32u)*8,i32(group.x/32u)*12);
+    let work = probe_work(index);
     let tag = textureLoad(history,tile+vec2<i32>(3,0),0);
     let prior = textureLoad(history,tile+vec2<i32>(4,0),0);
-    // A switch changes irradiance, not the room's visibility. Only seed
-    // coarse planes for a new cell, a changed caster or invalid history.
+    // Newly occupied cells require a full set of initial planes.
     let missing = tag.w<=0.0 || any(tag.xyz!=probe_tag(job.xyz)) || prior.x==0.0;
     let rebuild = missing || (u32(job.w)>>3u)!=0u;
-    let reset = (job.w & 6)!=0 || rebuild;
+    let power = (job.w & 2)!=0;
+    let moved = (job.w & 4)!=0;
+    let complete = complete_probe(job.w);
+    let reset = power || moved || rebuild;
     let coord = vec2<u32>(lane&7u,lane>>3u);
     // Each phase replaces exactly the same solid-angle samples on subsequent
     // circuits. Converged, stationary lighting cannot drift with the frame.
     let count = select(u32(prior.z),0u,reset);
-    let phase = count & 7u;
+    let phase = select(select(count & 7u,1u+lane_group%7u,extra),group.y,prepass);
     var jitter = (fract(vec2<f32>(0.7548777,0.5698403)*f32(phase)+0.5)-0.5)*0.72;
     if phase>=1u && phase<=4u {
         jitter = vec2<f32>(probe_subcell(phase))*0.5-0.25;
@@ -43,15 +87,29 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
     let direction = probe_direction(coord,jitter);
     let distance_limit = select(14.0,28.0,outer);
     let ray = Ray(point,0.001,direction.xyz,probe_reach(distance_limit,view.sky.rgb));
-    let hit = trace_scene(ray,view.counts.xyz,0u);
-    var radiance = vec3<f32>(0.0);
+    // Every complete power job is in the prefix dispatched twice, with
+    // exactly the same site and direction. Each group owns a distinct
+    // page. Initial seeding also uses rows of phases, but has no power bit.
+    let switching = power && complete;
+    let page = index*8u+phase;
+    var transmission = -1.0;
+    var hit: Hit;
+    if switching && !prepass {
+        hit = visible_hits[page].switched[lane];
+        transmission = visible_hits[page].transmission[lane];
+    } else {
+        let fixed=first_intersection(ray,job,phase,lane);
+        hit = trace_with_first(ray,view.counts.xyz,0u,fixed);
+    }
+    var incoming: Incident;
     var plane = vec3<f32>(0.0);
     var failure = 0.0;
     var embedded = 0.0;
     if hit.key.x==RAY_INVALID {
         failure = 1.0;
     } else if hit.key.x==RAY_MISS {
-        radiance = view.sky.rgb * hit.params.w;
+        let sky = view.sky.rgb * hit.params.w;
+        incoming = Incident(sky,sky);
     } else if hit.params.x<=distance_limit {
         var surface = incident_surface(hit);
         if dot(surface.geometric,direction.xyz)>0.0 {
@@ -61,43 +119,71 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
         if dot(surface.normal,surface.geometric)<0.0 {surface.normal = -surface.normal;}
         plane = probe_plane(hit.params.x,direction.xyz,surface.geometric);
         let position = point + direction.xyz*hit.params.x;
-        radiance = incident_radiance(surface,position,job.w)*hit.params.w;
+        // A changed source still receives the other surfaces' bounce.
+        // Re-evaluate its primary contribution for every angular stratum.
+        incoming = incident_radiance(surface,position,outer,!power || complete,&transmission);
+        incoming.primary *= hit.params.w;
+        incoming.total *= hit.params.w;
     }
-    if !all(abs(radiance)<vec3<f32>(1.0e6)) {
+    if switching && prepass {
+        visible_hits[page].switched[lane] = hit;
+        visible_hits[page].transmission[lane] = transmission;
+    }
+    if !all(abs(incoming.total)<vec3<f32>(1.0e6)) {
         failure=1.0;
-        radiance=vec3<f32>(0.0);
+        incoming=Incident();
     }
     let depth = clamp(hit.params.x,0.0,distance_limit);
-    if rebuild || (phase>=1u && phase<=4u) {
-        textureStore(results,work+vec2<i32>(coord),vec4<f32>(min(dot(plane,plane),65504.0),plane));
+    if phase>=1u && phase<=4u || (missing && !complete) {
+        let pixel = vec2<i32>(coord);
+        let area = select(pixel,pixel*2+probe_subcell(max(1u,phase)),complete);
+        textureStore(results,work+area,vec4<f32>(min(dot(plane,plane),65504.0),plane));
     }
     // Cosine-convolved first-order radiance. The zeroth term is mean
     // radiance; the three directional terms are twice its first moments.
-    let bounded = clamp(radiance,vec3<f32>(0.0),vec3<f32>(5.0));
+    let bounded = clamp(incoming.total,vec3<f32>(0.0),vec3<f32>(5.0));
     let basis = vec4<f32>(1.0,2.0*direction.xyz)*direction.w;
-    red[lane] = bounded.x*basis;
-    green[lane] = bounded.y*basis;
-    blue[lane] = bounded.z*basis;
+    if prepass {
+        let first = clamp(incoming.primary,vec3<f32>(0.0),vec3<f32>(5.0));
+        reference[lane] = mat3x4<f32>(first.x*basis,first.y*basis,first.z*basis);
+    }
+    lighting[lane] = mat3x4<f32>(bounded.x*basis,bounded.y*basis,bounded.z*basis);
     quality[lane] = vec4<f32>(direction.w,embedded,failure,min(1.0,depth));
     workgroupBarrier();
     for (var half_count=32u; half_count>0u;half_count=half_count>>1u) {
         if lane<half_count {
-            red[lane]+=red[lane+half_count];
-            green[lane]+=green[lane+half_count];
-            blue[lane]+=blue[lane+half_count];
+            lighting[lane]+=lighting[lane+half_count];
             quality[lane]+=quality[lane+half_count];
+            if prepass {reference[lane]+=reference[lane+half_count];}
         }
         workgroupBarrier();
     }
     if lane==0u {
         let q = quality[0];
+        let normalization = 1.0/max(q.x,0.001);
+        var bands = lighting[0]*normalization;
+        if prepass && power && !missing && phase < u32(prior.z) {
+            let primary = reference[0]*normalization;
+            for (var c=0;c<3;c++) {
+                let previous = textureLoad(history,tile+probe_stratum(i32(phase),c),0);
+                bands[c] = switched_bands(previous.x,primary[c],bands[c]);
+            }
+        }
+        if complete {
+            textureStore(results,work+vec2<i32>(8+i32(phase),16),vec4<f32>(q.z/64.0));
+            if extra {
+                for (var c=0;c<3;c++) {
+                    textureStore(results,work+vec2<i32>(i32(phase),17+c),bands[c]);
+                }
+                return;
+            }
+        }
         let classified = select(prior.x,select(0.0,1.0,q.y<19.0 && q.w>7.0),phase==0u);
         let valid = select(classified,0.0,q.z>=4.0);
-        let bands = array<vec4<f32>,3>(red[0],green[0],blue[0]);
         let samples = min(8u,count+1u);
         for (var channel=0;channel<3;channel++) {
-            let current = bands[channel]/max(q.x,0.001);
-            let stratum = vec2<i32>(i32(phase),9+channel);
+            let current = bands[channel];
+            let stratum = vec2<i32>(i32(phase),17+channel);
             textureStore(results,work+stratum,current);
             // Re-sum the short ring in f32 rather than repeatedly subtracting
             // half-precision history from the already rounded running total.
@@ -105,11 +191,12 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocatio
             for (var i = 0u; i < samples; i++) {
                 if i != phase {sum += textureLoad(history,tile+probe_stratum(i32(i),channel),0);}
             }
-            textureStore(results,work+vec2<i32>(channel,8),sum*(valid/f32(samples)));
+            textureStore(results,work+vec2<i32>(channel,16),sum*(valid/f32(samples)));
         }
         let next = select(count+1u,8u,count>=15u);
-        textureStore(results,work+vec2<i32>(3,8),vec4<f32>(probe_tag(job.xyz),probe_stamp(view)*valid));
-        let publish_phase = select(f32(phase),-1.0,missing);
-        textureStore(results,work+vec2<i32>(4,8),vec4<f32>(valid,q.z/64.0,f32(next),publish_phase));
+        textureStore(results,work+vec2<i32>(3,16),vec4<f32>(probe_tag(job.xyz),probe_stamp(view)*valid));
+        let republish = publish_all_planes(missing,complete,prior.z);
+        let publish_phase = select(f32(phase),-1.0,republish);
+        textureStore(results,work+vec2<i32>(4,16),vec4<f32>(valid,q.z/64.0,f32(next),publish_phase));
     }
 }

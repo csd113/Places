@@ -7,6 +7,31 @@ use crate::engine::quality::{
 use crate::engine::resources::admit_gpu;
 
 #[test]
+fn receiver_targets_charge_one_queue_and_only_main_view_history() {
+    use super::lighting::receivers::{View, bytes};
+    use crate::engine::render::common::view::DrawableSize;
+    // Two integer images, one half-float image, a worst-case work queue
+    // and a separate copy of its dispatch header.
+    let image = DrawableSize::new(1920, 1080);
+    let shared = 1920_u64 * 1080 * (16 + 16 + 8 + 8) + 2 * 16;
+    assert_eq!(
+        bytes(image, View::Main),
+        shared.saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536)
+    );
+    assert_eq!(bytes(image, View::Capture), shared.saturating_add(128));
+    // An oversize history can fall back to the queue alone.
+    assert_eq!(
+        bytes(DrawableSize::new(3840, 2160), View::Main),
+        3840_u64 * 2160 * 48 + 2 * 16 + 32 * 1024 * 1024 + 1040
+    );
+    assert_eq!(bytes(DrawableSize::new(8192, 8192), View::Main), 0);
+    assert_eq!(
+        bytes(DrawableSize::new(u32::MAX, u32::MAX), View::Capture),
+        0
+    );
+}
+
+#[test]
 fn lighting_selection_during_upload_waits_for_commit_then_applies_in_place() {
     let high = GraphicsSpec::DEFAULT;
     let low = GraphicsSpec {
@@ -40,7 +65,7 @@ fn one_world_scales_without_exceeding_storage_or_layer_limits() -> Result<(), St
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     let measure = |device: &wgpu::Limits, quality, size| {
-        Plan::for_sources(device, quality, &lights, size, 64)
+        Plan::for_sources(device, quality, &lights, size, 64, &[])
     };
     let mut previous = 0_u64;
     for quality in QualityLevel::ALL {
@@ -56,7 +81,7 @@ fn one_world_scales_without_exceeding_storage_or_layer_limits() -> Result<(), St
         };
         assert!(measure(&too_few_layers, quality, geometry).is_err());
     }
-    assert!(Plan::for_sources(&limits, QualityLevel::Low, &lights, 16, usize::MAX).is_err());
+    assert!(Plan::for_sources(&limits, QualityLevel::Low, &lights, 16, usize::MAX, &[]).is_err());
     Ok(())
 }
 
@@ -85,7 +110,7 @@ fn world_layout_keeps_five_groups_and_checks_fragment_limits() -> Result<(), Str
 fn admission_charges_caps_history_and_replacement_overlap() -> Result<(), String> {
     let limits = wgpu::Limits::default();
     let lights = Sources::default();
-    let plan = |quality| Plan::for_sources(&limits, quality, &lights, 4096, 32);
+    let plan = |quality| Plan::for_sources(&limits, quality, &lights, 4096, 32, &[]);
     let old = plan(QualityLevel::High)?.resident();
     let next = plan(QualityLevel::Ultra)?;
     let full = capture_bytes(ReflectionQuality::Full, 2);

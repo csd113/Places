@@ -21,6 +21,7 @@ const KERNEL: &str = concat!(
     include_str!("../lighting/posed_traversal.wgsl"),
     include_str!("../lighting/tracing_scene.wgsl"),
     include_str!("../lighting/probe_grid.wgsl"),
+    include_str!("../lighting/probe_paths.wgsl"),
     r#"
 struct Trial {
     ray: Ray,
@@ -35,21 +36,60 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     let o = trial.local * vec4<f32>(ray.origin,1.0);
     let d = trial.local * vec4<f32>(ray.direction,0.0);
     var hit = trace_mesh(Ray(o.xyz,ray.start,d.xyz,ray.end),0u,0u,false);
+    // A patch crossing an opaque triangle edge cannot be declared
+    // clear or wholly covered. This also holds with reversed winding.
+    let apex = vec3<f32>(0.0,0.0,1.0);
+    let ray_axis = vec3<f32>(0.0,0.0,-2.0);
+    let spread = vec3<f32>(0.0625);
+    let x = vec3<f32>(1.0,0.0,0.0);
+    let y = vec3<f32>(0.0,1.0,0.0);
+    let across = vec3<f32>(-0.25,-0.25,0.0);
+    if classify(apex,ray_axis,spread,across,x,y,true)!=2u ||
+       classify(apex,ray_axis,spread,across,y,x,true)!=2u ||
+       classify(apex,ray_axis,spread,vec3<f32>(0.0),x,y,true)!=1u ||
+       classify(apex,ray_axis,spread,vec3<f32>(0.5,0.0,0.0),x,y,true)!=0u ||
+       classify(apex,ray_axis,spread,across-2.0*vec3<f32>(0,0,1),x,y,true)!=0u {
+        hit = bad_ray();
+    }
+    let boundary=Ray(apex,0.0001,vec3<f32>(0,0,-1),2.0);
+    if !ambiguous_hit(boundary,vec3<f32>(1.0,0.5,0.499999)) ||
+       !ambiguous_hit(boundary,vec3<f32>(1.999999,0.3,0.4)) ||
+       ambiguous_hit(boundary,vec3<f32>(1.0,0.3,0.4)) {
+        hit = bad_ray();
+    }
     let a = probe_plane(1.0, vec3<f32>(1,0,0), vec3<f32>(-1,0,0));
     let b = probe_plane(1.0, vec3<f32>(0,1,0), vec3<f32>(0,-1,0));
-    let pair = vec4<f32>(1.0,(a+b)*0.5);
-    // Both inner faces of a corner see the receiver. A point ten cm
-    // behind the adjacent thin face must receive nothing from this cell.
-    hit.params.y = probe_clearance(pair, vec3<f32>(0.999,0.999,0.0));
-    hit.params.z = probe_clearance(vec4<f32>(1.0,a), vec3<f32>(1.10,0.7,0.0));
-    // An even split between a floor and wall must not behave like a
-    // diagonal opening for a receiver four centimetres behind the wall.
     let nx = vec4<f32>(a.x,b.x,b.x,a.x);
     let ny = vec4<f32>(a.y,b.y,b.y,a.y);
     let nz = vec4<f32>(0.0);
-    let center = vec2<f32>(0.5);
-    if plane_visibility(nx,ny,nz,vec3<f32>(0.999,0.999,0.0),center) != 1.0 ||
-       plane_visibility(nx,ny,nz,vec3<f32>(1.04,0.70,0.0),center) != 0.0 {
+    hit.params.y = plane_visibility(nx,ny,nz,vec3<f32>(0.999,0.999,0.0));
+    hit.params.z = plane_visibility(vec4<f32>(a.x),nz,nz,vec3<f32>(1.5,0.7,0.0));
+    // A minority wall sample must still request a real segment test.
+    // A shallow unanimous hit beside a jamb also needs its finite extent.
+    let lone = vec4<f32>(1.0,0.0,0.0,0.0);
+    let beyond_wall = vec3<f32>(1.04,0.70,0.0);
+    if plane_visibility(nx,ny,nz,beyond_wall) != PROBE_UNCERTAIN ||
+       plane_visibility(lone,1.0-lone,nz,beyond_wall) != PROBE_UNCERTAIN ||
+       plane_visibility(vec4<f32>(a.x),nz,nz,beyond_wall) != PROBE_UNCERTAIN {
+        hit = bad_ray();
+    }
+    // Retain unrelated secondary light when a bright source is added.
+    // Removing the only direct source must not feed its old bounce back.
+    let current = vec4<f32>(0.125,-0.025,0.0,0.0);
+    if any(switched_bands(0.1251,vec4<f32>(0.0),current)!=current)
+        || any(switched_bands(1.0,vec4<f32>(0.0),current)!=vec4<f32>(0.0)) {
+        hit = bad_ray();
+    }
+    // A new cell seeds progressively. A switch and the old and new
+    // geometry regions require a complete angular refresh.
+    if complete_probe(10) || complete_probe(4) || !complete_probe(2) ||
+       !complete_probe(12) || !complete_probe(15) {
+        hit = bad_ray();
+    }
+    // A power change during seeding must not strand low resolution
+    // visibility until the next refinement of this cell.
+    if !publish_all_planes(false,true,4.0) || publish_all_planes(false,true,5.0) ||
+       publish_all_planes(false,false,1.0) || !publish_all_planes(true,false,8.0) {
         hit = bad_ray();
     }
     var response = vec3<f32>(0.0);
@@ -105,7 +145,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let near = vec3<f32>(0.0,0.0,0.0305);
     let normal = vec3<f32>(0.0,0.0,1.0);
-    if receiver_to_probe(near,normal).z <= 0.0 || receiver_to_probe(-near,normal).z >= 0.0 {
+    let grazing = vec3<f32>(1.2,0.0,0.004);
+    let biased = receiver_to_probe(grazing);
+    if receiver_to_probe(near).z <= 0.0 || receiver_to_probe(-near).z >= 0.0 ||
+       dot(biased,normal)<=0.0 || length(biased)>=length(grazing) ||
+       length(cross(grazing,biased))>1.0e-6 {
         hit = bad_ray();
     }
     hits[id.x] = hit;
@@ -147,12 +191,13 @@ fn actors() -> Result<Actors, String> {
     let mut table = PoseMaterials::new(512)?;
     topology.paint(|_, _| table.surface([0.15, 0.85, 0.35], Some(&cutout())))?;
     topology.refit(&points.map(|v| v.with_z(0.8)))?;
+    let mut sibling = topology.instance(&points)?;
+    sibling.paint(|_, _| table.surface([0.0; 3], None))?;
+    sibling.refit(&points.map(|v| v.with_z(0.35)))?;
     let first = *topology.triangles.first().ok_or("missing front")?;
     let root = *topology.nodes.first().ok_or("missing front root")?;
-    topology.paint(|_, _| table.surface([0.0; 3], None))?;
-    topology.refit(&points.map(|v| v.with_z(0.35)))?;
-    let rear = *topology.triangles.first().ok_or("missing rear")?;
-    let mut other = *topology.nodes.first().ok_or("missing rear root")?;
+    let rear = *sibling.triangles.first().ok_or("missing rear")?;
+    let mut other = *sibling.nodes.first().ok_or("missing rear root")?;
     other.first = 1;
     other.escape = 2;
     Ok(Actors {

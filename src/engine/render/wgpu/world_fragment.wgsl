@@ -3,6 +3,23 @@
 // Testing the geometric normal also handles a sloped roof and its top backing.
 override editor_ceiling_gate: bool = true;
 
+var<private> receiver_answer: vec4<f32>;
+@group(0) @binding(4) var path_positions: texture_2d<u32>;
+@group(0) @binding(5) var path_directions: texture_2d<u32>;
+@group(0) @binding(6) var path_answers: texture_2d<f32>;
+
+fn local_probes() -> bool {
+    return environment.local_probes!=0u || (material.flags & MATERIAL_FLAG_LOCAL_PROBES)!=0u;
+}
+
+fn pack_direction(normals: SurfaceNormals) -> vec4<u32> {
+    let normal=normals.receiver;
+    let uv = vec2<u32>(round(probe_oct(normals.material) * 65535.0));
+    let code = select(max(uv.x | (uv.y << 16u),1u),0u,all(normals.material==normal));
+    let direction = vec4<u32>(bitcast<vec3<u32>>(normal),code);
+    return direction;
+}
+
 fn editor_ceiling_hidden(in: VsOut) -> bool {
     return editor_ceiling_gate && (material.flags & 8u) != 0u && (in.world_normal.y >= 0.0 ||
         dot(in.world_normal, camera.position - in.world_position) <= 0.0);
@@ -56,8 +73,31 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         studio.color = base_linear * material.albedo_tint.rgb * tint * inspection_light(normal,view);
         return studio;
     }
+    if water_blend_pass && in.water_surface<=0.5 && textureDimensions(path_positions).x>1u {
+        let pixel=vec2<i32>(in.clip.xy);
+        let key=textureLoad(path_positions,pixel,0);
+        let direction=textureLoad(path_directions,pixel,0);
+        if all(key.xyz==bitcast<vec3<u32>>(in.world_position)) && all(direction==pack_direction(normals))
+            && ((key.w & LOCAL_PROBES)!=0u)==local_probes() {
+            receiver_answer=textureLoad(path_answers,pixel,0);
+        } else if key.w==0x00800000u {
+            // The identical prepass left this sample uncovered. A helper
+            // lane outside the visible primitive has no path to evaluate.
+            // Other transparent layers over a covered pixel still trace.
+            receiver_answer=vec4<f32>(0.0,0.0,0.0,-1.0);
+        }
+    }
     let direct = direct_lighting(in.world_position, normals.receiver, normal, view);
-    let indirect = indirect_lighting(in.world_position,normals.receiver,normal);
+    var indirect: Indirect;
+    if receiver_answer.w<0.0 {
+        indirect.energy = receiver_answer.xyz;
+        indirect.valid = receiver_answer.x;
+        indirect.age = receiver_answer.y;
+        indirect.failures = receiver_answer.z;
+        indirect.weight = -1.0-receiver_answer.w;
+    } else if !screen || textureDimensions(path_answers).x<=1u {
+        indirect = masked_indirect(in.world_position,normals.receiver,normal,256u,local_probes());
+    }
     let back = dot(normal, in.world_normal) < 0.0;
     let access = select(in.self_ambient.xz, in.self_ambient.yw, back);
     let body = mix(1.0, saturate(access.x), saturate(access.y));
@@ -124,6 +164,41 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     return out;
 }
 
+struct ProbeOutput {
+    @location(0) position: vec4<u32>,
+    @location(1) direction: vec4<u32>,
+};
+fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> ProbeOutput {
+    let normals = surface_normals(in,front_facing,0u);
+    let normal = normals.receiver;
+    let direction=pack_direction(normals);
+    let color = textureSample(base_texture,base_sampler,in.uv);
+    let alpha = color.a * in.color.a * material.opacity * environment.opacity;
+    if water_blend_pass && in.water_surface>0.5 {discard;}
+    if clip && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}
+    if cutout && alpha < material.alpha_cutoff {discard;}
+    if editor_ceiling_hidden(in) {discard;}
+    let p = in.world_position;
+    let mask = receiver_mask(p,normal) | select(0u,LOCAL_PROBES,local_probes());
+    let data = vec4<u32>(bitcast<vec3<u32>>(p),mask);
+    return ProbeOutput(data,direction);
+}
+@fragment
+fn fs_probe(in: VsOut,@builtin(front_facing) front_facing: bool) -> ProbeOutput {
+    return probe_prepass(in,front_facing,false,true);
+}
+// A main-view opaque fragment has no reflection clip plane. Keep its
+// receiver program free of discard so hidden surfaces can be rejected
+// before gathering the visibility planes.
+@fragment
+fn fs_probe_main(in: VsOut,@builtin(front_facing) front_facing: bool) -> ProbeOutput {
+    return probe_prepass(in,front_facing,false,false);
+}
+@fragment
+fn fs_probe_cutout(in: VsOut,@builtin(front_facing) front_facing: bool) -> ProbeOutput {
+    return probe_prepass(in,front_facing,true,true);
+}
+
 struct ScreenReceiver {
     @location(0) radiance: vec4<f32>,
     @location(1) material: vec2<u32>,
@@ -133,13 +208,20 @@ fn receiver_sample(sample: Shaded) -> ScreenReceiver {
     return ScreenReceiver(vec4<f32>(sample.color, sample.ambient_fraction), sample.receiver);
 }
 
+fn resolved_receiver(pixel: vec2<f32>) -> vec4<f32> {
+    if textureDimensions(path_answers).x<=1u {return vec4<f32>(0.0);}
+    return textureLoad(path_answers,vec2<i32>(pixel),0);
+}
+
 @fragment
 fn fs_receiver(in: VsOut, @builtin(front_facing) front_facing: bool) -> ScreenReceiver {
+    receiver_answer = resolved_receiver(in.clip.xy);
     return receiver_sample(shade(in, front_facing, false, true));
 }
 
 @fragment
 fn fs_receiver_cutout(in: VsOut, @builtin(front_facing) front_facing: bool) -> ScreenReceiver {
+    receiver_answer = resolved_receiver(in.clip.xy);
     return receiver_sample(shade(in, front_facing, true, true));
 }
 
@@ -172,6 +254,21 @@ fn fs_main_raw(in: VsOut, @builtin(front_facing) front_facing: bool) -> @locatio
 fn fs_cutout_raw(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let shaded = shade(in, front_facing, true, false);
     return vec4<f32>(target_color(shaded.color), shaded.alpha);
+}
+
+fn reflected(in: VsOut, front_facing: bool, cutout: bool) -> vec4<f32> {
+    receiver_answer = resolved_receiver(in.clip.xy);
+    let lit = shade(in, front_facing, cutout, false);
+    return vec4<f32>(target_color(lit.color),lit.alpha);
+}
+
+@fragment
+fn fs_reflection(in: VsOut,@builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return reflected(in,front_facing,false);
+}
+@fragment
+fn fs_reflection_cutout(in: VsOut,@builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return reflected(in,front_facing,true);
 }
 
 // The emissive pass stores linear HDR radiance without a display curve.

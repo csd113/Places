@@ -390,6 +390,45 @@ fn suspended_actor_restores_current_pose_and_independent_glow() -> Result<(), St
     Ok(())
 }
 
+#[test]
+fn held_joint_pose_reuses_only_the_same_clip_sample_and_local_joints() -> Result<(), String> {
+    let mut animator = CharacterAnimator::new_shared(&tiny_rig()).ok_or("missing rig")?;
+    let mut joints = animator.joint_pose();
+    let sample = |progress, pose| PoseCue::Articulated {
+        name: "walk".into(),
+        progress,
+        joints: pose,
+    };
+    let first = sample(0.5, joints.clone());
+    assert!(animator.update_cued(0.0, &first));
+    let revision = animator.revision();
+    assert!(!animator.update_cued(0.1, &first));
+    assert_eq!(animator.revision(), revision);
+
+    animator.restart_cue();
+    assert!(animator.update_cued(0.0, &first));
+    let _moved = animator.update(
+        0.0,
+        LocomotionSnapshot {
+            state: LocomotionState::Idle,
+            speed: 0.0,
+        },
+    );
+    assert!(!animator.has_pose_cue());
+    assert!(animator.update_cued(0.0, &first));
+    assert!(animator.has_pose_cue());
+
+    joints.first_mut().ok_or("missing root")?.translation.y = 0.25;
+    assert!(animator.update_cued(0.1, &sample(0.5, joints.clone())));
+    let shifted = animator.node_global("root").ok_or("missing root")?;
+    assert_eq!(shifted.w_axis.y.to_bits(), 0.25_f32.to_bits());
+    let next = sample(0.75, joints);
+    assert!(animator.update_cued(0.1, &next));
+    assert!(animator.sample_fraction("walk", 0.75));
+    assert!(animator.update_cued(0.0, &next));
+    Ok(())
+}
+
 // Regression value: a displayed blend/restored IK pose is not the authored
 // clip at the same timestamp. One node and two constant channels cover both
 // invalidations and the unchanged-pure fast path; no assets/GPU/map bake.

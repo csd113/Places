@@ -6,11 +6,11 @@
 
 @compute @workgroup_size(64)
 fn scroll(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = view.size_frame.xyz;
+    let outer = id.y != 0u;
+    let size = vec3<u32>(probe_size(view,outer));
     if id.x >= size.x*size.y*size.z { return; }
     let offset = vec3<u32>(id.x % size.x, (id.x / size.x) % size.y, id.x / (size.x*size.y));
     let old = view.previous[id.y].xyz;
-    let outer = id.y != 0u;
     let cell = probe_minimum(view,outer) + vec3<i32>(offset);
     if all(cell >= old) && all(cell < old + vec3<i32>(size)) { return; }
     let tile = probe_tile(view,cell,outer);

@@ -12,10 +12,14 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(character: &Character) -> Result<Self, String> {
+    pub fn new(character: &Character, layout: Option<&Topology>) -> Result<Self, String> {
         let model = &character.asset().model;
         let mut points = Vec::with_capacity(model.vertices.len());
         positions(character, &mut points)?;
+        if let Some(template) = layout {
+            let topology = template.instance(&points)?;
+            return Ok(Self { topology, points });
+        }
         let primitives = model.submeshes.iter().map(|part| {
             let start = usize::try_from(part.first_index).map_err(|e| e.to_string())?;
             let end = start

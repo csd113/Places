@@ -1,5 +1,7 @@
 //! Character topology is built once per asset and refitted to every pose.
 //! Degenerate faces remain in the topology so later deformation can revive them.
+use std::sync::Arc;
+
 use glam::Vec3;
 
 #[repr(C)]
@@ -35,7 +37,7 @@ struct Face {
 pub(in crate::engine) struct Topology {
     pub nodes: Vec<Node>,
     pub triangles: Vec<Triangle>,
-    faces: Vec<Face>,
+    faces: Arc<[Face]>,
 }
 
 fn point(points: &[Vec3], index: u16) -> Result<Vec3, String> {
@@ -76,6 +78,16 @@ impl Topology {
         if !faces.is_empty() {
             build(&mut faces, 0, &mut nodes)?;
         }
+        Self::populate(nodes, faces.into(), points)
+    }
+
+    /// The same live asset has the same primitive order and vertex indices.
+    /// Share only that layout. Each pose owns its bounds and painted faces.
+    pub fn instance(&self, points: &[Vec3]) -> Result<Self, String> {
+        Self::populate(self.nodes.clone(), Arc::clone(&self.faces), points)
+    }
+
+    fn populate(nodes: Vec<Node>, faces: Arc<[Face]>, points: &[Vec3]) -> Result<Self, String> {
         let mut result = Self {
             nodes,
             triangles: vec![

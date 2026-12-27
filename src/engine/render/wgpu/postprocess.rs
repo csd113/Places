@@ -28,6 +28,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use super::gpu_timing::GpuTimer;
+use super::lighting::receivers;
 use super::surface::{DEPTH_FORMAT, surface_format_is_srgb};
 use crate::engine::logging;
 use crate::engine::quality::{AntiAliasing, QualityLevel};
@@ -298,6 +299,7 @@ fn attachment_payload(
         .saturating_add(target_bytes(scene, EMISSIVE_FORMAT))
         .saturating_add(target_bytes(scene, super::screen::FORMAT))
         .saturating_add(super::screen::VIEW_BYTES)
+        .saturating_add(receivers::bytes(scene, receivers::View::Main))
         .saturating_add(target_bytes(bloom, BLOOM_FORMAT).saturating_mul(2))
         .saturating_add(target_bytes(presented, PRESENTED_FORMAT))
         .saturating_add(if aa {
@@ -525,6 +527,7 @@ const fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 
 /// Every size-dependent post target and binding, rebuilt as one unit.
 struct PostTargets {
+    paths: Option<receivers::Receivers>,
     receivers: super::screen::Receivers,
     /// Kept for ownership; the view references it.
     scene_texture: wgpu::Texture,
@@ -785,6 +788,10 @@ impl PostProcess {
     /// Resident scene size, independent of diagnostics and presentation size.
     pub fn scene_size(&self) -> Option<DrawableSize> {
         self.targets.as_ref().map(|targets| targets.scene_size)
+    }
+
+    pub(super) fn paths(&self) -> Option<&receivers::Receivers> {
+        self.targets.as_ref()?.paths.as_ref()
     }
 
     /// Copies the completed opaque stage once. The destination is never rendered into.
@@ -1122,7 +1129,7 @@ impl PostProcess {
         self.targets.as_ref().map(|targets| targets.scene_size)
     }
 
-    /// Exact application-owned post texel payload, not driver allocation size.
+    /// Application-owned target payload, including receiver buffers, not driver allocation size.
     pub fn attachment_bytes(&self) -> u64 {
         let attachments = self.targets.as_ref().map_or(0, |targets| {
             attachment_payload(
@@ -1434,6 +1441,7 @@ impl PostProcess {
         let present_bind = self.present_bind(device, source_view);
         let presented_present_bind = self.present_bind(device, &presented_view);
         PostTargets {
+            paths: receivers::Receivers::new(device, scene_size, receivers::View::Main),
             receivers: super::screen::Receivers::new(
                 device,
                 scene_size,

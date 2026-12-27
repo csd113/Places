@@ -6,7 +6,14 @@ use glam::Vec3;
 #[test]
 fn staged_header_catches_a_beam_switched_during_prefill() -> Result<(), String> {
     let mut scene = Sources::default();
-    let staged = Plan::for_sources(&wgpu::Limits::default(), QualityLevel::High, &scene, 0, 0)?;
+    let staged = Plan::for_sources(
+        &wgpu::Limits::default(),
+        QualityLevel::High,
+        &scene,
+        0,
+        0,
+        &[],
+    )?;
     let beam = Flashlight {
         position: Vec3::ZERO,
         direction: Vec3::NEG_Z,

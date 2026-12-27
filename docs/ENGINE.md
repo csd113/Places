@@ -431,16 +431,20 @@ The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads the
 current sources, selects cached shadow faces and builds a local-light
 bitset for each frustum cell. Global sources apply across cells. Raster
 depth uses the current geometry, including posed actors and door leaves.
-The [shadow cache](../src/engine/lighting/shadows.rs) allocates six depth
-layers per full-size set. Distant local lights use half-size faces. Four
-faces fit in one layer and the remaining pair share a second, so three
-such lights fit in the space of one full set. Each layer belongs to one
-light. A complete refresh clears the layer once. A partial refresh
-clears only the affected tiles with a scissored depth draw, preserving
-their neighbours. Changes to a projection or either the old or new caster
-bounds invalidate affected depth. A switched-off source can keep depth
-in spare space and still receives invalidations. Pending and nonresident
-lights test geometry directly.
+The [shadow cache](../src/engine/lighting/shadows.rs) assigns six depth
+layers to a full set. A light's reach and the available space determine
+its sampling pitch. When full sets exceed capacity, local lights with
+the shortest reach use half-size faces first. A compact set packs four
+faces into one layer and two into the next. Each layer belongs to one
+light. The view affects which lights get space under pressure.
+
+The cache tracks dirty faces and the union of previous and current caster
+bounds on each face. The renderer projects those bounds into the tile and
+limits both the depth clear and the draw to the affected pixels, including
+a guard for rounding. Missing coverage or a changed projection requires
+a full redraw of the affected faces. Each drawn face costs one camera slot.
+A switched-off source can keep spare depth and still receives invalidations.
+Pending and nonresident lights test geometry directly.
 
 [Shadow sampling](../src/engine/render/wgpu/lighting/emitter.wgsl) projects
 the receiver plane into the light's depth map. The four central taps
@@ -449,30 +453,124 @@ uses source extent and blocker separation to soften distant silhouettes
 while keeping contacts sharp. Ambient contact occlusion modulates only
 the indirect share of an opaque pixel.
 
-[Diffuse transport](../src/engine/lighting/indirect.rs) uses two scrolling
-world-space grids. A compute pass traces 64 directions per updated probe
-through static triangles, transformed instances and posed meshes. It tests
-material coverage, shades hits against the live lights and takes a bounded
-later bounce from valid history. A sky contribution requires an unobstructed
-ray. The field stores directional radiance and first-hit planes. A new
-probe seeds all directions from an 8 × 8 sample grid.
-Four phases of the normal update cycle refine those same directions into
-a 16 × 16 visibility map. A folded border keeps neighbouring directions
-continuous across the octahedral map seams. Receivers test the planes
-separately before filtering visibility so a floor and wall cannot average
-into a diagonal opening. Switches, moving lights and albedo changes can
-refresh radiance while retaining the refined geometry. For a moving
-caster the scheduler combines the affected directions by octant and
-dominant axis. Only those sectors need new coarse planes. Unknown
-coverage invalidates every direction. Newly visible cells, light
-changes and moving casters get priority.
+[Diffuse transport](../src/engine/lighting/indirect.rs) places two grids at
+fixed world-space pitches. Each grid can grow to cover the room bounds
+within its quality budget. Axes that fit stay anchored. On longer axes a
+toroidal window moves with the camera. Sampling fades at its moving edge
+before slots wrap. The two grids share a texture, with world-cell tags
+guarding each read.
 
-| Lighting | Full shadow edge in pixels | Capacity in full sets | Probe updates per frame, steady / burst |
-| --- | ---: | ---: | ---: |
-| Low | 256 | 12 | 24 / 96 |
-| Medium | 384 | 16 | 40 / 144 |
-| High | 512 | 24 | 72 / 224 |
-| Ultra | 768 | 32 | 128 / 352 |
+Before the first frame, the renderer primes the visible cells and two
+cells of neighbouring support in bounded batches. Cells outside this region
+converge through the ordinary update queue.
+
+Each [trace group](../src/engine/lighting/probe_update.wgsl) follows 64
+directions through static triangles, transformed instances and posed
+meshes. It tests material coverage, shades hits against the live
+lights and checks the path to earlier radiance before taking a later bounce.
+A sky contribution requires an unobstructed ray. Moving geometry can reuse
+the first static hit for the same world cell, grid, angular phase and ray
+extent. Each update tests the live rigid and posed geometry again,
+including transmissive layers.
+
+Eight phases accumulate directional radiance. A new probe seeds first-hit
+planes on an 8 × 8 grid. Four phases refine the map to 16 × 16. Folded
+borders preserve the octahedral seams.
+
+[Receivers](../src/engine/lighting/probe_sampling.wgsl) test the planes
+separately so a floor and wall cannot average into a diagonal opening.
+Near a silhouette a finite face can end before its plane does. The sampler
+checks uncertain paths against the live triangles and can look farther
+through a narrow gap if the immediate neighbours are blocked. It shortens
+the segment along its own direction to keep the endpoint on the correct
+side of an adjoining wall.
+
+The [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs)
+record the actual surface position and normals before shading. A compute
+pass evaluates fine-grid support. It queues incomplete paths and weakly
+supported pixels for a second pass. The main view fills newly requested
+triangle lists between the passes, so many pixels can share a single
+search. When characters or small props need a second pass, a four by
+two block of pixels can request all eight coarse neighbours in advance.
+Each pixel still checks its own paths. Reflections have their own
+receiver targets. Translucent fragments only reuse a result at the same
+position and surface orientation. When a target exceeds device limits,
+the fragment shader evaluates diffuse lighting directly.
+
+Characters and small props sample at most the eight neighbouring probes
+on each grid. They use the same visibility checks and interpolate the
+current light even when they pause. The local footprint keeps them from
+searching distant cells for a path through a small gap. A rigid model
+qualifies if the diagonal of its scaled local bounds is at most a metre,
+so rotating it or picking it up does not change the rule. A static prop
+batch must fit as a whole. Room surfaces and larger models such as door
+leaves retain the extended search. Direct light, contact and shadow
+casting use the same geometry for every receiver.
+
+The main view caches
+[candidate triangles](../src/engine/lighting/probe_paths.wgsl) for
+small regions on a surface. A cache entry describes every segment
+from one probe to that region. A fully covered region can reject the
+entire bundle. Otherwise each pixel tests its own segment. Overflow,
+a missing entry or a hit too close to an edge triggers a full tree query.
+Rigid motion refreshes the instance entries along affected paths, keeping
+the static prefix of each list. Current pose bounds determine which paths
+also need a posed mesh test.
+
+Where storage permits, the main view also retains exact fine-grid
+visibility at a pixel. Both passes can populate this history, including
+when a full tree query resolves a cache miss. Reuse requires the same
+world position and probe footprint. Both old and new rigid bounds must
+miss the footprint, and the previous and current poses must leave it
+clear. The renderer still checks plane decisions, probe tags and radiance
+each frame. Transparent draws leave this opaque history intact.
+
+[Posed visibility](../src/engine/render/wgpu/posed_visibility.rs) follows
+each actor's lifetime even if the runtime list moves. Instances of the
+same live asset share face order and vertex indices. Each retains its
+own material coverage, transformed vertices and refitted bounds.
+When membership, mesh and paint are unchanged, the renderer writes
+contiguous runs of changed actors to the same offsets. A held joint pose
+can reuse its revision only while the clip sample, local joints and
+animation state still agree. Caster invalidation includes both the
+previous and current bounds of each changed actor.
+
+Switches refresh radiance without displacing refined planes. Each changed
+lamp marks its own reach and the surrounding bounce region. The scheduler
+prioritizes cells by light reach, direction in the view and update age.
+When more visible cells change than an ordinary burst can cover, a
+switch can use up to 512 slots in the same allocation. A preliminary
+pass estimates how much of the earlier bounce to keep from the loss of
+incident light in each colour channel. The second pass reads the new
+radiance and checks which neighbours are valid. Across these two passes
+only, identical rays can share the complete scene hit and transmission
+to a neighbour. A newly valid neighbour requires a fresh test.
+
+A moving caster invalidates directions by octant and dominant axis around
+both positions. Changed geometry and switches use eight trace groups per
+affected cell. The
+[publication pass](../src/engine/render/wgpu/lighting/publish.wgsl)
+combines the phases and replaces only the first-hit texels affected by
+geometry changes. Unknown coverage invalidates every direction.
+
+When local motion exceeds a steady batch, the scheduler spreads work
+across up to three frames where capacity permits. It keeps the oldest
+requests first, then prioritizes visible and nearby support. Repeated
+motion accumulates changed directions without restarting the wait.
+Switches, initial coverage and changes in every direction bypass this
+delay. Ordinary refinement takes one phase at a time.
+
+The [resource plan](../src/engine/render/wgpu/lighting/plan.rs) sizes the
+array to the installed sources and reserved slots. Available device layers
+can raise the full-set ceiling up to the compact capacity of the base
+budget. The renderer charges the actual depth and probe textures.
+
+| Lighting | Full edge in pixels | Full sets, base / maximum | Steady faces per frame | Probe updates per frame, steady / ordinary burst |
+| --- | ---: | ---: | ---: | ---: |
+| Low | 256 | 12 / 36 | 18 | 24 / 96 |
+| Medium | 384 | 16 / 48 | 24 | 40 / 144 |
+| High | 512 | 24 / 72 | 36 | 72 / 224 |
+| Ultra | 768 | 32 / 96 | 48 | 128 / 352 |
 
 [Quality changes](../src/engine/render/wgpu/scene_lighting.rs) stage buffers,
 targets and shadow depth against device and memory limits. The displayed
@@ -575,6 +673,9 @@ The latency hint does not measure the actual number of queued frames.
 Native GPU pass timing records on demand for the performance overlay, explicit
 native traces, and benchmarks. Closing the last consumer stops issuing queries
 and resolving new samples. Already submitted work can retire asynchronously.
+The [timer](../src/engine/render/wgpu/gpu_timing.rs) has space for 64 pass
+pairs per frame. It can bracket consecutive compute batches with one pair.
+Reported GPU time measures the union of included spans.
 With post-processing, the scene pass renders offscreen. The final pass
 composites the HUD into the presented image and copies it to the surface.
 The renderer creates a surface view only when a pass draws to it.

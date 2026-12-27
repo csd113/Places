@@ -92,7 +92,8 @@ struct Environment {
     // blending apply that straight coverage once.
     opacity: f32,
     fog_region_count: u32,
-    _padding: vec2<u32>,
+    local_probes: u32,
+    _padding: u32,
     // The level's regional fog volumes, the live ones first in authoring
     // order. Unused slots are all zero, so a read past the count adds nothing.
     fog_regions: array<FogRegion, 16u>,
@@ -102,6 +103,7 @@ struct Environment {
 
 const MATERIAL_FLAG_NORMAL_ENABLED: u32 = 1u;
 const MATERIAL_FLAG_RIBBED_GLASS: u32 = 16u;
+const MATERIAL_FLAG_LOCAL_PROBES: u32 = 32u;
 const MATERIAL_FLAG_RESPONSE_ENABLED: u32 = 2u;
 
 @group(4) @binding(7) var<storage,read> posed_ambient_values:array<vec4<f32>>;

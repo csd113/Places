@@ -3220,6 +3220,9 @@ pub struct CharacterAnimator {
     /// Playback metadata can survive a blend or restored physical pose. Only
     /// an untouched authored sample may satisfy the exact clip/time cache.
     authored_sample: Option<(usize, u32)>,
+    /// A gameplay pose includes clip-driven morphs and final local joints.
+    /// Overlays applied after the handoff invalidate its revision.
+    articulated_sample: Option<(usize, u32, u64)>,
     replica_ragdoll: Option<ReplicaRagdollState>,
     /// Seconds into a cue's crossfade from the displayed pose retained in
     /// `clip_b` and `morph_b`; `None` once the pose has settled.
@@ -3641,6 +3644,7 @@ impl CharacterAnimator {
             named,
             cue: None,
             authored_sample: None,
+            articulated_sample: None,
             replica_ragdoll: None,
             cue_fade: None,
             cue_needs_sample: false,
@@ -4732,7 +4736,22 @@ impl CharacterAnimator {
             joints,
         } = cue
         {
-            return self.apply_joint_pose(name, *progress, joints);
+            let clip = self.clip_index(name);
+            let key = |revision| clip.map(|index| (index, progress.to_bits(), revision));
+            if progress.is_finite()
+                && self.cue.as_ref().is_some_and(|state| {
+                    Some(state.clip) == clip && state.paused && state.scrub.is_none()
+                })
+                && self.articulated_sample == key(self.revision)
+                && self.matches_articulated_cue(Some(cue), name, *progress)
+            {
+                return false;
+            }
+            let changed = self.apply_joint_pose(name, *progress, joints);
+            if changed {
+                self.articulated_sample = key(self.revision);
+            }
+            return changed;
         }
         if let PoseCue::Sample { name, progress } = cue {
             return self.sample_fraction(name, *progress);
@@ -4747,6 +4766,10 @@ impl CharacterAnimator {
         {
             return self.sample_blended_fraction(name, *progress, from, *from_progress, *weight);
         }
+        self.advance_playback_cue(delta_seconds, cue)
+    }
+
+    fn advance_playback_cue(&mut self, delta_seconds: f32, cue: &PoseCue) -> bool {
         let Some(clips) = self.clips.as_ref() else {
             return false;
         };
@@ -4831,6 +4854,7 @@ impl CharacterAnimator {
 
     /// Restarts the active cue at time zero (a one-shot replay hook).
     pub const fn restart_cue(&mut self) {
+        self.articulated_sample = None;
         if let Some(state) = self.cue.as_mut() {
             state.time = 0.0;
             state.finished = false;

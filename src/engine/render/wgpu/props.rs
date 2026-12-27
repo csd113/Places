@@ -142,6 +142,7 @@ struct PropMaterialIdentity {
     alpha: crate::engine::materials::MaterialAlpha,
     response: crate::engine::materials::MaterialResponse,
     controller: Option<u32>,
+    local_probes: bool,
 }
 
 impl PropMaterialIdentity {
@@ -150,6 +151,7 @@ impl PropMaterialIdentity {
         texture_slots: &[usize],
         texture_count: usize,
         light_control: Option<u32>,
+        local_probes: bool,
     ) -> Self {
         let mask_slot = |slot: Option<u32>| {
             slot.and_then(|index| usize::try_from(index).ok())
@@ -171,6 +173,7 @@ impl PropMaterialIdentity {
             alpha: submesh.alpha,
             response: submesh.response,
             controller: emission.is_emissive().then_some(light_control).flatten(),
+            local_probes,
         }
     }
 }
@@ -365,6 +368,7 @@ impl PropUpload {
             texture_slots,
             batch.textures.len(),
             batch.light_control,
+            crate::engine::lighting::indirect::small_receiver(batch.bounds, 1.0),
         );
         let texture = identity.texture;
         let uv_mask = if let Some(image) = submesh.response.fluorescence.mask.and_then(|index| {
@@ -409,6 +413,7 @@ impl PropUpload {
                         alpha: submesh.alpha,
                         response: submesh.response,
                         response_enabled: true,
+                        local_probes: identity.local_probes,
                     },
                 );
                 materials.push(gpu);

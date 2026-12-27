@@ -539,6 +539,16 @@ impl Frustum {
         }
     }
 
+    /// Unit forward axis of a perspective view, or zero for an
+    /// orthographic projection. The side planes sum to twice the row
+    /// that produces clip-space w, independent of width and aspect.
+    pub(crate) fn perspective_direction(&self) -> glam::Vec3 {
+        let left = self.planes[0];
+        let right = self.planes[1];
+        glam::Vec3::new(left[0] + right[0], left[1] + right[1], left[2] + right[2])
+            .normalize_or_zero()
+    }
+
     /// Conservative box/frustum test.
     ///
     /// Returns `false` only when the box is *definitely* fully outside at least

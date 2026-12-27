@@ -183,6 +183,12 @@ fn blend_pipeline_reads_the_actor_and_emission_stream() -> Result<(), String> {
         >())
     );
     assert!(!source.contains("self_ambient"));
+    Ok(())
+}
+
+#[test]
+fn each_blend_pass_selects_the_live_actor() -> Result<(), String> {
+    let source = super::shader_source().ok_or("missing BLEND shader")?;
     assert_eq!(
         source.matches("let visual_mode =").count(),
         usize::from(cfg!(feature = "visual-diagnostics"))
@@ -190,6 +196,7 @@ fn blend_pipeline_reads_the_actor_and_emission_stream() -> Result<(), String> {
     for entry in [
         "fs_main",
         "fs_main_raw",
+        "fs_probe",
         "fs_emission_blend",
         "fs_shadow_blend",
     ] {

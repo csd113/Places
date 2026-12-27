@@ -402,6 +402,15 @@ struct DynamicObjectGpu {
     emission_scale: f32,
 }
 
+fn rigid_environment(base: &EnvironmentUniform, object: &DynamicObject) -> EnvironmentUniform {
+    let mut uniform = base.with_model(object.transform());
+    uniform.local_probes = u32::from(crate::engine::lighting::indirect::small_receiver(
+        object.mesh().bounds,
+        object.scale(),
+    ));
+    uniform
+}
+
 impl DynamicObjectGpu {
     fn sync_pose(
         &mut self,
@@ -419,12 +428,13 @@ impl DynamicObjectGpu {
             Some(EnvironmentUniform {
                 model: previous.model,
                 normal_model: previous.normal_model,
+                local_probes: previous.local_probes,
                 ..*environment
             })
         } else {
             self.world_bounds = live.world_bounds();
             self.culling_reflected = super::world::culling_reflected(transform);
-            Some(environment.with_model(transform))
+            Some(rigid_environment(environment, live))
         }
     }
 }
@@ -701,7 +711,7 @@ impl WgpuDynamic {
                 ctx.probe_fallback,
                 ctx.planar_fallback,
                 ctx.caustics,
-                &ctx.environment.with_model(object.transform()),
+                &rigid_environment(&ctx.environment, object),
             );
             let Some(mesh) = value.meshes.get(mesh_index) else {
                 continue;
@@ -739,6 +749,7 @@ impl WgpuDynamic {
                         alpha: submesh.alpha,
                         response: submesh.response,
                         response_enabled: true,
+                        local_probes: false,
                     },
                 ));
                 materials.push(value.materials.len().saturating_sub(1));

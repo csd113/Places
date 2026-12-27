@@ -5,6 +5,7 @@ mod clusters;
 mod plan;
 pub use plan::Plan;
 pub(super) mod probes;
+pub(super) mod receivers;
 mod records;
 pub use probes::VIEW_BYTES;
 pub use records::MIN_BYTES;
@@ -34,6 +35,7 @@ pub struct Programs {
     tile_clear: wgpu::RenderPipeline,
     clusters: wgpu::ComputePipeline,
     probes: probes::Programs,
+    pub(super) receivers: receivers::Programs,
 }
 
 impl Programs {
@@ -46,6 +48,7 @@ impl Programs {
                 concat!(include_str!("lights.wgsl"), include_str!("clusters.wgsl")),
             ),
             probes: probes::Programs::new(device),
+            receivers: receivers::Programs::new(device),
         }
     }
 }
@@ -322,7 +325,8 @@ impl Lighting {
             "targets_bytes":self.plan.targets,"staging_bytes":self.plan.staging,
             "shadow_filter":self.header.counts[3], "pending_bytes":self.pending_bytes(), "idle_depth_bytes":self.idle_bytes(),
             "active_probes": self.probes.field.active, "updated_probes":self.probes.field.jobs.len(),
-            "rays_per_update": crate::engine::lighting::indirect::RAYS,
+            "rays_per_group": crate::engine::lighting::indirect::RAYS,
+            "trace_groups": self.probes.trace_groups(),
             "source_bytes": self.bindings.lights.size(), "uploaded_source_bytes": self.last_upload,
             "cluster_bytes": self.bindings.clusters.size(), "shadow_edge": budget.edge,
             "shadow_bytes": budget.depth_bytes(),
@@ -338,7 +342,7 @@ impl Lighting {
         if let Some(work) = &mut self.warmup {
             work.staged.cache.invalidate(changed);
         }
-        self.probes.field.changed(Some(bounds), Change::Geometry);
+        self.probes.geometry_changed(Some(bounds));
     }
 
     pub fn relight(&mut self, replacement: Sources) -> Result<(), String> {
@@ -358,16 +362,19 @@ impl Lighting {
     }
 
     pub fn apply_toggles(&mut self, toggles: impl Iterator<Item = (usize, bool)>) {
-        // A whole circuit can change together. Visit the probe field once,
-        // including the influence of every aperture that actually changed.
-        let region = toggles
-            .filter_map(|(owner, enabled)| self.sources.set_enabled(owner, enabled))
-            .reduce(|a, b| a.union(&b));
-        if let Some(bounds) = region {
+        // Lamps on one circuit can be far apart. Keep their influence
+        // regions separate and invalidate the shared lists only once.
+        let mut switched = false;
+        for (owner, enabled) in toggles {
+            if let Some(bounds) = self.sources.set_enabled(owner, enabled) {
+                self.probes.field.changed(Some(bounds), Change::Power);
+                switched = true;
+            }
+        }
+        if switched {
             self.changed = true;
             self.clusters.invalidate();
             self.probes.source_changed();
-            self.probes.field.changed(Some(bounds), Change::Power);
         }
     }
 
@@ -483,7 +490,7 @@ impl Lighting {
             }
         } else {
             // Multiple updates between views can outlive the bounded motion history.
-            self.probes.field.changed(None, Change::Geometry);
+            self.probes.geometry_changed(None);
         }
         self.cache
             .prepare(&self.sources.lights, frame.eye, &frame.frustum);

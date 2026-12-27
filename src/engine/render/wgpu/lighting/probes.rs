@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use super::super::compute::{group, pipeline};
 use super::super::{gpu_timing::GpuTimer, posed_visibility::PosedVisibility, world::WorldFrame};
 use super::Bindings;
-use crate::engine::lighting::indirect::{Change, Field, MAX_UPDATES, RAYS};
+use crate::engine::lighting::indirect::{Change, Field, INITIAL_PASSES, MAX_UPDATES, RAYS};
 use crate::engine::lighting::transport::tracing::bodies::{Branch, Tree};
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 
@@ -45,6 +45,8 @@ const WORLD_GRID: &str = concat!(
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct View {
     size_frame: [u32; 4],
+    outer_size: [u32; 4],
+    support: [[[f32; 4]; 2]; 2],
     near_min: [i32; 4],
     far_min: [i32; 4],
     spacing: [f32; 4],
@@ -55,9 +57,13 @@ struct View {
     reflections: [[f32; 4]; 2],
     previous: [[i32; 4]; 2],
 }
-// Each workgroup produces 8² directions and four rows of data. Only
-// publication interleaves those directions into the persistent map.
-pub(super) const SCRATCH: [u32; 2] = [8 * 32, 12 * 16];
+// Each probe has room for all four interleaved sets of 8² visibility
+// directions, followed by four rows of metadata and lobe coefficients.
+// 4,096 motion pages also cover all 512 switched jobs × eight phases.
+// Each direction has one immutable hit and separate, same-frame switch
+// scratch for the complete hit and later-bounce transmission.
+pub(super) const INTERSECTION_BYTES: u64 = 4096 * (32 + 64 * (32 + 32 + 4));
+pub(super) const SCRATCH: [u32; 2] = [16 * 32, 20 * 16];
 pub(super) fn job_bytes() -> u64 {
     VIEW_BYTES.saturating_add(
         u64::try_from(MAX_UPDATES)
@@ -178,7 +184,33 @@ fn upload(
     Ok(changed)
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(in crate::engine::render::wgpu) struct Motion {
+    header: [u32; 4],
+    regions: [[[f32; 4]; 2]; 32],
+}
+
+impl Motion {
+    fn invalidate(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
+        let index = self.header[0];
+        if let Some(b) = bounds
+            && !b.is_empty()
+            && b.min.iter().chain(&b.max).all(|n| n.is_finite())
+            && let Ok(i) = usize::try_from(index)
+            && let Some(row) = self.regions.get_mut(i)
+        {
+            row[0][..3].copy_from_slice(&b.min);
+            row[1][..3].copy_from_slice(&b.max);
+            self.header[0] = index.saturating_add(1);
+        } else {
+            self.header[0] = u32::MAX;
+        }
+    }
+}
+
 pub struct Probes {
+    motion: Motion,
     pub field: Field,
     pub reflections: [[f32; 4]; 2],
     pub(in crate::engine::render::wgpu) scene: wgpu::Buffer,
@@ -190,6 +222,7 @@ pub struct Probes {
     pose_generation: Option<u64>,
     scratch: wgpu::TextureView,
     masks: wgpu::Buffer,
+    visible_hits: wgpu::Buffer,
     region: Option<[f32; 4]>,
     surface_response: f32,
     assign: bool,
@@ -200,6 +233,7 @@ pub struct Probes {
     publish: Pass,
     scroll: Pass,
     scrolled: bool,
+    seed: Option<wgpu::Buffer>,
     pub(in crate::engine::render::wgpu) mode: u32,
     #[cfg(feature = "visual-diagnostics")]
     direct_only: bool,
@@ -290,7 +324,7 @@ impl Probes {
         #[cfg(not(feature = "visual-diagnostics"))]
         let mode = 0;
         crate::engine::logging::info(format_args!(
-            "[lighting-probes] geometry={} grids={} pool={} rays_per_job={RAYS} setup_ms={:.3} diagnostic={mode}",
+            "[lighting-probes] geometry={} grids={} pool={} rays_per_group={RAYS} setup_ms={:.3} diagnostic={mode}",
             geometry.size(),
             bytes,
             u64::from(width)
@@ -299,6 +333,12 @@ impl Probes {
             start.elapsed().as_secs_f64() * 1_000.0_f64
         ));
         Self {
+            motion: Motion {
+                // Unknown body history and a new immutable world or
+                // sampling grid. A target can outlive either replacement.
+                header: [u32::MAX, 1, 0, 0],
+                ..Motion::zeroed()
+            },
             reflections: [[0.0; 4]; 2],
             field,
             scene: geometry,
@@ -314,6 +354,7 @@ impl Probes {
             pose_generation: None,
             scratch,
             masks,
+            visible_hits: storage(device, "probe-first-hit", INTERSECTION_BYTES),
             region: None,
             surface_response: f32::from(plan.quality.draws_surface_response()),
             assign: true,
@@ -324,6 +365,7 @@ impl Probes {
             publish,
             scroll: Self::scroll_pass(device, pool, programs),
             scrolled: false,
+            seed: None,
             mode,
             #[cfg(feature = "visual-diagnostics")]
             direct_only: mode == 1,
@@ -378,6 +420,18 @@ impl Probes {
                 bytemuck::cast_slice(&self.tree.branches),
                 self.limit,
             )?;
+            // Rigid path lists contain local mesh addresses. A new tree
+            // or missed publication requires a full refresh. Posed
+            // coverage is checked against the live roots each frame.
+            if meshes.is_none()
+                && let Some(regions) = self.revision.and_then(|v| dynamic.changed_regions_since(v))
+            {
+                for &bounds in regions {
+                    self.motion.invalidate(Some(bounds));
+                }
+            } else {
+                self.motion.invalidate(None);
+            }
             if let Some(rows) = meshes
                 && upload(
                     device,
@@ -393,6 +447,8 @@ impl Probes {
                 self.trace_group = None;
             }
             if retinted {
+                self.motion
+                    .invalidate(dynamic.albedo_region_since(self.albedo_revision));
                 self.field.changed(
                     dynamic.albedo_region_since(self.albedo_revision),
                     Change::Radiance,
@@ -409,6 +465,15 @@ impl Probes {
             self.trace_group = None;
         }
         Ok(())
+    }
+
+    pub(super) fn geometry_changed(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
+        self.motion.invalidate(bounds);
+        self.field.changed(bounds, Change::Geometry);
+    }
+
+    pub(in crate::engine::render::wgpu) fn take_motion(&mut self) -> Motion {
+        std::mem::replace(&mut self.motion, Motion::zeroed())
     }
 
     pub const fn source_changed(&mut self) {
@@ -441,14 +506,21 @@ impl Probes {
                     wgpu::BindingResource::TextureView(&bindings.volume.pool),
                     wgpu::BindingResource::TextureView(&self.scratch),
                     posed.materials.as_entire_binding(),
+                    self.visible_hits.as_entire_binding(),
                 ],
             ));
         }
         let previous = self.field.lower;
-        let initialized = self.field.frame != 0;
-        self.field.schedule(frame.eye, &frame.frustum);
+        let initialized = self.field.initialized();
+        self.seed = None;
+        if initialized || self.mode == 1 {
+            self.field.schedule(frame.eye, &frame.frustum);
+        } else {
+            self.field.prime(frame.eye, &frame.frustum);
+        }
         self.scrolled = initialized && previous != self.field.lower;
-        let [x, y, z] = self.field.profile.dimensions;
+        let [near, far] = self.field.profile.dimensions;
+        let [offset, _] = self.field.profile.cells();
         let lower = self.field.lower;
         let [sx, sy, sz] = REGION;
         let [cx, cy, cz] = frame.eye.to_array().map(|v| (v / CELL).floor() * CELL);
@@ -460,8 +532,13 @@ impl Probes {
         ];
         self.assign = self.region != Some(region);
         let view = View {
-            size_frame: [x, y, z, self.field.frame],
-            near_min: lower[0].extend(self.field.fixed_edges()).to_array(),
+            size_frame: near.extend(self.field.frame).to_array(),
+            outer_size: far.extend(offset).to_array(),
+            support: self
+                .field
+                .support
+                .map(|ends| ends.map(|p| p.extend(0.0).to_array())),
+            near_min: lower[0].extend(0).to_array(),
             far_min: lower[1].extend(0).to_array(),
             spacing: self.field.profile.spacing,
             sky: glam::Vec3::from_array(self.field.sky)
@@ -483,6 +560,18 @@ impl Probes {
             return Ok(self.scrolled);
         }
         self.region = Some(region);
+        if !initialized {
+            use wgpu::util::DeviceExt;
+
+            self.seed = Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("lighting-initial-probes"),
+                    contents: bytemuck::cast_slice(&self.field.jobs),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                }),
+            );
+            return Ok(true);
+        }
         queue.write_buffer(
             &bindings.volume.info,
             VIEW_BYTES,
@@ -491,32 +580,31 @@ impl Probes {
         Ok(true)
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, timer: &GpuTimer) {
+    /// Include every initial batch and both passes over the switched prefix.
+    #[cfg(feature = "visual-diagnostics")]
+    pub(super) fn trace_groups(&self) -> u32 {
+        if self.mode == 1 {
+            return 0;
+        }
+        let groups = self.field.trace_groups();
+        if self.seed.is_some() {
+            return groups.saturating_mul(u32::from(INITIAL_PASSES));
+        }
+        let [switched, phases] = self.field.switch_groups();
+        groups.saturating_add(switched.saturating_mul(phases))
+    }
+
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, timer: &GpuTimer, volume: &Volume) {
         let Some(resources) = &self.trace_group else {
             return;
         };
-        let mut run = |label: &'static str,
-                       pipeline: &wgpu::ComputePipeline,
-                       inputs: &wgpu::BindGroup,
-                       x: u32,
-                       y: u32| {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(label),
-                timestamp_writes: timer.compute_writes(label),
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, inputs, &[]);
-            pass.dispatch_workgroups(x, y, 1);
-        };
+        let labelled = |label| (label, timer.compute_writes(label));
         if self.scrolled {
-            let cells = self
-                .field
-                .profile
-                .dimensions
-                .into_iter()
-                .fold(1_u32, u32::saturating_mul);
-            run(
-                "probe-scroll",
+            let [near, far] = self.field.profile.cells();
+            let cells = near.max(far);
+            dispatch(
+                encoder,
+                labelled("probe-scroll"),
                 &self.scroll.program,
                 &self.scroll.group,
                 cells.div_ceil(64),
@@ -527,8 +615,9 @@ impl Probes {
             return;
         }
         if self.assign {
-            run(
-                "world-clusters",
+            dispatch(
+                encoder,
+                labelled("world-clusters"),
                 &self.assignment.program,
                 &self.assignment.group,
                 REGION
@@ -538,16 +627,84 @@ impl Probes {
                 self.words,
             );
         }
+        let update =
+            |commands: &mut wgpu::CommandEncoder, [trace, publish]: [_; 2], work, columns, rows| {
+                dispatch(commands, trace, &self.trace, resources, columns, rows);
+                dispatch(
+                    commands,
+                    publish,
+                    &self.publish.program,
+                    &self.publish.group,
+                    work,
+                    1,
+                );
+            };
+        let [switched, phases] = self.field.switch_groups();
+        if let Some(seed) = &self.seed {
+            // Complete every angular stratum before the first scene reads
+            // this volume. Process the full batch before exchanging bounce.
+            let [mut start, mut end] = timer.compute_span("probe-seed");
+            for step in 1..=INITIAL_PASSES {
+                let mut base = 0_u64;
+                let mut chunks = self.field.jobs.chunks(MAX_UPDATES);
+                while let Some(batch) = chunks.next() {
+                    let last = step == INITIAL_PASSES && chunks.len() == 0;
+                    let count = u32::try_from(batch.len()).unwrap_or_default();
+                    let size = u64::from(count).saturating_mul(16);
+                    encoder.copy_buffer_to_buffer(seed, base, &volume.info, VIEW_BYTES, size);
+                    update(
+                        encoder,
+                        [
+                            ("probe-seed-trace", start.take()),
+                            ("probe-seed-publish", if last { end.take() } else { None }),
+                        ],
+                        count,
+                        count,
+                        phases,
+                    );
+                    base = base.saturating_add(size);
+                }
+            }
+            return;
+        }
+        if switched > 0 {
+            update(
+                encoder,
+                [
+                    labelled("probe-switch-trace"),
+                    labelled("probe-switch-publish"),
+                ],
+                switched,
+                switched,
+                phases,
+            );
+        }
         let count = u32::try_from(self.field.jobs.len()).unwrap_or_default();
-        run("probe-trace", &self.trace, resources, count, 1);
-        run(
-            "probe-publish",
-            &self.publish.program,
-            &self.publish.group,
+        update(
+            encoder,
+            [labelled("probe-trace"), labelled("probe-publish")],
             count,
+            self.field.trace_groups(),
             1,
         );
     }
+}
+
+fn dispatch(
+    commands: &mut wgpu::CommandEncoder,
+    (label, timestamp_writes): (&str, Option<wgpu::ComputePassTimestampWrites<'_>>),
+    pipeline: &wgpu::ComputePipeline,
+    inputs: &wgpu::BindGroup,
+    x: u32,
+    y: u32,
+) {
+    let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, inputs, &[]);
+    pass.dispatch_workgroups(x, y, 1);
 }
 
 fn count(value: usize) -> Result<u32, String> {

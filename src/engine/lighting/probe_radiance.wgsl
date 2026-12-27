@@ -41,29 +41,47 @@ fn bounce_light(light: LiveLight, point: vec3<f32>, surface: Receiver) -> vec3<f
 
 // One prior, geometrically valid cell gives a stable bounded later bounce.
 // Never read from the texture being updated in this dispatch.
-fn previous_bounce(point: vec3<f32>, normal: vec3<f32>, outer: bool) -> vec3<f32> {
+fn previous_bounce(point: vec3<f32>, surface: Receiver, outer: bool,
+                   transmission: ptr<function,f32>) -> vec3<f32> {
+    let normal = surface.geometric;
     let view = updates.view;
     let step = probe_step(view,outer);
     let front = point + normal * 0.06;
     let cell = vec3<i32>(round((front+normal*step*0.39)/step-PROBE_CENTER));
     let minimum = probe_minimum(view,outer);
-    if any(cell<minimum) || any(cell>=minimum+vec3<i32>(view.size_frame.xyz)) {return vec3<f32>(0.0);}
+    if any(cell<minimum) || any(cell>=minimum+probe_size(view,outer)) {return vec3<f32>(0.0);}
     let tile = probe_tile(view,cell,outer);
     let tag = textureLoad(history,tile+vec2<i32>(3,0),0);
     let status = textureLoad(history,tile+vec2<i32>(4,0),0);
     if status.x<=0.0 || tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {return vec3<f32>(0.0);}
-    let delta = receiver_to_probe(probe_position(view,cell,outer)-point,normal);
+    let probe = probe_position(view,cell,outer);
+    let delta = receiver_to_probe(probe-point);
     if dot(normal,delta) <= 0.0 {return vec3<f32>(0.0);}
-    let lookup = PLANE_START+min(vec2<i32>(probe_oct(-delta)*16.0),vec2<i32>(15));
-    let nearest = textureLoad(history,tile+lookup,0);
-    if probe_clearance(nearest,-delta)<0.95 {return vec3<f32>(0.0);}
+    // One short path per later bounce. A single direction from the
+    // octahedral map cannot prove connectivity across a junction.
+    let reach = length(delta);
+    if reach <= 0.0002 {return vec3<f32>(0.0);}
+    // A switch changes the neighbour's validity and radiance between
+    // passes, but never its world position. If it was previously invalid
+    // there is no saved segment and we must trace it now.
+    if *transmission<0.0 {
+        let hit = trace_scene(Ray(probe,0.0001,-delta/reach,reach-0.00005),view.counts.xyz,0u);
+        *transmission = select(0.0,hit.params.w,hit.key.x==RAY_MISS);
+    }
+    if *transmission==0.0 {return vec3<f32>(0.0);}
     let red = textureLoad(history,tile+vec2<i32>(0,0),0);
     let green = textureLoad(history,tile+vec2<i32>(1,0),0);
     let blue = textureLoad(history,tile+vec2<i32>(2,0),0);
-    return later_bounce(probe_lobe(red,green,blue,normal));
+    return later_bounce(probe_lobe(red,green,blue,surface.normal))*(*transmission);
 }
 
-fn incident_radiance(surface: Receiver, point: vec3<f32>, flags: i32) -> vec3<f32> {
+struct Incident {
+    primary: vec3<f32>,
+    total: vec3<f32>,
+};
+
+fn incident_radiance(surface: Receiver, point: vec3<f32>, outer: bool, reuse: bool,
+                     transmission: ptr<function,f32>) -> Incident {
     let view = updates.view;
     let cell = vec3<i32>(floor((point-view.region.xyz)/view.region.w));
     let size = vec3<i32>(view.controls.yzw);
@@ -92,6 +110,9 @@ fn incident_radiance(surface: Receiver, point: vec3<f32>, flags: i32) -> vec3<f3
     for (var i=sources.counts.x;i<sources.counts.y;i++) {
         direct += bounce_light(sources.items[i],point,surface);
     }
-    if (flags & 2)==0 {direct += previous_bounce(point,surface.normal,(flags & 1)!=0);}
-    return min(surface.albedo,vec3<f32>(0.86))*(direct+aperture);
+    let albedo = min(surface.albedo,vec3<f32>(0.86));
+    let primary = albedo*(direct+aperture);
+    var total = primary;
+    if reuse {total += albedo*previous_bounce(point,surface,outer,transmission);}
+    return Incident(primary,total);
 }

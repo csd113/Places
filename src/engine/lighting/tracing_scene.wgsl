@@ -60,7 +60,11 @@ struct RayBranch {
 };
 
 fn closest_surface(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool) -> Hit {
-    var closest = trace_mesh(ray, 0u, 0u, blocker);
+    return closest_mobile(ray,counts,skip_root,blocker,trace_mesh(ray,0u,0u,blocker));
+}
+
+fn closest_mobile(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool, fixed: Hit) -> Hit {
+    var closest = fixed;
     if blocker && closest.key.x != RAY_MISS { return closest; }
     if closest.key.x == RAY_INVALID { return closest; }
     let parallel = abs(ray.direction) < vec3<f32>(1.0e-12);
@@ -88,10 +92,16 @@ fn closest_surface(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool) -
 // Blend transmission is evaluated in distance order; multiplying hits
 // encountered during traversal would also attenuate panes behind the surface.
 fn trace_scene(ray: Ray, counts: vec3<u32>, skip_root: u32) -> Hit {
+    return trace_with_first(ray,counts,skip_root,trace_mesh(ray,0u,0u,false));
+}
+
+fn trace_with_first(ray: Ray, counts: vec3<u32>, skip_root: u32, fixed: Hit) -> Hit {
     var segment = ray;
     var transmission = 1.0;
     for (var layer = 0u; layer < 16u; layer++) {
-        var hit = closest_surface(segment, counts, skip_root, false);
+        var static_hit=fixed;
+        if layer>0u {static_hit=trace_mesh(segment,0u,0u,false);}
+        var hit = closest_mobile(segment,counts,skip_root,false,static_hit);
         if hit.key.x == RAY_INVALID { return hit; }
         if hit.key.x == RAY_MISS || hit.params.w <= 0.0 {
             hit.params.w = transmission;

@@ -2,14 +2,23 @@
 //! their history across camera steps. Only cells inside authored volumes are
 //! scheduled. The GPU classifies solids and tests per-receiver visibility.
 
-use glam::{IVec3, Vec3};
+use glam::{IVec3, UVec3, Vec3};
 
-use crate::engine::level::LevelDef;
+use crate::engine::level::{LevelDef, RoomDef};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
 
 pub const MAX_UPDATES: usize = 512;
 pub const RAYS: u32 = 64;
+
+/// A prop that fits inside a metre is smaller than the finest grid pitch.
+/// Use the scaled model diagonal for movable props so turning or stopping
+/// cannot change their sampling tier. Invalid bounds keep full support.
+pub fn small_receiver(bounds: Aabb, scale: f32) -> bool {
+    let diagonal = Vec3::from_array(bounds.min).distance(Vec3::from_array(bounds.max));
+    scale > 0.0 && !bounds.is_empty() && diagonal * scale <= 1.0
+}
+
 // Two rows of diffuse coefficients, metadata and history, then a 16²
 // octahedral visibility map with a one-texel folded border on every side.
 const TILE_WIDTH: u32 = 18;
@@ -20,10 +29,18 @@ const MOVED: u32 = 4;
 const SECTOR_SHIFT: u32 = 3;
 const ALL_SECTORS: u32 = 0xff_ffff << SECTOR_SHIFT;
 const COARSE: u32 = 1;
+// The first rotation can see empty neighbours. Give visible sites another
+// two turns with populated history before relying on background updates.
+const PHASES: u16 = 8;
+// Keep all eight angular strata of a site together. Only distribute
+// complete sites, never partially published lobes, across frames.
+const MOTION_FRAMES: u8 = 3;
+pub const INITIAL_PASSES: u16 = 3;
+const CONVERGED: u16 = INITIAL_PASSES * PHASES;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// Invalidate later bounces and prioritize the whole lighting circuit.
+    /// Re-evaluate illumination across the whole switched circuit.
     Power,
     /// A moving emitter or changed albedo can reuse the first-hit geometry.
     Radiance,
@@ -41,9 +58,25 @@ impl Change {
     }
 }
 
+const CENTER: Vec3 = Vec3::new(0.43, 0.51, 0.57);
+const TILES_PER_ROW: u32 = 128;
+
+fn room_bounds(room: &RoomDef) -> Aabb {
+    let end_x = room.x + room.width;
+    let end_z = room.z + room.depth;
+    Aabb {
+        min: [room.x.min(end_x), room.floor_y, room.z.min(end_z)],
+        max: [
+            room.x.max(end_x),
+            room.floor_y + room.height + room.ceiling.ridge_rise_m(),
+            room.z.max(end_z),
+        ],
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
-    pub dimensions: [u32; 3],
+    pub dimensions: [UVec3; 2],
     /// Near horizontal and vertical spacing, followed by the outer spacing.
     pub spacing: [f32; 4],
     updates: usize,
@@ -51,26 +84,63 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub const fn new(quality: QualityLevel) -> Self {
-        let (side, height, step, updates, burst) = match quality {
-            QualityLevel::Low => (12, 5, 1.85, 24, 96),
-            QualityLevel::Medium => (14, 6, 1.60, 40, 144),
-            QualityLevel::High => (18, 6, 1.35, 72, 224),
-            QualityLevel::Ultra => (22, 8, 1.05, 128, 352),
+    pub fn new(quality: QualityLevel, rooms: &[RoomDef]) -> Self {
+        let (side, height, step, updates, burst, scale) = match quality {
+            QualityLevel::Low => (12, 5, 1.85, 24, 96, 1),
+            QualityLevel::Medium => (14, 6, 1.60, 40, 144, 2),
+            QualityLevel::High => (18, 6, 1.35, 72, 224, 3),
+            QualityLevel::Ultra => (22, 8, 1.05, 128, 352, 3),
         };
-        Self {
-            dimensions: [side, height, side],
+        let minimum = UVec3::new(side, height, side);
+        let mut profile = Self {
+            dimensions: [minimum; 2],
             spacing: [step, 1.125, step * 3.0, 1.85],
             updates,
             burst,
+        };
+        let bounds = rooms
+            .iter()
+            .map(room_bounds)
+            .fold(Aabb::EMPTY, |a, b| a.union(&b));
+        if !bounds.is_empty() {
+            // Preserve the spacing and minimum extent in every axis. Spend
+            // unused width on length in corridors before adding extra floors.
+            let fit = |level, factor| {
+                let (lo, hi) = occupied(bounds, profile.step(level));
+                let span = (hi.saturating_sub(lo).saturating_add(IVec3::ONE))
+                    .max(IVec3::ZERO)
+                    .as_uvec3();
+                let cap = side.saturating_mul(factor);
+                let area = cap.saturating_mul(cap);
+                let x = span
+                    .x
+                    .max(side)
+                    .min(area.checked_div(span.z.clamp(side, cap)).unwrap_or(side));
+                let z = span.z.max(side).min(area.checked_div(x).unwrap_or(side));
+                let y = span.y.max(height).min(
+                    area.saturating_mul(height)
+                        .checked_div(x.saturating_mul(z))
+                        .unwrap_or(height),
+                );
+                UVec3::new(x, y, z)
+            };
+            profile.dimensions = [fit(0, scale), fit(1, scale.min(2))];
         }
+        profile
     }
 
-    pub const fn texture_size(self) -> [u32; 2] {
-        let [x, y, z] = self.dimensions;
+    pub fn cells(self) -> [u32; 2] {
+        self.dimensions
+            .map(|size| size.to_array().into_iter().fold(1, u32::saturating_mul))
+    }
+
+    pub fn texture_size(self) -> [u32; 2] {
+        let [near, far] = self.cells();
         [
-            x.saturating_mul(y).saturating_mul(TILE_WIDTH),
-            z.saturating_mul(2).saturating_mul(TILE_HEIGHT),
+            TILES_PER_ROW * TILE_WIDTH,
+            near.saturating_add(far)
+                .div_ceil(TILES_PER_ROW)
+                .saturating_mul(TILE_HEIGHT),
         ]
     }
 
@@ -84,6 +154,21 @@ impl Profile {
     }
 }
 
+fn occupied(bounds: Aabb, step: Vec3) -> (IVec3, IVec3) {
+    let cell = |[x, y, z]: [f32; 3]| {
+        Vec3::new(
+            x / step.x - CENTER.x,
+            y / step.y - CENTER.y,
+            z / step.z - CENTER.z,
+        )
+        .clamp(Vec3::splat(-1.0e7), Vec3::splat(1.0e7))
+    };
+    (
+        cell(bounds.min).ceil().as_ivec3(),
+        cell(bounds.max).floor().as_ivec3(),
+    )
+}
+
 #[derive(Clone, Copy, Default)]
 struct Site {
     cell: IVec3,
@@ -92,6 +177,43 @@ struct Site {
     flags: u32,
     last: u32,
     samples: u16,
+    motion_age: u8,
+    influence: f32,
+}
+
+impl Site {
+    // A switch can reach many more cells than fit in a burst. Give
+    // priority to the light's core over the halo of later bounces.
+    fn switch(&mut self, region: Aabb) {
+        let center = Vec3::from_array(region.centre());
+        let radius_sq = center.distance_squared(Vec3::from_array(region.max)) / 3.0;
+        let fraction = self.point.distance_squared(center) / radius_sq.max(1.0);
+        self.influence = self.influence.max((1.0 + fraction).recip());
+    }
+
+    const fn age_motion(&mut self) -> u8 {
+        // Power, first coverage and an unknown or all-direction change
+        // must take the ordinary immediate path. Otherwise the age starts
+        // on the first change, even if the same body keeps moving.
+        let sectors = self.flags & ALL_SECTORS;
+        if self.flags & (MOVED | RESET) == MOVED && sectors != 0 && sectors != ALL_SECTORS {
+            self.motion_age = self.motion_age.saturating_add(1);
+        } else {
+            self.motion_age = 0;
+        }
+        self.motion_age
+    }
+
+    // Newly occupied cells set RESET and every sector. Keep ordinary
+    // first coverage progressive, while publishing a switch in an
+    // existing cell with its full angular support. Match complete_probe.
+    const fn needs_full_update(self) -> bool {
+        if self.flags & ALL_SECTORS == 0 {
+            self.flags & RESET != 0
+        } else {
+            self.flags & MOVED != 0
+        }
+    }
 }
 
 /// Exclude directions that cannot reach the box. X, Y and Z contribute
@@ -120,14 +242,36 @@ fn changed_sectors(point: Vec3, region: Aabb) -> u32 {
     (mask(far_x) | (mask(far_y) << 8) | (mask(far_z) << 16)) << SECTOR_SHIFT
 }
 
+fn slot_index(start: u32, shape: IVec3, cell: IVec3) -> usize {
+    let [x, y, z] = cell.rem_euclid(shape).as_uvec3().to_array();
+    let [width, height, _] = shape.as_uvec3().to_array();
+    let row = z.saturating_mul(height).saturating_add(y);
+    let index = row
+        .saturating_mul(width)
+        .saturating_add(x)
+        .saturating_add(start);
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
 struct Candidate {
     index: usize,
     priority: f32,
+    motion_age: u8,
+}
+
+impl Candidate {
+    fn priority_order(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .priority
+            .total_cmp(&self.priority)
+            .then(self.index.cmp(&other.index))
+    }
 }
 
 pub struct Field {
     pub profile: Profile,
     pub lower: [IVec3; 2],
+    pub support: [[Vec3; 2]; 2],
     pub frame: u32,
     pub jobs: Vec<[i32; 4]>,
     pub sky: [f32; 3],
@@ -137,34 +281,20 @@ pub struct Field {
     slots: Vec<Site>,
     candidates: Vec<Candidate>,
     burst: u8,
+    complete: usize,
+    switched: usize,
 }
 
 impl Field {
     pub fn new(quality: QualityLevel, level: &LevelDef) -> Self {
-        let profile = Profile::new(quality);
-        let slots = profile
-            .dimensions
-            .into_iter()
-            .fold(2_u32, u32::saturating_mul);
-        let rooms: Vec<_> = level
-            .rooms
-            .iter()
-            .map(|room| {
-                let end_x = room.x + room.width;
-                let end_z = room.z + room.depth;
-                Aabb {
-                    min: [room.x.min(end_x), room.floor_y, room.z.min(end_z)],
-                    max: [
-                        room.x.max(end_x),
-                        room.floor_y + room.height + room.ceiling.ridge_rise_m(),
-                        room.z.max(end_z),
-                    ],
-                }
-            })
-            .collect();
+        let profile = Profile::new(quality, &level.rooms);
+        let [near, far] = profile.cells();
+        let slots = near.saturating_add(far);
+        let rooms: Vec<_> = level.rooms.iter().map(room_bounds).collect();
         Self {
             profile,
             lower: [IVec3::splat(i32::MIN); 2],
+            support: [[Vec3::ZERO; 2]; 2],
             frame: 0,
             active: 0,
             sky: super::sky_radiance(level),
@@ -176,35 +306,28 @@ impl Field {
             candidates: Vec::new(),
             jobs: Vec::with_capacity(MAX_UPDATES),
             burst: 3,
+            complete: 0,
+            switched: 0,
         }
     }
 
-    /// A switched aperture invalidates history in its entire influence plus
-    /// the adjacent bounce region. Moving occluders increase local urgency.
+    /// A power change reaches the whole circuit and its bounce region.
+    /// A moving occluder raises the urgency of nearby cells on both grids.
     pub fn changed(&mut self, bounds: Option<Aabb>, change: Change) {
-        // Unknown coverage means everything may have changed. Never clamp
-        // against a non-finite or inverted AABB.
         let coverage =
             bounds.filter(|b| !b.is_empty() && b.min.into_iter().chain(b.max).all(f32::is_finite));
         let mut dirty = false;
-        for site in self.slots.iter_mut().filter(|site| site.active) {
-            if let Some(region) = coverage {
-                let radius = if change == Change::Power {
-                    4.5
-                } else if site.flags & COARSE == 0 {
-                    1.8
-                } else {
-                    5.4
-                };
-                let closest = site
-                    .point
-                    .clamp(Vec3::from_array(region.min), Vec3::from_array(region.max));
-                if closest.distance_squared(site.point) > radius * radius {
-                    continue;
-                }
+        let mut invalidate = |site: &mut Site| {
+            if !site.active {
+                return;
             }
             site.flags |= match change {
-                Change::Power => RESET,
+                Change::Power => {
+                    if let Some(region) = coverage {
+                        site.switch(region);
+                    }
+                    RESET
+                }
                 Change::Radiance => MOVED,
                 Change::Geometry => {
                     MOVED
@@ -212,62 +335,100 @@ impl Field {
                 }
             };
             dirty = true;
+        };
+        if let Some(region) = coverage {
+            let min = Vec3::from_array(region.min);
+            let max = Vec3::from_array(region.max);
+            let [near, _] = self.profile.cells();
+            let grids = self
+                .lower
+                .into_iter()
+                .zip(self.profile.dimensions)
+                .zip([0, near]);
+            for (level, ((minimum, shape), start)) in grids.enumerate() {
+                if minimum == IVec3::splat(i32::MIN) {
+                    continue;
+                }
+                let radius = if change == Change::Power {
+                    4.5
+                } else if level == 0 {
+                    1.8
+                } else {
+                    5.4
+                };
+                let halo = Aabb {
+                    min: region.min.map(|value| value - radius),
+                    max: region.max.map(|value| value + radius),
+                };
+                let (lo, hi) = occupied(halo, self.profile.step(level));
+                // Include a guard cell for rounded endpoints. The original
+                // point-to-box test decides the exact set, including ties.
+                let size = shape.as_ivec3();
+                let end = minimum.saturating_add(size);
+                let first = lo.saturating_sub(IVec3::ONE).max(minimum);
+                let last = hi.saturating_add(IVec3::splat(2)).min(end);
+                if first.cmpge(last).any() {
+                    continue;
+                }
+                for z in first.z..last.z {
+                    for y in first.y..last.y {
+                        for x in first.x..last.x {
+                            let slot = slot_index(start, size, IVec3::new(x, y, z));
+                            if let Some(site) = self.slots.get_mut(slot)
+                                && site.point.clamp(min, max).distance_squared(site.point)
+                                    <= radius * radius
+                            {
+                                invalidate(site);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Unknown or invalid coverage cannot safely exclude any cell.
+            for site in &mut self.slots {
+                invalidate(site);
+            }
         }
         if dirty && change == Change::Power {
             self.burst = 3;
         }
     }
 
-    fn occupied_rows(bounds: Aabb, step: f32) -> (i32, i32) {
-        let row = |y: f32| (y / step - 0.51).clamp(-1.0e7, 1.0e7);
-        let [first, last, _] =
-            Vec3::new(row(bounds.min[1]).ceil(), row(bounds.max[1]).floor(), 0.0)
-                .as_ivec3()
-                .to_array();
-        (first, last)
-    }
-
-    /// Bits 0 and 1 indicate that the fine volume reaches the authored
-    /// bottom and top. An exposed moving edge fades to coarser sampling.
-    /// A resting boundary at a floor or ceiling still has full support.
-    pub fn fixed_edges(&self) -> i32 {
-        let (first, last) = Self::occupied_rows(self.bounds, self.profile.spacing[1]);
-        let base = self.lower[0].y;
-        let rows = i32::try_from(self.profile.dimensions[1]).unwrap_or_default();
-        i32::from(base <= first) | (i32::from(base.saturating_add(rows) > last) << 1)
-    }
-
-    // A centred volume at eye height usually wastes several layers below
-    // ground. Prefer the authored vertical extent while retaining the view
-    // cell, even in free flight. No relocation of individual world sites.
-    fn vertical_start(bounds: Aabb, height: i32, step: f32, center: i32) -> i32 {
-        let centered = center.saturating_sub(height / 2);
-        if bounds.is_empty() {
-            return centered;
-        }
-        let (first, last) = Self::occupied_rows(bounds, step);
-        let upper = last.saturating_sub(height.saturating_sub(1));
-        centered
-            .clamp(first.min(upper), first.max(upper))
-            .clamp(center.saturating_sub(height.saturating_sub(1)), center)
-    }
-
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Grid dimensions are at most 22 and positions are clamped before signed vector arithmetic."
+        reason = "Admitted profiles contain at most 50,336 cells and positions are clamped before signed vector arithmetic."
     )]
     fn scroll(&mut self, eye: Vec3) {
-        let [x, y, z] = self.profile.dimensions;
-        let shape = glam::UVec3::new(x, y, z).as_ivec3();
-        let cell_count = shape.x * shape.y * shape.z;
-        for (level, minimum) in self.lower.iter_mut().enumerate() {
+        let [near, _] = self.profile.cells();
+        let grids = self
+            .lower
+            .iter_mut()
+            .zip(&mut self.support)
+            .zip(self.profile.dimensions);
+        for (level, ((minimum, support), size)) in grids.enumerate() {
+            let shape = size.as_ivec3();
+            let cell_count = shape.x * shape.y * shape.z;
             let step = self.profile.step(level);
-            let center = (eye / step)
-                .floor()
-                .clamp(Vec3::splat(-1.0e7), Vec3::splat(1.0e7))
-                .as_ivec3();
-            let mut low = center - shape / 2_i32;
-            low.y = Self::vertical_start(self.bounds, shape.y, step.y, center.y);
+            let center = (eye / step - CENTER).clamp(Vec3::splat(-1.0e7), Vec3::splat(1.0e7));
+            let (first, last) = occupied(self.bounds, step);
+            let span = shape - IVec3::ONE;
+            let fixed = (last - first).cmple(span);
+            // Keep every occupied cell in place on axes that fit. A free
+            // camera can still leave the volume, with room to fade first.
+            let guard = Vec3::splat(4.0);
+            let resting = (first - (span - (last - first)) / 2_i32).as_vec3();
+            let start = center - span.as_vec3();
+            let anchored = resting.clamp(start - guard, center + guard);
+            let scrolling = center - span.as_vec3() * 0.5;
+            let low = Vec3::select(fixed, anchored, scrolling).round().as_ivec3();
+            // Use the intersection of possible rounded windows. At a
+            // torus wrap the retiring and incoming rows both have zero
+            // influence. Authored edges retain full interpolation support.
+            *support = [
+                Vec3::select(fixed, start - guard, scrolling) + Vec3::splat(0.5),
+                Vec3::select(fixed, center + guard, scrolling) + span.as_vec3() - Vec3::splat(0.5),
+            ];
             if low == *minimum {
                 continue;
             }
@@ -277,7 +438,7 @@ impl Field {
                 self.burst = 3;
             }
             *minimum = low;
-            let base = if level == 0 { 0_i32 } else { cell_count };
+            let base = if level == 0 { 0 } else { near };
             for index in 0_i32..cell_count {
                 let local = IVec3::new(
                     index % shape.x,
@@ -285,18 +446,13 @@ impl Field {
                     index / (shape.x * shape.y),
                 );
                 let cell = low + local;
-                let torus = cell.rem_euclid(shape);
-                let flat = base + torus.x + shape.x * (torus.y + shape.y * torus.z);
-                let Some(site) = self
-                    .slots
-                    .get_mut(usize::try_from(flat).unwrap_or(usize::MAX))
-                else {
+                let Some(site) = self.slots.get_mut(slot_index(base, shape, cell)) else {
                     continue;
                 };
                 if site.cell == cell && site.active {
                     continue;
                 }
-                let point = (cell.as_vec3() + Vec3::new(0.43, 0.51, 0.57)) * step;
+                let point = (cell.as_vec3() + CENTER) * step;
                 let active = self.rooms.iter().any(|room| {
                     point.cmpge(Vec3::from_array(room.min)).all()
                         && point.cmple(Vec3::from_array(room.max)).all()
@@ -313,6 +469,60 @@ impl Field {
         }
     }
 
+    pub fn initialized(&self) -> bool {
+        self.lower[0] != IVec3::splat(i32::MIN)
+    }
+
+    // The first picture must not expose partially installed neighbours.
+    // Give it a guard of two cells for the biased interpolation footprints.
+    // The remaining volume converges in the ordinary background rotation.
+    pub fn prime(&mut self, eye: Vec3, frustum: &Frustum) {
+        self.frame = 1;
+        self.scroll(eye);
+        self.jobs.clear();
+        self.active = 0;
+        self.switched = 0;
+        for site in self.slots.iter_mut().filter(|site| site.active) {
+            self.active = self.active.saturating_add(1);
+            let outer = site.flags & COARSE;
+            let pitch = self.profile.step(usize::from(outer != 0));
+            if !frustum.intersects_aabb(&Aabb {
+                min: pitch.mul_add(Vec3::splat(-2.0), site.point).to_array(),
+                max: pitch.mul_add(Vec3::splat(2.0), site.point).to_array(),
+            }) {
+                continue;
+            }
+            let flags = outer | MOVED | ALL_SECTORS;
+            self.jobs.push(
+                site.cell
+                    .extend(i32::try_from(flags).unwrap_or_default())
+                    .to_array(),
+            );
+            site.flags = outer;
+            site.samples = CONVERGED;
+            site.last = self.frame;
+        }
+        self.complete = self.jobs.len();
+    }
+
+    /// Casters and switches refresh all eight angular strata together. Extra
+    /// trace groups follow the ordinary group for each job, in probe order.
+    pub fn trace_groups(&self) -> u32 {
+        let extra = self
+            .complete
+            .saturating_mul(usize::from(PHASES.saturating_sub(1)));
+        u32::try_from(self.jobs.len().saturating_add(extra)).unwrap_or_default()
+    }
+
+    /// Evaluate switched sites once before their neighbours sample
+    /// them, so later bounces respond in the same frame.
+    pub fn switch_groups(&self) -> [u32; 2] {
+        [
+            u32::try_from(self.switched).unwrap_or_default(),
+            u32::from(PHASES),
+        ]
+    }
+
     /// Decreasing urgency with range never overrules unbounded update age.
     /// Even probes behind the camera participate in off-screen bounce.
     pub fn schedule(&mut self, eye: Vec3, frustum: &Frustum) {
@@ -320,75 +530,169 @@ impl Field {
         self.scroll(eye);
         self.candidates.clear();
         self.jobs.clear();
+        self.complete = 0;
+        self.switched = 0;
         self.active = 0;
+        let mut foreground = 0_usize;
+        let mut moving = 0_usize;
+        let mut switched = 0_usize;
+        let axis = frustum.perspective_direction();
+        // Express priority in frames of work. A full refresh can take
+        // much longer in a large building than in a single room.
+        let sweep = self
+            .slots
+            .len()
+            .checked_div(self.profile.updates)
+            .unwrap_or_default();
+        let cycle = f32::from(u16::try_from(sweep).unwrap_or(u16::MAX)).max(32.0);
         for (index, site) in self
             .slots
-            .iter()
+            .iter_mut()
             .enumerate()
             .filter(|(_, site)| site.active)
         {
             self.active = self.active.saturating_add(1);
             let age = self.frame.wrapping_sub(site.last);
             let near = site.flags & COARSE == 0;
-            let seen = frustum.intersects_aabb(&Aabb::from_point(site.point.to_array()));
+            // A site just outside the view can support visible surfaces.
+            let [dx, dy, dz] = self.profile.step(usize::from(!near)).to_array();
+            let [x, y, z] = site.point.to_array();
+            let seen = frustum.intersects_aabb(&Aabb {
+                min: [x - dx, y - dy, z - dz],
+                max: [x + dx, y + dy, z + dz],
+            });
             let changed = site.flags & (RESET | MOVED) != 0;
+            // Nearby sites also feed the later bounce from surfaces just
+            // outside the frustum. Give them time to exchange radiance
+            // before the camera moves through their interpolation cells.
             let range = site.point.distance(eye);
-            if !changed && site.samples >= 8 && age < if near && seen { 20 } else { 80 } {
+            let proximity = (1.0 - range / (8.0 * self.profile.spacing[0])).max(0.0);
+            let important = seen || proximity > 0.0;
+            let refining = site.samples < if important { CONVERGED } else { PHASES };
+            if !changed && !refining && age < if near && seen { 20 } else { 80 } {
                 continue;
             }
-            let interest = if seen { 1.0 } else { 0.42 };
-            // Give a new outer cell the priority of a fine probe about 7 m
-            // away. This puts distant receivers in the first visible batch
-            // without delaying nearby contacts or oversampling the coarse grid.
-            let detail = if near {
+            if seen && site.influence >= 0.5 {
+                switched = switched.saturating_add(1);
+            }
+            if seen && (changed || refining) {
+                foreground = foreground.saturating_add(1);
+            }
+            let wait = f32::from(u16::try_from(age).unwrap_or(u16::MAX));
+            let interest = if seen {
                 1.0
-            } else if seen && site.samples == 0 {
-                1.05
+            } else if site.samples == 0 {
+                // Seed the background before nearby sites spend another
+                // rotation refining. Turning must not expose empty cells.
+                proximity.mul_add(0.35, 0.65)
             } else {
-                0.30
+                proximity.mul_add(0.70, 0.30)
             };
-            let recency = if site.flags & RESET != 0 {
-                80.0
+            // Service genuine changes before refinement. Prefer strong
+            // light changes, then rotate through other dirty sites.
+            // The bounded bonuses cannot starve an older offscreen update.
+            let benefit = if site.samples == 0 {
+                2.0_f32.mul_add(cycle, if near { 0.0 } else { 4.0 })
             } else if changed {
-                16.0
+                // At distance, prioritize the centre of the view. Nearby
+                // sites can cover much of the screen even at the edge
+                // of the frustum, so preserve their proximity priority.
+                let mut influence = site.influence;
+                if influence > 0.0 && axis != Vec3::ZERO && range > 0.0 {
+                    let relative = Vec3::new(x - eye.x, y - eye.y, z - eye.z);
+                    let cosine = (axis.dot(relative) / range).clamp(0.0, 1.0);
+                    let projected = cosine * cosine * cosine;
+                    influence *= proximity.mul_add(1.0 - projected, projected);
+                }
+                32.0_f32.mul_add(wait.min(8.0), influence.mul_add(16.0, 3.0) * cycle)
+            } else if site.samples < PHASES {
+                proximity.mul_add(0.5, 1.5) * cycle
+            } else if refining {
+                (1.0 + proximity) * cycle
             } else {
                 0.0
             };
-            let wait = f32::from(u16::try_from(age).unwrap_or(u16::MAX));
-            let importance = interest * detail;
-            let priority = wait.mul_add(
-                0.18 + importance,
-                importance * (recency + 40.0 / (1.0 + range)),
-            );
-            self.candidates.push(Candidate { index, priority });
+            let priority =
+                wait.mul_add(0.25 + interest, interest * (benefit + 40.0 / (1.0 + range)));
+            let motion_age = site.age_motion();
+            moving = moving.saturating_add(usize::from(motion_age != 0));
+            self.candidates.push(Candidate {
+                index,
+                priority,
+                motion_age,
+            });
         }
-        let count = if self.burst != 0 {
-            self.profile.burst
+        let count = if self.burst != 0 || foreground > self.profile.updates {
+            // Keep the visible part of a switched light together. Use
+            // only slots already admitted in the fixed dispatch buffer.
+            self.profile.burst.max(switched).min(MAX_UPDATES)
         } else {
             self.profile.updates
         };
+        if self.burst == 0 && moving > self.profile.updates {
+            self.spread_motion(moving);
+        }
         self.burst = self.burst.saturating_sub(1);
         if self.candidates.len() > count {
-            let _boundary = self.candidates.select_nth_unstable_by(count, |a, b| {
-                b.priority
-                    .total_cmp(&a.priority)
-                    .then(a.index.cmp(&b.index))
-            });
+            let _boundary = self
+                .candidates
+                .select_nth_unstable_by(count, Candidate::priority_order);
             self.candidates.truncate(count);
         }
+        self.fill_jobs();
+    }
+
+    // Smooth a crowd's repeated motion across at most three ordinary
+    // batches where capacity permits. Prefer the oldest pending sites,
+    // then visible and nearby support. A deadline releases the remaining
+    // work to normal scheduling even under continuous invalidation.
+    // Spare slots stay available for first coverage and refinement.
+    fn spread_motion(&mut self, moving: usize) {
+        let batch = self
+            .profile
+            .updates
+            .max(moving.div_ceil(usize::from(MOTION_FRAMES)));
+        let _boundary = self.candidates.select_nth_unstable_by(batch, |a, b| {
+            b.motion_age
+                .cmp(&a.motion_age)
+                .then_with(|| a.priority_order(b))
+        });
+        let mut admitted = 0_usize;
+        self.candidates.retain(|work| {
+            if work.motion_age == 0 {
+                return true;
+            }
+            admitted = admitted.saturating_add(1);
+            admitted <= batch || work.motion_age >= MOTION_FRAMES
+        });
+    }
+
+    fn fill_jobs(&mut self) {
         for candidate in &self.candidates {
             if let Some(site) = self.slots.get_mut(candidate.index) {
+                let index = self.jobs.len();
                 self.jobs.push(
                     site.cell
                         .extend(i32::try_from(site.flags).unwrap_or_default())
                         .to_array(),
                 );
                 site.last = self.frame;
-                site.samples = if site.flags & (RESET | MOVED) != 0 {
+                site.samples = if site.needs_full_update() {
+                    // Keep these jobs first so the extra groups need no index buffer.
+                    self.jobs.swap(self.complete, index);
+                    if site.flags & RESET != 0 {
+                        self.jobs.swap(self.switched, self.complete);
+                        self.switched = self.switched.saturating_add(1);
+                    }
+                    self.complete = self.complete.saturating_add(1);
+                    PHASES
+                } else if site.flags & (RESET | MOVED) != 0 {
                     1
                 } else {
                     site.samples.saturating_add(1)
                 };
+                site.motion_age = 0;
+                site.influence = 0.0;
                 site.flags &= COARSE;
             }
         }

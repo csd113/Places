@@ -609,6 +609,7 @@ pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {
         "let color = material.emission_color *",
         "fn fs_main(",
         "fn fs_main_raw(",
+        "fn fs_probe(",
         "fn fs_emission_blend(",
     ] {
         if !base.contains(marker) {
@@ -631,6 +632,7 @@ pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {
     for name in [
         "fs_main",
         "fs_main_raw",
+        "fs_probe",
         "fs_cutout",
         "fs_cutout_raw",
         "fs_emission",

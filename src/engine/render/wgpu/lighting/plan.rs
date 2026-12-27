@@ -2,7 +2,7 @@
 //! world stays alive until every replacement buffer and target is valid.
 
 use super::{Cabin, Grid, HEADER, Header, LIGHT_BYTES, Sources, probes};
-use crate::engine::level::LevelDef;
+use crate::engine::level::{LevelDef, RoomDef};
 use crate::engine::lighting::{indirect::Profile, shadows::Budget};
 use crate::engine::quality::QualityLevel;
 
@@ -40,7 +40,7 @@ impl Plan {
             .map(|lift| lift.stops.iter().filter(|stop| stop.is_landing()).count())
             .try_fold(0_usize, usize::checked_add)
             .ok_or("Elevator light count overflow")?;
-        Self::for_sources(limits, quality, sources, geometry, cabins)
+        Self::for_sources(limits, quality, sources, geometry, cabins, &level.rooms)
     }
 
     pub(in crate::engine::render::wgpu) fn for_sources(
@@ -49,6 +49,7 @@ impl Plan {
         sources: &Sources,
         geometry: u64,
         cabins: usize,
+        rooms: &[RoomDef],
     ) -> Result<Self, String> {
         let (local, fixed) = sources.installed_counts();
         // Every live actor may own a glow, plus the cabin practicals and both beams.
@@ -62,7 +63,11 @@ impl Plan {
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
         let grid = Grid::new(quality, local.saturating_add(capacity), limit)?;
-        let shadows = Budget::new(quality, fixed.saturating_add(cabins).saturating_add(2));
+        let shadows = Budget::new(
+            quality,
+            fixed.saturating_add(cabins).saturating_add(2),
+            limits.max_texture_array_layers,
+        );
         let light_bytes = u64::from(reserved)
             .saturating_mul(LIGHT_BYTES)
             .saturating_add(HEADER);
@@ -74,11 +79,15 @@ impl Plan {
         let jobs = probes::job_bytes();
         let layers = u64::from(shadows.layers());
         let cameras = layers.saturating_mul(super::super::world::CAMERA_UNIFORM_SIZE);
-        let pool = Profile::new(quality).texture_size();
-        let largest = [geometry, masks, light_bytes, grid.bytes]
-            .into_iter()
-            .max()
-            .unwrap_or(0);
+        let profile = Profile::new(quality, rooms);
+        let pool = profile.texture_size();
+        let [near, far] = profile.cells();
+        let first_view = u64::from(near.saturating_add(far)).saturating_mul(16);
+        let largest = geometry
+            .max(masks)
+            .max(light_bytes)
+            .max(grid.bytes)
+            .max(probes::INTERSECTION_BYTES);
         if largest > limit {
             return Err(format!(
                 "Lighting requires a {largest} byte storage binding, device limit {limit}"
@@ -90,8 +99,10 @@ impl Plan {
                 .chain(probes::SCRATCH)
                 .chain([shadows.edge])
                 .any(|extent| extent > limits.max_texture_dimension_2d)
-            || grid.words.max(grid.cells.div_ceil(64)).max(512)
+            // Up to eight trace groups for each of the 512 update slots.
+            || grid.words.max(grid.cells.div_ceil(64)).max(8 * 512)
                 > limits.max_compute_workgroups_per_dimension
+            || first_view > limits.max_buffer_size
             || cameras > limits.max_buffer_size
             || jobs > limits.max_uniform_buffer_binding_size
         {
@@ -110,6 +121,7 @@ impl Plan {
             grid.bytes,
             masks,
             probes,
+            probes::INTERSECTION_BYTES,
             jobs,
         ]
         .into_iter()
@@ -118,7 +130,8 @@ impl Plan {
         let staging = [3 * 64_u64, cameras, light_bytes, jobs]
             .into_iter()
             .fold(0_u64, u64::saturating_add)
-            .saturating_mul(2);
+            .saturating_mul(2)
+            .saturating_add(first_view);
         let [x, y, z] = grid.dimensions;
         let mut header = Header {
             grid: [x, y, z, 1],

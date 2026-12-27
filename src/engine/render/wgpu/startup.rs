@@ -90,6 +90,8 @@ pub(super) struct WorldPipelines {
     surface: WorldPipeline,
     capture: WorldPipeline,
     scene: WorldPipeline,
+    probe_receivers: WorldPipeline,
+    capture_receivers: WorldPipeline,
     emissive: WorldPipeline,
 }
 
@@ -141,6 +143,28 @@ impl WorldPipelines {
             true,
         );
         timer.step("world-scene");
+        let probe_receivers = WorldPipeline::with_state(
+            device,
+            &shader,
+            wgpu::TextureFormat::Rgba32Uint,
+            textures,
+            materials,
+            environment,
+            wgpu::FrontFace::Ccw,
+            false,
+            true,
+        );
+        let capture_receivers = WorldPipeline::with_state(
+            device,
+            &shader,
+            wgpu::TextureFormat::Rgba32Uint,
+            textures,
+            materials,
+            environment,
+            wgpu::FrontFace::Cw,
+            false,
+            true,
+        );
         let emissive = if SCENE_FORMAT == super::EMISSIVE_FORMAT {
             scene.fork(device)
         } else {
@@ -174,6 +198,8 @@ impl WorldPipelines {
             surface,
             capture,
             scene,
+            probe_receivers,
+            capture_receivers,
             emissive,
         }
     }
@@ -183,6 +209,8 @@ impl WorldPipelines {
         renderer.world_pipeline = Some(self.surface);
         renderer.capture_pipeline = Some(self.capture);
         renderer.scene_pipeline = Some(self.scene);
+        renderer.receiver_pipeline = Some(self.probe_receivers);
+        renderer.capture_receiver_pipeline = Some(self.capture_receivers);
         renderer.emissive_pipeline = Some(self.emissive);
     }
 }

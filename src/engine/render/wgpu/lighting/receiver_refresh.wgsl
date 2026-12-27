@@ -1,0 +1,185 @@
+@group(0) @binding(2) var<storage,read> bodies: array<RayBranch>;
+@group(0) @binding(3) var<storage,read> actors: array<VisibilityNode>;
+@group(0) @binding(4) var<uniform> view: ProbeView;
+@group(0) @binding(5) var<storage,read_write> patches: array<PathTile>;
+struct Changes {
+    amount: vec4<u32>,
+    bounds: array<array<vec4<f32>,2>,32>,
+};
+@group(0) @binding(6) var<uniform> movement: Changes;
+
+@group(0) @binding(7) var<storage,read> posed_materials: array<vec4<u32>>;
+// The shared traversal declares this type but refresh only reads pose roots.
+@group(0) @binding(9) var<storage,read> posed_faces: array<VisibilityTriangle>;
+@group(0) @binding(8) var<storage,read_write> changes: array<vec2<u32>>;
+
+// Test the entire cone, from the probe to all possible endpoints,
+// against the union of old and new bounds accumulated since submission.
+fn clear_of_motion(p: vec3<f32>, center: vec3<f32>, radius: vec3<f32>) -> bool {
+    if movement.amount.x==0u {return true;}
+    if movement.amount.x>32u {return false;}
+    let guard = radius+max(vec3<f32>(0.001),abs(p)*0.00001);
+    let delta = center-p;
+    let parallel = abs(delta)<vec3<f32>(1.0e-12);
+    let inv = 1.0/select(delta,vec3<f32>(1.0),parallel);
+    let ray = Ray(p,0.0,delta,1.0);
+    for (var i = 0u; i<movement.amount.x; i++) {
+        let low = movement.bounds[i][0].xyz-guard;
+        let high = movement.bounds[i][1].xyz+guard;
+        if ray_box(low,high,ray,inv,parallel,1.0) {return false;}
+    }
+    return true;
+}
+// Expand each node by the endpoint box. A segment to any endpoint
+// lies inside this swept box. Leaves are classified individually.
+// Overflow or an unrepresentable reference requests subdivision.
+fn collect_mesh(origin: vec3<f32>, delta: vec3<f32>, radius: vec3<f32>,
+                mesh: u32, instance: u32, slot: u32, prior: u32) -> u32 {
+    let parallel = abs(delta)<vec3<f32>(1.0e-12);
+    let inv = 1.0/select(delta,vec3<f32>(1.0),parallel);
+    let header = trace_word(instance,mesh);
+    let ray = Ray(origin,0.0,delta,1.0);
+    var index = 0u;
+    var count = prior;
+    while index<header.x {
+        let address = mesh+1u+index*2u;
+        let a = trace_word(instance,address);
+        let b = trace_word(instance,address+1u);
+        let low = bitcast<vec3<f32>>(a.xyz)-radius;
+        let high = bitcast<vec3<f32>>(b.xyz)+radius;
+        let overlap = ray_box(low,high,ray,inv,parallel,1.0);
+        if !overlap && a.w==0u {
+            if b.w<=index || b.w>header.x {return MAX_FACES+1u;}
+            index = b.w;
+            continue;
+        }
+        index++;
+        if a.w==0u || !overlap {continue;}
+        if b.w>header.z || a.w>header.z-b.w {return MAX_FACES+1u;}
+        for (var j = 0u; j<a.w; j++) {
+            let address_triangle = mesh+header.y+4u*(b.w+j);
+            let row = trace_word(instance,address_triangle);
+            if row.w==1u {continue;}
+            let kind = classify(origin,delta,radius,bitcast<vec3<f32>>(row.xyz),
+                bitcast<vec3<f32>>(trace_word(instance,address_triangle+1u).xyz),
+                bitcast<vec3<f32>>(trace_word(instance,address_triangle+2u).xyz),instance==0u);
+            if kind==0u {continue;}
+            if kind==2u && row.w==0u && instance==0u {return COMPLETE;}
+            if count>=MAX_FACES {return MAX_FACES+1u;}
+            if address_triangle>=0x400000u || instance>=1024u {return MAX_FACES+1u;}
+            patches[slot].faces[count] = address_triangle|(instance<<22u);
+            count++;
+        }
+    }
+    return count;
+}
+
+fn collect_bodies(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>,
+                  slot: u32, fixed: u32) -> u32 {
+    let delta = mid-origin;
+    let ray = Ray(origin,0.0,delta,1.0);
+    let parallel = abs(delta)<vec3<f32>(1.0e-12);
+    let inv = 1.0/select(delta,vec3<f32>(1.0),parallel);
+    var count = fixed;
+    if count>MAX_FACES {return count;}
+    var index = 0u;
+    while index<view.counts.x {
+        let b = bodies[index];
+        if !ray_box(b.low-radius,b.high+radius,ray,inv,parallel,1.0) {
+            if b.escape<=index || b.escape>view.counts.x {return MAX_FACES+1u;}
+            index = b.escape;
+            continue;
+        }
+        index++;
+        if b.mesh==RAY_INVALID {continue;}
+        let p = vec4<f32>(origin,1.0)*b.local;
+        let v = vec4<f32>(delta,0.0)*b.local;
+        let scale = mat3x3<f32>(abs(b.local[0].xyz),abs(b.local[1].xyz),abs(b.local[2].xyz));
+        count = collect_mesh(p,v,radius*scale+0.0001,b.mesh,index,slot,count);
+        if count>MAX_FACES {return count;}
+    }
+    return count;
+}
+
+// Pose indices are never retained. Only a conservative intersection
+// with a current root requires the per-receiver posed traversal.
+fn over_actor(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>) -> bool {
+    let delta = mid-origin;
+    let ray = Ray(origin,0.0,delta,1.0);
+    let parallel = abs(delta)<vec3<f32>(1.0e-12);
+    let inv = 1.0/select(delta,vec3<f32>(1.0),parallel);
+    var index = 0u;
+    while index<view.counts.y {
+        let node = actors[index];
+        if node.escape<=index || node.escape>view.counts.y {return true;}
+        if ray_box(node.minimum-radius,node.maximum+radius,ray,inv,parallel,1.0) {return true;}
+        index = node.escape;
+    }
+    return false;
+}
+
+// Every ray in the biased fine footprint stays inside this box. Mark
+// old and new rigid coverage. Never retain results near a posed root,
+// so a departed actor cannot leave behind a false blocker.
+fn mark_cell(index: u32) {
+    let dims = view.size_frame.xyz;
+    let volume = dims.x*dims.y*dims.z;
+    let capacity = arrayLength(&changes);
+    if index>=volume || volume+2u>capacity {return;}
+    let offset = vec3<u32>(index%dims.x,(index/dims.x)%dims.y,index/(dims.x*dims.y));
+    let base = probe_minimum(view,false)+vec3<i32>(offset);
+    let step = probe_step(view,false);
+    let center = probe_position(view,base,false)+step*0.5;
+    let radius = step*1.06+max(vec3<f32>(0.001),abs(center)*0.00001);
+    let clear = clear_of_motion(center,center,radius);
+    let posed = over_actor(center,center,radius);
+    changes[capacity-1u-index] = vec2<u32>(u32(clear),u32(!posed));
+}
+
+@compute @workgroup_size(64)
+fn refresh(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
+    // The two-row pass after primary lookup visits new requests only.
+    let requests = grid.y==2u;
+    let index = id.x+id.y*grid.x*64u;
+    if !requests {mark_cell(index);}
+    if index>=arrayLength(&patches) {return;}
+    let claimed = atomicLoad(&patches[index].busy);
+    if requests && claimed==0u {return;}
+    var k = patches[index].key;
+    if claimed!=0u {
+        k = patches[index].request;
+        patches[index].key = k;
+        atomicStore(&patches[index].last,view.size_frame.w);
+        atomicStore(&patches[index].busy,0u);
+    } else {
+        if k.w==0 {return;}
+        if view.size_frame.w-atomicLoad(&patches[index].last)>12u {
+            patches[index].key = vec4<i32>(0);
+            return;
+        }
+    }
+    let code = u32(k.w);
+    let spacing = probe_step(view,(code&8u)!=0u);
+    let scale = patch_scale((code>>1u)&3u,code>>22u);
+    let center = vec3<f32>(k.xyz)/scale;
+    let offset = vec3<i32>((vec3<u32>(code)>>vec3<u32>(4u,10u,16u))&vec3<u32>(63u))-32;
+    let base = vec3<i32>(floor(center/spacing-PROBE_CENTER));
+    let site = (vec3<f32>(base+offset)+PROBE_CENTER)*spacing;
+    // Include rounding of site, position and the reconstructed direction.
+    let guard = max(vec3<f32>(0.00005),max(abs(site),abs(center))*0.000001);
+    let radius = vec3<f32>(0.5)/scale+guard;
+    var count = patches[index].count;
+    if claimed!=0u || !clear_of_motion(site,center,radius) {
+        // Body motion only changes the suffix. Rebuild the fixed part on
+        // first use or when a replacement field takes over this target.
+        if claimed!=0u || movement.amount.y!=0u {
+            patches[index].fixed_count = collect_mesh(site,center-site,radius,0u,0u,index,0u);
+        }
+        count = collect_bodies(site,center,radius,index,patches[index].fixed_count);
+    }
+    if count!=COMPLETE && (count&~CHECK_POSES)<=MAX_FACES {
+        count &= ~CHECK_POSES;
+        if over_actor(site,center,radius) {count |= CHECK_POSES;}
+    }
+    patches[index].count = count;
+}

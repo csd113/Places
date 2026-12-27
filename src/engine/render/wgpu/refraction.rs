@@ -9,7 +9,7 @@ use crate::engine::render::common::{
 };
 use crate::engine::spatial::Aabb;
 
-use super::world::{WorldDraw, WorldFrame, WorldVertex};
+use super::world::{WorldDraw, WorldFrame, WorldVertex, projected_region};
 
 pub const GLASS_DISPLACEMENT: f32 = 12.0;
 pub const LEGACY_GLASS_FROST_RADIUS: f32 = 1.5;
@@ -142,53 +142,6 @@ pub fn visible_glass(surfaces: &[GlassSurface], frame: &WorldFrame) -> Option<Gl
         })
 }
 
-fn copy_region(matrix: Mat4, size: DrawableSize, bounds: Aabb, padding: f32) -> CopyRegion {
-    let full = ([0, 0], size);
-    let mut minimum = [1.0_f32; 2];
-    let mut maximum = [0.0_f32; 2];
-    for x in [bounds.min[0], bounds.max[0]] {
-        for y in [bounds.min[1], bounds.max[1]] {
-            for z in [bounds.min[2], bounds.max[2]] {
-                let clip = matrix.mul_vec4(glam::Vec4::new(x, y, z, 1.0));
-                if !clip.is_finite() || clip.w <= 0.0001 {
-                    return full;
-                }
-                let uv = [
-                    (clip.x / clip.w).mul_add(0.5, 0.5),
-                    (clip.y / clip.w).mul_add(-0.5, 0.5),
-                ];
-                for ((low, high), value) in minimum.iter_mut().zip(&mut maximum).zip(uv) {
-                    *low = low.min(value);
-                    *high = high.max(value);
-                }
-            }
-        }
-    }
-    // GPU texture dimensions fit exact f32 integers. Conversion back is
-    // bounded to the image before the external numeric conversion.
-    let dimensions = glam::UVec2::new(size.width, size.height).as_vec2();
-    let low = glam::Vec2::new(
-        minimum[0].mul_add(dimensions.x, -padding),
-        minimum[1].mul_add(dimensions.y, -padding),
-    )
-    .floor()
-    .clamp(glam::Vec2::ZERO, dimensions)
-    .as_uvec2();
-    let high = glam::Vec2::new(
-        maximum[0].mul_add(dimensions.x, padding),
-        maximum[1].mul_add(dimensions.y, padding),
-    )
-    .ceil()
-    .clamp(glam::Vec2::ZERO, dimensions)
-    .as_uvec2();
-    let extent = DrawableSize::new(high.x.saturating_sub(low.x), high.y.saturating_sub(low.y));
-    if extent.is_empty() {
-        full
-    } else {
-        ([low.x, low.y], extent)
-    }
-}
-
 /// The plane bounds include every range that can sample this capture. Match
 /// the maximum ripple displacement or roughness blur in the reflection shaders,
 /// with two more texels for bilinear taps and projection rounding.
@@ -199,7 +152,7 @@ pub(super) fn planar_capture_region(
 ) -> CopyRegion {
     let radius = if plane.pool { 0.012 } else { 0.035 };
     let edge = UVec2::new(size.width, size.height).as_vec2().max_element();
-    copy_region(matrix, size, plane.bounds, edge.mul_add(radius, 2.0))
+    projected_region(matrix, size, plane.bounds, edge.mul_add(radius, 2.0))
 }
 
 fn union_regions(([ax, ay], left): CopyRegion, ([bx, by], right): CopyRegion) -> CopyRegion {
@@ -234,12 +187,12 @@ pub fn scene_copy_region(
     water: Option<Aabb>,
     glass: Option<(GlassBounds, Vec2)>,
 ) -> Option<CopyRegion> {
-    let water_region = water.map(|bounds| copy_region(matrix, size, bounds, WATER_PADDING));
+    let water_region = water.map(|bounds| projected_region(matrix, size, bounds, WATER_PADDING));
     let glass_region = glass.map(|(visible, scale)| {
         // Include the frost taps beyond maximum displacement, one texel for
         // bilinear filtering, and one for raster/projection rounding.
         let padding = visible.sample_radius.mul_add(scale.max_element(), 2.0);
-        copy_region(matrix, size, visible.bounds, padding)
+        projected_region(matrix, size, visible.bounds, padding)
     });
     match (water_region, glass_region) {
         (Some(wet), Some(pane)) => Some(union_regions(wet, pane)),

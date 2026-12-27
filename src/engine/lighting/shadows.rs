@@ -70,16 +70,22 @@ pub struct Budget {
 }
 
 impl Budget {
-    pub fn new(quality: QualityLevel, count: usize) -> Self {
+    pub fn new(quality: QualityLevel, count: usize, layer_limit: u32) -> Self {
         let (edge, sets, refresh) = match quality {
             QualityLevel::Low => (256, 12, 3),
             QualityLevel::Medium => (384, 16, 4),
             QualityLevel::High => (512, 24, 6),
             QualityLevel::Ultra => (768, 32, 8),
         };
+        // Use available array layers to keep fixed lights at the same
+        // resolution throughout the view. Bound expansion by the number
+        // of compact sets the original pool could already hold. Admission
+        // still checks the actual allocation, including replacement overlap.
+        let available = usize::try_from(layer_limit / FACES).unwrap_or(0);
+        let limit = available.clamp(sets, sets.saturating_mul(SETS_PER_CUBE));
         Self {
             edge,
-            sets: sets.min(count).max(1),
+            sets: limit.min(count).max(1),
             refresh,
         }
     }
@@ -248,6 +254,8 @@ struct Entry {
     projection: Projection,
     /// A pending set must never sample depth from the previous occupant.
     pending: u8,
+    // A pending face without bounds requires an unconditional refresh.
+    regions: [Option<Aabb>; 6],
     age: u32,
     selected: bool,
 }
@@ -255,16 +263,26 @@ struct Entry {
 #[derive(Clone, Copy)]
 pub struct Resident {
     pub layer: u32,
-    pub mask: u8,
     pub projection: Projection,
 }
 
-impl Resident {
+pub struct Update {
+    pub resident: Resident,
+    pub mask: u8,
+    pub regions: [Option<Aabb>; 6],
+}
+
+impl Update {
     /// A complete layer can use a single attachment clear. A partial
     /// update must preserve every other face on the same layer.
-    pub const fn replaces_layer(self, face: u32) -> bool {
+    pub fn replaces_layer(&self, face: u32) -> bool {
         let layer = if face < 4 { 0x0f } else { 0x30 };
-        self.mask & layer == self.projection.faces() & layer
+        self.mask & layer == self.resident.projection.faces() & layer
+            && self
+                .regions
+                .iter()
+                .enumerate()
+                .all(|(index, region)| layer & (1 << index) == 0 || region.is_none())
     }
 }
 
@@ -283,7 +301,7 @@ pub struct ShadowCache {
     compact: Vec<Option<Entry>>,
     candidates: Vec<Candidate>,
     pub assignments: Vec<Option<Resident>>,
-    pub updates: Vec<Resident>,
+    pub updates: Vec<Update>,
     initialized: bool,
 }
 
@@ -312,10 +330,25 @@ impl ShadowCache {
         for entry in self.full.iter_mut().chain(&mut self.compact).flatten() {
             if let Some(changes) = regions {
                 for &bounds in changes {
-                    entry.pending |= entry.projection.affected(bounds);
+                    let mask = entry.projection.affected(bounds);
+                    // Include both vacated and occupied regions. In particular a
+                    // second invalidation before scheduling cannot narrow a
+                    // deferred refresh or override a loss of history.
+                    for (face, region) in entry.regions.iter_mut().enumerate() {
+                        let bit = 1 << face;
+                        if mask & bit != 0 {
+                            *region = if entry.pending & bit == 0 {
+                                Some(bounds)
+                            } else {
+                                region.map(|old| old.union(&bounds))
+                            };
+                        }
+                    }
+                    entry.pending |= mask;
                 }
             } else {
                 entry.pending = entry.projection.faces();
+                entry.regions = [None; 6];
             }
         }
     }
@@ -328,23 +361,22 @@ impl ShadowCache {
         self.candidates.clear();
         for (index, light) in lights.iter().enumerate().filter(|(_, light)| light.casts()) {
             let resident = self.resident(light.id);
-            let (priority, edge) = match light.emitter {
+            let priority = match light.emitter {
                 Emitter::Spot(_) => {
                     if light.id == LightId::Beam(Spotlight::Local) {
                         // Local beam retains its own higher-resolution depth target.
                         continue;
                     }
-                    (1.0e5, self.budget.edge)
+                    1.0e5
                 }
                 Emitter::Attachment(moving) => {
-                    let priority = (moving.radius + 0.25) / (moving.position.distance(eye) + 0.25);
-                    (priority, self.budget.edge)
+                    (moving.radius + 0.25) / (moving.position.distance(eye) + 0.25)
                 }
                 Emitter::Global(sun) => {
                     if !sun.cast_shadows {
                         continue;
                     }
-                    (1.0e6, self.budget.edge)
+                    1.0e6
                 }
                 Emitter::Local(local) => {
                     let center = Vec3::from_array(local.source.position);
@@ -357,19 +389,7 @@ impl ShadowCache {
                     let visible = frustum.intersects_aabb(&bounds);
                     let distance = (center - eye).length();
                     let importance = (range + 0.25) / (distance + 0.25);
-                    let priority = importance * if visible { 1.0 } else { 0.18 };
-                    let threshold =
-                        if resident.is_some_and(|r| r.projection.edge == self.budget.edge) {
-                            0.42
-                        } else {
-                            0.55
-                        };
-                    let edge = if importance < threshold {
-                        self.budget.edge / 2
-                    } else {
-                        self.budget.edge
-                    };
-                    (priority, edge)
+                    importance * if visible { 1.0 } else { 0.18 }
                 }
             };
             self.candidates.push(Candidate {
@@ -381,15 +401,48 @@ impl ShadowCache {
                     } else {
                         1.0
                     },
-                projection: Projection::for_light(light.emitter, eye, edge),
+                projection: Projection::for_light(light.emitter, eye, self.budget.edge),
             });
         }
+        self.pack_under_pressure(lights);
         self.candidates.sort_unstable_by(|a, b| {
             b.priority
                 .total_cmp(&a.priority)
                 .then_with(|| a.id.cmp(&b.id))
         });
         self.partition_layers();
+    }
+
+    fn pack_under_pressure(&mut self, lights: &[LiveLight]) {
+        // Every three packed local projections save two full cubes.
+        // Minimize the number packed. Shorter reaches have a smaller
+        // world-space texel at their far plane. Neither the eye nor
+        // the frustum can change a selected light's sampling pitch.
+        let excess = self.candidates.len().saturating_sub(self.budget.sets);
+        if excess == 0 {
+            return;
+        }
+        let needed = excess
+            .saturating_mul(SETS_PER_CUBE)
+            .div_ceil(SETS_PER_CUBE - 1);
+        self.candidates.sort_unstable_by(|a, b| {
+            a.projection
+                .reach
+                .total_cmp(&b.projection.reach)
+                .then(a.id.cmp(&b.id))
+        });
+        for candidate in self
+            .candidates
+            .iter_mut()
+            .filter(|item| {
+                lights
+                    .get(item.index)
+                    .is_some_and(|light| matches!(light.emitter, Emitter::Local(_)))
+            })
+            .take(needed)
+        {
+            candidate.projection.edge = self.budget.edge / 2;
+        }
     }
 
     fn partition_layers(&mut self) {
@@ -441,7 +494,7 @@ impl ShadowCache {
         self.schedule(lights, eye, frustum, limit);
     }
 
-    /// Fill at most two sets per frame behind the visible atlas. Use the same
+    /// Fill at most twelve faces per frame behind the visible atlas. Use the same
     /// invalidation and fairness rules so motion cannot resurrect stale depth.
     pub fn prefill(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) -> bool {
         self.schedule(lights, eye, frustum, 2);
@@ -449,9 +502,11 @@ impl ShadowCache {
     }
 
     fn schedule(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum, limit: usize) {
-        // Packing saves depth layers, but each rendered face still needs
-        // its own camera. The upload holds one full set per budgeted cube.
-        let upload_limit = limit.min(self.budget.sets);
+        // One camera per drawn face. Several disjoint partial updates can
+        // share the cost of a full refresh without exceeding the upload.
+        let mut remaining = u32::try_from(limit.min(self.budget.sets))
+            .unwrap_or_default()
+            .saturating_mul(FACES);
         self.assignments.clear();
         self.assignments.resize(lights.len(), None);
         self.updates.clear();
@@ -481,12 +536,14 @@ impl ShadowCache {
                 id: candidate.id,
                 projection: candidate.projection,
                 pending: candidate.projection.faces(),
+                regions: [None; 6],
                 age: 0,
                 selected: true,
             });
             if entry.projection != candidate.projection {
                 entry.projection = candidate.projection;
                 entry.pending = candidate.projection.faces();
+                entry.regions = [None; 6];
             }
             let record = Resident {
                 layer: if compact {
@@ -497,14 +554,18 @@ impl ShadowCache {
                     slot.saturating_mul(FACES)
                 },
                 projection: entry.projection,
-                mask: entry.pending,
             };
             if entry.pending != 0 {
-                if self.updates.len() >= upload_limit {
+                let Some(left) = remaining.checked_sub(entry.pending.count_ones()) else {
                     entry.age = entry.age.saturating_add(1);
                     continue;
-                }
-                self.updates.push(record);
+                };
+                remaining = left;
+                self.updates.push(Update {
+                    resident: record,
+                    mask: entry.pending,
+                    regions: std::mem::take(&mut entry.regions),
+                });
                 entry.pending = 0;
                 entry.age = 0;
             }
