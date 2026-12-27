@@ -2027,6 +2027,7 @@ pub(super) fn culling_reflected(model: Mat4) -> Option<bool> {
 enum WorldShaderKind {
     Architecture,
     Model,
+    ResolvedModel,
 }
 
 /// One world pipeline variant's distinguishing state.
@@ -2223,14 +2224,16 @@ pub(super) fn specialized_instances() -> bool {
 fn world_fragment_constants(
     format: wgpu::TextureFormat,
     variant: WorldPipelineVariant,
-) -> [(&'static str, f64); 6] {
+) -> [(&'static str, f64); 7] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
+    let resolved = matches!(variant.shader_kind, WorldShaderKind::ResolvedModel);
     // Opaque, cutout and shadow programs have no scene-read optics.
     let blend = variant.blend.is_some() && format != DEPTH_FORMAT;
     [
         display,
         ("editor_ceiling_gate", f64::from(u8::from(architectural))),
+        ("resolved_indirect", f64::from(u8::from(resolved))),
         ("water_blend_pass", f64::from(u8::from(blend))),
         (
             "ribbed_glass_displacement_pixels",
@@ -2679,6 +2682,7 @@ fn build_entity_pipelines(
 
 struct ModelPipelines {
     opaque: wgpu::RenderPipeline,
+    resolved: Option<wgpu::RenderPipeline>,
     emission: wgpu::RenderPipeline,
     opaque_culled: wgpu::RenderPipeline,
     emission_culled: wgpu::RenderPipeline,
@@ -2720,8 +2724,23 @@ fn build_model_pipelines(
         opaque_culled_reflected,
         emission_culled_reflected,
     ] = build_entity_pipelines(device, layout, shader, format, (state.0, state.1, false));
+    // Gameplay geometry and two-sided models share this program. On
+    // Apple GPUs the unused forward sampler spills registers even when
+    // every pixel has a prepass answer. Keep the generic program for
+    // targets without receiver storage and for all other passes.
+    let resolved = (format == super::postprocess::SCENE_FORMAT
+        && state == (wgpu::FrontFace::Ccw, true)
+        && super::lighting::receivers::metal_tuning(device))
+    .then(|| {
+        build(WorldPipelineVariant {
+            shader_kind: WorldShaderKind::ResolvedModel,
+            label: "places-wgpu-world-resolved",
+            ..opaque
+        })
+    });
     ModelPipelines {
         opaque: scene,
+        resolved,
         emission: bloom,
         opaque_culled,
         emission_culled,
@@ -3295,6 +3314,16 @@ impl WorldPipeline {
             .unwrap_or_else(|| self.prop_pipeline_for(pass, emission))
     }
 
+    fn opaque_model(&self) -> &wgpu::RenderPipeline {
+        let models = &self.programs.models;
+        if self.path_views[0] != self.path_fallback
+            && let Some(resolved) = &models.resolved
+        {
+            return resolved;
+        }
+        &models.opaque
+    }
+
     fn pipeline_for(&self, pass: BatchPass) -> &wgpu::RenderPipeline {
         match pass {
             BatchPass::Opaque => &self.programs.opaque,
@@ -3330,9 +3359,7 @@ impl WorldPipeline {
             EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) && emission => {
                 &self.programs.models.emission
             }
-            EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) => {
-                &self.programs.models.opaque
-            }
+            EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) => self.opaque_model(),
             EntityCullMode::TwoSided if emission => self.emission_pipeline_for(pass),
             EntityCullMode::TwoSided => self.pipeline_for(pass),
         }
@@ -4369,7 +4396,7 @@ impl WorldPipeline {
         } else if pass_kind == BatchPass::Opaque && !geometry.editor_cutaway {
             // Gameplay architecture uses the same two-sided vertex layout
             // and shading as models, without the editor ceiling discard.
-            pass.set_pipeline(&self.programs.models.opaque);
+            pass.set_pipeline(self.opaque_model());
         } else {
             pass.set_pipeline(self.pipeline_for(pass_kind));
         }

@@ -2,7 +2,7 @@
 //! each capture target own their scratch for exactly their target lifetime.
 //! Only the main view keeps a bounded world-space triangle index.
 
-use super::super::compute::{group, pipeline};
+use super::super::compute::{group, pipeline, pipeline_with_constants};
 use super::super::{gpu_timing::GpuTimer, lighting_visibility::StaticVisibility};
 use super::probes::Motion;
 use crate::engine::render::common::view::DrawableSize;
@@ -51,7 +51,27 @@ pub(super) const SUPPORT: &str = paths!(
     include_str!("receiver_support.wgsl")
 );
 
+// These are scheduling and shader specialization choices only. The same
+// receiver data, intersection tests and support tiers run on every backend.
+pub(in crate::engine::render::wgpu) fn metal_tuning(device: &wgpu::Device) -> bool {
+    cfg!(target_arch = "aarch64")
+        && device.adapter_info().backend == wgpu::Backend::Metal
+        && std::env::var_os("PLACES_METAL_LIGHTING_TUNING").is_none_or(|value| value == "1")
+}
+
+const SMALL_EDGE: u32 = 8;
+const DEFAULT_EDGE: u32 = 16;
+
+fn primary_edge(device: &wgpu::Device) -> u32 {
+    if metal_tuning(device) {
+        SMALL_EDGE
+    } else {
+        DEFAULT_EDGE
+    }
+}
+
 pub struct Programs {
+    primary_edge: u32,
     refresh: wgpu::ComputePipeline,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
@@ -60,9 +80,18 @@ pub struct Programs {
 
 impl Programs {
     pub(super) fn new(device: &wgpu::Device) -> Self {
+        // The primary kernel mixes ready pixels and divergent tree walks.
+        // Keep its dispatch and specialization tied to a single choice.
+        let primary_edge = primary_edge(device);
         Self {
+            primary_edge,
             refresh: pipeline(device, "probe-paths", REFRESH),
-            primary: pipeline(device, "receiver-beams", PRIMARY),
+            primary: pipeline_with_constants(
+                device,
+                "receiver-beams",
+                PRIMARY,
+                &[("receiver_edge", f64::from(primary_edge))],
+            ),
             support: pipeline(device, "receiver-support", SUPPORT),
             refine: pipeline(device, "receiver-secondary", REFINE),
         }
@@ -71,6 +100,7 @@ impl Programs {
 
 pub(super) const SLOT_BYTES: u64 = 128;
 const SLOTS: u32 = 262_144;
+const EXPANDED_SLOTS: u32 = 2 * SLOTS;
 const MOTION_BYTES: u64 = super::super::buffer_element_bytes::<Motion>();
 // Two {count, x, y, z} dispatches and an aligned request count.
 pub(super) const HEADER: u64 = 2 * 16 + 8;
@@ -88,7 +118,22 @@ fn work_bytes(size: DrawableSize) -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Main,
+    ExpandedMain,
     Capture,
+}
+
+impl View {
+    pub fn main(device: &wgpu::Device) -> Self {
+        let limits = device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if metal_tuning(device) && u64::from(EXPANDED_SLOTS) * SLOT_BYTES <= limit {
+            Self::ExpandedMain
+        } else {
+            Self::Main
+        }
+    }
 }
 
 enum Dispatch {
@@ -97,12 +142,16 @@ enum Dispatch {
 }
 
 struct Allocation {
-    history: u64,
+    slots: u32,
     queue: u64,
     motion: u64,
 }
 
 impl Allocation {
+    fn history_bytes(&self) -> u64 {
+        u64::from(self.slots) * SLOT_BYTES
+    }
+
     fn for_view(size: DrawableSize, view: View) -> Option<Self> {
         let area = u64::from(size.width).saturating_mul(u64::from(size.height));
         // Reserve the worst-case work queue first. Oversize targets
@@ -116,31 +165,35 @@ impl Allocation {
         if size.width <= 1
             || size.height == 0
             || prefix > limit
-            || size.width.max(size.height).div_ceil(16) > groups
+            || size.width.max(size.height).div_ceil(DEFAULT_EDGE) > groups
             || area.div_ceil(16_384) > u64::from(groups)
         {
             return None;
         }
         // Where the same binding has room, append the previous exact
         // endpoints, a shared scratch list for requests and extended
-        // support, and a change flag per fine cell for the main pass.
+        // support, and a path mask per fine cell for the main pass.
         let extended = prefix
             .saturating_add(area.saturating_mul(16))
             .saturating_add(CELL_BYTES)
             .saturating_add(SUPPORT_BYTES);
-        let queue = if view == View::Main && extended <= limit {
+        let main = view != View::Capture;
+        let queue = if main && extended <= limit {
             extended
         } else {
             prefix
         };
-        let (history, motion) = match view {
-            View::Main => (u64::from(SLOTS).saturating_mul(SLOT_BYTES), MOTION_BYTES),
-            View::Capture => (SLOT_BYTES, 0),
+        // During traversal old and newly exposed patches coexist. Grow
+        // the power-of-two index only above four pixels per normal slot.
+        let slots = match view {
+            View::Capture => 1,
+            View::ExpandedMain if area > 4 * u64::from(SLOTS) => EXPANDED_SLOTS,
+            View::Main | View::ExpandedMain => SLOTS,
         };
         Some(Self {
-            history,
+            slots,
             queue,
-            motion,
+            motion: if main { MOTION_BYTES } else { 0 },
         })
     }
 }
@@ -154,7 +207,7 @@ pub fn bytes(size: DrawableSize, view: View) -> u64 {
         .saturating_mul(u64::from(size.height))
         .saturating_mul(40);
     images
-        .saturating_add(plan.history)
+        .saturating_add(plan.history_bytes())
         .saturating_add(plan.motion)
         .saturating_add(plan.queue)
         .saturating_add(HEADER)
@@ -169,6 +222,7 @@ pub struct Receivers {
     dispatch: wgpu::Buffer,
     motion: Option<wgpu::Buffer>,
     history: wgpu::Buffer,
+    slots: u32,
 }
 
 impl Receivers {
@@ -183,7 +237,10 @@ impl Receivers {
         if plan.queue > limit {
             plan.queue = work_bytes(size);
         }
-        if plan.queue.max(plan.history) > limit {
+        if plan.queue.max(plan.history_bytes()) > limit
+            || size.width.max(size.height).div_ceil(primary_edge(device))
+                > limits.max_compute_workgroups_per_dimension
+        {
             return None;
         }
         let image = |format, usage| {
@@ -239,14 +296,19 @@ impl Receivers {
                 HEADER,
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
             ),
-            motion: (view == View::Main).then(|| {
+            motion: (view != View::Capture).then(|| {
                 buffer(
                     "receiver-motion",
                     plan.motion,
                     wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 )
             }),
-            history: buffer("probe-paths", plan.history, wgpu::BufferUsages::STORAGE),
+            history: buffer(
+                "probe-paths",
+                plan.history_bytes(),
+                wgpu::BufferUsages::STORAGE,
+            ),
+            slots: plan.slots,
         })
     }
 
@@ -325,7 +387,7 @@ impl Receivers {
                 "probe-paths",
                 &programs.refresh,
                 paths,
-                Dispatch::Direct(SLOTS.div_ceil(64), 1),
+                Dispatch::Direct(self.slots.div_ceil(64), 1),
             );
         }
         let (first, second) = if blend {
@@ -369,7 +431,10 @@ impl Receivers {
             first,
             &programs.primary,
             &group(device, &programs.primary, primary.clone()),
-            Dispatch::Direct(self.size.width.div_ceil(16), self.size.height.div_ceil(16)),
+            Dispatch::Direct(
+                self.size.width.div_ceil(programs.primary_edge),
+                self.size.height.div_ceil(programs.primary_edge),
+            ),
         );
         // A moving surface can generate a screenful of first visits to
         // just a few new patches. Commit those requests once for this
@@ -379,9 +444,9 @@ impl Receivers {
             // One row for the full refresh, two for a scan of pending
             // requests, four for a compact list with overflow recovery.
             let grid = if extended {
-                Dispatch::Direct(SLOTS.div_ceil(256), 4)
+                Dispatch::Direct(self.slots.div_ceil(256), 4)
             } else {
-                Dispatch::Direct(SLOTS.div_ceil(128), 2)
+                Dispatch::Direct(self.slots.div_ceil(128), 2)
             };
             dispatch("probe-requests", &programs.refresh, group, grid);
         }

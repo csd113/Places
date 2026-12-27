@@ -5,6 +5,15 @@ pub(super) fn pipeline(
     label: &'static str,
     source: &'static str,
 ) -> wgpu::ComputePipeline {
+    pipeline_with_constants(device, label, source, &[])
+}
+
+pub(super) fn pipeline_with_constants(
+    device: &wgpu::Device,
+    label: &'static str,
+    source: &'static str,
+    constants: &[(&str, f64)],
+) -> wgpu::ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -14,7 +23,10 @@ pub(super) fn pipeline(
         layout: None,
         module: &module,
         entry_point: None,
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            ..Default::default()
+        },
         cache: None,
     })
 }

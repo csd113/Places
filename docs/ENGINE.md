@@ -470,10 +470,14 @@ meshes. It tests material coverage, shades hits against the live
 lights and checks the path to earlier radiance before taking a later bounce.
 A sky contribution requires an unobstructed ray. Moving geometry can reuse
 the first static hit for the same world cell, grid, angular phase and ray
-extent. When that exact surface is still first, its cache entry also
-holds the static distance and transmission on the segment to the next
-probe. A different first surface needs a fresh segment. Both queries
-still test live rigid and posed geometry and traverse transmissive layers.
+extent. The group checks up to eight distinct pages for a matching
+hash hint before replacing the oldest available page. It must claim
+the page and compare the full key before using the result. If the claim
+fails, the group traces the ray. When that exact surface is still first,
+its cache entry also holds the static distance and transmission on the
+segment to the next probe. A different first surface needs a fresh
+segment. Both queries still test live rigid and posed geometry and
+traverse transmissive layers.
 
 Eight phases accumulate directional radiance. A new probe seeds first-hit
 planes on an 8 × 8 grid. Four phases refine the map to 16 × 16. Folded
@@ -500,6 +504,29 @@ Each pixel still checks its own paths. Reflections have their own
 receiver targets. Translucent fragments only reuse a result at the same
 position and surface orientation. When a target exceeds device limits,
 the fragment shader evaluates diffuse lighting directly.
+
+On Apple silicon with Metal, the first visibility pass uses 8 × 8
+workgroups. Other devices use 16 × 16. The pipeline constant and dispatch
+dimensions come from the same choice. With full-size answers bound, the
+[opaque program](../src/engine/render/wgpu/world.rs) for gameplay geometry
+and two-sided models can omit the forward diffuse search on Apple GPUs.
+Targets without these answers keep the general shader. Direct shadow
+tests and the precision of geometry and lighting are the same on both
+paths.
+
+For main targets above 1,048,576 pixels, Metal on Apple silicon uses
+a 64 MiB triangle index when the device permits that storage binding.
+This gives recent and newly visible surfaces more room to coexist during
+motion. Smaller targets, devices with lower limits and other backends
+keep the 32 MiB index. The [post targets](../src/engine/render/wgpu/postprocess.rs)
+use the same allocation plan for admission and creation. Captures keep
+a single placeholder entry.
+
+Set `PLACES_METAL_LIGHTING_TUNING=0` before launching to use the portable
+workgroup size, opaque program and index budget on Apple silicon. Leaving
+it unset or setting it to `1` enables the Metal choices. Other values
+select the portable settings. Both configurations use the same visibility
+tests, probe samples and shadow settings.
 
 After the refresh, structural pixels that still need the wider search
 can reuse that same scratch space. The
@@ -536,10 +563,15 @@ the live pose every frame and uses the posed tree for incomplete lists.
 Where storage permits, the main view also retains exact fine-grid
 visibility at a pixel. Both passes can populate this history, including
 when a full tree query resolves a cache miss. Reuse requires the same
-world position and probe footprint. Both old and new rigid bounds must
-miss the footprint, and the previous and current poses must leave it
-clear. The renderer still checks plane decisions, probe tags and radiance
-each frame. Transparent draws leave this opaque history intact.
+world position and probe footprint. The refresh pass divides each cell
+into eight octants. For each octant it marks which of the eight paths to
+the corners can intersect a moving bound. This test includes the receiver
+bias and both old and new rigid bounds. A possible intersection prevents
+both reading and recording that path. The same rule for current pose
+bounds keeps a departing actor from leaving a cached blocker. Unknown
+motion invalidates all paths. The renderer still checks plane decisions,
+probe tags and radiance each frame. Transparent draws leave this opaque
+history intact.
 
 [Posed visibility](../src/engine/render/wgpu/posed_visibility.rs) follows
 each actor's lifetime even if the runtime list moves. Instances of the

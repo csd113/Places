@@ -20,6 +20,12 @@ fn receiver_targets_charge_one_queue_and_only_main_view_history() {
             .saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536 + 131_072 * 8)
     );
     assert_eq!(bytes(image, View::Capture), shared.saturating_add(128));
+    assert_eq!(
+        bytes(image, View::ExpandedMain),
+        bytes(image, View::Main) + 32 * 1024 * 1024
+    );
+    let small = DrawableSize::new(1024, 1024);
+    assert_eq!(bytes(small, View::ExpandedMain), bytes(small, View::Main));
     // An oversize history can fall back to the queue alone.
     assert_eq!(
         bytes(DrawableSize::new(3840, 2160), View::Main),

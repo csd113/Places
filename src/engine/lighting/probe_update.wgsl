@@ -46,20 +46,35 @@ fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32,
     if lane==0u && (job.w&4)!=0 {
         let stamp=updates.view.size_frame.w&65535u;
         let hint=mixed<<16u;
-        // Try a neighbouring page before evicting a recent, unrelated
-        // direction. The stamp only governs ownership. Always compare the
-        // full key after acquiring the page and trace on any failed claim.
-        for (var j=0u;j<4u;j++) {
-            let index=((mixed>>20u)+j)&4095u;
-            let old=atomicLoad(&visible_hits[index].touched);
-            let age=(stamp-old)&65535u;
-            if age==0u || (j<3u && old!=0u && age<=4u && (old&0xffff0000u)!=hint) {continue;}
-            let claim=atomicCompareExchangeWeak(&visible_hits[index].touched,old,hint|stamp);
-            if !claim.exchanged {continue;}
-            grant=select(1u,2u,all(visible_hits[index].key==key));
-            claimed_page=index;
-            visible_hits[index].key=key;
-            break;
+        // Nearby sites repeatedly compete for pages while bodies move.
+        // An odd stride visits distinct pages. Prefer a possible match
+        // over the oldest available page, then claim just the winner.
+        let stride = (mixed>>8u)|1u;
+        var oldest = 0u;
+        var page = 0u;
+        var before = 0u;
+        for (var j=0u; j<8u; j++) {
+            let index = ((mixed>>20u)+j*stride)&4095u;
+            let old = atomicLoad(&visible_hits[index].touched);
+            let age = (stamp-old)&65535u;
+            if age==0u {continue;}
+            let hinted = (old&0xffff0000u)==hint;
+            if hinted || age>oldest {
+                oldest = age;
+                before = old;
+                page = index;
+                if hinted || old==0u {break;}
+            }
+        }
+        // Neither the age nor the hash establishes identity. A failed
+        // claim traces normally, and only the owner can inspect the key.
+        if oldest>0u {
+            let claim = atomicCompareExchangeWeak(&visible_hits[page].touched,before,hint|stamp);
+            if claim.exchanged {
+                grant = select(1u,2u,all(visible_hits[page].key==key));
+                claimed_page = page;
+                visible_hits[page].key = key;
+            }
         }
     }
     workgroupBarrier();

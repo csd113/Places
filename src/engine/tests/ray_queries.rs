@@ -51,6 +51,20 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
        classify(apex,ray_axis,spread,across-2.0*vec3<f32>(0,0,1),x,y,true)!=0u {
         hit = bad_ray();
     }
+    // Exercise both words of the endpoint history. A moving slab beyond
+    // the probe corners can still reach the biased receiver. Inside the
+    // corner extent the opposite octant must also retest crossing rays.
+    let center = vec3<f32>(0.0);
+    let step = vec3<f32>(1.0);
+    let guard = vec3<f32>(0.001);
+    let outside = possible_paths(vec3<f32>(0.8,-1,-1),step,center,step,guard);
+    let inside = possible_paths(-step,vec3<f32>(1,1,-0.5005),center,step,guard);
+    let across_y = possible_paths(vec3<f32>(-1,0.2,-1),step,center,step,guard);
+    if octant_taps(outside,step,center)!=255u || octant_taps(outside,-step,center)!=0u ||
+       octant_taps(inside,-step,center)!=255u || octant_taps(inside,step,center)!=0x0fu ||
+       octant_taps(across_y,-step,center)!=0xccu || octant_taps(across_y,step,center)!=255u {
+        hit = bad_ray();
+    }
     let boundary=Ray(apex,0.0001,vec3<f32>(0,0,-1),2.0);
     if !ambiguous_hit(boundary,vec3<f32>(1.0,0.5,0.499999)) ||
        !ambiguous_hit(boundary,vec3<f32>(1.999999,0.3,0.4)) ||

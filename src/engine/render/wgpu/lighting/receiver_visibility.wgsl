@@ -42,7 +42,8 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
     jobs.pixels[slot] = vec2<u32>(address,visible | (missed<<8u) | (remember<<16u));
 }
 
-@compute @workgroup_size(16,16)
+override receiver_edge: u32 = 16u;
+@compute @workgroup_size(receiver_edge,receiver_edge)
 fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy>=textureDimensions(receivers)) {return;}
     let at = vec2<i32>(id.xy);
@@ -78,17 +79,16 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         let slot = vec3<u32>(rel);
         let cell = slot.x+size.x*(slot.y+size.y*slot.z);
         let status = jobs.pixels[capacity-1u-cell];
-        if status.y!=0u {
-            eligible = todo;
-            // Keep the shared triangle lists warm for a moving camera.
-            if status.x!=0u && (((id.y>>4u)+probe_view.size_frame.w)&7u)!=0u {
-                let xy = jobs.pixels[index];
-                let prior = jobs.pixels[index+1u];
-                if all(vec3<u32>(xy,prior.x)==sample.xyz) && (prior.y>>16u)==code {
-                    let known = todo & (prior.y>>8u);
-                    visible |= known & prior.y;
-                    todo &= ~known;
-                }
+        let center = probe_position(probe_view,base,false)+step*0.5;
+        eligible = todo & octant_taps(status,p,center);
+        // Keep the shared triangle lists warm for a moving camera.
+        if eligible!=0u && (((id.y>>4u)+probe_view.size_frame.w)&7u)!=0u {
+            let xy = jobs.pixels[index];
+            let prior = jobs.pixels[index+1u];
+            if all(vec3<u32>(xy,prior.x)==sample.xyz) && (prior.y>>16u)==code {
+                let known = eligible & (prior.y>>8u);
+                visible |= known & prior.y;
+                todo &= ~known;
             }
         }
     }

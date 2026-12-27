@@ -150,9 +150,9 @@ fn over_actor(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>) -> bool {
     return false;
 }
 
-// Every ray in the biased fine footprint stays inside this box. Mark
-// old and new rigid coverage. Never retain results near a posed root,
-// so a departed actor cannot leave behind a false blocker.
+// Mask both reads and writes of exact endpoint history. Old and new
+// rigid bounds invalidate crossings. Rejecting writes at every live
+// posed root also prevents reusing a blocker once that root departs.
 fn mark_cell(index: u32) {
     let dims = view.size_frame.xyz;
     let volume = dims.x*dims.y*dims.z;
@@ -162,10 +162,28 @@ fn mark_cell(index: u32) {
     let base = probe_minimum(view,false)+vec3<i32>(offset);
     let step = probe_step(view,false);
     let center = probe_position(view,base,false)+step*0.5;
-    let radius = step*1.06+max(vec3<f32>(0.001),abs(center)*0.00001);
-    let clear = clear_of_motion(center,center,radius);
-    let posed = over_actor(center,center,radius);
-    jobs.pixels[capacity-1u-index] = vec2<u32>(u32(clear),u32(!posed));
+    let margin = max(vec3<f32>(0.001),abs(center)*0.00001);
+    let address = capacity-1u-index;
+    if movement.amount.x>32u {
+        jobs.pixels[address] = vec2<u32>(0u);
+        return;
+    }
+    var allowed = vec2<u32>(0xffffffffu);
+    for (var i=0u; i<movement.amount.x; i++) {
+        let bounds = movement.bounds[i];
+        allowed &= ~possible_paths(bounds[0].xyz,bounds[1].xyz,center,step,margin);
+    }
+    var actor = 0u;
+    while actor<view.counts.y {
+        let node = actors[actor];
+        if node.escape<=actor || node.escape>view.counts.y {
+            allowed = vec2<u32>(0u);
+            break;
+        }
+        allowed &= ~possible_paths(node.minimum,node.maximum,center,step,margin);
+        actor = node.escape;
+    }
+    jobs.pixels[address] = allowed;
 }
 
 @compute @workgroup_size(64)

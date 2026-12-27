@@ -293,13 +293,14 @@ fn attachment_payload(
     presented: DrawableSize,
     aa: bool,
     smaa: bool,
+    receiver_view: receivers::View,
 ) -> u64 {
     target_bytes(scene, SCENE_FORMAT)
         .saturating_add(target_bytes(scene, DEPTH_FORMAT))
         .saturating_add(target_bytes(scene, EMISSIVE_FORMAT))
         .saturating_add(target_bytes(scene, super::screen::FORMAT))
         .saturating_add(super::screen::VIEW_BYTES)
-        .saturating_add(receivers::bytes(scene, receivers::View::Main))
+        .saturating_add(receivers::bytes(scene, receiver_view))
         .saturating_add(target_bytes(bloom, BLOOM_FORMAT).saturating_mul(2))
         .saturating_add(target_bytes(presented, PRESENTED_FORMAT))
         .saturating_add(if aa {
@@ -602,6 +603,7 @@ pub struct PostProcess {
     surface_format: wgpu::TextureFormat,
     anti_aliasing: AntiAliasing,
     smaa: Option<smaa::Programs>,
+    receiver_view: receivers::View,
     targets: Option<PostTargets>,
 }
 
@@ -692,6 +694,7 @@ impl PostProcess {
             surface_format,
             anti_aliasing: AntiAliasing::Off,
             smaa: None,
+            receiver_view: receivers::View::main(device),
             targets: None,
         }
     }
@@ -1138,6 +1141,7 @@ impl PostProcess {
                 targets.presented_size,
                 targets.aa_texture.is_some(),
                 targets.smaa.is_some(),
+                self.receiver_view,
             )
         });
         attachments.saturating_add(if self.smaa.is_some() {
@@ -1161,6 +1165,7 @@ impl PostProcess {
             presented,
             aa.enabled(),
             aa == AntiAliasing::Smaa,
+            self.receiver_view,
         )
         .saturating_add(if self.smaa.is_some() || aa == AntiAliasing::Smaa {
             smaa::lookup_bytes()
@@ -1441,7 +1446,7 @@ impl PostProcess {
         let present_bind = self.present_bind(device, source_view);
         let presented_present_bind = self.present_bind(device, &presented_view);
         PostTargets {
-            paths: receivers::Receivers::new(device, scene_size, receivers::View::Main),
+            paths: receivers::Receivers::new(device, scene_size, self.receiver_view),
             receivers: super::screen::Receivers::new(
                 device,
                 scene_size,

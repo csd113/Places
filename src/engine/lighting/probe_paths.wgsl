@@ -27,6 +27,38 @@ struct PathTile {
     faces: array<u32,20>,
 };
 
+// A fine cell has eight probe sites and eight receiver octants. Each
+// byte covers the paths from one octant to the eight sites, with x as
+// the low bit in both indices. The low and high words split on z.
+fn octant_taps(paths: vec2<u32>, point: vec3<f32>, center: vec3<f32>) -> u32 {
+    let positive = point>=center;
+    let shift = select(0u,8u,positive.x) | select(0u,16u,positive.y);
+    return (select(paths.x,paths.y,positive.z)>>shift) & 255u;
+}
+
+// A segment stays between its endpoints on each axis. If a box lies
+// wholly on one side, only receivers on that side or corners reaching
+// it can contribute. A box crossing the centre excludes nothing.
+fn axis_paths(lo: f32, hi: f32, extent: f32, receivers: vec2<u32>, taps: u32) -> vec2<u32> {
+    let gap = max(lo,-hi);
+    if gap<=0.0 {return vec2<u32>(0xffffffffu);}
+    let points = select(~receivers,receivers,lo>0.0);
+    let sites = select(~taps,taps,lo>0.0);
+    return points | vec2<u32>(select(0u,sites,gap<=extent));
+}
+
+fn possible_paths(low: vec3<f32>, high: vec3<f32>, center: vec3<f32>,
+                  step: vec3<f32>, margin: vec3<f32>) -> vec2<u32> {
+    let lo = low-center-margin;
+    let hi = high-center+margin;
+    // Half a cell plus the 0.56-cell footprint bias bounds every
+    // receiver. The actual probe endpoint lies only half a cell away.
+    if any(max(lo,-hi)>step*1.06) {return vec2<u32>(0u);}
+    return axis_paths(lo.x,hi.x,step.x*0.5,vec2<u32>(0xff00ff00u),0xaaaaaaaau)
+         & axis_paths(lo.y,hi.y,step.y*0.5,vec2<u32>(0xffff0000u),0xccccccccu)
+         & axis_paths(lo.z,hi.z,step.z*0.5,vec2<u32>(0u,0xffffffffu),0xf0f0f0f0u);
+}
+
 // Keep the box narrow across an axis-aligned wall. Dense regions may
 // subdivide by four at each level, without changing the actual ray.
 fn patch_scale(axis: u32, level: u32) -> vec3<f32> {

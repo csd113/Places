@@ -2,6 +2,8 @@
 // This presentation-only gate retains collision, lighting, and package geometry.
 // Testing the geometric normal also handles a sloped roof and its top backing.
 override editor_ceiling_gate: bool = true;
+// Set only on a main opaque pipeline with a full-size answer texture.
+override resolved_indirect: bool = false;
 
 var<private> receiver_answer: vec4<f32>;
 @group(0) @binding(4) var path_positions: texture_2d<u32>;
@@ -95,7 +97,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         indirect.age = receiver_answer.y;
         indirect.failures = receiver_answer.z;
         indirect.weight = -1.0-receiver_answer.w;
-    } else if !screen || textureDimensions(path_answers).x<=1u {
+    } else if !screen || (!resolved_indirect && textureDimensions(path_answers).x<=1u) {
         indirect = masked_indirect(in.world_position,normals.receiver,normal,256u,local_probes());
     }
     let back = dot(normal, in.world_normal) < 0.0;

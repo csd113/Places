@@ -230,8 +230,14 @@ checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural
 surfaces can seek additional support through openings. The
 [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
-static triangle searches and retest moving occluders. The main view can
-reuse request storage to [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).
+static triangle searches and retest moving occluders. The
+[visibility cache](../src/engine/lighting/probe_paths.wgsl) tracks which
+individual paths can safely reuse an exact result. On Apple silicon,
+Metal can use a larger index for moving views, smaller workgroups for
+the first pass and a specialized
+[opaque shader](../src/engine/render/wgpu/world_fragment.wgsl) when
+the receiver answers are available. The main view can reuse request
+storage to [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).
 The scheduler reserves capacity for overdue motion so that vacated areas
 recover during continuous activity. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
