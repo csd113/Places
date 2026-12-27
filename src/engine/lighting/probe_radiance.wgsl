@@ -42,7 +42,7 @@ fn bounce_light(light: LiveLight, point: vec3<f32>, surface: Receiver) -> vec3<f
 // One prior, geometrically valid cell gives a stable bounded later bounce.
 // Never read from the texture being updated in this dispatch.
 fn previous_bounce(point: vec3<f32>, surface: Receiver, outer: bool,
-                   transmission: ptr<function,f32>) -> vec3<f32> {
+                   transmission: ptr<function,f32>, bounce: ptr<function,vec2<f32>>) -> vec3<f32> {
     let normal = surface.geometric;
     let view = updates.view;
     let step = probe_step(view,outer);
@@ -65,7 +65,21 @@ fn previous_bounce(point: vec3<f32>, surface: Receiver, outer: bool,
     // passes, but never its world position. If it was previously invalid
     // there is no saved segment and we must trace it now.
     if *transmission<0.0 {
-        let hit = trace_scene(Ray(probe,0.0001,-delta/reach,reach-0.00005),view.counts.xyz,0u);
+        let ray = Ray(probe,0.0001,-delta/reach,reach-0.00005);
+        // Only distance and transmission are needed from the immutable
+        // mesh on this segment. Zero denotes an empty cache, negative a
+        // verified miss. Re-test all live shapes and subsequent layers.
+        var fixed = ray_miss(ray.end);
+        let prior = *bounce;
+        if prior.x==0.0 {
+            fixed=trace_mesh(ray,0u,0u,false);
+            if fixed.key.x!=RAY_INVALID {
+                *bounce=vec2<f32>(select(fixed.params.x,-1.0,fixed.key.x==RAY_MISS),fixed.params.w);
+            }
+        } else if prior.x>0.0 {
+            fixed=Hit(vec4<f32>(prior.x,0.0,0.0,prior.y),vec4<u32>(0u));
+        }
+        let hit = trace_with_first(ray,view.counts.xyz,0u,fixed);
         *transmission = select(0.0,hit.params.w,hit.key.x==RAY_MISS);
     }
     if *transmission==0.0 {return vec3<f32>(0.0);}
@@ -81,7 +95,7 @@ struct Incident {
 };
 
 fn incident_radiance(surface: Receiver, point: vec3<f32>, outer: bool, reuse: bool,
-                     transmission: ptr<function,f32>) -> Incident {
+                     transmission: ptr<function,f32>, bounce: ptr<function,vec2<f32>>) -> Incident {
     let view = updates.view;
     let cell = vec3<i32>(floor((point-view.region.xyz)/view.region.w));
     let size = vec3<i32>(view.controls.yzw);
@@ -113,6 +127,6 @@ fn incident_radiance(surface: Receiver, point: vec3<f32>, outer: bool, reuse: bo
     let albedo = min(surface.albedo,vec3<f32>(0.86));
     let primary = albedo*(direct+aperture);
     var total = primary;
-    if reuse {total += albedo*previous_bounce(point,surface,outer,transmission);}
+    if reuse {total += albedo*previous_bounce(point,surface,outer,transmission,bounce);}
     return Incident(primary,total);
 }

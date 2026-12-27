@@ -9,9 +9,8 @@ struct Changes {
 @group(0) @binding(6) var<uniform> movement: Changes;
 
 @group(0) @binding(7) var<storage,read> posed_materials: array<vec4<u32>>;
-// The shared traversal declares this type but refresh only reads pose roots.
 @group(0) @binding(9) var<storage,read> posed_faces: array<VisibilityTriangle>;
-@group(0) @binding(8) var<storage,read_write> changes: array<vec2<u32>>;
+@group(0) @binding(8) var<storage,read_write> jobs: Queue;
 
 // Test the entire cone, from the probe to all possible endpoints,
 // against the union of old and new bounds accumulated since submission.
@@ -101,8 +100,41 @@ fn collect_bodies(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>,
     return count;
 }
 
-// Pose indices are never retained. Only a conservative intersection
-// with a current root requires the per-receiver posed traversal.
+// Pose indices are never retained across refreshes. Even when neither
+// the camera nor the rigid geometry moved, use this submission's tree.
+fn collect_poses(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>,
+                 slot: u32, prefix: u32) -> u32 {
+    let delta = mid-origin;
+    let ray = Ray(origin,0.0,delta,1.0);
+    let parallel = abs(delta)<vec3<f32>(1.0e-12);
+    let inv = 1.0/select(delta,vec3<f32>(1.0),parallel);
+    var count = 0u;
+    var index = 0u;
+    while index<view.counts.y {
+        let node = actors[index];
+        if node.escape<=index || node.escape>view.counts.y {return prefix|CHECK_POSES;}
+        if !ray_box(node.minimum-radius,node.maximum+radius,ray,inv,parallel,1.0) {
+            index = node.escape;
+            continue;
+        }
+        index++;
+        if node.first>view.counts.z || node.count>view.counts.z-node.first {return prefix|CHECK_POSES;}
+        for (var j=0u; j<node.count; j++) {
+            let row = node.first+j;
+            let face = posed_faces[row];
+            if face.a_solid.w<=0.0 {continue;}
+            let kind = classify(origin,delta,radius,face.a_solid.xyz,face.edge0.xyz,face.edge1.xyz,true);
+            if kind==0u {continue;}
+            let tag = bitcast<u32>(face.edge1.w) & 0x3fffffffu;
+            if kind==2u && tag==0u && face.a_solid.w>=0.5 {return prefix|POSE_BLOCKER;}
+            if prefix+count>=MAX_FACES {return prefix|(count<<8u)|CHECK_POSES;}
+            patches[slot].faces[prefix+count] = row;
+            count++;
+        }
+    }
+    return prefix|(count<<8u);
+}
+
 fn over_actor(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>) -> bool {
     let delta = mid-origin;
     let ray = Ray(origin,0.0,delta,1.0);
@@ -124,8 +156,8 @@ fn over_actor(origin: vec3<f32>, mid: vec3<f32>, radius: vec3<f32>) -> bool {
 fn mark_cell(index: u32) {
     let dims = view.size_frame.xyz;
     let volume = dims.x*dims.y*dims.z;
-    let capacity = arrayLength(&changes);
-    if index>=volume || volume+2u>capacity {return;}
+    let capacity = arrayLength(&jobs.pixels);
+    if index>=volume || volume>capacity {return;}
     let offset = vec3<u32>(index%dims.x,(index/dims.x)%dims.y,index/(dims.x*dims.y));
     let base = probe_minimum(view,false)+vec3<i32>(offset);
     let step = probe_step(view,false);
@@ -133,14 +165,22 @@ fn mark_cell(index: u32) {
     let radius = step*1.06+max(vec3<f32>(0.001),abs(center)*0.00001);
     let clear = clear_of_motion(center,center,radius);
     let posed = over_actor(center,center,radius);
-    changes[capacity-1u-index] = vec2<u32>(u32(clear),u32(!posed));
+    jobs.pixels[capacity-1u-index] = vec2<u32>(u32(clear),u32(!posed));
 }
 
 @compute @workgroup_size(64)
 fn refresh(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
-    // The two-row pass after primary lookup visits new requests only.
-    let requests = grid.y==2u;
-    let index = id.x+id.y*grid.x*64u;
+    // The second dispatch consumes just the claimed indices when the
+    // target has scratch. Without scratch or on overflow scan all slots.
+    let requests = grid.y!=1u;
+    var index = id.x+id.y*grid.x*64u;
+    if grid.y==4u {
+        let pending = atomicLoad(&jobs.requests);
+        if pending<=SUPPORT_LIMIT {
+            if index>=pending {return;}
+            index = jobs.pixels[request_index(arrayLength(&jobs.pixels),index)].x;
+        }
+    }
     if !requests {mark_cell(index);}
     if index>=arrayLength(&patches) {return;}
     let claimed = atomicLoad(&patches[index].busy);
@@ -177,9 +217,13 @@ fn refresh(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
         }
         count = collect_bodies(site,center,radius,index,patches[index].fixed_count);
     }
-    if count!=COMPLETE && (count&~CHECK_POSES)<=MAX_FACES {
-        count &= ~CHECK_POSES;
-        if over_actor(site,center,radius) {count |= CHECK_POSES;}
+    if count!=COMPLETE && (count&PREFIX_MASK)<=MAX_FACES {
+        count &= PREFIX_MASK;
+        if (code>>22u)>=2u {
+            count = collect_poses(site,center,radius,index,count);
+        } else if over_actor(site,center,radius) {
+            count |= CHECK_POSES;
+        }
     }
     patches[index].count = count;
 }

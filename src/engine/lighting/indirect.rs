@@ -34,7 +34,7 @@ const COARSE: u32 = 1;
 const PHASES: u16 = 8;
 // Keep all eight angular strata of a site together. Only distribute
 // complete sites, never partially published lobes, across frames.
-const MOTION_FRAMES: u8 = 3;
+const MOTION_FRAMES: u16 = 3;
 pub const INITIAL_PASSES: u16 = 3;
 const CONVERGED: u16 = INITIAL_PASSES * PHASES;
 
@@ -177,7 +177,7 @@ struct Site {
     flags: u32,
     last: u32,
     samples: u16,
-    motion_age: u8,
+    motion_age: u16,
     influence: f32,
 }
 
@@ -191,17 +191,21 @@ impl Site {
         self.influence = self.influence.max((1.0 + fraction).recip());
     }
 
-    const fn age_motion(&mut self) -> u8 {
-        // Power, first coverage and an unknown or all-direction change
-        // must take the ordinary immediate path. Otherwise the age starts
-        // on the first change, even if the same body keeps moving.
-        let sectors = self.flags & ALL_SECTORS;
-        if self.flags & (MOVED | RESET) == MOVED && sectors != 0 && sectors != ALL_SECTORS {
-            self.motion_age = self.motion_age.saturating_add(1);
-        } else {
+    const fn age_motion(&mut self) -> u16 {
+        if self.flags & (MOVED | RESET) != MOVED {
             self.motion_age = 0;
+            return 0;
         }
-        self.motion_age
+        // A second change cannot reset the wait. Unknown and complete
+        // changes remain eligible immediately, and join the oldest-first
+        // rotation if ordinary priority still hasn't served them.
+        self.motion_age = self.motion_age.saturating_add(1);
+        let sectors = self.flags & ALL_SECTORS;
+        if (sectors == 0 || sectors == ALL_SECTORS) && self.motion_age <= MOTION_FRAMES {
+            0
+        } else {
+            self.motion_age
+        }
     }
 
     // Newly occupied cells set RESET and every sector. Keep ordinary
@@ -256,10 +260,17 @@ fn slot_index(start: u32, shape: IVec3, cell: IVec3) -> usize {
 struct Candidate {
     index: usize,
     priority: f32,
-    motion_age: u8,
+    motion_age: u16,
 }
 
 impl Candidate {
+    fn oldest_motion(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .motion_age
+            .cmp(&self.motion_age)
+            .then_with(|| self.priority_order(other))
+    }
+
     fn priority_order(&self, other: &Self) -> std::cmp::Ordering {
         other
             .priority
@@ -535,6 +546,7 @@ impl Field {
         self.active = 0;
         let mut foreground = 0_usize;
         let mut moving = 0_usize;
+        let mut overdue = 0_usize;
         let mut switched = 0_usize;
         let axis = frustum.perspective_direction();
         // Express priority in frames of work. A full refresh can take
@@ -616,6 +628,7 @@ impl Field {
                 wait.mul_add(0.25 + interest, interest * (benefit + 40.0 / (1.0 + range)));
             let motion_age = site.age_motion();
             moving = moving.saturating_add(usize::from(motion_age != 0));
+            overdue = overdue.saturating_add(usize::from(motion_age > MOTION_FRAMES));
             self.candidates.push(Candidate {
                 index,
                 priority,
@@ -632,14 +645,34 @@ impl Field {
         if self.burst == 0 && moving > self.profile.updates {
             self.spread_motion(moving);
         }
+        self.select_updates(count, overdue);
         self.burst = self.burst.saturating_sub(1);
-        if self.candidates.len() > count {
-            let _boundary = self
-                .candidates
-                .select_nth_unstable_by(count, Candidate::priority_order);
-            self.candidates.truncate(count);
-        }
         self.fill_jobs();
+    }
+
+    fn select_updates(&mut self, count: usize, overdue: usize) {
+        if self.candidates.len() <= count {
+            return;
+        }
+        // Releasing a deferred site to ordinary priority alone can
+        // leave a vacated surface behind the eye waiting through an
+        // entire crowd animation. After the distribution window,
+        // rotate the oldest changes through at most one third of the
+        // existing budget. Preserve switch and first-view bursts.
+        let reserve = if self.burst == 0 {
+            overdue.min(count.div_ceil(usize::from(MOTION_FRAMES)))
+        } else {
+            0
+        };
+        if reserve != 0 {
+            let _oldest = self
+                .candidates
+                .select_nth_unstable_by(reserve, Candidate::oldest_motion);
+        }
+        let (_, remaining) = self.candidates.split_at_mut(reserve);
+        let _boundary = remaining
+            .select_nth_unstable_by(count.saturating_sub(reserve), Candidate::priority_order);
+        self.candidates.truncate(count);
     }
 
     // Smooth a crowd's repeated motion across at most three ordinary
@@ -652,11 +685,9 @@ impl Field {
             .profile
             .updates
             .max(moving.div_ceil(usize::from(MOTION_FRAMES)));
-        let _boundary = self.candidates.select_nth_unstable_by(batch, |a, b| {
-            b.motion_age
-                .cmp(&a.motion_age)
-                .then_with(|| a.priority_order(b))
-        });
+        let _boundary = self
+            .candidates
+            .select_nth_unstable_by(batch, Candidate::oldest_motion);
         let mut admitted = 0_usize;
         self.candidates.retain(|work| {
             if work.motion_age == 0 {

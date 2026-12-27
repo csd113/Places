@@ -179,7 +179,9 @@ fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> Pro
     if cutout && alpha < material.alpha_cutoff {discard;}
     if editor_ceiling_hidden(in) {discard;}
     let p = in.world_position;
-    let mask = receiver_mask(p,normal) | select(0u,LOCAL_PROBES,local_probes());
+    let local = local_probes();
+    let mask = receiver_mask(p,normal) | select(0u,LOCAL_PROBES,local)
+        | select(0u,DENSE_PATHS,local && in.clip.w>2.0);
     let data = vec4<u32>(bitcast<vec3<u32>>(p),mask);
     return ProbeOutput(data,direction);
 }

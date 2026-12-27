@@ -13,16 +13,17 @@ fn receiver_targets_charge_one_queue_and_only_main_view_history() {
     // Two integer images, one half-float image, a worst-case work queue
     // and a separate copy of its dispatch header.
     let image = DrawableSize::new(1920, 1080);
-    let shared = 1920_u64 * 1080 * (16 + 16 + 8 + 8) + 2 * 16;
+    let shared = 1920_u64 * 1080 * (16 + 16 + 8 + 8) + 2 * 40;
     assert_eq!(
         bytes(image, View::Main),
-        shared.saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536)
+        shared
+            .saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536 + 131_072 * 8)
     );
     assert_eq!(bytes(image, View::Capture), shared.saturating_add(128));
     // An oversize history can fall back to the queue alone.
     assert_eq!(
         bytes(DrawableSize::new(3840, 2160), View::Main),
-        3840_u64 * 2160 * 48 + 2 * 16 + 32 * 1024 * 1024 + 1040
+        3840_u64 * 2160 * 48 + 2 * 40 + 32 * 1024 * 1024 + 1040
     );
     assert_eq!(bytes(DrawableSize::new(8192, 8192), View::Main), 0);
     assert_eq!(

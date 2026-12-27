@@ -7,6 +7,11 @@
 // the committed list requests a slot and uses the full tree this frame.
 const MAX_FACES = 20u;
 const COMPLETE = 0xffffffffu;
+// Keep the persistent (world and rigid) prefix length in the low byte.
+// The second byte counts live posed triangles appended for this frame.
+// Only a truncated list still needs a posed tree walk on a miss.
+const PREFIX_MASK = 255u;
+const POSE_BLOCKER = 0x40000000u;
 const CHECK_POSES = 0x80000000u;
 const PATH_BLOCKED = 0u;
 const PATH_CLEAR = 1u;

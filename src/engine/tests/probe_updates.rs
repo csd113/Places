@@ -43,6 +43,7 @@ fn probe_kernels_and_update_uniform_match_the_host() -> Result<(), String> {
         receivers::REFRESH,
         receivers::PRIMARY,
         receivers::REFINE,
+        receivers::SUPPORT,
     ] {
         let module =
             wgpu::naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
@@ -50,9 +51,11 @@ fn probe_kernels_and_update_uniform_match_the_host() -> Result<(), String> {
             .validate(&module)
             .map_err(|e| e.emit_to_string(source))?;
         let bindings: &[u32] = match source {
-            receivers::REFRESH => &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            receivers::REFRESH => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
             receivers::PRIMARY => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-            TRACE | receivers::REFINE => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+            TRACE | receivers::REFINE | receivers::SUPPORT => {
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            }
             _ => &[],
         };
         if !bindings.is_empty() {
@@ -91,6 +94,13 @@ fn probe_kernels_and_update_uniform_match_the_host() -> Result<(), String> {
                 extent("ProbeIntersections").map(|span| span.saturating_mul(4096)),
                 Some(super::INTERSECTION_BYTES)
             );
+        }
+        if matches!(
+            source,
+            receivers::PRIMARY | receivers::REFINE | receivers::SUPPORT | receivers::REFRESH
+        ) {
+            // Naga includes one dynamic element in the structure span.
+            assert_eq!(extent("Queue"), Some(receivers::HEADER.saturating_add(8)));
         }
         if source == receivers::REFRESH {
             assert_eq!(
@@ -427,6 +437,60 @@ fn a_burst_of_motion_coalesces_without_losing_vacated_coverage() -> Result<(), S
     record(&field, &mut serviced);
     assert!(serviced.is_empty(), "no stale work after settling");
     Ok(())
+}
+
+#[test]
+fn continuous_motion_cannot_starve_a_vacated_region_behind_the_camera() -> Result<(), String> {
+    let mut field = room_field(QualityLevel::High)?;
+    let eye = Vec3::Y;
+    let view = Frustum::from_view_projection(
+        &glam::camera::rh::proj::directx::perspective(
+            60.0_f32.to_radians(),
+            16.0 / 9.0,
+            0.05,
+            100.0,
+        ),
+        DepthRange::ZeroToOne,
+    );
+    field.prime(eye, &view);
+    for _ in 0_u32..80 {
+        field.schedule(eye, &view);
+    }
+    // Establish the full set of dirty cells in isolation, including the
+    // level and the sector mask. Then vacate exactly that region again.
+    let behind = Aabb {
+        min: [-0.9, 0.0, 21.5],
+        max: [0.9, 2.0, 22.8],
+    };
+    field.changed(Some(behind), Change::Geometry);
+    field.schedule(eye, &view);
+    let mut pending = field
+        .jobs
+        .iter()
+        .copied()
+        .filter(|job| job[3] & 4_i32 != 0_i32)
+        .collect::<BTreeSet<_>>();
+    assert!(pending.iter().any(|job| job[3] >> 3_u32 == 0x00ff_ffff_i32));
+    assert!(pending.iter().any(|job| job[3] & 1_i32 == 0_i32));
+    assert!(pending.iter().any(|job| job[3] & 1_i32 != 0_i32));
+    field.changed(Some(behind), Change::Geometry);
+    // A large swept region remains in view on every frame. Even its
+    // interior alone spans far more than three bursts of complete cells.
+    let foreground = Aabb {
+        min: [-18.0, 0.0, -29.0],
+        max: [18.0, 3.0, -7.0],
+    };
+    for _ in 0_u32..60 {
+        field.changed(Some(foreground), Change::Geometry);
+        field.schedule(eye, &view);
+        for job in &field.jobs {
+            let _ = pending.remove(job);
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(format!("{} vacated cells still pending", pending.len()))
 }
 
 #[test]

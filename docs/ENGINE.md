@@ -470,8 +470,10 @@ meshes. It tests material coverage, shades hits against the live
 lights and checks the path to earlier radiance before taking a later bounce.
 A sky contribution requires an unobstructed ray. Moving geometry can reuse
 the first static hit for the same world cell, grid, angular phase and ray
-extent. Each update tests the live rigid and posed geometry again,
-including transmissive layers.
+extent. When that exact surface is still first, its cache entry also
+holds the static distance and transmission on the segment to the next
+probe. A different first surface needs a fresh segment. Both queries
+still test live rigid and posed geometry and traverse transmissive layers.
 
 Eight phases accumulate directional radiance. A new probe seeds first-hit
 planes on an 8 × 8 grid. Four phases refine the map to 16 × 16. Folded
@@ -490,12 +492,23 @@ record the actual surface position and normals before shading. A compute
 pass evaluates fine-grid support. It queues incomplete paths and weakly
 supported pixels for a second pass. The main view fills newly requested
 triangle lists between the passes, so many pixels can share a single
-search. When characters or small props need a second pass, a four by
+search. The main target can reserve 1 MiB for a list of newly claimed
+slots. If the list fills, the refresh pass scans the entire table.
+When characters or small props need a second pass, a four by
 two block of pixels can request all eight coarse neighbours in advance.
 Each pixel still checks its own paths. Reflections have their own
 receiver targets. Translucent fragments only reuse a result at the same
 position and surface orientation. When a target exceeds device limits,
 the fragment shader evaluates diffuse lighting directly.
+
+After the refresh, structural pixels that still need the wider search
+can reuse that same scratch space. The
+[support pass](../src/engine/render/wgpu/lighting/receiver_support.wgsl)
+assigns eight threads to each pixel, four pixels per workgroup. It tests
+eight neighbours together and adds their contributions in the same order
+as the serial sampler before choosing the next set. Every thread reaches
+the barriers, including those for already resolved pixels. Overflow,
+smaller allocations and other views retain the serial search.
 
 Characters and small props sample at most the eight neighbouring probes
 on each grid. They use the same visibility checks and interpolate the
@@ -515,7 +528,10 @@ entire bundle. Otherwise each pixel tests its own segment. Overflow,
 a missing entry or a hit too close to an edge triggers a full tree query.
 Rigid motion refreshes the instance entries along affected paths, keeping
 the static prefix of each list. Current pose bounds determine which paths
-also need a posed mesh test.
+also need a posed mesh test. For close views of small models and characters,
+the lookup starts with a narrower region. The refresh pass can append
+candidate posed triangles in unused slots. It rebuilds that suffix from
+the live pose every frame and uses the posed tree for incomplete lists.
 
 Where storage permits, the main view also retains exact fine-grid
 visibility at a pixel. Both passes can populate this history, including
@@ -558,7 +574,10 @@ across up to three frames where capacity permits. It keeps the oldest
 requests first, then prioritizes visible and nearby support. Repeated
 motion accumulates changed directions without restarting the wait.
 Switches, initial coverage and changes in every direction bypass this
-delay. Ordinary refinement takes one phase at a time.
+delay. If motion continues to exceed capacity, up to a third of the
+existing budget goes to the oldest overdue changes outside switch and
+initial coverage bursts. This lets vacated surfaces recover even when
+other motion stays in view. Ordinary refinement takes one phase at a time.
 
 The [resource plan](../src/engine/render/wgpu/lighting/plan.rs) sizes the
 array to the installed sources and reserved slots. Available device layers

@@ -9,6 +9,9 @@ struct Indirect {
 // Bits 16..21 store the footprint offset. Bit 23 marks an uncovered
 // sample in the blend prepass. Keep bit 22 for the local sampling tier.
 const LOCAL_PROBES: u32 = 1u<<22u;
+// Close-up geometry can cover many pixels with a single small patch.
+// This hint affects list subdivision only, never probe selection.
+const DENSE_PATHS: u32 = 1u<<24u;
 
 fn fine_support(local_only: bool) -> f32 {
     // The fine interpolation reaches full energy at weight 0.014.
@@ -118,8 +121,19 @@ fn near_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, mask
     return result;
 }
 
-fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, outer: bool, reach: f32, local_only: bool) -> Indirect {
-    var result: Indirect;
+struct ProbeFootprint {
+    step: vec3<f32>,
+    low: vec3<i32>,
+    size: vec3<i32>,
+    limit: vec3<i32>,
+    base: vec3<i32>,
+    blend: vec3<f32>,
+    first: vec3<i32>,
+    next: vec3<i32>,
+    base_delta: vec3<f32>,
+};
+
+fn footprint_at(point: vec3<f32>, geometric: vec3<f32>, outer: bool, reach: f32) -> ProbeFootprint {
     let step = probe_step(probe_view,outer);
     let low = probe_minimum(probe_view,outer);
     let size = probe_size(probe_view,outer);
@@ -137,7 +151,131 @@ fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, 
     let first = select(rem,rem+size,rem<vec3<i32>(0));
     let next = select(first+1,vec3<i32>(0),first+1==size);
     let base_delta = (vec3<f32>(base) + PROBE_CENTER) * step - point;
+    return ProbeFootprint(step,low,size,limit,base,blend,first,next,base_delta);
+}
+
+struct ProbeCorner {
+    energy: vec3<f32>,
+    weight: f32,
+    offset: vec3<f32>,
+    valid: f32,
+    age: f32,
+    failures: f32,
+    rejected: u32,
+};
+
+fn probe_corner(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, outer: bool,
+                grid: ProbeFootprint, i: u32, guide: vec3<f32>, coverage: f32) -> ProbeCorner {
+    var value: ProbeCorner;
+    let step = grid.step;
+    let low = grid.low;
+    let size = grid.size;
+    let limit = grid.limit;
+    let base = grid.base;
+    let blend = grid.blend;
+    let first = grid.first;
+    let next = grid.next;
+    let base_delta = grid.base_delta;
     let inv_extent = 1.0 / vec2<f32>(textureDimensions(irradiance));
+    let side = vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
+    let group = i>>3u;
+    let axis = vec3<u32>(2u,3u,4u)==vec3<u32>(select(group,max(group,4u)-4u,i>=48u));
+    let tap = side+select(vec3<i32>(0),2*side-1,axis);
+    var cell = base + tap;
+    var part = blend;
+    var offset = base_delta + vec3<f32>(tap) * step;
+    if i>=40u {
+        let start = probe_minimum(probe_view,false);
+        cell = vec3<i32>(floor(guide)) + tap;
+        if any(cell<start) || any(cell>=start+probe_size(probe_view,false)) {return value;}
+        offset = probe_position(probe_view,cell,false)-point;
+        part = fract(guide);
+    } else if any(cell < low) || any(cell >= limit) { return value; }
+    let corner = select(1.0-part,part,side==vec3<i32>(1));
+    let factor = corner.x * corner.y * corner.z * select(coverage,1.0,i>=40u && i<48u);
+    let facing = dot(offset,geometric);
+    if facing <= 0.0 || factor < 0.00001 { return value; }
+    let cosine = facing*inverseSqrt(max(dot(offset,offset),0.0144));
+    let delta = receiver_to_probe(offset);
+    var slot = select(first,next,side==vec3<i32>(1));
+    if i>=16u {
+        let shifted = first + tap;
+        slot = select(shifted,shifted+size,shifted<vec3<i32>(0));
+        slot = select(slot,slot-size,slot>=size);
+    }
+    var tile = probe_tile_at(size,slot,select(0,i32(probe_view.outer_size.w),outer));
+    if i>=40u {tile = probe_tile(probe_view,cell,false);}
+    let tag = textureLoad(irradiance,tile+vec2<i32>(3,0),0);
+    if any(tag.xyz!=probe_tag(cell)) {return value;}
+    if probe_view.controls.x == 6u {
+        value.failures = textureLoad(irradiance,tile+vec2<i32>(4,0),0).y;
+    }
+    if tag.w <= 0.0 {return value;}
+    let hemisphere = saturate(0.45+0.55*cosine)*smoothstep(0.0,0.2,cosine);
+    let weight = factor*hemisphere;
+    if weight < 0.00001 { return value; }
+    var visibility = PROBE_UNCERTAIN;
+    if i<8u {
+        let texel = probe_oct(-delta)*16.0;
+        // Gather at the centre of the selected quad. Only the plane test
+        // uses the fractional position, independent of sampler precision.
+        let coordinate = (vec2<f32>(tile+PLANE_START) + floor(texel-0.5)+1.0) * inv_extent;
+        let nx = textureGather(1,irradiance,probe_sampler,coordinate);
+        let ny = textureGather(2,irradiance,probe_sampler,coordinate);
+        let nz = textureGather(3,irradiance,probe_sampler,coordinate);
+        visibility = plane_visibility(nx,ny,nz,-delta);
+        if visibility==0.0 {
+            value.rejected = 1u<<i;
+            return value;
+        }
+    }
+    if visibility==PROBE_UNCERTAIN {
+        let probe = point+offset;
+        if !test_probe_path(point,geometric,probe,probe-delta,cell,outer && i<40u) {return value;}
+    }
+    let red = textureLoad(irradiance,tile+vec2<i32>(0,0),0);
+    let green = textureLoad(irradiance,tile+vec2<i32>(1,0),0);
+    let blue = textureLoad(irradiance,tile+vec2<i32>(2,0),0);
+    value.energy = probe_lobe(red,green,blue,normal)*weight;
+    value.weight = weight;
+    value.offset = offset*weight;
+    if probe_view.controls.x==5u {value.age = weight*((probe_stamp(probe_view)-tag.w+1024.0)%1024.0);}
+    if probe_view.controls.x==4u {value.valid = factor;}
+    return value;
+}
+
+fn accumulate_corner(previous: Indirect, corner: ProbeCorner) -> Indirect {
+    var sum = previous;
+    sum.energy += corner.energy;
+    sum.weight += corner.weight;
+    sum.age += corner.age;
+    sum.valid += corner.valid;
+    return sum;
+}
+
+fn finish_support(coarse: Indirect, local: Indirect, missing: f32) -> Indirect {
+    var result = coarse;
+    // Along a verified distant path prefer the nearby field when it can
+    // reach the same receiver. A small cone at a junction can otherwise
+    // get all of its directional light from several rooms away.
+    if local.weight>0.0 {
+        let other = 1.0-missing*smoothstep(0.0,0.025,local.weight);
+        result.energy = result.energy*other + missing*local.energy;
+        result.weight = result.weight*other + missing*local.weight;
+        result.valid = result.valid*other + missing*local.valid;
+        result.age = result.age*other + missing*local.age;
+    }
+    // Diminishing support at a silhouette must not promote a vanishing
+    // trilinear contribution to a fully illuminated surface.
+    let support = saturate(result.weight/0.014);
+    result.energy *= (2.0-support)/max(result.weight,0.014);
+    result.age /= max(result.weight,0.0001);
+    return result;
+}
+
+fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, outer: bool, reach: f32, local_only: bool) -> Indirect {
+    var result: Indirect;
+    let grid = footprint_at(point,geometric,outer,reach);
     // A narrow opening can fall between all four plane samples. When
     // neither footprint covers the receiver, test rejected neighbours
     // and extend each face by one cell. Every extra path must be clear.
@@ -176,94 +314,17 @@ fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, 
             coverage = (1.0-smoothstep(0.0,0.014,available))/3.0;
             guide = point/probe_step(probe_view,false)+geometric*0.56-PROBE_CENTER;
         }
-        let side = vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
-        let group = i>>3u;
-        let axis = vec3<u32>(2u,3u,4u)==vec3<u32>(select(group,max(group,4u)-4u,i>=48u));
-        let tap = side+select(vec3<i32>(0),2*side-1,axis);
-        var cell = base + tap;
-        var part = blend;
-        var offset = base_delta + vec3<f32>(tap) * step;
+        let corner = probe_corner(point,geometric,normal,outer,grid,i,guide,coverage);
+        result.failures = max(result.failures,corner.failures);
+        rejected |= corner.rejected;
         if i>=40u {
-            let start = probe_minimum(probe_view,false);
-            cell = vec3<i32>(floor(guide)) + tap;
-            if any(cell<start) || any(cell>=start+probe_size(probe_view,false)) {continue;}
-            offset = probe_position(probe_view,cell,false)-point;
-            part = fract(guide);
-        } else if any(cell < low) || any(cell >= limit) { continue; }
-        let corner = select(1.0-part,part,side==vec3<i32>(1));
-        let factor = corner.x * corner.y * corner.z * select(coverage,1.0,i>=40u && i<48u);
-        let facing = dot(offset,geometric);
-        if facing <= 0.0 || factor < 0.00001 { continue; }
-        let cosine = facing*inverseSqrt(max(dot(offset,offset),0.0144));
-        let delta = receiver_to_probe(offset);
-        var slot = select(first,next,side==vec3<i32>(1));
-        if i>=16u {
-            let shifted = first + tap;
-            slot = select(shifted,shifted+size,shifted<vec3<i32>(0));
-            slot = select(slot,slot-size,slot>=size);
+            local = accumulate_corner(local,corner);
+        } else {
+            guide += corner.offset;
+            result = accumulate_corner(result,corner);
         }
-        var tile = probe_tile_at(size,slot,select(0,i32(probe_view.outer_size.w),outer));
-        if i>=40u {tile = probe_tile(probe_view,cell,false);}
-        let tag = textureLoad(irradiance,tile+vec2<i32>(3,0),0);
-        if any(tag.xyz!=probe_tag(cell)) {continue;}
-        if probe_view.controls.x == 6u {
-            result.failures = max(result.failures,textureLoad(irradiance,tile+vec2<i32>(4,0),0).y);
-        }
-        if tag.w <= 0.0 {continue;}
-        let hemisphere = saturate(0.45+0.55*cosine)*smoothstep(0.0,0.2,cosine);
-        let weight = factor*hemisphere;
-        if weight < 0.00001 { continue; }
-        var visibility = PROBE_UNCERTAIN;
-        if i<8u {
-            let texel = probe_oct(-delta)*16.0;
-            // Gather at the centre of the selected quad. Only the plane test
-            // uses the fractional position, independent of sampler precision.
-            let coordinate = (vec2<f32>(tile+PLANE_START) + floor(texel-0.5)+1.0) * inv_extent;
-            let nx = textureGather(1,irradiance,probe_sampler,coordinate);
-            let ny = textureGather(2,irradiance,probe_sampler,coordinate);
-            let nz = textureGather(3,irradiance,probe_sampler,coordinate);
-            visibility = plane_visibility(nx,ny,nz,-delta);
-            if visibility==0.0 {
-                rejected |= 1u<<i;
-                continue;
-            }
-        }
-        if visibility==PROBE_UNCERTAIN {
-            let probe = point+offset;
-            if !test_probe_path(point,geometric,probe,probe-delta,cell,outer && i<40u) {continue;}
-        }
-        let red = textureLoad(irradiance,tile+vec2<i32>(0,0),0);
-        let green = textureLoad(irradiance,tile+vec2<i32>(1,0),0);
-        let blue = textureLoad(irradiance,tile+vec2<i32>(2,0),0);
-        if i>=40u {
-            local.energy += probe_lobe(red,green,blue,normal)*weight;
-            local.weight += weight;
-            if probe_view.controls.x==5u {local.age += weight*((probe_stamp(probe_view)-tag.w+1024.0)%1024.0);}
-            if probe_view.controls.x==4u {local.valid += factor;}
-            continue;
-        }
-        guide += offset*weight;
-        result.energy += probe_lobe(red,green,blue,normal)*weight;
-        result.weight += weight;
-        if probe_view.controls.x==5u {result.age += weight*((probe_stamp(probe_view)-tag.w+1024.0)%1024.0);}
-        if probe_view.controls.x==4u {result.valid += factor;}
     }
-    // Along a verified distant path prefer the nearby field when it can
-    // reach the same receiver. A small cone at a junction can otherwise
-    // get all of its directional light from several rooms away.
-    if local.weight>0.0 {
-        let other = 1.0-missing*smoothstep(0.0,0.025,local.weight);
-        result.energy = result.energy*other + missing*local.energy;
-        result.weight = result.weight*other + missing*local.weight;
-        result.valid = result.valid*other + missing*local.valid;
-        result.age = result.age*other + missing*local.age;
-    }
-    // Diminishing support at a silhouette must not promote a vanishing
-    // trilinear contribution to a fully illuminated surface.
-    let support = saturate(result.weight/0.014);
-    result.energy *= (2.0-support)/max(result.weight,0.014);
-    result.age /= max(result.weight,0.0001);
-    return result;
+    return finish_support(result,local,missing);
 }
 
 fn probe_coverage(point: vec3<f32>, outer: bool) -> f32 {
@@ -303,6 +364,11 @@ fn masked_indirect(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, ma
     if inner >= 1.0 && confidence >= 1.0 {return fine;}
     let coarse = outer_lighting(point,geometric,normal,local_only);
     if inner<=0.0 {return coarse;}
+    return blend_support(inner,fine,coarse,confidence);
+}
+
+fn blend_support(inner: f32, near: Indirect, coarse: Indirect, confidence: f32) -> Indirect {
+    var fine = near;
     let support = smoothstep(0.0,0.03,coarse.weight);
     let use_inner = inner*mix(1.0,confidence,support);
     fine.energy = mix(coarse.energy,fine.energy,use_inner);

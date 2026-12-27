@@ -230,7 +230,10 @@ checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural
 surfaces can seek additional support through openings. The
 [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
-static triangle searches and retest moving occluders. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
+static triangle searches and retest moving occluders. The main view can
+reuse request storage to [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).
+The scheduler reserves capacity for overdue motion so that vacated areas
+recover during continuous activity. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
 use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
 share the planar capture with mirrors and can use live environment probes.

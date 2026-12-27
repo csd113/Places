@@ -17,6 +17,7 @@ fn material_axis(code: u32) -> vec3<f32> {
 }
 
 const NO_PATH_SLOT = 0xffffffffu;
+var<private> dense_paths: bool;
 
 // Trace the actual segment. As in segment_visibility, transforms leave
 // its parameter in world metres and transmissive faces do not block it.
@@ -25,7 +26,9 @@ fn listed_path(a: vec3<f32>, b: vec3<f32>, slot: u32, count: u32) -> u32 {
     if distance<0.0002 {return PATH_CLEAR;}
     let ray = Ray(a,0.0001,(b-a)/distance,distance-0.00005);
     if !ray_valid(ray) {return PATH_BLOCKED;}
-    for (var j=0u; j<(count & ~CHECK_POSES); j++) {
+    if count==0u {return PATH_CLEAR;}
+    let prefix = count & PREFIX_MASK;
+    for (var j=0u; j<prefix; j++) {
         let item = patches[slot].faces[j];
         let row = item & 0x003fffffu;
         let id = item>>22u;
@@ -48,6 +51,19 @@ fn listed_path(a: vec3<f32>, b: vec3<f32>, slot: u32, count: u32) -> u32 {
             return PATH_BLOCKED;
         }
     }
+    let posed = (count>>8u) & 255u;
+    if PRIMARY_LOOKUP && posed!=0u {return PATH_UNKNOWN;}
+    for (var j=0u; !PRIMARY_LOOKUP && j<posed; j++) {
+        let face = posed_faces[patches[slot].faces[prefix+j]];
+        let tvw = ray_triangle(ray,face.a_solid.xyz,face.edge0.xyz,face.edge1.xyz,ray.end);
+        if tvw.x>0.0 {
+            let tag = bitcast<u32>(face.edge1.w) & 0x3fffffffu;
+            if ray_transmission(RAY_POSE,0u,tag,tvw.yz,face.a_solid.w)<=0.05 {
+                if ambiguous_hit(ray,tvw) {return PATH_UNKNOWN;}
+                return PATH_BLOCKED;
+            }
+        }
+    }
     if (count & CHECK_POSES)!=0u {
         let hit = trace_poses(ray,probe_view.counts.xyz,0u,0u,true,ray_miss(ray.end));
         if hit.key.x!=RAY_MISS {return PATH_BLOCKED;}
@@ -63,7 +79,7 @@ fn path_slot(point: vec3<f32>, n: vec3<f32>, cell: vec3<i32>, outer: bool) -> u3
     // A sloping face can cross many thin cells in one pixel row.
     // Use the ordinary 3D subdivision unless it is axis-aligned.
     let axis = select(select(select(3u,2u,abs(n.z)>0.9999999),1u,abs(n.y)>0.9999999),0u,abs(n.x)>0.9999999);
-    for (var level=0u; level<4u; level++) {
+    for (var level=select(0u,2u,dense_paths); level<4u; level++) {
         var refine = false;
         let key = patch_key(point,cell,probe_step(probe_view,outer),axis,level,outer);
         if key.w==0 {break;}
@@ -81,7 +97,7 @@ fn path_slot(point: vec3<f32>, n: vec3<f32>, cell: vec3<i32>, outer: bool) -> u3
                     atomicStore(&patches[index].last,stamp);
                 }
                 let count = patches[index].count;
-                if count==COMPLETE || (count & ~CHECK_POSES)<=MAX_FACES {
+                if count==COMPLETE || (count & PREFIX_MASK)<=MAX_FACES {
                     return index;
                 }
                 refine = true;
@@ -91,6 +107,19 @@ fn path_slot(point: vec3<f32>, n: vec3<f32>, cell: vec3<i32>, outer: bool) -> u3
                 let claim = atomicCompareExchangeWeak(&patches[index].busy,0u,h);
                 if claim.exchanged {
                     patches[index].request = key;
+                    if PRIMARY_LOOKUP {
+                        // Reuse the extension queue before refinement.
+                        // One invocation per successful claim publishes
+                        // the list of indices for the second refresh.
+                        let dims = textureDimensions(receivers);
+                        let area = dims.x*dims.y;
+                        if arrayLength(&jobs.pixels)>area {
+                            let slot = atomicAdd(&jobs.requests,1u);
+                            if slot<SUPPORT_LIMIT {
+                                jobs.pixels[request_index(arrayLength(&jobs.pixels),slot)] = vec2<u32>(index,0u);
+                            }
+                        }
+                    }
                     break;
                 }
                 if claim.old_value==h {break;}
@@ -106,7 +135,7 @@ fn addressed_path(point: vec3<f32>, n: vec3<f32>, a: vec3<f32>, b: vec3<f32>,
     let index = path_slot(point,n,cell,outer);
     if index==NO_PATH_SLOT {return PATH_UNKNOWN;}
     let count = patches[index].count;
-    if count==COMPLETE {return PATH_BLOCKED;}
+    if (count & POSE_BLOCKER)!=0u {return PATH_BLOCKED;}
     return listed_path(a,b,index,count);
 }
 

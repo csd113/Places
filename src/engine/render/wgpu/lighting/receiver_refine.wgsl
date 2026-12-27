@@ -1,18 +1,15 @@
-struct Work {
-    size: u32,
-    dispatch: array<u32,3>,
-    pixels: array<vec2<u32>>,
-};
-@group(0) @binding(10) var<storage,read_write> jobs: Work;
+const PRIMARY_LOOKUP = false;
+@group(0) @binding(10) var<storage,read_write> jobs: Queue;
 
 @compute @workgroup_size(64)
 fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) span: vec3<u32>) {
     let i = id.x+span.x*64u*id.y;
-    if i>=jobs.size {return;}
+    if i>=atomicLoad(&jobs.primary.size) {return;}
     let job = jobs.pixels[i];
     let width = textureDimensions(receivers).x;
     let at = vec2<i32>(i32(job.x%width),i32(job.x/width));
     let sample = textureLoad(receivers,at,0);
+    dense_paths = (sample.w & DENSE_PATHS)!=0u;
     let p = bitcast<vec3<f32>>(sample.xyz);
     let axes = textureLoad(directions,at,0);
     let n = bitcast<vec3<f32>>(axes.xyz);
@@ -46,8 +43,30 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             jobs.pixels[index].y = history | (remember<<8u) | (visible & remember);
         }
     }
-    // Failures include rejected and invalid cells, absent from the mask.
-    let response = masked_indirect(p,n,m,select(visible,256u,mode==6u),(sample.w & LOCAL_PROBES)!=0u);
+    let local_only = (sample.w & LOCAL_PROBES)!=0u;
+    let area = width*textureDimensions(receivers).y;
+    if !local_only && arrayLength(&jobs.pixels)>area && (mode<4u || mode>6u) {
+        let inner = probe_coverage(p,false);
+        let fine = near_lighting(p,n,m,visible);
+        if inner>=1.0 && fine.weight>=fine_support(false) {
+            textureStore(answers,at,vec4<f32>(fine.energy,-1.0));
+            return;
+        }
+        let slot = atomicAdd(&jobs.extended.size,1u);
+        if slot<SUPPORT_LIMIT {
+            if slot==0u {
+                jobs.extended.width = SUPPORT_ROW;
+                jobs.extended.depth = 1u;
+            }
+            if slot%(SUPPORT_ROW*4u)==0u {
+                atomicMax(&jobs.extended.height,slot/(SUPPORT_ROW*4u)+1u);
+            }
+            jobs.pixels[3u*area+slot] = vec2<u32>(job.x,visible);
+            return;
+        }
+    }
+    // Diagnostics, overflow and other views retain the serial sampler.
+    let response = masked_indirect(p,n,m,select(visible,256u,mode==6u),local_only);
     var answer = vec4<f32>(response.energy,-1.0);
     if mode>=4u && mode<=6u {
         answer = vec4<f32>(response.valid,response.age,response.failures,-1.0-response.weight);

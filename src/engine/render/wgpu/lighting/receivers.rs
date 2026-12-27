@@ -25,24 +25,37 @@ macro_rules! paths {
     };
 }
 
-pub(super) const REFRESH: &str = paths!(include_str!("receiver_refresh.wgsl"));
+pub(super) const REFRESH: &str = paths!(
+    include_str!("receiver_queue.wgsl"),
+    include_str!("receiver_refresh.wgsl")
+);
 pub(super) const PRIMARY: &str = paths!(
     include_str!("body_buffers.wgsl"),
+    include_str!("receiver_queue.wgsl"),
     include_str!("receiver_lookup.wgsl"),
     include_str!("../../../lighting/probe_sampling.wgsl"),
     include_str!("receiver_visibility.wgsl")
 );
 pub(super) const REFINE: &str = paths!(
     include_str!("body_buffers.wgsl"),
+    include_str!("receiver_queue.wgsl"),
     include_str!("receiver_lookup.wgsl"),
     include_str!("../../../lighting/probe_sampling.wgsl"),
     include_str!("receiver_refine.wgsl")
+);
+pub(super) const SUPPORT: &str = paths!(
+    include_str!("body_buffers.wgsl"),
+    include_str!("receiver_queue.wgsl"),
+    include_str!("receiver_lookup.wgsl"),
+    include_str!("../../../lighting/probe_sampling.wgsl"),
+    include_str!("receiver_support.wgsl")
 );
 
 pub struct Programs {
     refresh: wgpu::ComputePipeline,
     primary: wgpu::ComputePipeline,
     refine: wgpu::ComputePipeline,
+    support: wgpu::ComputePipeline,
 }
 
 impl Programs {
@@ -50,6 +63,7 @@ impl Programs {
         Self {
             refresh: pipeline(device, "probe-paths", REFRESH),
             primary: pipeline(device, "receiver-beams", PRIMARY),
+            support: pipeline(device, "receiver-support", SUPPORT),
             refine: pipeline(device, "receiver-secondary", REFINE),
         }
     }
@@ -58,7 +72,9 @@ impl Programs {
 pub(super) const SLOT_BYTES: u64 = 128;
 const SLOTS: u32 = 262_144;
 const MOTION_BYTES: u64 = super::super::buffer_element_bytes::<Motion>();
-const HEADER: u64 = 16;
+// Two {count, x, y, z} dispatches and an aligned request count.
+pub(super) const HEADER: u64 = 2 * 16 + 8;
+const SUPPORT_BYTES: u64 = 131_072 * 8;
 const CELL_BYTES: u64 = 8 * 65_536;
 
 fn work_bytes(size: DrawableSize) -> u64 {
@@ -73,6 +89,11 @@ fn work_bytes(size: DrawableSize) -> u64 {
 pub enum View {
     Main,
     Capture,
+}
+
+enum Dispatch {
+    Direct(u32, u32),
+    Indirect(u64),
 }
 
 struct Allocation {
@@ -101,10 +122,12 @@ impl Allocation {
             return None;
         }
         // Where the same binding has room, append the previous exact
-        // endpoints and a change flag per fine cell for the main pass.
+        // endpoints, a shared scratch list for requests and extended
+        // support, and a change flag per fine cell for the main pass.
         let extended = prefix
             .saturating_add(area.saturating_mul(16))
-            .saturating_add(CELL_BYTES);
+            .saturating_add(CELL_BYTES)
+            .saturating_add(SUPPORT_BYTES);
         let queue = if view == View::Main && extended <= limit {
             extended
         } else {
@@ -253,6 +276,7 @@ impl Receivers {
                 motion.as_entire_binding(),
                 scene.posed.materials.as_entire_binding(),
                 self.jobs.as_entire_binding(),
+                scene.posed.triangles.as_entire_binding(),
             ],
         )
     }
@@ -270,8 +294,8 @@ impl Receivers {
         let mut dispatch = |label,
                             pipeline: &wgpu::ComputePipeline,
                             resources: &wgpu::BindGroup,
-                            grid: Option<[u32; 2]>| {
-            if grid.is_none() {
+                            grid: Dispatch| {
+            if matches!(grid, Dispatch::Indirect(_)) {
                 // Refinement writes exact answers into the queue's history
                 // tail. An indirect dispatch cannot also use that buffer
                 // as writable storage, so copy just its arguments.
@@ -283,10 +307,11 @@ impl Receivers {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, resources, &[]);
-            if let Some([m, n]) = grid {
-                pass.dispatch_workgroups(m, n, 1);
-            } else {
-                pass.dispatch_workgroups_indirect(&self.dispatch, 4);
+            match grid {
+                Dispatch::Direct(m, n) => pass.dispatch_workgroups(m, n, 1),
+                Dispatch::Indirect(offset) => {
+                    pass.dispatch_workgroups_indirect(&self.dispatch, offset);
+                }
             }
         };
         let field = &scene.live.volume;
@@ -300,7 +325,7 @@ impl Receivers {
                 "probe-paths",
                 &programs.refresh,
                 paths,
-                Some([SLOTS.div_ceil(64), 1]),
+                Dispatch::Direct(SLOTS.div_ceil(64), 1),
             );
         }
         let (first, second) = if blend {
@@ -338,30 +363,38 @@ impl Receivers {
             TextureView(&field.pool),
             Sampler(&field.sampler),
         ];
-        // Only refinement uses the sampler.
+        // Only the two refinement passes use the sampler.
         let [primary @ .., _] = &inputs;
         dispatch(
             first,
             &programs.primary,
             &group(device, &programs.primary, primary.clone()),
-            Some([self.size.width.div_ceil(16), self.size.height.div_ceil(16)]),
+            Dispatch::Direct(self.size.width.div_ceil(16), self.size.height.div_ceil(16)),
         );
         // A moving surface can generate a screenful of first visits to
         // just a few new patches. Commit those requests once for this
         // frame before the queue resorts to per-pixel tree walks.
+        let extended = !blend && self.jobs.size() > work_bytes(self.size);
         if let Some(group) = &refresh {
+            // One row for the full refresh, two for a scan of pending
+            // requests, four for a compact list with overflow recovery.
+            let grid = if extended {
+                Dispatch::Direct(SLOTS.div_ceil(256), 4)
+            } else {
+                Dispatch::Direct(SLOTS.div_ceil(128), 2)
+            };
+            dispatch("probe-requests", &programs.refresh, group, grid);
+        }
+        let refinement = group(device, &programs.refine, inputs.clone());
+        dispatch(second, &programs.refine, &refinement, Dispatch::Indirect(4));
+        if extended {
+            let support = group(device, &programs.support, inputs);
             dispatch(
-                "probe-requests",
-                &programs.refresh,
-                group,
-                Some([SLOTS.div_ceil(128), 2]),
+                "receiver-support",
+                &programs.support,
+                &support,
+                Dispatch::Indirect(20),
             );
         }
-        dispatch(
-            second,
-            &programs.refine,
-            &group(device, &programs.refine, inputs),
-            None,
-        );
     }
 }

@@ -18,35 +18,57 @@ fn probe_direction(index: vec2<u32>, jitter: vec2<f32>) -> vec4<f32> {
 // Only the immutable intersection survives across frames. The switch
 // scratch is separate. It lasts just until the second pass of the same
 // submission, with identical rigid transforms, pose data and materials.
+// World hits always have mesh and instance zero. Use those two words
+// for the immutable part of the later bounce from that very surface.
+struct FixedHit {
+    params: vec4<f32>,
+    row: u32,
+    surface: u32,
+    bounce: vec2<f32>,
+};
 struct ProbeIntersections {
     key: vec4<i32>,
     touched: atomic<u32>,
-    hits: array<Hit,64>,
+    hits: array<FixedHit,64>,
     switched: array<Hit,64>,
     transmission: array<f32,64>,
 };
 @group(0) @binding(13) var<storage,read_write> visible_hits: array<ProbeIntersections>;
 var<workgroup> grant: u32;
+var<workgroup> claimed_page: u32;
 
-fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32) -> Hit {
+fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32,
+                      bounce: ptr<function,vec2<f32>>) -> Hit {
     let key = vec4<i32>(job.xyz,i32(phase+1u) | ((job.w&1)<<4u) | select(0,32,ray.end>28.0));
     let words = vec4<u32>(key);
     let hash = (words.x*0x8da6b343u)^(words.y*0xd8163841u)^(words.z*0xcb1ab31fu)^(words.w*0x9e3779b9u);
-    let index=((hash^(hash>>16u))*0x7feb352du)>>20u;
+    let mixed=(hash^(hash>>16u))*0x7feb352du;
     if lane==0u && (job.w&4)!=0 {
-        let stamp=updates.view.size_frame.w;
-        // The first group to claim this page in a frame has sole access.
-        // Collisions use the full query without touching the entry.
-        if atomicExchange(&visible_hits[index].touched,stamp)!=stamp {
+        let stamp=updates.view.size_frame.w&65535u;
+        let hint=mixed<<16u;
+        // Try a neighbouring page before evicting a recent, unrelated
+        // direction. The stamp only governs ownership. Always compare the
+        // full key after acquiring the page and trace on any failed claim.
+        for (var j=0u;j<4u;j++) {
+            let index=((mixed>>20u)+j)&4095u;
+            let old=atomicLoad(&visible_hits[index].touched);
+            let age=(stamp-old)&65535u;
+            if age==0u || (j<3u && old!=0u && age<=4u && (old&0xffff0000u)!=hint) {continue;}
+            let claim=atomicCompareExchangeWeak(&visible_hits[index].touched,old,hint|stamp);
+            if !claim.exchanged {continue;}
             grant=select(1u,2u,all(visible_hits[index].key==key));
+            claimed_page=index;
             visible_hits[index].key=key;
+            break;
         }
     }
     workgroupBarrier();
-    if grant==2u {return visible_hits[index].hits[lane];}
-    let found=trace_mesh(ray,0u,0u,false);
-    if grant==1u {visible_hits[index].hits[lane]=found;}
-    return found;
+    if grant==2u {
+        let stored=visible_hits[claimed_page].hits[lane];
+        *bounce=stored.bounce;
+        return Hit(stored.params,vec4<u32>(stored.row,0u,0u,stored.surface));
+    }
+    return trace_mesh(ray,0u,0u,false);
 }
 
 @compute @workgroup_size(64)
@@ -94,11 +116,13 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     let page = index*8u+phase;
     var transmission = -1.0;
     var hit: Hit;
+    var fixed: Hit;
+    var saved = vec2<f32>(0.0);
     if switching && !prepass {
         hit = visible_hits[page].switched[lane];
         transmission = visible_hits[page].transmission[lane];
     } else {
-        let fixed=first_intersection(ray,job,phase,lane);
+        fixed=first_intersection(ray,job,phase,lane,&saved);
         hit = trace_with_first(ray,view.counts.xyz,0u,fixed);
     }
     var incoming: Incident;
@@ -121,9 +145,18 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
         let position = point + direction.xyz*hit.params.x;
         // A changed source still receives the other surfaces' bounce.
         // Re-evaluate its primary contribution for every angular stratum.
-        incoming = incident_radiance(surface,position,outer,!power || complete,&transmission);
+        // The bounce segment depends on the actual first surface, not
+        // just the incoming ray. A body or a deeper layer gets its own
+        // full search and cannot overwrite the fixed surface's entry.
+        let same = grant!=0u && all(hit.key==fixed.key) && all(hit.params.xyz==fixed.params.xyz);
+        var bounce = select(vec2<f32>(0.0),saved,same);
+        incoming = incident_radiance(surface,position,outer,!power || complete,&transmission,&bounce);
+        if same {saved=bounce;}
         incoming.primary *= hit.params.w;
         incoming.total *= hit.params.w;
+    }
+    if grant!=0u {
+        visible_hits[claimed_page].hits[lane]=FixedHit(fixed.params,fixed.key.x,fixed.key.w,saved);
     }
     if switching && prepass {
         visible_hits[page].switched[lane] = hit;

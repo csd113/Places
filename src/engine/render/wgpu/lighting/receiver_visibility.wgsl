@@ -1,12 +1,4 @@
-// The first 16 bytes are count plus an indirect dispatch. Each pixel
-// writes at most one job, so width*height records cover the worst case.
-struct Queue {
-    size: atomic<u32>,
-    width: u32,
-    height: atomic<u32>,
-    depth: u32,
-    pixels: array<vec2<u32>>,
-};
+const PRIMARY_LOOKUP = true;
 @group(0) @binding(10) var<storage,read_write> jobs: Queue;
 
 fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
@@ -38,12 +30,12 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
     }
     // 256 workgroups of 64 threads per row. A 2D dispatch keeps the
     // maximum group count within portable limits even on a 4K target.
-    let slot = atomicAdd(&jobs.size,1u);
+    let slot = atomicAdd(&jobs.primary.size,1u);
     if slot==0u {
-        jobs.width = 256u;
-        jobs.depth = 1u;
+        jobs.primary.width = 256u;
+        jobs.primary.depth = 1u;
     }
-    if (slot&16383u)==0u {atomicMax(&jobs.height,(slot>>14u)+1u);}
+    if (slot&16383u)==0u {atomicMax(&jobs.primary.height,(slot>>14u)+1u);}
     let address = u32(at.x)+textureDimensions(receivers).x*u32(at.y);
     // Only these unresolved paths may update the exact endpoint history.
     let remember = missed & eligible;
@@ -55,6 +47,7 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy>=textureDimensions(receivers)) {return;}
     let at = vec2<i32>(id.xy);
     let sample = textureLoad(receivers,at,0);
+    dense_paths = (sample.w & DENSE_PATHS)!=0u;
     let dims = textureDimensions(receivers);
     let area = dims.x*dims.y;
     let capacity = arrayLength(&jobs.pixels);
