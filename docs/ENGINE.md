@@ -622,8 +622,22 @@ can reuse its revision only while the clip sample, local joints and
 animation state still agree. Caster invalidation includes both the
 previous and current bounds of each changed actor.
 
-Switches refresh radiance without displacing refined planes. Each changed
-lamp marks its own reach and the surrounding bounce region. The scheduler
+[Moving sources](../src/engine/lighting/sources/moving.rs) match attachments
+by stable ID. Insertion, removal and motion report the old and new powered
+footprints separately, so a turn or a jump leaves the space between them
+alone. For local and peer spotlights, the grids search the bounds of the
+outer cone clipped to the range sphere. Each site then tests its distance
+to that solid, including the apex and rim. Attached glows and prop bulbs
+use spheres that include the emitter extent.
+
+The near and far grids extend these footprints by 1.8 m and 5.4 m for
+nearby bounce. These margins govern scheduling only. Rays still shade
+their actual hits and test visibility to the source. Affected cells
+replace all eight radiance phases together while retaining refined planes.
+Other cells keep their history and ordinary update cadence.
+
+Fixed fixture switches use a 4.5 m bounce margin around each aperture's
+reach and refresh radiance without displacing refined planes. The scheduler
 prioritizes cells by light reach, direction in the view and update age.
 When more visible cells change than an ordinary burst can cover, a
 switch can use up to 512 slots in the same allocation. A preliminary

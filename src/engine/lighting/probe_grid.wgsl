@@ -38,10 +38,10 @@ fn probe_tile_at(size: vec3<i32>, slot: vec3<i32>, start: i32) -> vec2<i32> {
     let flat = start + slot.x + size.x * (slot.y + size.y * slot.z);
     return vec2<i32>((flat & 127)*18, (flat >> 7u)*20);
 }
-// Match Field::schedule. A switch has no geometry sectors to rebuild.
-// A new cell has RESET plus all the sectors and still seeds progressively.
+// Match Site::needs_full_update. Radiance-only motion also needs all
+// eight phases, but leaves the refined visibility planes in place.
 fn complete_probe(flags: i32) -> bool {
-    return select((flags & 4)!=0,(flags & 2)!=0,(u32(flags)>>3u)==0u);
+    return (flags & 4)!=0 || ((flags & 2)!=0 && (u32(flags)>>3u)==0u);
 }
 // Refinement phases 1..4 each replace a quarter of the initial plane
 // map. A full update skips to phase eight and must finish all four now.

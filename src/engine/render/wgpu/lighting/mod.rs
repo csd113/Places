@@ -346,7 +346,7 @@ impl Lighting {
             self.changed = true;
             self.clusters.invalidate();
             self.probes.source_changed();
-            self.probes.field.changed(Some(bounds), Change::Power);
+            self.probes.field.changed(Change::Power(bounds));
             // ShadowCache checks the projection itself. Changing colour or
             // brightness alone leaves the previous depth valid.
         }
@@ -362,10 +362,9 @@ impl Lighting {
         // regions separate and invalidate the shared lists only once.
         let mut switched = false;
         for (owner, enabled) in toggles {
-            if let Some(bounds) = self.sources.set_enabled(owner, enabled) {
-                self.probes.field.changed(Some(bounds), Change::Power);
-                switched = true;
-            }
+            switched |= self.sources.set_enabled(owner, enabled, |light| {
+                self.probes.field.light_changed(light);
+            });
         }
         if switched {
             self.changed = true;
@@ -415,13 +414,12 @@ impl Lighting {
             .iter()
             .filter_map(|item| Some((item.float()?.prop_index, item.transform(), item.visible())));
         for (index, pose, present) in animated.chain(floating) {
-            if let Some(motion) = self.sources.place_prop(index, pose, present)? {
+            if self.sources.place_prop(index, pose, present, |light| {
+                self.probes.field.light_changed(light);
+            })? {
                 self.changed = true;
                 self.clusters.invalidate();
                 self.probes.source_changed();
-                self.probes
-                    .field
-                    .changed(Some(motion.bounds), Change::emitter(motion.switched));
             }
         }
         Ok(())
@@ -434,16 +432,15 @@ impl Lighting {
         local: Option<Flashlight>,
         peer: Option<Flashlight>,
     ) -> Result<(), String> {
-        if let Some(motion) = self
+        if self
             .sources
-            .update_attachments(lights, local, peer, self.capacity)?
+            .update_attachments(lights, local, peer, self.capacity, |light| {
+                self.probes.field.light_changed(light);
+            })?
         {
             self.changed = true;
             self.clusters.invalidate();
             self.probes.source_changed();
-            self.probes
-                .field
-                .changed(Some(motion.bounds), Change::emitter(motion.switched));
         }
         // A replacement can finish shadow prefill after the last membership
         // change. Its staged header may be stale even on a motionless frame.
@@ -482,7 +479,7 @@ impl Lighting {
         }
         if let Some(regions) = changes {
             for &bounds in regions {
-                self.probes.field.changed(Some(bounds), Change::Geometry);
+                self.probes.field.changed(Change::Geometry(Some(bounds)));
             }
         } else {
             // Multiple updates between views can outlive the bounded motion history.

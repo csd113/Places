@@ -449,10 +449,9 @@ impl Probes {
             if retinted {
                 self.motion
                     .invalidate(dynamic.albedo_region_since(self.albedo_revision));
-                self.field.changed(
+                self.field.changed(Change::Radiance(
                     dynamic.albedo_region_since(self.albedo_revision),
-                    Change::Radiance,
-                );
+                ));
                 self.albedo_revision = dynamic.albedo_revision();
             }
             self.revision = Some(dynamic.revision());
@@ -469,7 +468,7 @@ impl Probes {
 
     pub(super) fn geometry_changed(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
         self.motion.invalidate(bounds);
-        self.field.changed(bounds, Change::Geometry);
+        self.field.changed(Change::Geometry(bounds));
     }
 
     pub(in crate::engine::render::wgpu) fn take_motion(&mut self) -> Motion {

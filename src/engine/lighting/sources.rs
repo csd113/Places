@@ -6,7 +6,7 @@ use glam::Vec3;
 mod focus;
 mod moving;
 use focus::{Focus, Names};
-pub use moving::{Attachment, Spotlight};
+pub use moving::{Attachment, Influence, Spotlight};
 use moving::{Attachments, Mount};
 
 use super::directional::DirectionalLight;
@@ -132,7 +132,7 @@ impl LiveLight {
         clippy::arithmetic_side_effects,
         reason = "Source extents use finite world-space vectors."
     )]
-    fn local_bounds(self) -> Option<crate::engine::spatial::Aabb> {
+    pub(super) fn local_bounds(self) -> Option<crate::engine::spatial::Aabb> {
         let Emitter::Local(local) = self.emitter else {
             return None;
         };
@@ -343,28 +343,34 @@ impl Sources {
     }
 
     /// Fixture apertures and prop bulbs are contiguous in controller order.
-    /// Moving lights and globals follow this fixed prefix.
+    /// Report each powered footprint separately, including the one lost
+    /// when a controller switches off.
     pub fn set_enabled(
         &mut self,
         controller: usize,
         enabled: bool,
-    ) -> Option<crate::engine::spatial::Aabb> {
-        let fixed = self.lights.get_mut(..self.first_moving)?;
+        mut changed: impl FnMut(&LiveLight),
+    ) -> bool {
+        let Some(fixed) = self.lights.get_mut(..self.first_moving) else {
+            return false;
+        };
         let start = fixed.partition_point(|light| light.owner < Some(controller));
-        let mut bounds = crate::engine::spatial::Aabb::EMPTY;
-        for light in fixed.get_mut(start..)? {
+        let mut switched = false;
+        for light in fixed.iter_mut().skip(start) {
             if light.owner != Some(controller) {
                 break;
             }
+            let before = *light;
             if light.controller == Some(controller)
                 && let Emitter::Local(local) = &mut light.emitter
                 && local.source.enabled != enabled
             {
                 local.source.enabled = enabled;
                 light.focus.enabled = enabled;
-                bounds = bounds.union(&light.local_bounds()?);
+                changed(if enabled { light } else { &before });
+                switched = true;
             }
         }
-        (!bounds.is_empty()).then_some(bounds)
+        switched
     }
 }

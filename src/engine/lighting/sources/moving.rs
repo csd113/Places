@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use super::{Emitter, LightId, LiveLight, Sources};
 use crate::engine::lighting::{
@@ -69,9 +69,90 @@ impl Mount {
     }
 }
 
-pub struct Motion {
-    pub bounds: Aabb,
-    pub switched: bool,
+/// Direct support of one live emitter at one instant. The probe grid
+/// supplies its own bounce margin, independent of the source's range.
+#[derive(Clone, Copy)]
+pub struct Influence {
+    origin: Vec3,
+    range: f32,
+    cone: Option<Cone>,
+}
+
+#[derive(Clone, Copy)]
+struct Cone {
+    axis: Vec3,
+    cos: f32,
+    sin: f32,
+}
+
+impl Cone {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Validated spotlight directions are finite and nearly unit length."
+    )]
+    fn new(beam: Flashlight) -> Self {
+        // Match the shader's dot product even for a slightly non-unit axis.
+        let length = beam.direction.length();
+        let cos = (beam.outer_cos / length).min(1.0);
+        Self {
+            axis: beam.direction / length,
+            cos,
+            sin: cos.mul_add(-cos, 1.0).sqrt(),
+        }
+    }
+
+    // Furthest projection of a unit spherical sector along a coordinate
+    // axis. The extremum is on the sphere, the cone rim or the apex.
+    fn support(self, component: f32) -> f32 {
+        if component >= self.cos {
+            return 1.0;
+        }
+        let lateral = component.mul_add(-component, 1.0).max(0.0).sqrt();
+        component.mul_add(self.cos, lateral * self.sin).max(0.0)
+    }
+}
+
+impl Influence {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Finite emitter positions and ranges bound the grid search."
+    )]
+    pub fn bounds(self) -> Aabb {
+        let extent = |sign: f32| {
+            self.cone.map_or(Vec3::ONE, |cone| {
+                Vec3::from_array(cone.axis.to_array().map(|d| cone.support(sign * d)))
+            }) * self.range
+        };
+        Aabb {
+            min: (self.origin - extent(-1.0)).to_array(),
+            max: (self.origin + extent(1.0)).to_array(),
+        }
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Bounded probe offsets and normalized cone axes use floating-point vectors."
+    )]
+    pub fn reaches(self, point: Vec3, margin: f32) -> bool {
+        let offset = point - self.origin;
+        let distance_sq = offset.length_squared();
+        if distance_sq > (self.range + margin).powi(2) {
+            return false;
+        }
+        let Some(cone) = self.cone else {
+            return true;
+        };
+        let axial = offset.dot(cone.axis);
+        if axial >= cone.cos * distance_sq.sqrt() {
+            return true;
+        }
+        // Outside the angle, the closest point is on the finite side
+        // segment in the axial plane. Clamp at both the apex and the rim.
+        let planar = Vec2::new(axial, offset.cross(cone.axis).length());
+        let side = Vec2::new(cone.cos, cone.sin);
+        let along = planar.dot(side).clamp(0.0, self.range);
+        planar.distance_squared(side * along) <= margin * margin
+    }
 }
 
 impl LiveLight {
@@ -85,20 +166,26 @@ impl LiveLight {
         }
     }
 
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "Validated finite attachment radii and world positions."
-    )]
-    fn influence(&self) -> Option<Aabb> {
-        let (origin, radius) = match self.emitter {
-            Emitter::Attachment(source) => (source.position, source.radius),
-            Emitter::Spot(source) => (source.position, source.range),
-            Emitter::Local(_) | Emitter::Global(_) => return None,
+    pub(in crate::engine::lighting) fn influence(&self) -> Option<Influence> {
+        if !self.active() {
+            return None;
+        }
+        let (origin, range, cone) = match self.emitter {
+            Emitter::Attachment(source) => (source.position, source.radius, None),
+            Emitter::Spot(beam) => (beam.position, beam.range, Some(Cone::new(beam))),
+            // Prop lamps are finite, non-ceiling apertures. Enclose the
+            // entire aperture even when the mounting rotates in place.
+            Emitter::Local(local) => (
+                Vec3::from_array(local.source.position),
+                local.source.range + local.extent(),
+                None,
+            ),
+            Emitter::Global(_) => return None,
         };
-        let extent = Vec3::splat(radius);
-        Some(Aabb {
-            min: (origin - extent).to_array(),
-            max: (origin + extent).to_array(),
+        Some(Influence {
+            origin,
+            range,
+            cone,
         })
     }
 }
@@ -150,6 +237,9 @@ impl Attachments {
         if self.next.len() > capacity {
             return Err("Attachment count exceeds the admitted population".into());
         }
+        // Keep source order stable even if the caller enumerates actors
+        // differently. IDs are unique across attachments and both beams.
+        self.next.sort_unstable_by_key(|light| light.id);
         Ok(())
     }
 
@@ -181,12 +271,13 @@ impl Sources {
         index: usize,
         pose: Mat4,
         present: bool,
-    ) -> Result<Option<Motion>, String> {
+        mut changed: impl FnMut(&LiveLight),
+    ) -> Result<bool, String> {
         let Some(mount) = self.mounts.get_mut(&index) else {
-            return Ok(None);
+            return Ok(false);
         };
         if pose == mount.pose && present == mount.present {
-            return Ok(None);
+            return Ok(false);
         }
         let end = mount
             .first
@@ -213,11 +304,8 @@ impl Sources {
             (-pose.x_axis.z).atan2(pose.x_axis.x)
         }
         .to_degrees();
-        let mut bounds = Aabb::EMPTY;
         for (light, (offset, angle)) in lamps.iter_mut().zip(&mount.lamps) {
-            if let Some(before) = light.local_bounds() {
-                bounds = bounds.union(&before);
-            }
+            let before = *light;
             if let Emitter::Local(local) = &mut light.emitter {
                 let yaw = super::compose_attached_yaw(parent, *angle);
                 local.source.position = pose.transform_point3(*offset).to_array();
@@ -226,14 +314,14 @@ impl Sources {
                 (local.u, local.v) =
                     super::LocalLight::axes(local.source.shape, super::EmitterYaw::attached(yaw));
             }
-            if let Some(after) = light.local_bounds() {
-                bounds = bounds.union(&after);
+            if before != *light {
+                changed(&before);
+                changed(light);
             }
         }
-        let switched = mount.present != present;
         mount.pose = pose;
         mount.present = present;
-        Ok(Some(Motion { bounds, switched }))
+        Ok(true)
     }
 
     /// Installed counts exclude frame-local attachments, which occupy a
@@ -257,7 +345,8 @@ impl Sources {
         local: Option<Flashlight>,
         peer: Option<Flashlight>,
         capacity: usize,
-    ) -> Result<Option<Motion>, String> {
+        mut changed: impl FnMut(&LiveLight),
+    ) -> Result<bool, String> {
         let range = self.first_moving..self.local_count();
         let list = &mut self.attachments;
 
@@ -269,36 +358,26 @@ impl Sources {
             list.finish(checkpoint, false);
             return Err(error);
         }
-        if previous == list.next {
-            list.finish(checkpoint, true);
-            return Ok(None);
-        }
-        let keep = |(index, item): (usize, &LiveLight), other: &[LiveLight]| {
-            (other.get(index) != Some(item))
-                .then(|| item.influence())
-                .flatten()
-        };
-        let before = previous
-            .iter()
-            .enumerate()
-            .filter_map(|entry| keep(entry, &list.next));
-        let after = list
-            .next
-            .iter()
-            .enumerate()
-            .filter_map(|entry| keep(entry, previous));
-        let Some(bounds) = before.chain(after).reduce(|a, b| a.union(&b)) else {
-            list.finish(checkpoint, false);
-            return Err("Missing source bounds".into());
-        };
         list.finish(checkpoint, true);
-        let switched = previous.len() != list.next.len()
-            || previous
-                .iter()
-                .zip(&list.next)
-                .any(|(a, b)| a.id != b.id || a.active() != b.active());
+        let next = list.next.as_slice();
+        if previous == next {
+            return Ok(false);
+        }
+        // Notify only after successful staging. Match by identity, not
+        // slot: removing one light can shift every subsequent source.
+        for (sources, other) in [(previous, next), (next, previous)] {
+            for light in sources {
+                let counterpart = other
+                    .binary_search_by_key(&light.id, |item| item.id)
+                    .ok()
+                    .and_then(|index| other.get(index));
+                if counterpart != Some(light) {
+                    changed(light);
+                }
+            }
+        }
         list.count = list.next.len();
         drop(self.lights.splice(range, list.next.iter().copied()));
-        Ok(Some(Motion { bounds, switched }))
+        Ok(true)
     }
 }

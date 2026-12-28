@@ -229,8 +229,11 @@ and keeps the scene and HUD on the same output path.
 surface across mesh boundaries during geometry preparation.
 [Real-time lighting](ENGINE.md#real-time-lighting) owns placement, visibility,
 [shadow residency](../src/engine/lighting/shadows.rs) and
-[probe scheduling](../src/engine/lighting/indirect.rs). Light reach and
-capacity determine shadow resolution. Both probe grids retain world-space
+[probe scheduling](../src/engine/lighting/indirect.rs).
+[Moving sources](../src/engine/lighting/sources/moving.rs) report each
+changed light's previous and current reach separately. Both grids test
+the beam cone or lamp radius with their own bounce margin. Light reach
+and capacity determine shadow resolution. Both probe grids retain world-space
 samples as the view moves. [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural

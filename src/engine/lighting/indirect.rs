@@ -4,6 +4,7 @@
 
 use glam::{IVec3, UVec3, Vec3};
 
+use super::sources::{Influence, LightId, LiveLight};
 use crate::engine::level::{LevelDef, RoomDef};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
@@ -38,24 +39,16 @@ const MOTION_FRAMES: u16 = 3;
 pub const INITIAL_PASSES: u16 = 3;
 const CONVERGED: u16 = INITIAL_PASSES * PHASES;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum Change {
     /// Re-evaluate illumination across the whole switched circuit.
-    Power,
-    /// A moving emitter or changed albedo can reuse the first-hit geometry.
-    Radiance,
+    Power(Aabb),
+    /// One old or new footprint, including appearance and disappearance.
+    Emitter(Influence),
+    /// Changed albedo can reuse the first-hit geometry.
+    Radiance(Option<Aabb>),
     /// A caster can invalidate both diffuse energy and first-hit geometry.
-    Geometry,
-}
-
-impl Change {
-    pub const fn emitter(switched: bool) -> Self {
-        if switched {
-            Self::Power
-        } else {
-            Self::Radiance
-        }
-    }
+    Geometry(Option<Aabb>),
 }
 
 const CENTER: Vec3 = Vec3::new(0.43, 0.51, 0.57);
@@ -208,15 +201,11 @@ impl Site {
         }
     }
 
-    // Newly occupied cells set RESET and every sector. Keep ordinary
-    // first coverage progressive, while publishing a switch in an
-    // existing cell with its full angular support. Match complete_probe.
+    // A single replacement stratum would change the contribution of every
+    // stationary lamp during motion. Only first coverage (RESET with all
+    // sectors and no motion) seeds progressively. Match complete_probe.
     const fn needs_full_update(self) -> bool {
-        if self.flags & ALL_SECTORS == 0 {
-            self.flags & RESET != 0
-        } else {
-            self.flags & MOVED != 0
-        }
+        self.flags & MOVED != 0 || self.flags & (RESET | ALL_SECTORS) == RESET
     }
 }
 
@@ -322,9 +311,31 @@ impl Field {
         }
     }
 
-    /// A power change reaches the whole circuit and its bounce region.
-    /// A moving occluder raises the urgency of nearby cells on both grids.
-    pub fn changed(&mut self, bounds: Option<Aabb>, change: Change) {
+    /// Only fixed fixtures use the circuit prepass. A moving source can
+    /// enter or leave the live list without switching any other lamp.
+    pub fn light_changed(&mut self, light: &LiveLight) {
+        if matches!(
+            light.id,
+            LightId::Fixture {
+                index: _,
+                aperture: _
+            }
+        ) {
+            if let Some(region) = light.local_bounds() {
+                self.changed(Change::Power(region));
+            }
+        } else if let Some(influence) = light.influence() {
+            self.changed(Change::Emitter(influence));
+        }
+    }
+
+    pub fn changed(&mut self, change: Change) {
+        let bounds = match change {
+            Change::Power(region) => Some(region),
+            Change::Emitter(influence) => Some(influence.bounds()),
+            Change::Radiance(region) | Change::Geometry(region) => region,
+        };
+        let power = matches!(change, Change::Power(_));
         let coverage =
             bounds.filter(|b| !b.is_empty() && b.min.into_iter().chain(b.max).all(f32::is_finite));
         let mut dirty = false;
@@ -333,14 +344,14 @@ impl Field {
                 return;
             }
             site.flags |= match change {
-                Change::Power => {
+                Change::Power(_) => {
                     if let Some(region) = coverage {
                         site.switch(region);
                     }
                     RESET
                 }
-                Change::Radiance => MOVED,
-                Change::Geometry => {
+                Change::Radiance(_) | Change::Emitter(_) => MOVED,
+                Change::Geometry(_) => {
                     MOVED
                         | coverage.map_or(ALL_SECTORS, |region| changed_sectors(site.point, region))
                 }
@@ -360,7 +371,7 @@ impl Field {
                 if minimum == IVec3::splat(i32::MIN) {
                     continue;
                 }
-                let radius = if change == Change::Power {
+                let radius = if power {
                     4.5
                 } else if level == 0 {
                     1.8
@@ -372,8 +383,8 @@ impl Field {
                     max: region.max.map(|value| value + radius),
                 };
                 let (lo, hi) = occupied(halo, self.profile.step(level));
-                // Include a guard cell for rounded endpoints. The original
-                // point-to-box test decides the exact set, including ties.
+                // Include a guard cell for rounded endpoints. Moving lights
+                // use the actual sphere or sector inside this search box.
                 let size = shape.as_ivec3();
                 let end = minimum.saturating_add(size);
                 let first = lo.saturating_sub(IVec3::ONE).max(minimum);
@@ -381,13 +392,19 @@ impl Field {
                 if first.cmpge(last).any() {
                     continue;
                 }
+                let reaches = |point: Vec3| {
+                    if let Change::Emitter(light) = change {
+                        light.reaches(point, radius)
+                    } else {
+                        point.clamp(min, max).distance_squared(point) <= radius * radius
+                    }
+                };
                 for z in first.z..last.z {
                     for y in first.y..last.y {
                         for x in first.x..last.x {
                             let slot = slot_index(start, size, IVec3::new(x, y, z));
                             if let Some(site) = self.slots.get_mut(slot)
-                                && site.point.clamp(min, max).distance_squared(site.point)
-                                    <= radius * radius
+                                && reaches(site.point)
                             {
                                 invalidate(site);
                             }
@@ -401,7 +418,7 @@ impl Field {
                 invalidate(site);
             }
         }
-        if dirty && change == Change::Power {
+        if dirty && power {
             self.burst = 3;
         }
     }
@@ -516,7 +533,7 @@ impl Field {
         self.complete = self.jobs.len();
     }
 
-    /// Casters and switches refresh all eight angular strata together. Extra
+    /// Motion and switches refresh all eight angular strata together. Extra
     /// trace groups follow the ordinary group for each job, in probe order.
     pub fn trace_groups(&self) -> u32 {
         let extra = self
