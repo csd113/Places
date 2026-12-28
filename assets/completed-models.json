@@ -4228,9 +4228,9 @@
     ]
   },
   "environments/outdoor/props/boundary_ridge.glb": {
-    "sha256": "bbe5a5226c99168fe1597935722f7015e129477c1c363aaebd85239ee3699cb5",
-    "triangles": 86,
-    "texture_edge": 256,
+    "sha256": "30ec2e0698742eee98316706403b1a12f7882d618d6e74c6726f5f60feefd84a",
+    "triangles": 10620,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:boundary_ridge"
     ],
@@ -4246,9 +4246,9 @@
     ]
   },
   "environments/outdoor/props/bush_low.glb": {
-    "sha256": "d2cfe1f0ae1b14991edf6ecc41c870f4a32154928a42f95ffcd617331f459066",
-    "triangles": 324,
-    "texture_edge": 256,
+    "sha256": "1b41f0cf4e7714249667213b4b7a0441028da5587d231bfdb2e0cb5293977e39",
+    "triangles": 3800,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:bush_low"
     ],
@@ -4264,9 +4264,9 @@
     ]
   },
   "environments/outdoor/props/bush_round.glb": {
-    "sha256": "297224c65a7e38b673698b29bda21bf677d3fe6a1f6d6f366683873d8cc2c09c",
-    "triangles": 324,
-    "texture_edge": 256,
+    "sha256": "62ab7a7fbedaa70302cb0d6688a4717c218155ef0d9cff6b33fe8c407a65d8ac",
+    "triangles": 4200,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:bush_round"
     ],
@@ -4282,9 +4282,9 @@
     ]
   },
   "environments/outdoor/props/campfire_static.glb": {
-    "sha256": "2ff12ca556ccddb2b833af1e12082d0a377950da3a9d19a28dd9cbfb4807830e",
-    "triangles": 954,
-    "texture_edge": 128,
+    "sha256": "81eb770e12741e8ddce34e9d88fc9f986022865a8128ebbf400091423ae12a90",
+    "triangles": 5736,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:campfire_static"
     ],
@@ -4318,9 +4318,9 @@
     ]
   },
   "environments/outdoor/props/concrete_step.glb": {
-    "sha256": "b0d3974abb8f86b48a285a8d21374db1496950ba57ea46ac22a3171f0e1a7871",
-    "triangles": 136,
-    "texture_edge": 128,
+    "sha256": "e0fbedd6036254b750c846e42691276a485cea618ba945e69fc029b3592538b4",
+    "triangles": 132,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:concrete_step"
     ],
@@ -4336,9 +4336,9 @@
     ]
   },
   "environments/outdoor/props/fence_post.glb": {
-    "sha256": "c379155033da1e61154a072a685b170fb5263203e54f10e16dac2fc915fcac05",
+    "sha256": "a212a4db2b1dd7cf4e0b3a823316e174b774ae2faf20dc20c446d42d02fc160b",
     "triangles": 88,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:fence_post"
     ],
@@ -4354,9 +4354,9 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail.glb": {
-    "sha256": "9c3d538f39da916b5a7694f46a519012276f2cebc58f570fff7a4188346b818e",
-    "triangles": 432,
-    "texture_edge": 256,
+    "sha256": "15d76369d85976ec89bedea84a9cefa3afaca3994a7afa69db4c3e0c97fd1373",
+    "triangles": 528,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:fence_two_rail"
     ],
@@ -4372,9 +4372,9 @@
     ]
   },
   "environments/outdoor/props/grass_patch_large.glb": {
-    "sha256": "096e5005a31be0af7c2c9152aa955e69544845932f3e986d655a690f493171da",
-    "triangles": 48,
-    "texture_edge": 256,
+    "sha256": "c27c0f88635cbb050120a0bdba4b5a3ce7fb5961adcb1d4f1421aeed49827a98",
+    "triangles": 56,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:grass_patch_large"
     ],
@@ -4390,9 +4390,9 @@
     ]
   },
   "environments/outdoor/props/grass_patch_small.glb": {
-    "sha256": "d6a24dcaec4a5715f9c79919a8fa1c95fd7a15e22cfae4bd3ed47c54360d23ab",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "a4700b483de71a838b03c53d302060f318f09d41d75030e44317b177d64011ce",
+    "triangles": 40,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:grass_patch_small"
     ],
@@ -4408,9 +4408,9 @@
     ]
   },
   "environments/outdoor/props/house_01_corner_trim.glb": {
-    "sha256": "7ad7913732d27e1ea8667df75934a28e14d7b07a678df24caa4fc3d16cd34fd4",
+    "sha256": "7db41e89b5bf4b250ab93584e2cd99a5c729c18cb5ddc8acdaafe1fdf4dd5c89",
     "triangles": 88,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_01_corner_trim"
     ],
@@ -4426,9 +4426,9 @@
     ]
   },
   "environments/outdoor/props/house_01_gable.glb": {
-    "sha256": "fe36871e1b45f9e3940f39bf2fd281b38bdffc04b0d16a9d8ff289c71beb4b7e",
-    "triangles": 28,
-    "texture_edge": 256,
+    "sha256": "471fd75747c7a6d9df64560d7193d45cc15d66406ab53a63262a0d8a2282f031",
+    "triangles": 46,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_01_gable"
     ],
@@ -4444,9 +4444,9 @@
     ]
   },
   "environments/outdoor/props/house_01_porch_deck.glb": {
-    "sha256": "af505acfa3203072a91ae1df96ed7a211da61198170d4814ac863e8fd990557e",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "085adf52f717d408c6e110f7a5e1924f466725bd5f997906f11405b5fa6f234b",
+    "triangles": 732,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_01_porch_deck"
     ],
@@ -4462,9 +4462,9 @@
     ]
   },
   "environments/outdoor/props/house_01_porch_post.glb": {
-    "sha256": "48e82870415a4c864b495033daca483ef3f03f908c2612e7d4abfba34fd34cd6",
+    "sha256": "0dcc5beb410f6044ee99e4698e3d31139fdf9734819230562a00b8cf3d64a2ce",
     "triangles": 176,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_01_porch_post"
     ],
@@ -4480,9 +4480,9 @@
     ]
   },
   "environments/outdoor/props/house_01_roof_ridge.glb": {
-    "sha256": "f281215f76722059413e23307b41fb6df365a2639b2141de0228247eea4d5366",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "013be2f8b7496c00ead70c6f506d27b5c84612d90b2446cb3b030716931a8ee9",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_01_roof_ridge"
     ],
@@ -4498,9 +4498,9 @@
     ]
   },
   "environments/outdoor/props/house_01_roof_slope.glb": {
-    "sha256": "5f80bc85192e2b03016cf7cb05cbb6a11b7edc441b0189f850248496bd4150ae",
-    "triangles": 152,
-    "texture_edge": 256,
+    "sha256": "cef88d2fe3afa71fad0595f8cc8d07c11b0dd2f0571981c8e8c4495da3b72803",
+    "triangles": 148,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_01_roof_slope"
     ],
@@ -4516,9 +4516,9 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_doorway.glb": {
-    "sha256": "85224c5cf70a30dc88ad27119428b6a5baf33ce615d3dd1622de123cb7f5917c",
-    "triangles": 940,
-    "texture_edge": 256,
+    "sha256": "224c39fabe6928ec3332a967e6b3772ad3098f49d58ae8a1f0fe1deb91c94382",
+    "triangles": 892,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_01_wall_doorway"
     ],
@@ -4534,9 +4534,9 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_solid.glb": {
-    "sha256": "5b24c002e408ae7b7223ea4b89c7c8f7bc786e66f3108e3c7ae494721139ce00",
-    "triangles": 432,
-    "texture_edge": 256,
+    "sha256": "16b09d8f9a9ac33bf539414dde7387f3567eecbb2877a47f4566cdbc3a22da3d",
+    "triangles": 456,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_01_wall_solid"
     ],
@@ -4552,9 +4552,9 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_window.glb": {
-    "sha256": "b99fde5b984e88034714dca638d56e89eb1f9230f3c34e125a9015b6263c481e",
-    "triangles": 956,
-    "texture_edge": 256,
+    "sha256": "a5c67f9616330838e2765ad6b5499d2fef0e3bd7ddc6c725266f44333ad3fa62",
+    "triangles": 1408,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_01_wall_window"
     ],
@@ -4570,9 +4570,9 @@
     ]
   },
   "environments/outdoor/props/house_02_corner_trim.glb": {
-    "sha256": "9f2899b8138f023f25d73a541cc62b0f2937f8f5da68460edba7e036542a3bd2",
+    "sha256": "046f67df344ba2c63eb6e76f07b14e83a28734e58698296bd04d87be516b926a",
     "triangles": 132,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_02_corner_trim"
     ],
@@ -4588,9 +4588,9 @@
     ]
   },
   "environments/outdoor/props/house_02_gable.glb": {
-    "sha256": "0525aa182665ccce801b1b5cac2106fcfd0242765d5337f3a0ba9cdb963b287c",
-    "triangles": 28,
-    "texture_edge": 256,
+    "sha256": "399237845c69d0446247e6df18547730a46d442376e870a108fbb0549ca092d3",
+    "triangles": 46,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_02_gable"
     ],
@@ -4606,9 +4606,9 @@
     ]
   },
   "environments/outdoor/props/house_02_porch_deck.glb": {
-    "sha256": "01d9bba5a0f26b5717039420366d03ce6b29c3d8240faa5ba4482474114d9c43",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "695add27151b8956285faacaadc46552458964d26cb1c7069fbcd2aff91a213b",
+    "triangles": 732,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_02_porch_deck"
     ],
@@ -4624,9 +4624,9 @@
     ]
   },
   "environments/outdoor/props/house_02_porch_post.glb": {
-    "sha256": "2ccbd1ebc03e44bd3119103f3f670bad980815be8fa4590f4f4c352470302baa",
+    "sha256": "9a635f7fedf830cf0260c7adfe4699b6e88265a75b49e62cde60ea8312be2055",
     "triangles": 220,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_02_porch_post"
     ],
@@ -4642,9 +4642,9 @@
     ]
   },
   "environments/outdoor/props/house_02_roof_ridge.glb": {
-    "sha256": "79724937b1860fc7840e675c7d8ba46b7f2c1e7cac1d17e17859983ae8e9ac14",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "e6ef9db7c09db0cacb00cd6b901aac83b2598a4092438b86e6d1dd33ae5cbdc0",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_02_roof_ridge"
     ],
@@ -4660,9 +4660,9 @@
     ]
   },
   "environments/outdoor/props/house_02_roof_slope.glb": {
-    "sha256": "dad3bfa2a4f20fe90d1ee046c31d0944db108d84ee99e36b2e821c16f4b074e6",
-    "triangles": 284,
-    "texture_edge": 256,
+    "sha256": "3af6d76205dd2616ad3a41410200939388979b8f28bb5f2dc1b1101a816b3b59",
+    "triangles": 280,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_02_roof_slope"
     ],
@@ -4678,9 +4678,9 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_doorway.glb": {
-    "sha256": "a30fc97b1225bca65334e3da1d9992ef2019fe223d0399d6b5b9393f3ddc7632",
-    "triangles": 940,
-    "texture_edge": 256,
+    "sha256": "48040db294c8b4eff028adf3a398c057fc26a7cbebcc1deb8b7956917898ea2c",
+    "triangles": 896,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_02_wall_doorway"
     ],
@@ -4696,9 +4696,9 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_solid.glb": {
-    "sha256": "d820e07ccd3e7a6b62b65d53c61f5635b560ebdf0082aee2f2b850d955421b0a",
-    "triangles": 432,
-    "texture_edge": 256,
+    "sha256": "4e648cae2dded9a1051232fa86dca7d41bb7b0af37b6a1b2e828e05bac05f751",
+    "triangles": 460,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_02_wall_solid"
     ],
@@ -4714,9 +4714,9 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_window.glb": {
-    "sha256": "1282061ecdaaef506fb39487fda7b2bc633e700382264d9ec12aefddc7f4382c",
-    "triangles": 1068,
-    "texture_edge": 256,
+    "sha256": "f432cd253bcc2594d680d1be63ede0094b56e51f8b2a6b0242b4dfea0d3e581b",
+    "triangles": 1508,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_02_wall_window"
     ],
@@ -4732,9 +4732,9 @@
     ]
   },
   "environments/outdoor/props/house_03_corner_trim.glb": {
-    "sha256": "b5bdbc40867848325bd5b4cba6404c886975fd8c723e436f09dd6701adb09f6b",
+    "sha256": "31b56b8c67a935c6549a808d261685b783fe2e197e602287b6c530f3b6de26b3",
     "triangles": 88,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_03_corner_trim"
     ],
@@ -4750,9 +4750,9 @@
     ]
   },
   "environments/outdoor/props/house_03_gable.glb": {
-    "sha256": "387c16c31060c90dd32953103ed8392bf2caa12c939dfd6eb866ad19dce1aa71",
-    "triangles": 28,
-    "texture_edge": 256,
+    "sha256": "23a38433f62e8c8d0fcb08f82248a80bbb3edf882aaf67ca8428dc9cf3cdde29",
+    "triangles": 46,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_03_gable"
     ],
@@ -4768,9 +4768,9 @@
     ]
   },
   "environments/outdoor/props/house_03_porch_deck.glb": {
-    "sha256": "ca41c291e365582d3e2a6c53640229d8044df59a0d9b61d887b1f733a54cef9c",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "dac56881fc6a3e6ff1904f772b4089841f1a9ce5057062f4b35bb6cf76e2578e",
+    "triangles": 732,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_03_porch_deck"
     ],
@@ -4786,9 +4786,9 @@
     ]
   },
   "environments/outdoor/props/house_03_porch_post.glb": {
-    "sha256": "5f81e1dede228f7c72b4c6f0b1bf47df691dfd7ba9927264ef067ed5a4265ddc",
+    "sha256": "2dd2d4533b28fc9a9bcd2df808e6bd42540997830cad7f195e67c6695d8a5c3c",
     "triangles": 160,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_03_porch_post"
     ],
@@ -4804,9 +4804,9 @@
     ]
   },
   "environments/outdoor/props/house_03_roof_ridge.glb": {
-    "sha256": "236f2c2c1a332b30d5498e0519c5335bb677693e0174caeff2f8dd5fbd62285c",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "1bf6f7e7aa7e70b77158bc3b3ef4f5f15f93841c2c1e87fb203b71623f973d13",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_03_roof_ridge"
     ],
@@ -4822,9 +4822,9 @@
     ]
   },
   "environments/outdoor/props/house_03_roof_slope.glb": {
-    "sha256": "81eaa4ffa61e89e9bc7f5dabbd9a544661d7f53cedf4688ea7e736d695c1a057",
-    "triangles": 152,
-    "texture_edge": 256,
+    "sha256": "44d48bb9364dd6b9d1a6cbe92576fdf745bbda0be66c72493d6d6a87d3e50b0a",
+    "triangles": 148,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_03_roof_slope"
     ],
@@ -4840,9 +4840,9 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_doorway.glb": {
-    "sha256": "6cb3268c60cf713bd9b69f47d37e449702ae069b96e8cae53a2fcd1e6dda32bc",
-    "triangles": 1012,
-    "texture_edge": 256,
+    "sha256": "f3c98e6430b5f929e1f830e96d753582a04034ffd553fbb75e80669fdd5d3d6e",
+    "triangles": 932,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_03_wall_doorway"
     ],
@@ -4858,9 +4858,9 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_solid.glb": {
-    "sha256": "2088d1dcfd27a088f77f4a99402c3c57c4358507776617af997d1d21f8e9c6a7",
-    "triangles": 480,
-    "texture_edge": 256,
+    "sha256": "c73edbfaf5f4b57dc33fe0237bca2e8ab4e9f60b6dcce7e1c7145c60597a29d6",
+    "triangles": 508,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_03_wall_solid"
     ],
@@ -4876,9 +4876,9 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_window.glb": {
-    "sha256": "909048def99cc980193064506c3891baa8b01b878a337052042decf1d2f2fdd2",
-    "triangles": 1120,
-    "texture_edge": 256,
+    "sha256": "6512e9b5ac3f96f97a69abdb9c71f69693a52a6c4bf7d6068df6e08b90ca262b",
+    "triangles": 1484,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_03_wall_window"
     ],
@@ -4894,9 +4894,9 @@
     ]
   },
   "environments/outdoor/props/house_04_corner_trim.glb": {
-    "sha256": "919dded67ba1f50c52d105b895df78fcdcb55bf08b2352ac1d4b3c5dd8ef2b84",
+    "sha256": "b526fafd192c0bccde91e7de27229a3b2b5728465aae65d29b309acbc42802a9",
     "triangles": 132,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_04_corner_trim"
     ],
@@ -4912,9 +4912,9 @@
     ]
   },
   "environments/outdoor/props/house_04_gable.glb": {
-    "sha256": "f0f0ef24bba9f4fba4c9dcb3bab0ab446f970975054443bf4214f76f443ce4e6",
-    "triangles": 72,
-    "texture_edge": 256,
+    "sha256": "6a6a0bc7316c944db821e68de68b5f15d2cff6c15b97d0e21cc9b68312c2901a",
+    "triangles": 308,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_04_gable"
     ],
@@ -4930,9 +4930,9 @@
     ]
   },
   "environments/outdoor/props/house_04_porch_deck.glb": {
-    "sha256": "bfc68e823793de33d824e0c69079361da2ef5c9add9542779b2ef00c8850c802",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "4b86880ed7f252c7a1f495bfef53b927085bd79f4c543de61d55275e77963ef1",
+    "triangles": 732,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_04_porch_deck"
     ],
@@ -4948,9 +4948,9 @@
     ]
   },
   "environments/outdoor/props/house_04_porch_post.glb": {
-    "sha256": "6bd7dd4493cf6b5ec59dbc60a39000320399717a01508dd60cb49e1da1010e8b",
+    "sha256": "7e51904b8a0289b5bdc6c9b1f477262e545d9627e6ca3b422ef0baa42362f30d",
     "triangles": 220,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_04_porch_post"
     ],
@@ -4966,9 +4966,9 @@
     ]
   },
   "environments/outdoor/props/house_04_roof_ridge.glb": {
-    "sha256": "d40ce544cf1689e7bad73df40f50d3f1bcbecdb3fe3953ea2897c3ada7ec2a18",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "771acf01c68bff23198a54342c211bd5a9368326567d73e8aab19c51aceb7048",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_04_roof_ridge"
     ],
@@ -4984,9 +4984,9 @@
     ]
   },
   "environments/outdoor/props/house_04_roof_slope.glb": {
-    "sha256": "6b55db37b21a5920dc0ac3e6eee2190545ae60af2013519ab492c7cc3f6bdfbb",
-    "triangles": 284,
-    "texture_edge": 256,
+    "sha256": "7dc69ba39fd6e893f22d559e268ed23c9d50c536fa48dd3a41495466e2c4f6ee",
+    "triangles": 280,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_04_roof_slope"
     ],
@@ -5002,9 +5002,9 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_doorway.glb": {
-    "sha256": "718d3e0ffb17585488eea1a39cf3a27f49264f358c0076830aa909dc4419a397",
-    "triangles": 628,
-    "texture_edge": 256,
+    "sha256": "0e483718761177161b8817532452182f3edf395ca994eca46cca82004145a19a",
+    "triangles": 1118,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_04_wall_doorway"
     ],
@@ -5020,9 +5020,9 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_solid.glb": {
-    "sha256": "5249e141cd35b12affe8f80e6ee44c8b66bb6196e94349b6ac658bc4e0ea7a75",
-    "triangles": 384,
-    "texture_edge": 256,
+    "sha256": "c6448b8de68c462c82063f24b593005f0024157471c4bc1fa4b9b3fe4e30d1c5",
+    "triangles": 644,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_04_wall_solid"
     ],
@@ -5038,9 +5038,9 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_window.glb": {
-    "sha256": "6c48550110a2d24d27cd262cfaf8817558b1cb6487398794f609c7ffcc2d527c",
-    "triangles": 952,
-    "texture_edge": 256,
+    "sha256": "40068a3103c778f47a3180d6c1789245bec6a7664d3d0b607364299d7259b98f",
+    "triangles": 1908,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_04_wall_window"
     ],
@@ -5056,9 +5056,9 @@
     ]
   },
   "environments/outdoor/props/house_05_corner_trim.glb": {
-    "sha256": "e78355e57ba64f15fb700fecc05b83d9c6a5e75c996dab37bb188a563248cbe1",
+    "sha256": "a60c2d13bbb329b94f1f42f4c648c3833f40f9452ecf6547d08d0734e4ff297f",
     "triangles": 132,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_05_corner_trim"
     ],
@@ -5074,9 +5074,9 @@
     ]
   },
   "environments/outdoor/props/house_05_gable.glb": {
-    "sha256": "8ad0ea7af07148768e7191ad7eac6bff680fc54fa04bfce07ddaf12adc4ef0d7",
-    "triangles": 392,
-    "texture_edge": 256,
+    "sha256": "2bdb8cd77de80aab8e8376ab700ae5494ea26f9d489998774cd8df82c2d2e0c7",
+    "triangles": 442,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_05_gable"
     ],
@@ -5092,9 +5092,9 @@
     ]
   },
   "environments/outdoor/props/house_05_porch_deck.glb": {
-    "sha256": "8a790d03869f0dff6262e5433fa45bbd3d52c32331c77779f2fac665e3f102a0",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "d96702bbcca5142997fd0dce85dbe1d94f8d7d1caef9d193b52fb1e247728365",
+    "triangles": 732,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_05_porch_deck"
     ],
@@ -5110,9 +5110,9 @@
     ]
   },
   "environments/outdoor/props/house_05_porch_post.glb": {
-    "sha256": "bbd62d0d28f5ca85f59e77a546feb58a1c2d2b2b82da8cbd80d2d136ea9494a8",
+    "sha256": "2c3ed70f50f37297e7c6cba6a28a87e28ef8ee17f383f62358e9ecd8ebec9099",
     "triangles": 220,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_05_porch_post"
     ],
@@ -5128,9 +5128,9 @@
     ]
   },
   "environments/outdoor/props/house_05_roof_ridge.glb": {
-    "sha256": "3457e5cc2ceec7168f64f713d5f7f127a1fa691e706488ba3681a9c38a201134",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "2f55dacb46a8ef2ca60605d4a23731ac0bcd60236dd1ec3dd0fd61a962b30465",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_05_roof_ridge"
     ],
@@ -5146,9 +5146,9 @@
     ]
   },
   "environments/outdoor/props/house_05_roof_slope.glb": {
-    "sha256": "e3ed8c822f78593b251cccbff976cf180a47528e1515b3e9a0016031925004b0",
-    "triangles": 284,
-    "texture_edge": 256,
+    "sha256": "b94f3341df52b66d52384227fd25dac82bc01c12527f91a5342f3cce5167eed5",
+    "triangles": 280,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_05_roof_slope"
     ],
@@ -5164,9 +5164,9 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_doorway.glb": {
-    "sha256": "afbf9f8a63da83c17b93a2655042d3a6b73c110b42e635617fbc715b91b4d161",
-    "triangles": 1108,
-    "texture_edge": 256,
+    "sha256": "6efb5817c896541068bd216260f2c1b77d9eea8fcfc0cd8032f03cd900553b43",
+    "triangles": 960,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_05_wall_doorway"
     ],
@@ -5182,9 +5182,9 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_solid.glb": {
-    "sha256": "71be58a5ca6dadaa45a3e9304a7966fd7f62953cf7c7bea62a85cbe0a16713f7",
-    "triangles": 528,
-    "texture_edge": 256,
+    "sha256": "2fbf4deaa8cf59b7ffc49b1fcd7fdc239c1f913febccc04990c0d04d595b37ec",
+    "triangles": 532,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_05_wall_solid"
     ],
@@ -5200,9 +5200,9 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_window.glb": {
-    "sha256": "24d2e63233b25c1a50a73f8f19095961278d49a2816bb608800912de68b7e873",
-    "triangles": 1368,
-    "texture_edge": 256,
+    "sha256": "03e046a5744e4b0252f33f72429e148c245a5e469c81a7ca2b1a6faab6d549bf",
+    "triangles": 2568,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_05_wall_window"
     ],
@@ -5218,9 +5218,9 @@
     ]
   },
   "environments/outdoor/props/house_corner_trim.glb": {
-    "sha256": "c5dd2cf395022195e9a108a0017065f55600fca444e55330e13590a1f1df2e83",
+    "sha256": "a31b25eb72d4d6d821810987714fa6fb03f23c1dd13523cad8ebe190a5eb25f3",
     "triangles": 88,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:house_corner_trim"
     ],
@@ -5236,9 +5236,9 @@
     ]
   },
   "environments/outdoor/props/house_roof_ridge.glb": {
-    "sha256": "726bd7526792b2e027fd908a2b2b7683cf83a0b53f3b47da6d3618b77c06b0f8",
-    "triangles": 152,
-    "texture_edge": 128,
+    "sha256": "3a25da07dc4d685d6663879fec7bec2aec8b93bb5d15603eda1b5c7996b6c833",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:house_roof_ridge"
     ],
@@ -5254,9 +5254,9 @@
     ]
   },
   "environments/outdoor/props/house_roof_slope.glb": {
-    "sha256": "74bdff5e31ed686913f65cef7fb07c972ac69d627575ed4c5b53e31057f6c9b8",
-    "triangles": 152,
-    "texture_edge": 256,
+    "sha256": "7d284b3e0541974cf7735966aa77b9693e2af393065955d4166bc0671593bab3",
+    "triangles": 148,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_roof_slope"
     ],
@@ -5272,9 +5272,9 @@
     ]
   },
   "environments/outdoor/props/house_wall_doorway.glb": {
-    "sha256": "e574466ec08542ae8de124fe27c0e6ee103555b59e9edb19aaaa801f302e16ab",
-    "triangles": 940,
-    "texture_edge": 256,
+    "sha256": "1d899e5b3fb258d2cc5fe63ca37b3b7c047584d532f3f881d3d1c0f02ea0f5e6",
+    "triangles": 896,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_wall_doorway"
     ],
@@ -5290,9 +5290,9 @@
     ]
   },
   "environments/outdoor/props/house_wall_solid.glb": {
-    "sha256": "d536e67725cc0d8db9822afb30f44ba0bf5bb5b97d0e127ed2427fcf4de6d6d5",
-    "triangles": 432,
-    "texture_edge": 256,
+    "sha256": "38ba1458e6bcb393402e5470e60cb69e8fd91a8dd16a86ace096e511b6f7c549",
+    "triangles": 448,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_wall_solid"
     ],
@@ -5308,9 +5308,9 @@
     ]
   },
   "environments/outdoor/props/house_wall_window.glb": {
-    "sha256": "510fe2ca46074bda46df8454d6145151af99b3b488f5e317366df65ff046d225",
-    "triangles": 912,
-    "texture_edge": 256,
+    "sha256": "b2e3e43e47f239f7b72d7292c0f6fb4e88310a5a9de0c15c00cc055830b9f1a3",
+    "triangles": 1368,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:house_wall_window"
     ],
@@ -5326,9 +5326,9 @@
     ]
   },
   "environments/outdoor/props/lamp_fence.glb": {
-    "sha256": "370b5f46dae7103bcb3fe8545a08b7ee4bea39ca54710ac3528dd2aa791d1c37",
-    "triangles": 324,
-    "texture_edge": 256,
+    "sha256": "c02ced71c0630a6f613972a9a7091df7a917b6ebbd715eb6db569ddf0ac5130a",
+    "triangles": 2582,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_fence"
     ],
@@ -5344,9 +5344,9 @@
     ]
   },
   "environments/outdoor/props/lamp_stand.glb": {
-    "sha256": "df5f409e29957ca097a02f3730e38ff1e308792e173138ee1763ce70a1891d33",
-    "triangles": 352,
-    "texture_edge": 256,
+    "sha256": "fb3ce158a49164ecf817e1ef5838da19efc3ad5ba931c5cb1ad5dc693060f25a",
+    "triangles": 3582,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_stand"
     ],
@@ -5362,9 +5362,9 @@
     ]
   },
   "environments/outdoor/props/lamp_wall.glb": {
-    "sha256": "f2e0726264e9f2cdbeeb1df435dbf50ad5f6be382374459b7c4f801870505625",
-    "triangles": 384,
-    "texture_edge": 256,
+    "sha256": "a7afd916d5990a1de9fd518efa522046478370922c942f5a28d7fde7574fec89",
+    "triangles": 2942,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_wall"
     ],
@@ -5380,9 +5380,9 @@
     ]
   },
   "environments/outdoor/props/masonry_pier.glb": {
-    "sha256": "9efb5c5e48a1aa8ed1e958f85b09f80080dd968891a9a57124a8f77de315b624",
-    "triangles": 568,
-    "texture_edge": 256,
+    "sha256": "190254c6da8c343feab52d26d76ac7838bcd8f6dce5dcf085345304f433a6860",
+    "triangles": 1210,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:masonry_pier"
     ],
@@ -5398,9 +5398,9 @@
     ]
   },
   "environments/outdoor/props/porch_canopy.glb": {
-    "sha256": "f40ad6e9353a1c3a3956a9c3ccb3dd65045139cfd15bd05b3d98d3e430296a99",
-    "triangles": 180,
-    "texture_edge": 256,
+    "sha256": "195ee8fa8b13ed99bd1fcf130d521e02ebbba24d71cbcf07502a8720261d4c89",
+    "triangles": 864,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:porch_canopy"
     ],
@@ -5416,9 +5416,9 @@
     ]
   },
   "environments/outdoor/props/porch_post.glb": {
-    "sha256": "177a50f2cd0abf9eaeecb3135e2db729c7d7a9f4626c94fb2ac5188db6a9b1eb",
+    "sha256": "6d8aa7efd4d4c7abbce680a05e4984a7dbe90afe7bc5d755290831279d2dc17b",
     "triangles": 176,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:porch_post"
     ],
@@ -5434,9 +5434,9 @@
     ]
   },
   "environments/outdoor/props/porch_railing_corner.glb": {
-    "sha256": "f50309242750a9d45919cc7b27125cf51defb4f1683bf8e0d8da8e2ba5b0a64f",
-    "triangles": 208,
-    "texture_edge": 128,
+    "sha256": "19059ab08d38c8f01a1a16475fd274048f0a21d794fbbba362a0eb79f229d5bd",
+    "triangles": 264,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:porch_railing_corner"
     ],
@@ -5452,9 +5452,9 @@
     ]
   },
   "environments/outdoor/props/porch_railing_end.glb": {
-    "sha256": "249b09b6f66064d96caee610e93b0cf7ebc5662ffd0a7899a37b5f19315ecb69",
-    "triangles": 280,
-    "texture_edge": 128,
+    "sha256": "85b4900647dffdcdeae0b17d8921599e58929bea4e02d480d6a91b3678e34640",
+    "triangles": 308,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:porch_railing_end"
     ],
@@ -5470,9 +5470,9 @@
     ]
   },
   "environments/outdoor/props/porch_railing_straight.glb": {
-    "sha256": "64c3bf0c9e8c0d1f9f371b551b3d64872556fbcf33d3d20ebef09fb5f5794717",
-    "triangles": 456,
-    "texture_edge": 128,
+    "sha256": "6994410dbbb81c1842062a9f65f54263f2258df91b45576d40cf0dd7054adbd1",
+    "triangles": 484,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:porch_railing_straight"
     ],
@@ -5488,9 +5488,9 @@
     ]
   },
   "environments/outdoor/props/road_barrier.glb": {
-    "sha256": "b0a9b30242b759dcd98dd5fb91b25f8ea5e21f85c386cb7795418726fe1115ba",
-    "triangles": 352,
-    "texture_edge": 256,
+    "sha256": "f45c5f3705da197341a08e713674a1dc24f950c8d1afb7f44762e61ab3c6f3c5",
+    "triangles": 480,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:road_barrier"
     ],
@@ -5506,9 +5506,9 @@
     ]
   },
   "environments/outdoor/props/showcase_boulder.glb": {
-    "sha256": "df0664617bbf2ff0d39350c7870b0acfe1683137d90e66e64d81a5d1dd97885a",
-    "triangles": 194,
-    "texture_edge": 256,
+    "sha256": "31f574268176cba9418a32409b9a81b4232b649af7fceef6887d2c6c4465c310",
+    "triangles": 4999,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_boulder"
     ],
@@ -5524,9 +5524,9 @@
     ]
   },
   "environments/outdoor/props/showcase_campfire.glb": {
-    "sha256": "ca9b2f1092cbc0c2aebd9a81f6c884eca5868e6a7e293c554de1e2b021fa4f98",
-    "triangles": 954,
-    "texture_edge": 128,
+    "sha256": "6ca863dab5804e0caa632e69de137b49828b8131bc6a1df53eb29abe91cd48d9",
+    "triangles": 5736,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:showcase_campfire"
     ],
@@ -5542,9 +5542,9 @@
     ]
   },
   "environments/outdoor/props/showcase_curb.glb": {
-    "sha256": "6ac0b02d2dd25765885e319334bf94bf6008cfe1af9670133e81532eed4be55d",
-    "triangles": 120,
-    "texture_edge": 128,
+    "sha256": "01a46db32bfc0de0d0bde8346019c80dfefe253b27913393f5db31e4f1ff1149",
+    "triangles": 178,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:showcase_curb"
     ],
@@ -5560,9 +5560,9 @@
     ]
   },
   "environments/outdoor/props/showcase_curb_ramp.glb": {
-    "sha256": "ce654ad1eeef38efadf4e9c3c20adba4c578926bad04395424dcc35ecccefd43",
+    "sha256": "6c87d57d21d41465c9ff7fc1d441be1451610fd1172d599fae257c88a8771bd3",
     "triangles": 60,
-    "texture_edge": 128,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:showcase_curb_ramp"
     ],
@@ -5578,9 +5578,9 @@
     ]
   },
   "environments/outdoor/props/showcase_road_dash.glb": {
-    "sha256": "d4c8b7fcb8c9d7ee60ff9ff8358a696f514bf51617c0edb2794e8313faefed02",
+    "sha256": "2bf93fe3f1601dbe192fc9e3f48ee4cfce0acfd2a739a8e0e12ed4bcf88a07ba",
     "triangles": 44,
-    "texture_edge": 128,
+    "texture_edge": 512,
     "identities": [
       "outdoor:showcase_road_dash"
     ],
@@ -5596,9 +5596,9 @@
     ]
   },
   "environments/outdoor/props/showcase_road_gate.glb": {
-    "sha256": "6559ff2305f0b8d224d2251994040e6d47ac0aa36b66685125e5ff4f2c9817f4",
-    "triangles": 980,
-    "texture_edge": 128,
+    "sha256": "458c9a9b1b51f34b8bee44209461243257626464914a9303392aa9012e21be1d",
+    "triangles": 2796,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_road_gate"
     ],
@@ -5614,9 +5614,9 @@
     ]
   },
   "environments/outdoor/props/showcase_road_straight.glb": {
-    "sha256": "a988c8b5d19086b0b770a50cdc8e7d43c38919db08f9717a18096324d18c5dc9",
-    "triangles": 44,
-    "texture_edge": 128,
+    "sha256": "f0afc36a91b6c1419c6ff945beb16364f0c7086b0e4dc7f796520e4cdaf555da",
+    "triangles": 114,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_road_straight"
     ],
@@ -5632,9 +5632,9 @@
     ]
   },
   "environments/outdoor/props/showcase_road_unmarked.glb": {
-    "sha256": "f445864572287cd5004e94776b6ef99ec0bd84771c197d8c54bf402366b82fbe",
-    "triangles": 20,
-    "texture_edge": 128,
+    "sha256": "27286104a5a5c6daa98754efb12aa1a52b6163b073a479a5aa31d8ac3511c1c3",
+    "triangles": 54,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_road_unmarked"
     ],
@@ -5650,9 +5650,9 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face.glb": {
-    "sha256": "f7e68b50c1777069d379b75f43bdcd8ebbb71d5793fdd9bba4ba44f6bec74287",
-    "triangles": 86,
-    "texture_edge": 256,
+    "sha256": "c9488e0fec5b56ea4ddacb6360462c6a7e1637e5169a9927e666b442f447f4ee",
+    "triangles": 13916,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_rock_face"
     ],
@@ -5668,9 +5668,9 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face_variant.glb": {
-    "sha256": "2c526544b5fdb7debd51709a8f9a588e2026ae3d6ac5db4ec2bf2414af65434d",
-    "triangles": 86,
-    "texture_edge": 256,
+    "sha256": "270ec8ae222a5ef5fae92455adc7a04179b3912cff96504568b52500776168ae",
+    "triangles": 13916,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_rock_face_variant"
     ],
@@ -5686,9 +5686,9 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk.glb": {
-    "sha256": "e9f1fc290ac7d80a7330b046b42b8206ca7a0b1de601151ada9c7b7d753100b6",
-    "triangles": 220,
-    "texture_edge": 128,
+    "sha256": "f6f77d13e5dbcb5bacc10c4d550ea8e03269e219dcc47489f617b34a1c0873ec",
+    "triangles": 268,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_sidewalk"
     ],
@@ -5704,9 +5704,9 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk_corner.glb": {
-    "sha256": "d3a2001881247310cbb99090b98590664614dea9410204b742bb5fa378d3aaf5",
+    "sha256": "f26c80822c72a189bd5565610df6f3a2a895364048df9f70687b95c4c1625bcf",
     "triangles": 100,
-    "texture_edge": 128,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_sidewalk_corner"
     ],
@@ -5722,9 +5722,9 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk_transition.glb": {
-    "sha256": "74006516b2fcaed7ab540745e95be61554cda6b8da1fb271f4bac4d29cac001d",
-    "triangles": 60,
-    "texture_edge": 128,
+    "sha256": "1680e92782a86e85632a1070bda523cdd99f5099a68425e9b69add2b6ea06936",
+    "triangles": 124,
+    "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_sidewalk_transition"
     ],
@@ -5740,9 +5740,9 @@
     ]
   },
   "environments/outdoor/props/showcase_stump_seat.glb": {
-    "sha256": "3ea40b8351603132c014f2e523bacde6d9dba7bea91bba0d844d0c35ee4f4603",
-    "triangles": 172,
-    "texture_edge": 128,
+    "sha256": "fe2f6d0bfd0b066c969ae2ef28e0213336040eea3cfd695e89842f27df5e1a34",
+    "triangles": 680,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:showcase_stump_seat"
     ],
@@ -5758,9 +5758,9 @@
     ]
   },
   "environments/outdoor/props/streetlight.glb": {
-    "sha256": "2ac8606a2ee54a14e070f52cef01468691a54c6ed9264b994a2d308c835b96b5",
-    "triangles": 432,
-    "texture_edge": 256,
+    "sha256": "412ed47ea280c729763c6ad35af9ef4a270dfd57ab6554bb1f9e58a1501e1f13",
+    "triangles": 4482,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:streetlight"
     ],
@@ -5776,9 +5776,9 @@
     ]
   },
   "environments/outdoor/props/tree_01.glb": {
-    "sha256": "08fe358ebae0e050a96e6e39c2b273e3459c90b60bd4da2b4e1a9a77f40fec0d",
-    "triangles": 10326,
-    "texture_edge": 512,
+    "sha256": "6769843bcbbc02eb5d00ca5bacabcf870242cbb89a8eb8b5df66e99cde10cbe4",
+    "triangles": 7376,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:tree_01"
     ],
@@ -5792,12 +5792,12 @@
       6.400000095367432,
       2.299999952316284
     ],
-    "engine_triangle_limit": 10326
+    "engine_triangle_limit": 7376
   },
   "environments/outdoor/props/tree_02.glb": {
-    "sha256": "31a8dcf8f73d7c5dee6f9b2c47abc5790924411670a609bf0873448465534800",
-    "triangles": 11916,
-    "texture_edge": 512,
+    "sha256": "15935ba42978d23b27e6ae89cbe65080657ddd875b465ba4b10b587c59c90266",
+    "triangles": 8036,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:tree_02"
     ],
@@ -5811,12 +5811,12 @@
       6.199999809265137,
       1.0
     ],
-    "engine_triangle_limit": 11916
+    "engine_triangle_limit": 8036
   },
   "environments/outdoor/props/tree_03.glb": {
-    "sha256": "d6214380754dff923b17dc74d00354f0cf2447fcb09ee5e1db278b15fc2fe612",
-    "triangles": 3460,
-    "texture_edge": 512,
+    "sha256": "2620786ef571914b305b596d3f288f7006d094303707c03a92379046d290ad7d",
+    "triangles": 2790,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:tree_03"
     ],
@@ -8211,9 +8211,9 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail_section.glb": {
-    "sha256": "9ad7eacae65db459fd55f58e50865b4ebec8fd45168514f94405e9ef0e4d0ef0",
-    "triangles": 24,
-    "texture_edge": 256,
+    "sha256": "810b7d0268e842f785e86308c4da08b4209570aba938b171105c3d32fcb19901",
+    "triangles": 88,
+    "texture_edge": 1024,
     "identities": [
       "outdoor:fence_two_rail_section"
     ],
@@ -8229,9 +8229,9 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail_post.glb": {
-    "sha256": "0aecc2ecf8ccb80114a2f9946e0437185fdbc1741b6c40865a6d2cb9a94023a3",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "f2853fee417c2ad47616c70ffb9cb5be1e443e7b0c3bc644e2cafc1dda8b57b3",
+    "triangles": 132,
+    "texture_edge": 512,
     "identities": [
       "outdoor:fence_two_rail_post"
     ],

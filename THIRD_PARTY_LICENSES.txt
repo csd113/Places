@@ -8251,15 +8251,106 @@ https://ambientcg.com/a/Terrazzo005
 Adapted 2048 x 2048 color WebP (from the 8K source, existing tiles and grout):
   assets/environments/mall/textures/floors/terrazzo_warm_01.webp
 
-Asphalt031 by ambientCG
-https://ambientcg.com/a/Asphalt031
-Adapted WebP:
-  assets/environments/outdoor/textures/floors/showcase_asphalt_01.webp
-
 Concrete Floor 03 by Matterfield (photography) and Rob Tuytel (processing)
 https://polyhaven.com/a/concrete_floor_03
 Adapted 2048 x 2048 WebP (from the 8K diffuse, fitted to the existing colour and 4 m repeat):
   assets/environments/maintenance/textures/floors/concrete_floor_01.webp
+
+========================================================================
+Places 0.15.0 environment refresh - Outdoor surfaces and models
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://polyhaven.com/license
+https://docs.ambientcg.com/license/
+
+Places graded the colours to its existing palette, kept the authored joints,
+repeats, dimensions, pivots, material slots and animation, and simplified
+the scanned models. "house_*" below covers house_wall_solid,
+house_wall_window, house_wall_doorway, house_roof_slope, house_roof_ridge,
+house_corner_trim and every house_01 to house_05 part. File names without a
+folder are in assets/environments/outdoor/props/.
+
+Grass005 by ambientCG
+https://ambientcg.com/a/Grass005
+Adapted 2048 x 2048 WebP:
+  assets/environments/outdoor/textures/floors/grass_ground_01.webp
+
+Gravel Ground 01 by Rob Tuytel
+https://polyhaven.com/a/gravel_ground_01
+Adapted 2048 x 2048 WebP:
+  assets/environments/outdoor/textures/floors/dirt_gravel_01.webp
+
+Concrete Pavement 02 by Charlotte Baglioni
+https://polyhaven.com/a/concrete_pavement_02
+Slab faces fitted to the existing joints:
+  assets/environments/outdoor/textures/floors/concrete_pavement_01.webp
+Concrete in house_wall_*, concrete_step, masonry_pier, showcase_curb,
+showcase_curb_ramp, showcase_sidewalk, showcase_sidewalk_corner and
+showcase_sidewalk_transition (.glb)
+
+Asphalt031 by ambientCG (from the 8K source)
+https://ambientcg.com/a/Asphalt031
+  assets/environments/outdoor/textures/floors/showcase_asphalt_01.webp
+  assets/environments/outdoor/textures/ceilings/roof_shingle_01.webp (mineral grit only)
+Road surface, shingle grit, road paint and cast metal grain in
+showcase_road_straight, showcase_road_unmarked, showcase_road_dash,
+house_*_roof_slope, house_*_roof_ridge, porch_canopy, lamp_*, streetlight
+and the metal parts of the fences, porch railings, barrier and gate (.glb)
+
+WoodSiding009 by ambientCG
+https://ambientcg.com/a/WoodSiding009
+Grain fitted to the existing boards:
+  assets/environments/outdoor/textures/walls/siding_01.webp
+Painted boards and trim in house_*, porch_*, fence_two_rail,
+fence_two_rail_post, fence_two_rail_section, road_barrier and
+showcase_stump_seat (.glb)
+
+Brown Planks 03 by Rob Tuytel
+https://polyhaven.com/a/brown_planks_03
+Unpainted timber in house_*, fence_post, lamp_wall, road_barrier and
+showcase_road_gate (.glb)
+
+Bark014 and LeafSet024 by ambientCG
+https://ambientcg.com/a/Bark014
+https://ambientcg.com/a/LeafSet024
+Bark and leaves on original Places geometry: tree_01.glb, tree_02.glb,
+bush_low.glb and bush_round.glb. Bark014 also covers showcase_stump_seat,
+showcase_campfire and campfire_static (.glb)
+
+Street Lamp 01 by Josh Dean
+https://polyhaven.com/a/street_lamp_01
+Fitted the base and lantern to a 6.4 m post with the Places side arm:
+streetlight.glb
+
+Street Lamp 02 by Josh Dean
+https://polyhaven.com/a/street_lamp_02
+Fitted the lantern to Places posts, plinth and bracket: lamp_fence.glb,
+lamp_stand.glb and lamp_wall.glb
+
+Namaqualand Boulder 05 by Jenelle van Heerden and Dario Barresi
+https://polyhaven.com/a/namaqualand_boulder_05
+showcase_boulder.glb, and stone detail in masonry_pier.glb
+
+Rock Face 01 by Dario Barresi
+https://polyhaven.com/a/rock_face_01
+Projected onto a closed rock: showcase_rock_face.glb
+
+Rock Face 02 by Dario Barresi and Rico Cilliers
+https://polyhaven.com/a/rock_face_02
+Projected onto a closed rock: showcase_rock_face_variant.glb
+
+Mountainside by Dario Barresi and Rico Cilliers
+https://polyhaven.com/a/mountainside
+Projected onto the existing ridge outline: boundary_ridge.glb
+
+Stone Fire Pit by Sebastian Platen
+https://polyhaven.com/a/stone_fire_pit
+Fitted the ring around Places logs, embers and flames:
+showcase_campfire.glb and campfire_static.glb
+
+Grass Medium 02 by Rico Cilliers
+https://polyhaven.com/a/grass_medium_02
+Rendered to foliage cards: grass_patch_large.glb and grass_patch_small.glb
 
 ========================================================================
 Places 0.15.0 environment refresh - original Places surface artwork
@@ -8299,6 +8390,12 @@ Source: https://sketchfab.com/3d-models/office-chair-5cd859cd7b9a430db0195af2ba8
 Places fitted the seated pose, repaired and reduced the mesh, and darkened the albedo.
 Adapted GLB: assets/environments/office/props/chair.glb
 Adapted WebP: assets/environments/office/props/chair.webp
+
+Realistic fir trees pack (LODS, gameready) by LOLIPOP (https://sketchfab.com/lolipop_1707)
+Source: https://sketchfab.com/3d-models/realistic-fir-trees-pack-lods-gameready-f58e8b6d733e4b0586e5b7db847b89e7
+Places used the needle and bark textures on its own trunk and branch
+geometry, resampled them into one sheet, and graded the colours.
+Adapted GLB: assets/environments/outdoor/props/tree_03.glb
 
 Corkboard by Sousinho
 Source: https://sketchfab.com/3d-models/corkboard-1e5469eaf8b54337aacfc42a713b3a98
