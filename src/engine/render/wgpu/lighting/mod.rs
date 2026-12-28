@@ -12,8 +12,6 @@ pub use records::MIN_BYTES;
 use records::{Cabin, HEADER, Header, LIGHT_BYTES, Light};
 mod shadows;
 
-use bytemuck::Zeroable;
-
 use super::character::WgpuCharacters;
 use super::world::WorldFrame;
 use crate::engine::lighting::attached_lights::DynamicLight;
@@ -123,7 +121,13 @@ impl Staged {
         let probes =
             probes::Probes::new(device, field, geometry, &bindings, plan, &programs.probes);
         let atlas = shadows::Atlas::new(device, budget, &depth, &programs.tile_clear);
-        let clusters = clusters::Clusters::new(device, plan.grid, &bindings, &programs.clusters);
+        let clusters = clusters::Clusters::new(
+            device,
+            plan.grid,
+            plan.header.grid[3],
+            &bindings,
+            &programs.clusters,
+        );
         queue.write_buffer(&bindings.lights, 0, bytemuck::bytes_of(&plan.header));
         let [x, y, z, _] = plan.header.grid;
         let [locals, count, _, taps] = plan.header.counts;
@@ -328,29 +332,32 @@ impl Lighting {
             "shadow_bytes": budget.depth_bytes(),
             "shadow_layers": budget.layers(), "resident_sets": resident, "updated_sets": updates,
             "reused_sets": resident.saturating_sub(updates), "updated_faces": faces,
-            "camera_upload_bytes": u64::from(faces).saturating_mul(super::world::CAMERA_UNIFORM_SIZE)
+            "camera_upload_bytes": self.atlas.last_upload
         })
+    }
+
+    pub fn invalidate_depth(&mut self) {
+        self.cache.invalidate(None, &[]);
+        if let Some(work) = &mut self.warmup {
+            work.staged.cache.invalidate(None, &[]);
+        }
     }
 
     pub fn caster_published(&mut self, bounds: crate::engine::spatial::Aabb) {
         let changed = Some(std::slice::from_ref(&bounds));
-        self.cache.invalidate(changed);
+        self.cache.invalidate(changed, &[]);
         if let Some(work) = &mut self.warmup {
-            work.staged.cache.invalidate(changed);
+            work.staged.cache.invalidate(changed, &[]);
         }
         self.probes.geometry_changed(Some(bounds));
     }
 
-    pub fn relight(&mut self, replacement: Sources) -> Result<(), String> {
-        if let Some(bounds) = self.sources.relight(replacement)? {
-            self.changed = true;
-            self.clusters.invalidate();
-            self.probes.source_changed();
-            self.probes.field.changed(Change::Power(bounds));
-            // ShadowCache checks the projection itself. Changing colour or
-            // brightness alone leaves the previous depth valid.
-        }
-        Ok(())
+    pub fn relight(&mut self, replacement: Sources) -> Result<bool, String> {
+        let edited = self.sources.relight(replacement, |light| {
+            self.probes.field.light_changed(light);
+        })?;
+        self.changed |= edited;
+        Ok(edited)
     }
 
     pub fn inherit_controls(&mut self, previous: &Self) {
@@ -366,11 +373,7 @@ impl Lighting {
                 self.probes.field.light_changed(light);
             });
         }
-        if switched {
-            self.changed = true;
-            self.clusters.invalidate();
-            self.probes.source_changed();
-        }
+        self.changed |= switched;
     }
 
     pub fn water_lit(&self) -> bool {
@@ -390,10 +393,7 @@ impl Lighting {
         let Some(changed) = self.sources.set_focus(id, on, intensity, color) else {
             return false;
         };
-        if changed {
-            self.changed = true;
-            self.clusters.invalidate();
-        }
+        self.changed |= changed;
         true
     }
 
@@ -414,13 +414,9 @@ impl Lighting {
             .iter()
             .filter_map(|item| Some((item.float()?.prop_index, item.transform(), item.visible())));
         for (index, pose, present) in animated.chain(floating) {
-            if self.sources.place_prop(index, pose, present, |light| {
+            self.changed |= self.sources.place_prop(index, pose, present, |light| {
                 self.probes.field.light_changed(light);
-            })? {
-                self.changed = true;
-                self.clusters.invalidate();
-                self.probes.source_changed();
-            }
+            })?;
         }
         Ok(())
     }
@@ -432,19 +428,18 @@ impl Lighting {
         local: Option<Flashlight>,
         peer: Option<Flashlight>,
     ) -> Result<(), String> {
-        if self
-            .sources
-            .update_attachments(lights, local, peer, self.capacity, |light| {
-                self.probes.field.light_changed(light);
-            })?
-        {
-            self.changed = true;
-            self.clusters.invalidate();
-            self.probes.source_changed();
-        }
+        self.changed |=
+            self.sources
+                .update_attachments(lights, local, peer, self.capacity, |light| {
+                    self.probes.field.light_changed(light);
+                })?;
         // A replacement can finish shadow prefill after the last membership
         // change. Its staged header may be stale even on a motionless frame.
         if self.header.sync_sources(&self.sources)? {
+            // A count change can remove the last member of a word or shift
+            // the stride of every cell, even if the retained prefix is identical.
+            self.clusters.invalidate(self.header.grid[3]);
+            self.probes.invalidate_membership(self.header.grid[3]);
             queue.write_buffer(&self.bindings.lights, 0, bytemuck::bytes_of(&self.header));
         }
         Ok(())
@@ -457,13 +452,23 @@ impl Lighting {
         dynamic: &DynamicVisibility,
         actors: &CharacterScene,
         uploaded: Option<&WgpuCharacters>,
+        beam: Option<&mut super::flashlight::FlashlightShadow>,
     ) -> bool {
-        let changes = self.casters.changes(dynamic, actors, uploaded);
-        self.cache.invalidate(changes);
+        let (changes, handheld_only) = self.casters.changes(dynamic, actors, uploaded);
+        if let Some(shadow) = beam {
+            if let Some(regions) = changes {
+                for bounds in regions.iter().chain(handheld_only) {
+                    shadow.invalidate(bounds);
+                }
+            } else {
+                shadow.valid = false;
+            }
+        }
+        self.cache.invalidate(changes, handheld_only);
         let mut prefilling = false;
         if let Some(work) = &mut self.warmup {
             let staged = &mut work.staged;
-            staged.cache.invalidate(changes);
+            staged.cache.invalidate(changes, handheld_only);
             let complete = staged
                 .cache
                 .prefill(&self.sources.lights, frame.eye, &frame.frustum);
@@ -485,41 +490,100 @@ impl Lighting {
             // Multiple updates between views can outlive the bounded motion history.
             self.probes.geometry_changed(None);
         }
-        self.cache
-            .prepare(&self.sources.lights, frame.eye, &frame.frustum);
+        let scheduled = self.cache.prepare(
+            &self.sources.lights,
+            frame.eye,
+            &frame.frustum,
+            self.changed,
+        );
         self.atlas.prepare(queue, &self.cache);
-        self.records
-            .resize(self.sources.lights.len(), Light::zeroed());
-        for ((light, input), slot) in self
-            .records
-            .iter_mut()
-            .zip(&self.sources.lights)
-            .zip(&self.cache.assignments)
-        {
-            let packed = Light::pack(*input, *slot);
-            if packed != *light {
-                *light = packed;
-                self.changed = true;
-            }
-        }
+        let bytes = if scheduled || self.changed {
+            self.changed = false;
+            self.upload_records(queue)
+        } else {
+            0
+        };
         #[cfg(feature = "visual-diagnostics")]
         {
-            self.last_upload = if self.changed {
-                u64::try_from(self.records.len())
-                    .unwrap_or(0)
-                    .saturating_mul(LIGHT_BYTES)
-            } else {
-                0
-            };
+            self.last_upload = bytes;
         }
-        if self.changed && !self.records.is_empty() {
-            queue.write_buffer(
-                &self.bindings.lights,
-                HEADER,
-                bytemuck::cast_slice(&self.records),
-            );
-            self.changed = false;
-        }
+        #[cfg(not(feature = "visual-diagnostics"))]
+        let _ = bytes;
         prefilling || !self.cache.updates.is_empty()
     }
+
+    fn upload_records(&mut self, queue: &wgpu::Queue) -> u64 {
+        let locals = self.sources.local_count();
+        let words = self.header.grid[3];
+        let inputs = self
+            .sources
+            .lights
+            .iter()
+            .zip(&self.cache.assignments)
+            .map(|(&source, &slot)| Light::pack(source, slot));
+        sync_records(
+            queue,
+            &self.bindings.lights,
+            HEADER,
+            &mut self.records,
+            inputs,
+            |index, previous, next| {
+                if index < locals {
+                    if previous.screen_bounds() != next.screen_bounds() {
+                        self.clusters.invalidate(words);
+                    }
+                    if previous.probe_bounds() != next.probe_bounds() {
+                        self.probes.invalidate_membership(words);
+                    }
+                }
+            },
+        )
+    }
+}
+
+/// Mirror fixed GPU slots, writing contiguous runs and keeping unused slots
+/// for later reuse. The live header or draw list determines what can be read.
+fn sync_records<T: bytemuck::Pod + PartialEq>(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    base: u64,
+    records: &mut Vec<T>,
+    inputs: impl ExactSizeIterator<Item = T>,
+    mut changed: impl FnMut(usize, &T, &T),
+) -> u64 {
+    let count = inputs.len();
+    let mut first = None;
+    let mut uploaded = 0_u64;
+    let mut flush = |slots: &[T], start: usize, end: usize| {
+        if let Some(run) = slots.get(start..end) {
+            let offset = u64::try_from(start)
+                .unwrap_or_default()
+                .saturating_mul(super::buffer_element_bytes::<T>());
+            queue.write_buffer(
+                buffer,
+                base.saturating_add(offset),
+                bytemuck::cast_slice(run),
+            );
+            uploaded = uploaded.saturating_add(super::lighting_visibility::bytes(run));
+        }
+    };
+    for (index, next) in inputs.enumerate() {
+        if let Some(previous) = records.get_mut(index) {
+            if *previous == next {
+                if let Some(start) = first.take() {
+                    flush(records, start, index);
+                }
+                continue;
+            }
+            changed(index, previous, &next);
+            *previous = next;
+        } else {
+            records.push(next);
+        }
+        let _start = first.get_or_insert(index);
+    }
+    if let Some(start) = first {
+        flush(records, start, count);
+    }
+    uploaded
 }

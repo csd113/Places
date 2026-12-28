@@ -56,6 +56,7 @@ impl Branch {
 pub struct Tree {
     pub branches: Vec<Branch>,
     leaves: Vec<(Weak<TransportScene>, usize)>,
+    changed: Vec<bool>,
 }
 
 struct Leaf {
@@ -80,15 +81,27 @@ impl Tree {
                 .zip(&self.leaves)
                 .all(|(body, (mesh, _))| std::ptr::eq(Arc::as_ptr(body.mesh), mesh.as_ptr()))
         {
+            self.changed.fill(false);
+            let mut moved = false;
             for (body, (_, index)) in instances.zip(&self.leaves) {
                 let node = self
                     .branches
                     .get_mut(*index)
                     .ok_or("Invalid rigid ray leaf")?;
+                let before = *node;
                 node.refit(body.bounds);
                 node.set_instance(body.local, body.tint);
+                if bytemuck::bytes_of(node) != bytemuck::bytes_of(&before) {
+                    *self
+                        .changed
+                        .get_mut(*index)
+                        .ok_or("Invalid rigid ray leaf")? = true;
+                    moved |= before.bounds() != body.bounds;
+                }
             }
-            self.refit()?;
+            if moved {
+                self.refit()?;
+            }
             return Ok(None);
         }
 
@@ -107,6 +120,7 @@ impl Tree {
         let mut next = Self {
             branches: Vec::with_capacity(nodes),
             leaves: Vec::with_capacity(instances.len()),
+            changed: vec![true; nodes],
         };
         let mut offsets = HashMap::new();
         let mut rows = Vec::new();
@@ -139,6 +153,20 @@ impl Tree {
         }
         *self = next;
         Ok(Some(rows))
+    }
+
+    /// Stable slots let a refit publish just the altered leaves and ancestors.
+    pub fn changed_runs(&self) -> impl Iterator<Item = (usize, &[Branch])> {
+        let mut offset = 0_usize;
+        self.changed.chunk_by(|a, b| a == b).filter_map(move |run| {
+            let start = offset;
+            offset = offset.saturating_add(run.len());
+            if run.first() == Some(&true) {
+                Some((start, self.branches.get(start..offset)?))
+            } else {
+                None
+            }
+        })
     }
 
     fn split(&mut self, leaves: &mut [Leaf]) -> Result<(), String> {
@@ -207,7 +235,14 @@ impl Tree {
             let right = children
                 .get(right_index)
                 .ok_or("Missing right rigid ray child")?;
-            node.refit(left.bounds().union(&right.bounds()));
+            let bounds = left.bounds().union(&right.bounds());
+            if node.bounds() != bounds {
+                node.refit(bounds);
+                *self
+                    .changed
+                    .get_mut(index)
+                    .ok_or("Invalid rigid ray branch")? = true;
+            }
         }
         Ok(())
     }

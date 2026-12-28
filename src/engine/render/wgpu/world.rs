@@ -696,14 +696,15 @@ pub struct BeamUniform {
 }
 
 impl BeamUniform {
-    pub fn new(beam: Option<crate::engine::render::common::Flashlight>) -> Self {
-        let Some(light) = beam.filter(|source| source.is_well_formed()) else {
+    pub fn new(
+        beam: Option<crate::engine::render::common::Flashlight>,
+        depth: Option<&super::flashlight::FlashlightShadow>,
+    ) -> Self {
+        let Some((light, shadow)) = beam.zip(depth) else {
             return Self::zeroed();
         };
         Self {
-            view_projection: super::flashlight::flashlight_frame(light)
-                .view_projection
-                .to_cols_array_2d(),
+            view_projection: shadow.frame.view_projection.to_cols_array_2d(),
             position_range: light.position.extend(light.range).to_array(),
         }
     }
@@ -2222,7 +2223,8 @@ pub(super) fn specialized_instances() -> bool {
 fn world_fragment_constants(
     format: wgpu::TextureFormat,
     variant: WorldPipelineVariant,
-) -> [(&'static str, f64); 7] {
+    capture: bool,
+) -> [(&'static str, f64); 8] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
     let resolved = matches!(variant.shader_kind, WorldShaderKind::ResolvedModel);
@@ -2232,6 +2234,7 @@ fn world_fragment_constants(
         display,
         ("editor_ceiling_gate", f64::from(u8::from(architectural))),
         ("resolved_indirect", f64::from(u8::from(resolved))),
+        ("reflection_capture", f64::from(u8::from(capture))),
         ("water_blend_pass", f64::from(u8::from(blend))),
         (
             "ribbed_glass_displacement_pixels",
@@ -2326,7 +2329,10 @@ fn build_world_pipeline(
     } else {
         &[color]
     };
-    let fragment_constants = world_fragment_constants(format, variant);
+    // Use the view winding here. A mirrored instance can reverse its own
+    // winding without changing whether this target is a reflection.
+    let capture = raw_target && view_face == wgpu::FrontFace::Cw;
+    let fragment_constants = world_fragment_constants(format, variant, capture);
     let instance_constants: [(&str, f64); 1] = [(
         "prop_kind",
         if specialized_instances() {

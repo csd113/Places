@@ -465,6 +465,7 @@ impl Field {
             if level == 0 && (low.cmpge(*minimum + shape) | minimum.cmpge(low + shape)).any() {
                 self.burst = 3;
             }
+            let initialized = *minimum != IVec3::splat(i32::MIN);
             *minimum = low;
             let base = if level == 0 { 0 } else { near };
             for index in 0_i32..cell_count {
@@ -477,7 +478,8 @@ impl Field {
                 let Some(site) = self.slots.get_mut(slot_index(base, shape, cell)) else {
                     continue;
                 };
-                if site.cell == cell && site.active {
+                // Room membership is fixed for this field, including empty cells.
+                if initialized && site.cell == cell {
                     continue;
                 }
                 let point = (cell.as_vec3() + CENTER) * step;

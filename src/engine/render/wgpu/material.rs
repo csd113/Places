@@ -46,7 +46,7 @@ pub const MATERIAL_FLAG_NORMAL_ENABLED: u32 = 1 << 0;
 pub const MATERIAL_FLAG_RESPONSE_ENABLED: u32 = 1 << 1;
 /// Bit 2: the material is eligible to participate in a reflection. The flag
 /// records that eligibility; the reflection term itself is gated by
-/// `reflection_mode`, which a capture or a disabled player setting zeroes.
+/// `reflection_mode`, which a disabled player setting zeroes.
 pub const MATERIAL_FLAG_REFLECTION_ELIGIBLE: u32 = 1 << 2;
 
 /// Editor-only ceiling visibility; never serialized into a level or package.
@@ -284,8 +284,7 @@ impl EmissionRecord {
 ///
 /// The reference's `reflection_uniforms`, as a pure rule:
 ///
-/// * zero while a capture runs (a mirror must not sample the image being
-///   written) or when reflections are disabled;
+/// * zero when reflections are disabled;
 /// * pool water uses its active plane, otherwise the ordinary probe route;
 /// * a planar material is mode 2 only while its own plane is the one this
 ///   frame reflects;
@@ -297,9 +296,8 @@ pub fn reflection_mode_for(
     active_plane: Option<usize>,
     probes_resident: bool,
     enabled: bool,
-    capturing: bool,
 ) -> u32 {
-    if capturing || !enabled {
+    if !enabled {
         return 0;
     }
     match authored {
@@ -381,6 +379,7 @@ pub struct GpuMaterial {
     /// True when the material emits anything; the emissive pass draws exactly
     /// these.
     emissive: bool,
+    emission_color: [f32; 3],
     /// Independent switch and animation factors, plus the last uniform value.
     emission_scale: EmissionScale,
     /// The authored reflection mode (0 none, 1 probe, 2 planar) after the
@@ -534,8 +533,11 @@ pub struct WorldMaterials {
     per_draw: Vec<usize>,
     /// Only these materials can change reflection mode after installation.
     reflection_slots: Vec<usize>,
-    /// Per entry: the emission animation that material authored, if any.
-    animations: Vec<Option<crate::engine::render::common::animation::EmissionAnimation>>,
+    reflection_state: Option<(Option<usize>, bool, bool)>,
+    animations: Vec<(
+        usize,
+        crate::engine::render::common::animation::EmissionAnimation,
+    )>,
     stats: WorldMaterialStats,
 }
 
@@ -659,9 +661,7 @@ impl WorldMaterials {
         let (keys, per_draw) = material_identities(draws, inputs.routing);
         let mut entries: Vec<GpuMaterial> = Vec::with_capacity(keys.len());
         let mut reflection_slots = Vec::new();
-        let mut animations: Vec<
-            Option<crate::engine::render::common::animation::EmissionAnimation>,
-        > = Vec::with_capacity(keys.len());
+        let mut animations = Vec::new();
         let ribbed_glass = super::refraction::glass_material(inputs.table);
         for (key, kind, plane) in &keys {
             let resolved = resolve_surface_material(*key, inputs.materials, inputs.table, true);
@@ -792,41 +792,38 @@ impl WorldMaterials {
                 uniform,
             );
             entry.reflection_plane = *plane;
+            if let Some(active) = animation
+                && active.is_active()
+            {
+                animations.push((entries.len(), active));
+            }
             entries.push(entry);
-            animations.push(animation);
         }
         stats.materials = entries.len();
         Self {
             entries,
             per_draw,
             reflection_slots,
+            reflection_state: None,
             animations,
             stats,
         }
     }
 
-    /// Applies one frame's reflection modes to eligible materials.
-    ///
-    /// The reference computes `u_reflect_mode` per draw from the frame's active
-    /// plane, the capture flag and whether a probe is resident; here it lives in
-    /// the material's own uniform, so a frame writes only the entries whose mode
-    /// changed (usually none across a still frame, and at most one capture
-    /// round-trip when a plane is active).
-    ///
-    /// * a capture zeroes every mode (a mirror must not sample the image being
-    ///   written, and a capture must not sample its incomplete cube),
-    /// * with reflections disabled every mode stays zero for the session;
-    /// * probe materials use mode 1 when resident, except an active pool plane;
-    /// * a planar material is mode 2 only while its own plane is the one this
-    ///   frame reflects.
+    /// Capture shaders suppress reflections independently. Only a change to
+    /// the main view's routing can require material writes.
     pub fn update_reflection_modes(
         &mut self,
         queue: &wgpu::Queue,
         active_plane: Option<usize>,
         probes_resident: bool,
         enabled: bool,
-        capturing: bool,
     ) {
+        let state = (active_plane, probes_resident, enabled);
+        if self.reflection_state == Some(state) {
+            return;
+        }
+        self.reflection_state = Some(state);
         for &slot in &self.reflection_slots {
             let Some(entry) = self.entries.get_mut(slot) else {
                 continue;
@@ -837,7 +834,6 @@ impl WorldMaterials {
                 active_plane,
                 probes_resident,
                 enabled,
-                capturing,
             );
             if desired != entry.applied_reflection_mode {
                 entry.write_reflection_mode(queue, desired);
@@ -853,11 +849,8 @@ impl WorldMaterials {
     /// entries whose factor actually changed (usually none or one). Never a
     /// per-frame allocation: the material records are level resources.
     pub fn update_animations(&mut self, queue: &wgpu::Queue, seconds: f32) {
-        for (slot, animation) in self.animations.iter().enumerate() {
-            let Some(active_animation) = animation else {
-                continue;
-            };
-            let factor = active_animation.factor(seconds);
+        for &(slot, animation) in &self.animations {
+            let factor = animation.factor(seconds);
             let Some(entry) = self.entries.get_mut(slot) else {
                 continue;
             };
@@ -1009,6 +1002,7 @@ impl GpuMaterial {
             _uv_mask: Arc::clone(maps.uv),
             emissive: uniform.emission_vertex > 0.5
                 || uniform.emission_color.map(f32::to_bits) != [0_u32; 3],
+            emission_color: uniform.emission_color,
             emission_scale: EmissionScale::new(uniform.emission_scale),
             authored_reflection_mode: uniform.reflection_mode,
             reflection_plane: None,
@@ -1023,10 +1017,14 @@ impl GpuMaterial {
     }
 
     pub fn write_face_radiance(&mut self, queue: &wgpu::Queue, color: [f32; 3]) {
+        self.emissive = color.iter().any(|&channel| channel > 0.0);
+        if self.emission_color.map(f32::to_bits) == color.map(f32::to_bits) {
+            return;
+        }
+        self.emission_color = color;
         let offset = u64::try_from(std::mem::offset_of!(MaterialUniform, emission_color))
             .unwrap_or(u64::MAX);
         queue.write_buffer(&self.uniform_buffer, offset, bytemuck::bytes_of(&color));
-        self.emissive = color.iter().any(|&channel| channel > 0.0);
     }
 
     /// Writes a new animated emission scale into the material's uniform.

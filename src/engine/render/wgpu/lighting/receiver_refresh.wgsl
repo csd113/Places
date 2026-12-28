@@ -216,6 +216,15 @@ fn refresh(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
             return;
         }
     }
+    // No moving geometry can change the rigid prefix. Strip any
+    // departing pose's suffix before reusing the entry.
+    if claimed==0u && movement.amount.x==0u && view.counts.y==0u {
+        let old = patches[index].count;
+        if old!=COMPLETE && (old&PREFIX_MASK)<=MAX_FACES && old>PREFIX_MASK {
+            patches[index].count = old&PREFIX_MASK;
+        }
+        return;
+    }
     let code = u32(k.w);
     let spacing = probe_step(view,(code&8u)!=0u);
     let scale = patch_scale((code>>1u)&3u,code>>22u);

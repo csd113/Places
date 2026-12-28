@@ -7,7 +7,7 @@ fn visual_hdr(value: vec3<f32>) -> vec3<f32> {
 
 fn visual_clusters(position: vec3<f32>) -> vec3<f32> {
     let grid = live_lights.grid;
-    if grid.w == 0u { return vec3<f32>(0.0); }
+    if grid.x == 0u { return vec3<f32>(0.0); }
     let offset = cluster_offset(position, grid);
     var count = live_lights.counts.y - live_lights.counts.x;
     for (var word = 0u; word < grid.w; word++) {

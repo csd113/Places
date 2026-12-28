@@ -3,7 +3,6 @@
 
 use glam::Vec3;
 
-use super::flashlight::Flashlight;
 use super::sources::{Emitter, LightId, LiveLight, Spotlight};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
@@ -118,17 +117,21 @@ pub struct Projection {
     pub origin: Vec3,
     pub reach: f32,
     pub sun: Option<Vec3>,
-    pub spot: Option<Flashlight>,
+    pub spot: Option<glam::Mat4>,
     radius: f32,
     drop_m: f32,
     pub edge: u32,
 }
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Finite world-space camera coordinates snap to the existing two-metre grid."
+)]
+fn sun_origin(eye: Vec3) -> Vec3 {
+    (eye / 2.0).round() * 2.0
+}
+
 impl Projection {
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "Finite world-space projection and grid snapping."
-    )]
     fn for_light(emitter: Emitter, eye: Vec3, edge: u32) -> Self {
         match emitter {
             Emitter::Local(local) => Self {
@@ -153,7 +156,7 @@ impl Projection {
                 origin: light.position,
                 reach: light.range,
                 sun: None,
-                spot: Some(light),
+                spot: Some(light.projection()),
                 radius: light.range,
                 drop_m: 0.0,
                 edge,
@@ -161,7 +164,7 @@ impl Projection {
             Emitter::Global(sun) => Self {
                 // Step the active region in 2 m increments. World-space texel
                 // snapping happens in the light basis to keep the depth stable.
-                origin: (eye / 2.0).round() * 2.0,
+                origin: sun_origin(eye),
                 reach: SUN_DEPTH,
                 sun: Some(Vec3::from_array(sun.incoming)),
                 spot: None,
@@ -286,6 +289,13 @@ impl Update {
     }
 }
 
+fn uses_atlas(light: &LiveLight) -> bool {
+    // The local beam has a dedicated higher-resolution depth target.
+    light.id != LightId::Beam(Spotlight::Local)
+        && !matches!(light.emitter, Emitter::Global(sun) if !sun.cast_shadows)
+        && light.casts()
+}
+
 struct Candidate {
     index: usize,
     id: LightId,
@@ -303,6 +313,7 @@ pub struct ShadowCache {
     pub assignments: Vec<Option<Resident>>,
     pub updates: Vec<Update>,
     initialized: bool,
+    settled: bool,
 }
 
 impl ShadowCache {
@@ -315,6 +326,7 @@ impl ShadowCache {
             assignments: Vec::new(),
             updates: Vec::new(),
             initialized: false,
+            settled: false,
         }
     }
 
@@ -326,10 +338,26 @@ impl ShadowCache {
             .find(|entry| entry.id == id)
     }
 
-    pub fn invalidate(&mut self, regions: Option<&[Aabb]>) {
+    pub fn invalidate(&mut self, regions: Option<&[Aabb]>, handheld_only: &[Aabb]) {
+        if regions.is_some_and(<[Aabb]>::is_empty) && handheld_only.is_empty() {
+            return;
+        }
         for entry in self.full.iter_mut().chain(&mut self.compact).flatten() {
             if let Some(changes) = regions {
-                for &bounds in changes {
+                let spot = entry.projection.spot.map(|matrix| {
+                    Frustum::from_view_projection(
+                        &matrix,
+                        crate::engine::spatial::DepthRange::NegativeOneToOne,
+                    )
+                });
+                let extra = if spot.is_some() { handheld_only } else { &[] };
+                for &bounds in changes.iter().chain(extra) {
+                    if spot
+                        .as_ref()
+                        .is_some_and(|view| !view.intersects_aabb(&bounds))
+                    {
+                        continue;
+                    }
                     let mask = entry.projection.affected(bounds);
                     // Include both vacated and occupied regions. In particular a
                     // second invalidation before scheduling cannot narrow a
@@ -350,6 +378,9 @@ impl ShadowCache {
                 entry.pending = entry.projection.faces();
                 entry.regions = [None; 6];
             }
+            if entry.selected && entry.pending != 0 {
+                self.settled = false;
+            }
         }
     }
 
@@ -359,25 +390,18 @@ impl ShadowCache {
     )]
     fn select(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) {
         self.candidates.clear();
-        for (index, light) in lights.iter().enumerate().filter(|(_, light)| light.casts()) {
+        for (index, light) in lights
+            .iter()
+            .enumerate()
+            .filter(|(_, light)| uses_atlas(light))
+        {
             let resident = self.resident(light.id);
             let priority = match light.emitter {
-                Emitter::Spot(_) => {
-                    if light.id == LightId::Beam(Spotlight::Local) {
-                        // Local beam retains its own higher-resolution depth target.
-                        continue;
-                    }
-                    1.0e5
-                }
+                Emitter::Spot(_) => 1.0e5,
                 Emitter::Attachment(moving) => {
                     (moving.radius + 0.25) / (moving.position.distance(eye) + 0.25)
                 }
-                Emitter::Global(sun) => {
-                    if !sun.cast_shadows {
-                        continue;
-                    }
-                    1.0e6
-                }
+                Emitter::Global(_) => 1.0e6,
                 Emitter::Local(local) => {
                     let center = Vec3::from_array(local.source.position);
                     let range = local.source.range + local.extent();
@@ -410,7 +434,9 @@ impl ShadowCache {
                 .total_cmp(&a.priority)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        let requested = self.candidates.len();
         self.partition_layers();
+        self.settled = self.candidates.len() == requested;
     }
 
     fn pack_under_pressure(&mut self, lights: &[LiveLight]) {
@@ -485,13 +511,48 @@ impl ShadowCache {
         }
     }
 
-    pub fn prepare(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) {
+    fn reusable(&self, lights: &[LiveLight], eye: Vec3, changed: bool) -> bool {
+        if !self.settled || self.assignments.len() != lights.len() {
+            return false;
+        }
+        if !changed {
+            return self.candidates.iter().all(|candidate| {
+                candidate.projection.sun.is_none() || candidate.projection.origin == sun_origin(eye)
+            });
+        }
+        // Colour, water strength and the local beam can change every frame
+        // without affecting atlas ownership. Verify the same set and slots.
+        self.candidates.len() == lights.iter().filter(|light| uses_atlas(light)).count()
+            && self.candidates.iter().all(|candidate| {
+                lights.get(candidate.index).is_some_and(|light| {
+                    candidate.id == light.id
+                        && uses_atlas(light)
+                        && candidate.projection
+                            == Projection::for_light(light.emitter, eye, candidate.projection.edge)
+                })
+            })
+    }
+
+    pub fn prepare(
+        &mut self,
+        lights: &[LiveLight],
+        eye: Vec3,
+        frustum: &Frustum,
+        changed: bool,
+    ) -> bool {
+        // With every requested set resident the camera can change only
+        // directional projections. Under pressure keep ranking every frame.
+        if self.reusable(lights, eye, changed) {
+            self.updates.clear();
+            return false;
+        }
         let limit = if self.initialized {
             self.budget.refresh
         } else {
             self.budget.sets
         };
         self.schedule(lights, eye, frustum, limit);
+        true
     }
 
     /// Fill at most twelve faces per frame behind the visible atlas. Use the same
@@ -573,6 +634,7 @@ impl ShadowCache {
                 *assignment = Some(record);
             }
         }
+        self.settled &= self.assignments.iter().flatten().count() == self.candidates.len();
         self.initialized = true;
     }
 }

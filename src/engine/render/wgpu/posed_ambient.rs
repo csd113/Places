@@ -110,11 +110,6 @@ impl Ambient {
         let _input_changed = resize(&mut self.input, input_size);
         let changed = resize(&mut self.output, output_size);
         queue.write_buffer(&self.input, 0, bytemuck::cast_slice(vertices));
-        queue.write_buffer(
-            &self.count_buffer,
-            0,
-            bytemuck::cast_slice(&[self.count, 0_u32, 0, 0]),
-        );
         let pipeline = self.pipeline.get_or_insert_with(|| Self::pipeline(device));
         self.binding = Some(super::compute::group(
             device,

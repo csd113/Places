@@ -447,9 +447,14 @@ belongs to the gameplay controller. One switch can control several
 apertures. A scripted caustics change can affect water alone. Visible
 emission and light reaching another surface are separate material inputs.
 
-The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads the
-current sources, selects cached shadow faces and builds a local-light
-bitset for each frustum cell. Global sources apply across cells. Raster
+The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads contiguous
+runs of changed light records and shadow cameras. The view and world
+[light lists](../src/engine/render/wgpu/lighting/records.rs) track local
+source slots, reach, aperture extent and downward coverage. The view also
+includes water and ultraviolet contributions. Changes to colour or beam
+direction alone can reuse the lists when the same sources still cover
+the same cells. Dispatches cover only the words in use. Global sources
+apply across cells even when there are no local sources. Raster
 depth uses the current geometry, including posed actors and door leaves.
 The [interior door](../src/engine/render/common/doors.rs) extends each
 recessed panel into the rails and stiles. If two panels cannot fit, a
@@ -469,6 +474,15 @@ a guard for rounding. Missing coverage or a changed projection requires
 a full redraw of the affected faces. Each drawn face costs one camera slot.
 A switched-off source can keep spare depth and still receives invalidations.
 Pending and nonresident lights test geometry directly.
+
+When all requested projections are resident and clean, camera motion
+can reuse their assignments until a directional projection moves.
+The [handheld depth target](../src/engine/render/wgpu/flashlight.rs)
+retains its image across frames with the same projection, resolution,
+coverage sampling and scene. Both handheld beams check previous and
+current caster bounds against their own frusta. Actors visible only to
+a flashlight affect those beams alone. Newly drawable meshes invalidate
+depth on publication, and missing motion history forces a refresh.
 
 [Shadow sampling](../src/engine/render/wgpu/lighting/emitter.wgsl) projects
 the receiver plane into the light's depth map. The four central taps
@@ -593,7 +607,10 @@ from one probe to that region. A fully covered region can reject the
 entire bundle. Otherwise each pixel tests its own segment. Overflow,
 a missing entry or a hit too close to an edge triggers a full tree query.
 Rigid motion refreshes the instance entries along affected paths, keeping
-the static prefix of each list. Current pose bounds determine which paths
+the static prefix of each list. The [rigid tree](../src/engine/lighting/transport/tracing/bodies.rs)
+publishes changed leaves and ancestors together in contiguous runs.
+Tint changes update radiance while preserving geometric visibility.
+Current pose bounds determine which paths
 also need a posed mesh test. For close views of small models and characters,
 the lookup starts with a narrower region. The refresh pass can append
 candidate posed triangles in unused slots. It rebuilds that suffix from
@@ -610,7 +627,8 @@ both reading and recording that path. The same rule for current pose
 bounds keeps a departing actor from leaving a cached blocker. Unknown
 motion invalidates all paths. The renderer still checks plane decisions,
 probe tags and radiance each frame. Transparent draws leave this opaque
-history intact.
+history intact. Each receiver target keeps separate bindings for opaque
+and transparent passes until its buffers, world or lighting field change.
 
 [Posed visibility](../src/engine/render/wgpu/posed_visibility.rs) follows
 each actor's lifetime even if the runtime list moves. Instances of the
@@ -620,7 +638,8 @@ When membership, mesh and paint are unchanged, the renderer writes
 contiguous runs of changed actors to the same offsets. A held joint pose
 can reuse its revision only while the clip sample, local joints and
 animation state still agree. Caster invalidation includes both the
-previous and current bounds of each changed actor.
+previous and current bounds of each changed actor. Translation alone keeps
+settled self-occlusion. Pending self-occlusion uses the latest placement.
 
 [Moving sources](../src/engine/lighting/sources/moving.rs) match attachments
 by stable ID. Insertion, removal and motion report the old and new powered
@@ -644,8 +663,10 @@ switch can use up to 512 slots in the same allocation. A preliminary
 pass estimates how much of the earlier bounce to keep from the loss of
 incident light in each colour channel. The second pass reads the new
 radiance and checks which neighbours are valid. Across these two passes
-only, identical rays can share the complete scene hit and transmission
-to a neighbour. A newly valid neighbour requires a fresh test.
+only, identical rays share the complete scene hit, primary radiance and
+transmission to a neighbour. A newly valid neighbour requires a fresh
+test. The [switch scratch](../src/engine/render/wgpu/lighting/probes.rs)
+stores primary RGB and transmission together at full precision.
 
 A moving caster invalidates directions by octant and dominant axis around
 both positions. Changed geometry and switches use eight trace groups per
@@ -722,7 +743,9 @@ The water shader perturbs the projected image with the
 existing wave and interaction normals. Refraction still reads the direct
 view's opaque colour and depth.
 
-Visible mirrors have priority. Runtime environment probes refresh a face
+Visible mirrors have priority. The capture pipelines suppress recursive
+reflection sampling directly, so materials keep their main-view routing
+throughout the capture. Runtime environment probes refresh a face
 at a time and supply filtered radiance where a planar capture or screen-space
 reflection has no information. Reflections Off disables reflection work.
 Capture and filtering require no package records.

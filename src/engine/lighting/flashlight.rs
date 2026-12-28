@@ -21,6 +21,28 @@ pub struct Flashlight {
 }
 
 impl Flashlight {
+    /// Shared by both depth targets, caster culling and the shader records.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Validated finite spotlight inputs use glam floating-point vector/matrix arithmetic."
+    )]
+    pub(in crate::engine) fn projection(self) -> glam::Mat4 {
+        let up = if self.direction.dot(Vec3::Y).abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let projection = glam::camera::rh::proj::opengl::perspective(
+            2.0 * self.outer_cos.acos(),
+            1.0,
+            0.015,
+            self.range,
+        );
+        let view =
+            glam::camera::rh::view::look_at_mat4(self.position, self.position + self.direction, up);
+        projection * view
+    }
+
     #[must_use]
     pub fn is_well_formed(self) -> bool {
         self.position.is_finite()

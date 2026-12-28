@@ -2,7 +2,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-use super::super::{buffer_element_bytes, flashlight};
+use super::super::buffer_element_bytes;
 use crate::engine::lighting::LightFalloff;
 use crate::engine::lighting::shadows::{Resident, SUN_DEPTH, SUN_EXTENT, sun_frame};
 use crate::engine::lighting::sources::{Attachment, Emitter, LightId, LiveLight, Spotlight};
@@ -30,7 +30,7 @@ impl Header {
         if self.counts[0] == locals && self.counts[1] == count {
             return Ok(false);
         }
-        self.grid[3] = locals.div_ceil(32).max(1);
+        self.grid[3] = locals.div_ceil(32);
         self.counts[0] = locals;
         self.counts[1] = count;
         Ok(true)
@@ -72,7 +72,38 @@ pub(super) const LIGHT_BYTES: u64 = buffer_element_bytes::<Light>();
 pub(super) const HEADER: u64 = buffer_element_bytes::<Header>();
 pub const MIN_BYTES: u64 = HEADER + LIGHT_BYTES;
 
+/// Exact inputs to the sphere and downward extrusion in both cluster shaders.
+#[derive(PartialEq)]
+pub(super) struct Bounds {
+    position_range: [f32; 4],
+    extent: f32,
+    drop_m: f32,
+}
+
 impl Light {
+    const fn bounds(&self) -> Bounds {
+        Bounds {
+            position_range: self.position_range,
+            extent: self.radiance_extent[3],
+            drop_m: if self.flags[2] & 255 == 1 {
+                self.axis_v[3]
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub(super) fn screen_bounds(&self) -> Option<Bounds> {
+        (self.flags[3] != 0
+            || self.focus[3] != 0.0
+            || (self.flags[2] & 255 < 2 && self.axis_u[3] > 0.0))
+            .then(|| self.bounds())
+    }
+
+    pub(super) fn probe_bounds(&self) -> Option<Bounds> {
+        (self.flags[3] != 0).then(|| self.bounds())
+    }
+
     fn attachment(source: Attachment, layer: u32, edge: u32) -> Self {
         let mut record = Self {
             position_range: source.position.extend(source.radius).to_array(),
@@ -151,7 +182,10 @@ impl Light {
                 } else {
                     6
                 };
-                let matrix = flashlight::flashlight_frame(beam).view_projection;
+                // Clip correction changes only the depth row.
+                let matrix = resident
+                    .and_then(|entry| entry.projection.spot)
+                    .unwrap_or_else(|| beam.projection());
                 Self {
                     focus,
                     position_range: beam.position.extend(beam.range).to_array(),

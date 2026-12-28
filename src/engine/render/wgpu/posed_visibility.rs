@@ -222,8 +222,12 @@ impl PosedVisibility {
         if self.error.is_none() && self.keys == keys && self.self_shadows == self_shadows {
             return;
         }
-        let changed_ambient =
-            self.self_shadows != self_shadows || ambient_changed(&self.keys, &keys);
+        // Pure translation changes world occlusion, but not the actor's
+        // self-occlusion. Pending work still needs the latest world inputs.
+        let refresh_ambient = self.error.is_some()
+            || self.ambient.pending()
+            || self.self_shadows != self_shadows
+            || ambient_changed(&self.keys, &keys);
         let paint = self.error.is_some() || materials_changed(&self.keys, &keys);
         self.self_shadows = self_shadows;
         let previous = std::mem::replace(&mut self.keys, keys);
@@ -233,7 +237,9 @@ impl PosedVisibility {
                 .any(|key| cached.key.can_refit(&key.geometry))
         });
         self.roots.clear();
-        self.ambient_bases.clear();
+        if refresh_ambient {
+            self.ambient_bases.clear();
+        }
         self.error = None;
         let limits = device.limits();
         let limit = limits
@@ -241,7 +247,7 @@ impl PosedVisibility {
             .min(limits.max_buffer_size);
         let frame = match self.gather_geometry(
             characters(),
-            self_shadows,
+            self_shadows && refresh_ambient,
             paint.then_some(limit),
             &previous,
         ) {
@@ -261,7 +267,7 @@ impl PosedVisibility {
             self.ambient.clear();
             return;
         }
-        self.publish_frame(device, queue, frame, changed_ambient);
+        self.publish_frame(device, queue, frame, refresh_ambient);
     }
 
     fn publish_frame(
@@ -331,7 +337,7 @@ impl PosedVisibility {
             )
         });
         let changed_ambient =
-            self.prepare_ambient(device, queue, &ambient_vertices, ambient_changed);
+            ambient_changed && self.prepare_ambient(device, queue, &ambient_vertices);
         if replaced || changed_materials || changed_ambient {
             self.generation = self.generation.wrapping_add(1);
         }
@@ -342,14 +348,13 @@ impl PosedVisibility {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         vertices: &[super::posed_ambient::Vertex],
-        changed: bool,
     ) -> bool {
         match self.ambient.prepare(
             device,
             queue,
             [&self.nodes, &self.triangles, &self.materials],
             vertices,
-            changed,
+            true,
         ) {
             Ok(changed_buffer) => changed_buffer,
             Err(error) => {

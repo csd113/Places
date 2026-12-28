@@ -33,6 +33,7 @@ pub struct Casters {
     dynamic_revision: u64,
     poses: Vec<Pose>,
     changes: Vec<Aabb>,
+    handheld_only: Vec<Aabb>,
 }
 
 impl Casters {
@@ -41,8 +42,9 @@ impl Casters {
         dynamic: &DynamicVisibility,
         actors: &CharacterScene,
         uploaded: Option<&WgpuCharacters>,
-    ) -> Option<&[Aabb]> {
+    ) -> (Option<&[Aabb]>, &[Aabb]) {
         self.changes.clear();
+        self.handheld_only.clear();
         let mut complete = true;
         if self.dynamic_revision != dynamic.revision() {
             if let Some(regions) = dynamic.changed_regions_since(self.dynamic_revision) {
@@ -66,10 +68,17 @@ impl Casters {
                 bounds,
             });
         self.record_poses(poses);
-        complete.then_some(&self.changes)
+        (complete.then_some(&self.changes), &self.handheld_only)
     }
 
     fn record_poses(&mut self, poses: impl Iterator<Item = Pose>) {
+        let mut invalidate = |pose: Pose| {
+            if pose.world {
+                self.changes.push(pose.bounds);
+            } else {
+                self.handheld_only.push(pose.bounds);
+            }
+        };
         let mut count = 0_usize;
         for (index, pose) in poses.enumerate() {
             // The prefix already matches the next frame. Normally the
@@ -83,20 +92,24 @@ impl Casters {
                 .find(|(_, old)| old.actor == pose.actor);
             if let Some((slot, previous)) = found {
                 if *previous != pose {
-                    self.changes.extend([previous.bounds, pose.bounds]);
+                    invalidate(*previous);
+                    if previous.bounds != pose.bounds || previous.world != pose.world {
+                        invalidate(pose);
+                    }
                     *previous = pose;
                 }
                 if slot != index {
                     self.poses.swap(index, slot);
                 }
             } else {
-                self.changes.push(pose.bounds);
+                invalidate(pose);
                 self.poses.insert(index, pose);
             }
             count = index.saturating_add(1);
         }
-        self.changes
-            .extend(self.poses.drain(count..).map(|entry| entry.bounds));
+        for pose in self.poses.drain(count..) {
+            invalidate(pose);
+        }
     }
 }
 
@@ -189,7 +202,7 @@ pub fn depth_array(texture: &wgpu::Texture) -> wgpu::TextureView {
 )]
 fn view(projection: Projection, face: u32) -> WorldFrame {
     if let Some(spot) = projection.spot {
-        return super::super::flashlight::flashlight_frame(spot);
+        return super::super::flashlight::beam_frame(spot, projection.origin);
     }
     let (lens, eye, direction, up) = projection.sun.map_or_else(
         || {
@@ -322,6 +335,8 @@ pub struct Atlas {
     views: Vec<wgpu::TextureView>,
     cameras: wgpu::Buffer,
     uniforms: Vec<CameraUniform>,
+    #[cfg(feature = "visual-diagnostics")]
+    pub(super) last_upload: u64,
     faces: Vec<Face>,
 }
 
@@ -353,13 +368,14 @@ impl Atlas {
             views,
             cameras,
             uniforms: Vec::new(),
+            #[cfg(feature = "visual-diagnostics")]
+            last_upload: 0,
             faces: Vec::new(),
         }
     }
 
     pub fn prepare(&mut self, queue: &wgpu::Queue, cache: &ShadowCache) {
         self.faces.clear();
-        self.uniforms.clear();
         for update in &cache.updates {
             for face in 0..crate::engine::lighting::shadows::FACES {
                 if update.mask & (1 << face) == 0 {
@@ -378,8 +394,6 @@ impl Atlas {
                     .or_else(|| {
                         (compact && !update.replaces_layer(face)).then_some(([0, 0], size))
                     });
-                self.uniforms
-                    .push(CameraUniform::new(frame.view_projection, frame.eye));
                 self.faces.push(Face {
                     frame,
                     layer: resident
@@ -392,9 +406,24 @@ impl Atlas {
                 });
             }
         }
-        if !self.uniforms.is_empty() {
-            queue.write_buffer(&self.cameras, 0, bytemuck::cast_slice(&self.uniforms));
+        let cameras = self
+            .faces
+            .iter()
+            .map(|face| CameraUniform::new(face.frame.view_projection, face.frame.eye));
+        let uploaded = super::sync_records(
+            queue,
+            &self.cameras,
+            0,
+            &mut self.uniforms,
+            cameras,
+            |_, _, _| {},
+        );
+        #[cfg(feature = "visual-diagnostics")]
+        {
+            self.last_upload = uploaded;
         }
+        #[cfg(not(feature = "visual-diagnostics"))]
+        let _ = uploaded;
     }
 
     pub fn encode(

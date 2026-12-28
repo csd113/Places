@@ -232,8 +232,12 @@ surface across mesh boundaries during geometry preparation.
 [probe scheduling](../src/engine/lighting/indirect.rs).
 [Moving sources](../src/engine/lighting/sources/moving.rs) report each
 changed light's previous and current reach separately. Both grids test
-the beam cone or lamp radius with their own bounce margin. Light reach
-and capacity determine shadow resolution. Both probe grids retain world-space
+the beam cone or lamp radius with their own bounce margin. The renderer
+tracks [light-list membership](../src/engine/render/wgpu/lighting/records.rs)
+separately from radiance. Light reach and capacity determine shadow
+resolution. The [local beam](../src/engine/render/wgpu/flashlight.rs)
+reuses depth while the projection and caster coverage hold.
+Both probe grids retain world-space
 samples as the view moves. [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural

@@ -304,24 +304,30 @@ impl Sources {
             (-pose.x_axis.z).atan2(pose.x_axis.x)
         }
         .to_degrees();
+        let mut moved = false;
         for (light, (offset, angle)) in lamps.iter_mut().zip(&mount.lamps) {
             let before = *light;
             if let Emitter::Local(local) = &mut light.emitter {
                 let yaw = super::compose_attached_yaw(parent, *angle);
                 local.source.position = pose.transform_point3(*offset).to_array();
-                local.source.rotation_degrees = yaw;
                 local.present = present;
-                (local.u, local.v) =
-                    super::LocalLight::axes(local.source.shape, super::EmitterYaw::attached(yaw));
+                if !matches!(local.source.shape, super::LightShape::Point) {
+                    local.source.rotation_degrees = yaw;
+                    (local.u, local.v) = super::LocalLight::axes(
+                        local.source.shape,
+                        super::EmitterYaw::attached(yaw),
+                    );
+                }
             }
             if before != *light {
+                moved = true;
                 changed(&before);
                 changed(light);
             }
         }
         mount.pose = pose;
         mount.present = present;
-        Ok(true)
+        Ok(moved)
     }
 
     /// Installed counts exclude frame-local attachments, which occupy a

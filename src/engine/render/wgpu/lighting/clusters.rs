@@ -10,7 +10,9 @@ pub struct Clusters {
     camera: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     binding: wgpu::BindGroup,
-    grid: Grid,
+    cells: u32,
+    words: u32,
+    dirty: bool,
     previous: Option<glam::Mat4>,
 }
 
@@ -18,6 +20,7 @@ impl Clusters {
     pub fn new(
         device: &wgpu::Device,
         grid: Grid,
+        words: u32,
         buffers: &Bindings,
         program: &wgpu::ComputePipeline,
     ) -> Self {
@@ -40,13 +43,16 @@ impl Clusters {
             camera,
             pipeline: program.clone(),
             binding,
-            grid,
+            cells: grid.cells,
+            words,
+            dirty: true,
             previous: None,
         }
     }
 
-    pub const fn invalidate(&mut self) {
-        self.previous = None;
+    pub const fn invalidate(&mut self, words: u32) {
+        self.words = words;
+        self.dirty = true;
     }
 
     /// Planar and probe views submit before the next camera write.
@@ -57,17 +63,22 @@ impl Clusters {
         timer: &GpuTimer,
         matrix: glam::Mat4,
     ) {
-        if self.previous == Some(matrix) {
+        if self.words == 0 {
             return;
         }
-        self.previous = Some(matrix);
-        queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&matrix.to_cols_array()));
+        if self.previous != Some(matrix) {
+            self.previous = Some(matrix);
+            queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&matrix.to_cols_array()));
+        } else if !self.dirty {
+            return;
+        }
+        self.dirty = false;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("lighting-clusters"),
             timestamp_writes: timer.compute_writes("clusters"),
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.binding, &[]);
-        pass.dispatch_workgroups(self.grid.cells.div_ceil(64), self.grid.words, 1);
+        pass.dispatch_workgroups(self.cells.div_ceil(64), self.words, 1);
     }
 }

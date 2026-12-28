@@ -81,14 +81,24 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         let status = jobs.pixels[capacity-1u-cell];
         let center = probe_position(probe_view,base,false)+step*0.5;
         eligible = todo & octant_taps(status,p,center);
-        // Keep the shared triangle lists warm for a moving camera.
-        if eligible!=0u && (((id.y>>4u)+probe_view.size_frame.w)&7u)!=0u {
+        if eligible!=0u {
             let xy = jobs.pixels[index];
             let prior = jobs.pixels[index+1u];
             if all(vec3<u32>(xy,prior.x)==sample.xyz) && (prior.y>>16u)==code {
                 let known = eligible & (prior.y>>8u);
                 visible |= known & prior.y;
                 todo &= ~known;
+                // Touch the shared tile on the usual staggered cadence.
+                // Exact answers need no repeat triangle tests to keep it warm.
+                if (((id.y>>4u)+probe_view.size_frame.w)&7u)==0u {
+                    var warm = known;
+                    while warm!=0u {
+                        let tap = firstTrailingBit(warm);
+                        warm &= warm-1u;
+                        let side = vec3<i32>((vec3<u32>(tap)>>vec3<u32>(0u,1u,2u)) & vec3<u32>(1u));
+                        _ = path_slot(p,n,base+side,false);
+                    }
+                }
             }
         }
     }

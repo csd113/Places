@@ -94,8 +94,7 @@ struct Incident {
     total: vec3<f32>,
 };
 
-fn incident_radiance(surface: Receiver, point: vec3<f32>, outer: bool, reuse: bool,
-                     transmission: ptr<function,f32>, bounce: ptr<function,vec2<f32>>) -> Incident {
+fn primary_radiance(surface: Receiver, point: vec3<f32>) -> vec3<f32> {
     let view = updates.view;
     let cell = vec3<i32>(floor((point-view.region.xyz)/view.region.w));
     let size = vec3<i32>(view.controls.yzw);
@@ -124,9 +123,5 @@ fn incident_radiance(surface: Receiver, point: vec3<f32>, outer: bool, reuse: bo
     for (var i=sources.counts.x;i<sources.counts.y;i++) {
         direct += bounce_light(sources.items[i],point,surface);
     }
-    let albedo = min(surface.albedo,vec3<f32>(0.86));
-    let primary = albedo*(direct+aperture);
-    var total = primary;
-    if reuse {total += albedo*previous_bounce(point,surface,outer,transmission,bounce);}
-    return Incident(primary,total);
+    return min(surface.albedo,vec3<f32>(0.86))*(direct+aperture);
 }

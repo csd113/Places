@@ -61,8 +61,8 @@ struct View {
 // directions, followed by four rows of metadata and lobe coefficients.
 // 4,096 motion pages also cover all 512 switched jobs × eight phases.
 // Each direction has one immutable hit and separate, same-frame switch
-// scratch for the complete hit and later-bounce transmission.
-pub(super) const INTERSECTION_BYTES: u64 = 4096 * (32 + 64 * (32 + 32 + 4));
+// scratch for the complete hit, primary RGB and bounce transmission.
+pub(super) const INTERSECTION_BYTES: u64 = 4096 * (32 + 64 * (32 + 32 + 16));
 pub(super) const SCRATCH: [u32; 2] = [16 * 32, 20 * 16];
 pub(super) fn job_bytes() -> u64 {
     VIEW_BYTES.saturating_add(
@@ -192,6 +192,19 @@ pub(in crate::engine::render::wgpu) struct Motion {
 }
 
 impl Motion {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.header[0] == 0
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        // Both unknown motion and an idle frame need only the header.
+        let count = usize::try_from(self.header[0]).unwrap_or_default();
+        let bounds = self.regions.get(..count).unwrap_or_default();
+        let len = size_of_val(&self.header).saturating_add(size_of_val(bounds));
+        let bytes = bytemuck::bytes_of(self);
+        bytes.get(..len).unwrap_or(bytes)
+    }
+
     fn invalidate(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
         let index = self.header[0];
         if let Some(b) = bounds
@@ -293,7 +306,7 @@ impl Probes {
         plan: super::Plan,
         programs: &Programs,
     ) -> Self {
-        let words = plan.grid.words;
+        let words = plan.header.grid[3];
         let bytes = plan.masks;
         let limit = plan.limit;
         let start = std::time::Instant::now();
@@ -413,13 +426,16 @@ impl Probes {
                     "Rigid visibility needs {needed} bytes, {available} available"
                 ));
             }
-            let changed = upload(
-                device,
-                queue,
-                &mut self.instances,
-                bytemuck::cast_slice(&self.tree.branches),
-                self.limit,
-            )?;
+            if branches > self.instances.size() {
+                self.instances = storage(device, "lighting-body-growth", branches);
+                self.trace_group = None;
+            }
+            for (start, run) in self.tree.changed_runs() {
+                let offset = u64::try_from(start)
+                    .unwrap_or_default()
+                    .saturating_mul(super::super::buffer_element_bytes::<Branch>());
+                queue.write_buffer(&self.instances, offset, bytemuck::cast_slice(run));
+            }
             // Rigid path lists contain local mesh addresses. A new tree
             // or missed publication requires a full refresh. Posed
             // coverage is checked against the live roots each frame.
@@ -443,12 +459,7 @@ impl Probes {
             {
                 self.trace_group = None;
             }
-            if changed {
-                self.trace_group = None;
-            }
             if retinted {
-                self.motion
-                    .invalidate(dynamic.albedo_region_since(self.albedo_revision));
                 self.field.changed(Change::Radiance(
                     dynamic.albedo_region_since(self.albedo_revision),
                 ));
@@ -475,7 +486,8 @@ impl Probes {
         std::mem::replace(&mut self.motion, Motion::zeroed())
     }
 
-    pub const fn source_changed(&mut self) {
+    pub(super) const fn invalidate_membership(&mut self, words: u32) {
+        self.words = words;
         self.region = None;
     }
 
@@ -613,7 +625,7 @@ impl Probes {
         if self.field.jobs.is_empty() || self.mode == 1 {
             return;
         }
-        if self.assign {
+        if self.assign && self.words != 0 {
             dispatch(
                 encoder,
                 labelled("world-clusters"),

@@ -270,7 +270,7 @@ impl Caustics {
                 "[caustics] missing mask image; effect disabled",
             );
             result.focus_enabled = false;
-            result.update(queue, 0.0, false);
+            result.update(queue, 0.0, || false);
             return result;
         };
         let sum: f32 = image
@@ -298,7 +298,7 @@ impl Caustics {
             crate::engine::materials::TextureOrigin::Catalog,
         );
         result.texture = texture;
-        result.update(queue, 0.0, false);
+        result.update(queue, 0.0, || false);
         crate::engine::logging::info(format!(
             "[caustics] {} tree nodes, {} mask bytes, mean {:.6}",
             result.nodes.len(),
@@ -333,7 +333,12 @@ impl Caustics {
         queue: &wgpu::Queue,
     ) -> bool {
         let priority = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
-        let Some(node) = self.nodes.iter_mut().find(|node| node.meta[2] == priority) else {
+        let Some((slot, node)) = self
+            .nodes
+            .iter_mut()
+            .enumerate()
+            .find(|(_, node)| node.meta[2] == priority)
+        else {
             return false;
         };
         let previous = CausticsDef {
@@ -361,22 +366,34 @@ impl Caustics {
                 node.params[1] = phase_offset;
             }
         }
-        queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
+        let offset = u64::try_from(slot)
+            .unwrap_or_default()
+            .saturating_mul(super::buffer_element_bytes::<Node>())
+            .saturating_add(super::buffer_element_bytes::<Header>());
+        queue.write_buffer(&self.buffer, offset, bytemuck::bytes_of(node));
         true
     }
 
     /// Keep the surface clock live; eligible sources independently gate focus.
-    pub fn update(&mut self, queue: &wgpu::Queue, seconds: f32, illuminated: bool) {
-        self.last_seconds = seconds;
+    pub fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        seconds: f32,
+        illuminated: impl FnOnce() -> bool,
+    ) {
         if self.nodes.is_empty() {
             return;
         }
-        let active = self.focus_enabled && illuminated && self.has_focus_water();
+        let active = self.focus_enabled && self.has_focus_water() && illuminated();
         let count = if active {
             u32::try_from(self.nodes.len()).unwrap_or(0)
         } else {
             0
         };
+        if self.last_count == Some(count) && self.last_seconds.to_bits() == seconds.to_bits() {
+            return;
+        }
+        self.last_seconds = seconds;
         // The water clock stays live even when no eligible light is on.
         // Eligibility still gates the independent caustic receiver count.
         let header = Header {
@@ -407,11 +424,9 @@ impl Caustics {
         if !self.nodes.is_empty() {
             queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
         }
-        self.update(
-            queue,
-            previous.last_seconds,
-            previous.last_count.is_some_and(|n| n > 0),
-        );
+        self.update(queue, previous.last_seconds, || {
+            previous.last_count.is_some_and(|n| n > 0)
+        });
     }
 
     fn has_focus_water(&self) -> bool {

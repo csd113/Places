@@ -1735,16 +1735,7 @@ impl WgpuRenderer {
         self.blood_delta = delta_seconds;
         let lighting_started = cpu_trace_start(self.animation_seconds);
         let update = self.sync_dynamic_visibility(delta_seconds);
-        self.caustics.update(
-            &self.queue,
-            self.animation_seconds,
-            self.flashlight.is_some()
-                || self.remote_flashlight.is_some()
-                || self
-                    .live
-                    .as_ref()
-                    .is_some_and(super::lighting::Lighting::water_lit),
-        );
+        self.update_caustics();
         cpu_trace_finish("dynamic_lighting", lighting_started);
         let upload_started = cpu_trace_start(self.animation_seconds);
         let environment = self.level_environment();
@@ -1805,6 +1796,18 @@ impl WgpuRenderer {
         self.live
             .as_mut()
             .is_some_and(|live| live.set_focus(id, on, intensity, color))
+    }
+
+    fn update_caustics(&mut self) {
+        self.caustics
+            .update(&self.queue, self.animation_seconds, || {
+                self.flashlight.is_some()
+                    || self.remote_flashlight.is_some()
+                    || self
+                        .live
+                        .as_ref()
+                        .is_some_and(super::lighting::Lighting::water_lit)
+            });
     }
 
     /// Updates the installed water's independent colour and motion controls.
@@ -1907,6 +1910,7 @@ impl WgpuRenderer {
             &self.dynamic_visibility,
             &self.characters,
             self.world_characters.as_ref(),
+            self.flashlight_shadow.as_mut(),
         ) {
             return false;
         }
@@ -2002,11 +2006,29 @@ impl WgpuRenderer {
             return;
         };
         shadow.ensure_edge(&self.device, edge);
-        shadow.frame = super::flashlight::flashlight_frame(light);
+        shadow.aim(light);
         shadow.pipeline.upload_camera(
             &self.queue,
             super::world::CameraUniform::new(shadow.frame.view_projection, shadow.frame.eye),
         );
+    }
+
+    /// Receiver targets can outlive the world or a lighting preset. Release
+    /// every pass's bindings as soon as its backing storage changes.
+    fn visibility_replaced(&mut self) {
+        self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+        for paths in [
+            self.post.as_ref().and_then(PostProcess::paths),
+            self.reflection_targets.paths.as_ref(),
+            self.reflection_targets
+                .planar()
+                .and_then(|p| p.paths.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            paths.release_bindings();
+        }
     }
 
     fn bind_lighting_visibility(&mut self) {
@@ -2046,12 +2068,9 @@ impl WgpuRenderer {
         }
     }
 
-    fn encode_flashlight_shadow(&self, encoder: &mut wgpu::CommandEncoder) {
-        if self.flashlight.is_none() {
-            return;
-        }
+    fn encode_flashlight_shadow(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (Some(shadow), Some(world), Some(textures), Some(materials), Some(environment)) = (
-            self.flashlight_shadow.as_ref(),
+            self.flashlight_shadow.as_mut(),
             self.world.as_ref(),
             self.world_textures.as_ref(),
             self.world_materials.as_ref(),
@@ -2094,6 +2113,7 @@ impl WgpuRenderer {
             },
         );
         drop(pass);
+        shadow.valid = true;
         self.gpu_timer
             .record_pass_draws(checkpoint, totals.draw_calls);
     }
@@ -2621,7 +2641,7 @@ impl WgpuRenderer {
         self.world_surfaces = None;
         self.clear_blood();
         self.static_visibility = super::lighting_visibility::StaticVisibility::new(&self.device);
-        self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+        self.visibility_replaced();
         self.world_dynamic = None;
         self.world_characters = None;
         self.world_effects = None;
@@ -3356,6 +3376,8 @@ impl WgpuRenderer {
             planar_fallback: &self.planar_fallback_view,
             level: self.quality,
         };
+        let partial = reuse_draws && !geometry.matches(&self.dynamic);
+        let (admitted, buffers) = geometry.finish();
         // A new CPU caster can precede its GPU mesh by several frames.
         // Invalidate once more at the publication boundary, when it can draw.
         if reuse_draws && let Some(live) = &mut self.live {
@@ -3363,7 +3385,8 @@ impl WgpuRenderer {
                 .dynamic
                 .objects()
                 .iter()
-                .filter(|object| object.visible())
+                .filter(|object| object.visible() && object.occludes)
+                .filter(|object| !partial || admitted.contains(&Arc::as_ptr(object.mesh()).addr()))
             {
                 if self
                     .world_dynamic
@@ -3371,11 +3394,12 @@ impl WgpuRenderer {
                     .is_none_or(|gpu| !gpu.has_visible_draw(object.id()))
                 {
                     live.caster_published(object.world_bounds());
+                    if let Some(shadow) = &mut self.flashlight_shadow {
+                        shadow.invalidate(&object.world_bounds());
+                    }
                 }
             }
         }
-        let partial = reuse_draws && !geometry.matches(&self.dynamic);
-        let (admitted, buffers) = geometry.finish();
         self.world_dynamic = Some(WgpuDynamic::upload(
             &mut ctx,
             &self.dynamic,
@@ -5254,7 +5278,7 @@ impl WgpuRenderer {
             self.animation_seconds = 0.0;
         }
         self.flashlight_characters.clear();
-        self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+        self.visibility_replaced();
         // The GPU side of the previous level's dynamic scene dies with it. The
         // neutral scene is level content too: a graphics rebuild keeps its
         // objects, while a reload starts from the newly installed definition,
@@ -5311,16 +5335,7 @@ impl WgpuRenderer {
             caustics.inherit_runtime_state(&self.caustics, &self.queue);
         }
         self.caustics = caustics;
-        self.caustics.update(
-            &self.queue,
-            self.animation_seconds,
-            self.flashlight.is_some()
-                || self.remote_flashlight.is_some()
-                || self
-                    .live
-                    .as_ref()
-                    .is_some_and(super::lighting::Lighting::water_lit),
-        );
+        self.update_caustics();
         mark("caustics");
         self.environment = Some(self.create_environment());
         self.water_interactions
@@ -5643,6 +5658,13 @@ impl WgpuRenderer {
         if filtering == self.filtering {
             return;
         }
+        // Cutout and blended depth sample alpha with the selected sampler.
+        if let Some(shadow) = &mut self.flashlight_shadow {
+            shadow.valid = false;
+        }
+        if let Some(live) = &mut self.live {
+            live.invalidate_depth();
+        }
         self.filtering = filtering;
         self.graphics_requested.filtering = filtering;
         logging::info(format!(
@@ -5927,19 +5949,6 @@ impl WgpuRenderer {
             plane_index = None;
         }
         self.active_plane = plane_index;
-        // Pending receiver work survives skipped views. A later visible frame
-        // consumes the latest uploaded pose before its first draw. Any active
-        // planar capture conservatively requests all receivers; a flashlight
-        // depth pass needs geometry, not these receiving-light queries.
-        if plane_index.is_some()
-            || !self.reflection_targets.probes().is_empty()
-            || self
-                .world_characters
-                .as_ref()
-                .is_some_and(|characters| characters.posed_visibility_needed(&frame, self.culling))
-        {
-            self.flush_posed_ambient(true);
-        }
         // Select the probe nearest the camera every frame.
         self.active_probe = if self.reflections_enabled {
             crate::engine::render::common::reflections::nearest_probe(
@@ -5951,6 +5960,19 @@ impl WgpuRenderer {
             0
         };
         let face = self.reflection_targets.next_face(self.active_probe);
+        // Pending receiver work survives skipped views. A later visible frame
+        // consumes the latest uploaded pose before its first draw. Any active
+        // planar capture conservatively requests all receivers; a flashlight
+        // depth pass needs geometry, not these receiving-light queries.
+        if plane_index.is_some()
+            || face.is_some()
+            || self
+                .world_characters
+                .as_ref()
+                .is_some_and(|characters| characters.posed_visibility_needed(&frame, self.culling))
+        {
+            self.flush_posed_ambient(true);
+        }
         self.prepare_flashlight_shadow();
         if let Some(live) = self.live.as_mut()
             && let Err(error) = live
@@ -6008,10 +6030,15 @@ impl WgpuRenderer {
         if let Some(live) = &self.live
             && self.static_visibility.bind_geometry(&live.probes)
         {
-            self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+            self.visibility_replaced();
         }
         self.bind_lighting_visibility();
-        if shadow_work || probe_work || self.flashlight.is_some() {
+        let beam_work = self.flashlight.is_some_and(|light| light.intensity > 0.0)
+            && self
+                .flashlight_shadow
+                .as_ref()
+                .is_some_and(|shadow| !shadow.valid);
+        if shadow_work || probe_work || beam_work {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -6020,14 +6047,16 @@ impl WgpuRenderer {
             if shadow_work {
                 self.encode_shadows(&mut encoder, &frame);
             }
-            self.encode_flashlight_shadow(&mut encoder);
+            if beam_work {
+                self.encode_flashlight_shadow(&mut encoder);
+            }
             if probe_work && let Some(live) = &self.live {
                 live.probes
                     .encode(&mut encoder, &self.gpu_timer, &live.bindings.volume);
             }
             let _submission = self.queue.submit([encoder.finish()]);
         }
-        let lights = BeamUniform::new(self.flashlight);
+        let lights = BeamUniform::new(self.flashlight, self.flashlight_shadow.as_ref());
         if plane_index.is_some() || face.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
                 pipeline.update_light_uniform(&self.queue, &lights);
@@ -6053,7 +6082,6 @@ impl WgpuRenderer {
                 captured.then_some(plane_index).flatten(),
                 probes_resident,
                 self.reflections_enabled,
-                false,
             );
         }
         if self.capture_weather_active {
@@ -6245,7 +6273,6 @@ impl WgpuRenderer {
         }
         if emission && let Some(pipeline) = self.emissive_pipeline.as_mut() {
             pipeline.upload_camera(&self.queue, camera);
-            pipeline.update_light_uniform(&self.queue, lights);
         }
     }
 
@@ -7720,14 +7747,6 @@ impl WgpuRenderer {
                 self.culling,
             );
         }
-        // The mirror must not sample the image it is writing.
-        self.world_materials.as_mut()?.update_reflection_modes(
-            &self.queue,
-            None,
-            false,
-            false,
-            true,
-        );
         let paths = match view {
             ReflectionView::Cube(_) => self.reflection_targets.paths.as_ref(),
             ReflectionView::Plane(_) => self.reflection_targets.planar()?.paths.as_ref(),

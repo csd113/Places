@@ -55,13 +55,13 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
         let slot = select(first,next,side==vec3<i32>(1));
         let tile = probe_tile_at(size,slot,0);
         let tag = textureLoad(irradiance,tile+vec2<i32>(3,0),0);
+        if tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {continue;}
         let delta = -receiver_to_probe(dist);
         let texel = probe_oct(delta)*16.0;
         let uv = (vec2<f32>(tile+PLANE_START)+floor(texel-0.5)+1.0)*inv_extent;
         let nx = textureGather(1,irradiance,probe_sampler,uv);
         let ny = textureGather(2,irradiance,probe_sampler,uv);
         let nz = textureGather(3,irradiance,probe_sampler,uv);
-        if tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {continue;}
         let result = plane_visibility(nx,ny,nz,delta);
         if result==1.0 {flags |= 1u<<i;}
         if result==PROBE_UNCERTAIN {flags |= 256u<<i;}

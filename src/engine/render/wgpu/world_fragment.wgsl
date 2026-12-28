@@ -4,6 +4,7 @@
 override editor_ceiling_gate: bool = true;
 // Set only on a main opaque pipeline with a full-size answer texture.
 override resolved_indirect: bool = false;
+override reflection_capture: bool = false;
 
 var<private> receiver_answer: vec4<f32>;
 @group(0) @binding(4) var path_positions: texture_2d<u32>;
@@ -109,7 +110,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     let sheen = direct.specular;
     let local = screen && material.reflection_mode == 1u;
     var reflection = vec3<f32>(0.0);
-    if !local && probe_view.controls.x != 1u {
+    if !reflection_capture && !local && probe_view.controls.x != 1u {
         reflection = surface_reflection(in, normal, view, water_reflectance);
     }
     let emission = surface_emission(in, base_linear);

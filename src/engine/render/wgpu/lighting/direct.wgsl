@@ -237,7 +237,8 @@ fn direct_lighting(position: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>,
     let water = caustic_volume(position, geometric);
     result.water = water;
     let grid = live_lights.grid;
-    if grid.w == 0u { return result; }
+    // A world with only global sources needs no local bitset.
+    if live_lights.counts.y == 0u { return result; }
     let offset = cluster_offset(position, grid);
     // Treat the short global tail as dense words after the per-cell bitset.
     // A single call site keeps shadow filtering and material work shared.

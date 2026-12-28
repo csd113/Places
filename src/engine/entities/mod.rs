@@ -4676,6 +4676,7 @@ impl EntityWorld {
         player_eye: Vec3,
         mut sample: impl FnMut(&str, Vec3) -> f32,
     ) {
+        let mut visibility_changed = false;
         for (handle, response) in self.components.light_responses.iter_mut() {
             let Some(instance_id) = self.names.id_of(handle).map(EntityId::as_str) else {
                 continue;
@@ -4697,16 +4698,13 @@ impl EntityWorld {
                 size,
                 |point| sample(instance_id, point),
             );
+            let hidden = response.hidden();
             response.observe(intensity, delta_seconds);
+            visibility_changed |= hidden != response.hidden();
             let target = (response.active && player_eye.is_finite()).then_some(player_eye);
             let _response_changed = self.ai.set_light_response(handle, target);
         }
-        if self
-            .components
-            .light_responses
-            .iter()
-            .any(|(_, response)| response.def.reveal_only)
-        {
+        if visibility_changed {
             self.rebuild_entity_frames();
         }
     }
@@ -6081,9 +6079,7 @@ impl EntityWorld {
             .components
             .light_responses
             .get(handle)
-            .is_some_and(|response| {
-                response.def.reveal_only && response.intensity < response.def.exit_intensity
-            })
+            .is_some_and(components::LightResponse::hidden)
         {
             return 0.0;
         }

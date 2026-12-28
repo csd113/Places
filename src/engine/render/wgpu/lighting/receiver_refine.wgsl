@@ -46,11 +46,14 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     let local_only = (sample.w & LOCAL_PROBES)!=0u;
     let area = width*textureDimensions(receivers).y;
     if !local_only && arrayLength(&jobs.pixels)>area && (mode<4u || mode>6u) {
-        let inner = probe_coverage(p,false);
-        let fine = near_lighting(p,n,m,visible);
-        if inner>=1.0 && fine.weight>=fine_support(false) {
-            textureStore(answers,at,vec4<f32>(fine.energy,-1.0));
-            return;
+        // Without misses the primary pass already tried this exact mask.
+        // Partial coverage always needs the support pass for the blend.
+        if (job.y & 0xff00u)!=0u && probe_coverage(p,false)>=1.0 {
+            let fine = near_lighting(p,n,m,visible);
+            if fine.weight>=fine_support(false) {
+                textureStore(answers,at,vec4<f32>(fine.energy,-1.0));
+                return;
+            }
         }
         let slot = atomicAdd(&jobs.extended.size,1u);
         if slot<SUPPORT_LIMIT {

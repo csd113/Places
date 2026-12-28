@@ -212,6 +212,13 @@ pub fn bytes(size: DrawableSize, view: View) -> u64 {
         .saturating_add(HEADER)
 }
 
+struct Groups {
+    refresh: Option<wgpu::BindGroup>,
+    primary: wgpu::BindGroup,
+    refinement: wgpu::BindGroup,
+    support: Option<wgpu::BindGroup>,
+}
+
 pub struct Receivers {
     pub input: wgpu::TextureView,
     pub normals: wgpu::TextureView,
@@ -220,6 +227,9 @@ pub struct Receivers {
     jobs: wgpu::Buffer,
     dispatch: wgpu::Buffer,
     motion: Option<wgpu::Buffer>,
+    idle: std::cell::Cell<bool>,
+    // Opaque and transparent passes bind different queue ranges.
+    groups: [std::cell::RefCell<Option<Groups>>; 2],
     history: wgpu::Buffer,
     slots: u32,
 }
@@ -295,6 +305,8 @@ impl Receivers {
                 HEADER,
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::INDIRECT,
             ),
+            idle: std::cell::Cell::new(false),
+            groups: <[_; 2]>::default(),
             motion: (view != View::Capture).then(|| {
                 buffer(
                     "receiver-motion",
@@ -313,7 +325,16 @@ impl Receivers {
 
     pub fn update(&self, queue: &wgpu::Queue, movement: &Motion) {
         if let Some(buffer) = &self.motion {
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(movement));
+            let was_idle = self.idle.replace(movement.is_empty());
+            if !was_idle || !movement.is_empty() {
+                queue.write_buffer(buffer, 0, movement.bytes());
+            }
+        }
+    }
+
+    pub fn release_bindings(&self) {
+        for groups in &self.groups {
+            drop(groups.take());
         }
     }
 
@@ -340,6 +361,55 @@ impl Receivers {
                 scene.posed.triangles.as_entire_binding(),
             ],
         )
+    }
+
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        programs: &Programs,
+        scene: &StaticVisibility,
+        blend: bool,
+    ) -> Groups {
+        let field = &scene.live.volume;
+        let refresh = self
+            .motion
+            .as_ref()
+            .filter(|_| !blend)
+            .map(|buffer| self.refresh_group(device, programs, scene, buffer));
+        let inputs = [
+            scene.scene.as_entire_binding(),
+            scene.rigid.as_entire_binding(),
+            scene.instances.as_entire_binding(),
+            scene.posed.nodes.as_entire_binding(),
+            scene.posed.triangles.as_entire_binding(),
+            scene.posed.materials.as_entire_binding(),
+            field.info.as_entire_binding(),
+            TextureView(&self.input),
+            TextureView(&self.answers),
+            TextureView(&self.normals),
+            if blend {
+                // Transparent layers must not replace opaque pixel history.
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.jobs,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(work_bytes(self.size)),
+                })
+            } else {
+                self.jobs.as_entire_binding()
+            },
+            self.history.as_entire_binding(),
+            TextureView(&field.pool),
+            Sampler(&field.sampler),
+        ];
+        // Only the two refinement passes use the sampler.
+        let [primary @ .., _] = &inputs;
+        let extended = !blend && self.jobs.size() > work_bytes(self.size);
+        Groups {
+            refresh,
+            primary: group(device, &programs.primary, primary.clone()),
+            refinement: group(device, &programs.refine, inputs.clone()),
+            support: extended.then(|| group(device, &programs.support, inputs)),
+        }
     }
 
     pub fn encode(
@@ -375,13 +445,10 @@ impl Receivers {
                 }
             }
         };
-        let field = &scene.live.volume;
-        let refresh = self
-            .motion
-            .as_ref()
-            .filter(|_| !blend)
-            .map(|buffer| self.refresh_group(device, programs, scene, buffer));
-        if let Some(paths) = &refresh {
+        let [opaque, transparent] = &self.groups;
+        let mut cache = if blend { transparent } else { opaque }.borrow_mut();
+        let groups = cache.get_or_insert_with(|| self.bind(device, programs, scene, blend));
+        if let Some(paths) = &groups.refresh {
             dispatch(
                 "probe-paths",
                 &programs.refresh,
@@ -399,37 +466,10 @@ impl Receivers {
         } else {
             ("cube-near", "cube-secondary")
         };
-        let inputs = [
-            scene.scene.as_entire_binding(),
-            scene.rigid.as_entire_binding(),
-            scene.instances.as_entire_binding(),
-            scene.posed.nodes.as_entire_binding(),
-            scene.posed.triangles.as_entire_binding(),
-            scene.posed.materials.as_entire_binding(),
-            field.info.as_entire_binding(),
-            TextureView(&self.input),
-            TextureView(&self.answers),
-            TextureView(&self.normals),
-            if blend {
-                // Transparent layers must not replace opaque pixel history.
-                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.jobs,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(work_bytes(self.size)),
-                })
-            } else {
-                self.jobs.as_entire_binding()
-            },
-            self.history.as_entire_binding(),
-            TextureView(&field.pool),
-            Sampler(&field.sampler),
-        ];
-        // Only the two refinement passes use the sampler.
-        let [primary @ .., _] = &inputs;
         dispatch(
             first,
             &programs.primary,
-            &group(device, &programs.primary, primary.clone()),
+            &groups.primary,
             Dispatch::Direct(
                 self.size.width.div_ceil(programs.primary_edge),
                 self.size.height.div_ceil(programs.primary_edge),
@@ -438,25 +478,27 @@ impl Receivers {
         // A moving surface can generate a screenful of first visits to
         // just a few new patches. Commit those requests once for this
         // frame before the queue resorts to per-pixel tree walks.
-        let extended = !blend && self.jobs.size() > work_bytes(self.size);
-        if let Some(group) = &refresh {
+        if let Some(group) = &groups.refresh {
             // One row for the full refresh, two for a scan of pending
             // requests, four for a compact list with overflow recovery.
-            let grid = if extended {
+            let grid = if groups.support.is_some() {
                 Dispatch::Direct(self.slots.div_ceil(256), 4)
             } else {
                 Dispatch::Direct(self.slots.div_ceil(128), 2)
             };
             dispatch("probe-requests", &programs.refresh, group, grid);
         }
-        let refinement = group(device, &programs.refine, inputs.clone());
-        dispatch(second, &programs.refine, &refinement, Dispatch::Indirect(4));
-        if extended {
-            let support = group(device, &programs.support, inputs);
+        dispatch(
+            second,
+            &programs.refine,
+            &groups.refinement,
+            Dispatch::Indirect(4),
+        );
+        if let Some(support) = &groups.support {
             dispatch(
                 "receiver-support",
                 &programs.support,
-                &support,
+                support,
                 Dispatch::Indirect(20),
             );
         }

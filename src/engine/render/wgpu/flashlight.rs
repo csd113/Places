@@ -35,6 +35,8 @@ pub struct FlashlightShadow {
     pub edge: u32,
     pub pipeline: WorldPipeline,
     pub frame: WorldFrame,
+    pub valid: bool,
+    light: Flashlight,
 }
 
 impl FlashlightShadow {
@@ -50,6 +52,26 @@ impl FlashlightShadow {
             edge,
             pipeline,
             frame: flashlight_frame(flashlight),
+            valid: false,
+            light: flashlight,
+        }
+    }
+
+    pub fn aim(&mut self, light: Flashlight) {
+        if self.light.position != light.position
+            || self.light.direction != light.direction
+            || self.light.outer_cos.to_bits() != light.outer_cos.to_bits()
+            || self.light.range.to_bits() != light.range.to_bits()
+        {
+            self.frame = flashlight_frame(light);
+            self.light = light;
+            self.valid = false;
+        }
+    }
+
+    pub fn invalidate(&mut self, bounds: &crate::engine::spatial::Aabb) {
+        if self.valid && self.frame.frustum.intersects_aabb(bounds) {
+            self.valid = false;
         }
     }
 
@@ -58,6 +80,7 @@ impl FlashlightShadow {
             self.view =
                 depth_texture(device, edge).create_view(&wgpu::TextureViewDescriptor::default());
             self.edge = edge;
+            self.valid = false;
         }
     }
 }
@@ -80,29 +103,15 @@ pub fn depth_texture(device: &wgpu::Device, edge: u32) -> wgpu::Texture {
     })
 }
 
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "Validated finite spotlight inputs use glam floating-point vector/matrix arithmetic."
-)]
 pub fn flashlight_frame(light: Flashlight) -> WorldFrame {
-    let up = if light.direction.dot(Vec3::Y).abs() > 0.99 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    let projection = glam::camera::rh::proj::opengl::perspective(
-        2.0 * light.outer_cos.acos(),
-        1.0,
-        0.015,
-        light.range,
-    );
-    let view =
-        glam::camera::rh::view::look_at_mat4(light.position, light.position + light.direction, up);
-    let matrix = projection * view;
+    beam_frame(light.projection(), light.position)
+}
+
+pub(super) fn beam_frame(matrix: glam::Mat4, eye: Vec3) -> WorldFrame {
     WorldFrame {
-        view_projection: super::world::clip_correction() * matrix,
+        view_projection: super::world::clip_correction().mul_mat4(&matrix),
         frustum: Frustum::from_view_projection(&matrix, DepthRange::NegativeOneToOne),
-        eye: light.position,
+        eye,
         occlusion: crate::engine::render::common::occlusion::OcclusionView::EMPTY,
         clip_plane: [0.0; 4],
     }

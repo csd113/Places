@@ -735,6 +735,10 @@ pub struct LightResponse {
 }
 
 impl LightResponse {
+    pub(super) fn hidden(&self) -> bool {
+        self.def.reveal_only && self.intensity < self.def.exit_intensity
+    }
+
     /// Applies one measured incident intensity, treating invalid input as dark.
     pub fn observe(&mut self, intensity: f32, delta_seconds: f32) {
         let finite_intensity = if intensity.is_finite() {

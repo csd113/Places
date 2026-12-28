@@ -239,8 +239,7 @@ impl DynamicVisibility {
         {
             return Ok(changed);
         }
-        self.sync_membership(dynamic)?;
-        Ok(true)
+        self.sync_membership(dynamic)
     }
 
     // A scene revision does not track suspending and restoring objects. Check
@@ -301,7 +300,7 @@ impl DynamicVisibility {
         Ok(Some(movement))
     }
 
-    fn sync_membership(&mut self, dynamic: &DynamicScene) -> Result<(), String> {
+    fn sync_membership(&mut self, dynamic: &DynamicScene) -> Result<bool, String> {
         let previous_slots: HashMap<_, _> = self
             .casters
             .iter()
@@ -346,8 +345,21 @@ impl DynamicVisibility {
         }
         // All fallible preparation is complete. Commit membership, dirty
         // history and mesh accounting together.
-        self.changed_regions.clear();
-        collect_membership_regions(&self.casters, &casters, &mut self.changed_regions);
+        // A scene edit can involve only hidden or non-occluding objects.
+        // Keep the last motion history until a new caster revision replaces it.
+        let changed = self.casters.len() != casters.len()
+            || self
+                .casters
+                .iter()
+                .zip(&casters)
+                .any(|(old, new)| old.id != new.id || !old.same_placement(new));
+        if changed {
+            self.changed_regions.clear();
+            collect_membership_regions(&self.casters, &casters, &mut self.changed_regions);
+            self.publish_changes(dynamic.revision());
+        } else {
+            self.scene_revision = dynamic.revision();
+        }
         self.casters = casters;
         self.publish_albedo(retinted);
         self.model_builds = self.model_builds.saturating_add(meshes.new.len());
@@ -361,8 +373,7 @@ impl DynamicVisibility {
                     && Arc::ptr_eq(object.mesh(), &cached.mesh)
             })
         });
-        self.publish_changes(dynamic.revision());
-        Ok(())
+        Ok(changed)
     }
 
     const fn publish_changes(&mut self, scene_revision: u64) {

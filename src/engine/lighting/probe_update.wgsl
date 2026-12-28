@@ -31,7 +31,9 @@ struct ProbeIntersections {
     touched: atomic<u32>,
     hits: array<FixedHit,64>,
     switched: array<Hit,64>,
-    transmission: array<f32,64>,
+    // Unattenuated primary radiance and neighbour transmission. Both
+    // are invariant between the switch prepass and its second bounce.
+    primary_path: array<vec4<f32>,64>,
 };
 @group(0) @binding(13) var<storage,read_write> visible_hits: array<ProbeIntersections>;
 var<workgroup> grant: u32;
@@ -112,6 +114,7 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     let moved = (job.w & 4)!=0;
     let complete = complete_probe(job.w);
     let reset = power || moved || rebuild;
+    let republish = publish_all_planes(missing,complete,prior.z);
     let coord = vec2<u32>(lane&7u,lane>>3u);
     // Each phase replaces exactly the same solid-angle samples on subsequent
     // circuits. Converged, stationary lighting cannot drift with the frame.
@@ -129,13 +132,15 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     // page. Initial seeding also uses rows of phases, but has no power bit.
     let switching = power && complete;
     let page = index*8u+phase;
-    var transmission = -1.0;
+    let write_plane = (phase>=1u && phase<=4u && (!complete || republish || rebuild))
+        || (missing && !complete);
+    var primary_path = vec4<f32>(0.0,0.0,0.0,-1.0);
     var hit: Hit;
     var fixed: Hit;
     var saved = vec2<f32>(0.0);
     if switching && !prepass {
         hit = visible_hits[page].switched[lane];
-        transmission = visible_hits[page].transmission[lane];
+        primary_path = visible_hits[page].primary_path[lane];
     } else {
         fixed=first_intersection(ray,job,phase,lane,&saved);
         hit = trace_with_first(ray,view.counts.xyz,0u,fixed);
@@ -156,16 +161,22 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
             if hit.params.x<0.42 {embedded=1.0;}
         }
         if dot(surface.normal,surface.geometric)<0.0 {surface.normal = -surface.normal;}
-        plane = probe_plane(hit.params.x,direction.xyz,surface.geometric);
+        if write_plane {plane = probe_plane(hit.params.x,direction.xyz,surface.geometric);}
         let position = point + direction.xyz*hit.params.x;
-        // A changed source still receives the other surfaces' bounce.
-        // Re-evaluate its primary contribution for every angular stratum.
-        // The bounce segment depends on the actual first surface, not
-        // just the incoming ray. A body or a deeper layer gets its own
-        // full search and cannot overwrite the fixed surface's entry.
+        // Only the neighbour field changes after the switch publication.
+        // Recheck its validity even if we can reuse the exact segment.
         let same = grant!=0u && all(hit.key==fixed.key) && all(hit.params.xyz==fixed.params.xyz);
         var bounce = select(vec2<f32>(0.0),saved,same);
-        incoming = incident_radiance(surface,position,outer,!power || complete,&transmission,&bounce);
+        if !switching || prepass {
+            primary_path = vec4<f32>(primary_radiance(surface,position),-1.0);
+        }
+        incoming = Incident(primary_path.xyz,primary_path.xyz);
+        if !power || complete {
+            var transmission = primary_path.w;
+            incoming.total += min(surface.albedo,vec3<f32>(0.86))*
+                previous_bounce(position,surface,outer,&transmission,&bounce);
+            primary_path.w = transmission;
+        }
         if same {saved=bounce;}
         incoming.primary *= hit.params.w;
         incoming.total *= hit.params.w;
@@ -175,14 +186,14 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     }
     if switching && prepass {
         visible_hits[page].switched[lane] = hit;
-        visible_hits[page].transmission[lane] = transmission;
+        visible_hits[page].primary_path[lane] = primary_path;
     }
     if !all(abs(incoming.total)<vec3<f32>(1.0e6)) {
         failure=1.0;
         incoming=Incident();
     }
     let depth = clamp(hit.params.x,0.0,distance_limit);
-    if phase>=1u && phase<=4u || (missing && !complete) {
+    if write_plane {
         let pixel = vec2<i32>(coord);
         let area = select(pixel,pixel*2+probe_subcell(max(1u,phase)),complete);
         textureStore(results,work+area,vec4<f32>(min(dot(plane,plane),65504.0),plane));
@@ -191,7 +202,7 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     // radiance; the three directional terms are twice its first moments.
     let bounded = clamp(incoming.total,vec3<f32>(0.0),vec3<f32>(5.0));
     let basis = vec4<f32>(1.0,2.0*direction.xyz)*direction.w;
-    if prepass {
+    if prepass && power {
         let first = clamp(incoming.primary,vec3<f32>(0.0),vec3<f32>(5.0));
         reference[lane] = mat3x4<f32>(first.x*basis,first.y*basis,first.z*basis);
     }
@@ -202,7 +213,7 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
         if lane<half_count {
             lighting[lane]+=lighting[lane+half_count];
             quality[lane]+=quality[lane+half_count];
-            if prepass {reference[lane]+=reference[lane+half_count];}
+            if prepass && power {reference[lane]+=reference[lane+half_count];}
         }
         workgroupBarrier();
     }
@@ -243,7 +254,6 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
         }
         let next = select(count+1u,8u,count>=15u);
         textureStore(results,work+vec2<i32>(3,16),vec4<f32>(probe_tag(job.xyz),probe_stamp(view)*valid));
-        let republish = publish_all_planes(missing,complete,prior.z);
         let publish_phase = select(f32(phase),-1.0,republish);
         textureStore(results,work+vec2<i32>(4,16),vec4<f32>(valid,q.z/64.0,f32(next),publish_phase));
     }

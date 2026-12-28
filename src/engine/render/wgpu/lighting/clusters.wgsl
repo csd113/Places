@@ -32,7 +32,8 @@ fn assign(@builtin(global_invocation_id) thread: vec3<u32>) {
         let index = word * 32u + lane;
         if index >= lights.counts.x { break; }
         let light = lights.items[index];
-        if light.flags.w == 0u && light.focus.w == 0.0 && light.axis_u.w <= 0.0 { continue; }
+        let ultraviolet = (light.flags.z & 255u) < 2u && light.axis_u.w > 0.0;
+        if light.flags.w == 0u && light.focus.w == 0.0 && !ultraviolet { continue; }
         let center = vec4<f32>(light.position_range.xyz, 1.0);
         let radius = light.position_range.w + light.radiance_extent.w + 0.001;
         let drop = select(0.0,light.axis_v.w,(light.flags.z & 255u)==1u);

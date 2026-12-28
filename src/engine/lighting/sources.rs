@@ -97,6 +97,15 @@ impl LocalLight {
         }
     }
 
+    // Compare the actual aperture axes. Authored yaw is already resolved
+    // into them, and UV and caustic controls affect only direct shading.
+    const fn diffuse_inputs(mut self) -> Self {
+        self.source.rotation_degrees = 0.0;
+        self.source.caustics = false;
+        self.ultraviolet = 0.0;
+        self
+    }
+
     pub fn extent(self) -> f32 {
         (self.u.length_squared() + self.v.length_squared()).sqrt()
     }
@@ -305,7 +314,8 @@ impl Sources {
     pub fn relight(
         &mut self,
         replacement: Self,
-    ) -> Result<Option<crate::engine::spatial::Aabb>, String> {
+        mut changed: impl FnMut(&LiveLight),
+    ) -> Result<bool, String> {
         let end = self.first_moving;
         if end != replacement.first_moving {
             return Err("Preview changed the number of local emitters".into());
@@ -325,21 +335,30 @@ impl Sources {
         {
             return Err("Preview changed the order of local emitters".into());
         }
-        let mut bounds = crate::engine::spatial::Aabb::EMPTY;
+        let mut edited = false;
         for (before, after) in old.iter_mut().zip(new) {
             if before != after {
-                if let Some(region) = before.local_bounds() {
-                    bounds = bounds.union(&region);
-                }
-                if let Some(region) = after.local_bounds() {
-                    bounds = bounds.union(&region);
+                // Water controls and owner metadata do not illuminate probe hits.
+                if let (Emitter::Local(previous), Emitter::Local(next)) =
+                    (before.emitter, after.emitter)
+                    && previous.diffuse_inputs() != next.diffuse_inputs()
+                {
+                    if before.active() {
+                        changed(before);
+                    }
+                    if after.active()
+                        && (!before.active() || before.local_bounds() != after.local_bounds())
+                    {
+                        changed(after);
+                    }
                 }
                 *before = *after;
+                edited = true;
             }
         }
         self.mounts = replacement.mounts;
         self.names = replacement.names;
-        Ok((!bounds.is_empty()).then_some(bounds))
+        Ok(edited)
     }
 
     /// Fixture apertures and prop bulbs are contiguous in controller order.
@@ -367,7 +386,10 @@ impl Sources {
             {
                 local.source.enabled = enabled;
                 light.focus.enabled = enabled;
-                changed(if enabled { light } else { &before });
+                let powered = if enabled { &*light } else { &before };
+                if powered.active() {
+                    changed(powered);
+                }
                 switched = true;
             }
         }

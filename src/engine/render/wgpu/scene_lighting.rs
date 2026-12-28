@@ -82,12 +82,16 @@ impl WgpuRenderer {
             .ok_or("No resident preview geometry")?;
         let mesh = std::sync::Arc::clone(&build.mesh);
         let replacement = Sources::resolve(&level, &build.placement);
-        self.live
+        // Applying the already visible draft can publish identical light data.
+        if self
+            .live
             .as_mut()
             .ok_or("No resident preview lighting")?
-            .relight(replacement)?;
-        self.prepare_switchable_lights(&level);
-        self.reflection_targets.invalidate();
+            .relight(replacement)?
+        {
+            self.prepare_switchable_lights(&level);
+            self.reflection_targets.invalidate();
+        }
         self.installed_level = Some(level);
         Ok(mesh)
     }
@@ -218,9 +222,13 @@ impl WgpuRenderer {
             .as_ref()
             .map_or(0, |live| live.probes.body_bytes());
         let available = self.body_capacity().saturating_sub(rigid);
+        let generation = self.static_visibility.posed.generation;
         self.static_visibility
             .posed
             .update(&self.device, &self.queue, &self.characters, available);
+        if self.static_visibility.posed.generation != generation {
+            self.visibility_replaced();
+        }
     }
 
     pub(super) fn publish_lighting(&mut self, mut ready: Ready, preserve: bool) {
@@ -232,6 +240,9 @@ impl WgpuRenderer {
             .saturating_add(self.map_gpu_charge)
             .saturating_add(self.light_bytes());
         self.retire_planar();
+        if let Some(shadow) = &mut self.flashlight_shadow {
+            shadow.valid = false;
+        }
         self.static_visibility = ready.visibility;
         self.live = Some(ready.lighting);
         self.reflection_targets = ready.targets;
@@ -346,7 +357,7 @@ impl WgpuRenderer {
             let keep_spares = displayed.saturating_add(incoming) <= budget / 2;
             retiring = retiring.saturating_sub(current.replace(staged, keep_spares));
             self.static_visibility.live = current.bindings.clone();
-            self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+            self.visibility_replaced();
             self.bind_lighting_visibility();
         }
         if let Some((targets, environment)) = captures {

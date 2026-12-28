@@ -134,7 +134,7 @@ impl Plan {
             .saturating_add(first_view);
         let [x, y, z] = grid.dimensions;
         let mut header = Header {
-            grid: [x, y, z, 1],
+            grid: [x, y, z, 0],
             counts: [0, 0, shadows.edge, Budget::filter_taps(quality)],
             cabin: Cabin::profile(),
         };
