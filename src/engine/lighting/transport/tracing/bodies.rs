@@ -70,10 +70,13 @@ struct Leaf {
 impl Tree {
     /// None means all resident mesh bytes are still valid. Weak identity
     /// prevents address reuse from making a new object inherit stale geometry.
+    /// During a refit, report motion by leaf slot. Receiver paths store that
+    /// slot, which can change owners when identical meshes are reordered.
     pub fn update<'a>(
         &mut self,
         instances: impl ExactSizeIterator<Item = Instance<'a>> + Clone,
         limit: u64,
+        mut invalidate: impl FnMut(Aabb),
     ) -> Result<Option<Vec<Row>>, String> {
         if instances.len() == self.leaves.len()
             && instances
@@ -96,7 +99,14 @@ impl Tree {
                         .changed
                         .get_mut(*index)
                         .ok_or("Invalid rigid ray leaf")? = true;
-                    moved |= before.bounds() != body.bounds;
+                    if before.bounds() != body.bounds {
+                        invalidate(before.bounds());
+                        invalidate(body.bounds);
+                        moved = true;
+                    } else if before.local != node.local {
+                        // Rotation can change a path without changing the box.
+                        invalidate(body.bounds);
+                    }
                 }
             }
             if moved {

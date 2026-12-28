@@ -338,10 +338,22 @@ impl ShadowCache {
             .find(|entry| entry.id == id)
     }
 
-    pub fn invalidate(&mut self, regions: Option<&[Aabb]>, handheld_only: &[Aabb]) {
+    /// Only the peer beam has a probe-readable spotlight layer. Pending
+    /// and parked layers are absent from the published assignments.
+    pub fn has_peer_depth(&self) -> bool {
+        self.assignments
+            .iter()
+            .rev()
+            .flatten()
+            .any(|resident| resident.projection.spot.is_some())
+    }
+
+    /// Report changes to the peer depth from actors outside the world ray tree.
+    pub fn invalidate(&mut self, regions: Option<&[Aabb]>, handheld_only: &[Aabb]) -> bool {
         if regions.is_some_and(<[Aabb]>::is_empty) && handheld_only.is_empty() {
-            return;
+            return false;
         }
+        let mut peer_changed = false;
         for entry in self.full.iter_mut().chain(&mut self.compact).flatten() {
             if let Some(changes) = regions {
                 let spot = entry.projection.spot.map(|matrix| {
@@ -351,7 +363,7 @@ impl ShadowCache {
                     )
                 });
                 let extra = if spot.is_some() { handheld_only } else { &[] };
-                for &bounds in changes.iter().chain(extra) {
+                for (index, &bounds) in changes.iter().chain(extra).enumerate() {
                     if spot
                         .as_ref()
                         .is_some_and(|view| !view.intersects_aabb(&bounds))
@@ -359,6 +371,7 @@ impl ShadowCache {
                         continue;
                     }
                     let mask = entry.projection.affected(bounds);
+                    peer_changed |= index >= changes.len() && mask != 0;
                     // Include both vacated and occupied regions. In particular a
                     // second invalidation before scheduling cannot narrow a
                     // deferred refresh or override a loss of history.
@@ -382,6 +395,7 @@ impl ShadowCache {
                 self.settled = false;
             }
         }
+        peer_changed
     }
 
     #[expect(

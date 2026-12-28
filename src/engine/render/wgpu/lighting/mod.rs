@@ -337,17 +337,17 @@ impl Lighting {
     }
 
     pub fn invalidate_depth(&mut self) {
-        self.cache.invalidate(None, &[]);
+        let _peer_changed = self.cache.invalidate(None, &[]);
         if let Some(work) = &mut self.warmup {
-            work.staged.cache.invalidate(None, &[]);
+            let _prefill_peer = work.staged.cache.invalidate(None, &[]);
         }
     }
 
     pub fn caster_published(&mut self, bounds: crate::engine::spatial::Aabb) {
         let changed = Some(std::slice::from_ref(&bounds));
-        self.cache.invalidate(changed, &[]);
+        let _peer_changed = self.cache.invalidate(changed, &[]);
         if let Some(work) = &mut self.warmup {
-            work.staged.cache.invalidate(changed, &[]);
+            let _prefill_peer = work.staged.cache.invalidate(changed, &[]);
         }
         self.probes.geometry_changed(Some(bounds));
     }
@@ -464,11 +464,11 @@ impl Lighting {
                 shadow.valid = false;
             }
         }
-        self.cache.invalidate(changes, handheld_only);
+        let peer_changed = self.cache.invalidate(changes, handheld_only);
         let mut prefilling = false;
         if let Some(work) = &mut self.warmup {
             let staged = &mut work.staged;
-            staged.cache.invalidate(changes, handheld_only);
+            let _prefill_peer = staged.cache.invalidate(changes, handheld_only);
             let complete = staged
                 .cache
                 .prefill(&self.sources.lights, frame.eye, &frame.frustum);
@@ -490,12 +490,23 @@ impl Lighting {
             // Multiple updates between views can outlive the bounded motion history.
             self.probes.geometry_changed(None);
         }
+        let peer = self.sources.peer_beam();
+        let previously_resident = peer.is_some() && self.cache.has_peer_depth();
         let scheduled = self.cache.prepare(
             &self.sources.lights,
             frame.eye,
             &frame.frustum,
             self.changed,
         );
+        // Probe hits sample the peer atlas, whose shadow-only actors are
+        // absent from the fallback ray tree. A deferred draw changes that
+        // input both when depth is withdrawn and when it becomes usable.
+        if scheduled && let Some(light) = peer {
+            let has_depth = self.cache.has_peer_depth();
+            if previously_resident != has_depth || (has_depth && peer_changed) {
+                self.probes.field.light_changed(light);
+            }
+        }
         self.atlas.prepare(queue, &self.cache);
         let bytes = if scheduled || self.changed {
             self.changed = false;

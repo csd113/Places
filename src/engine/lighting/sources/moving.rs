@@ -343,6 +343,14 @@ impl Sources {
         self.first_moving.saturating_add(self.attachments.count)
     }
 
+    /// The sorted moving prefix ends with the peer beam when present.
+    pub fn peer_beam(&self) -> Option<&LiveLight> {
+        self.lights
+            .get(..self.local_count())?
+            .last()
+            .filter(|light| light.id == LightId::Beam(Spotlight::Peer) && light.active())
+    }
+
     /// Stage a frame, then replace only the moving portion of the source
     /// array. Global lights remain a contiguous suffix outside the clusters.
     pub fn update_attachments<'a>(

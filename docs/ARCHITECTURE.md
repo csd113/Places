@@ -237,13 +237,16 @@ tracks [light-list membership](../src/engine/render/wgpu/lighting/records.rs)
 separately from radiance. Light reach and capacity determine shadow
 resolution. The [local beam](../src/engine/render/wgpu/flashlight.rs)
 reuses depth while the projection and caster coverage hold.
-Both probe grids retain world-space
-samples as the view moves. [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
+The peer beam also supplies depth to diffuse probes. Changes in that
+depth can refresh the beam's bounce while preserving visibility planes.
+Both probe grids retain world-space samples as the view moves.
+[Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural
 surfaces can seek additional support through openings. The
 [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
-static triangle searches and retest moving occluders. The
+static triangle searches and track the [rigid tree slots](../src/engine/lighting/transport/tracing/bodies.rs)
+referenced by cached paths. The
 [visibility cache](../src/engine/lighting/probe_paths.wgsl) tracks which
 individual paths can safely reuse an exact result. The main view and
 reflection captures can [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).

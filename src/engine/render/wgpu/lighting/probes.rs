@@ -409,7 +409,11 @@ impl Probes {
         let retinted = self.albedo_revision != dynamic.albedo_revision();
         if self.revision != Some(dynamic.revision()) || retinted {
             use super::super::lighting_visibility::{bytes, capacity};
-            let meshes = self.tree.update(dynamic.ray_instances(), self.limit)?;
+            let meshes = self
+                .tree
+                .update(dynamic.ray_instances(), self.limit, |bounds| {
+                    self.motion.invalidate(Some(bounds));
+                })?;
             let branches = capacity(
                 self.instances.size(),
                 bytes(&self.tree.branches),
@@ -439,13 +443,12 @@ impl Probes {
             // Rigid path lists contain local mesh addresses. A new tree
             // or missed publication requires a full refresh. Posed
             // coverage is checked against the live roots each frame.
-            if meshes.is_none()
-                && let Some(regions) = self.revision.and_then(|v| dynamic.changed_regions_since(v))
+            if meshes.is_some()
+                || self
+                    .revision
+                    .and_then(|v| dynamic.changed_regions_since(v))
+                    .is_none()
             {
-                for &bounds in regions {
-                    self.motion.invalidate(Some(bounds));
-                }
-            } else {
                 self.motion.invalidate(None);
             }
             if let Some(rows) = meshes

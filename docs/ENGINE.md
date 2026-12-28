@@ -481,8 +481,13 @@ The [handheld depth target](../src/engine/render/wgpu/flashlight.rs)
 retains its image across frames with the same projection, resolution,
 coverage sampling and scene. Both handheld beams check previous and
 current caster bounds against their own frusta. Actors visible only to
-a flashlight affect those beams alone. Newly drawable meshes invalidate
-depth on publication, and missing motion history forces a refresh.
+a flashlight affect those beams alone. Probes sample the peer beam's
+atlas layer when resident. Its ray fallback omits shadow-only actors,
+so changes to their coverage and transitions to or from that fallback
+refresh radiance inside the peer cone with the usual bounce margins.
+The local beam's dedicated depth target is used for direct lighting only.
+Newly drawable meshes invalidate depth on publication, and missing motion
+history forces a refresh.
 
 [Shadow sampling](../src/engine/render/wgpu/lighting/emitter.wgsl) projects
 the receiver plane into the light's depth map. The four central taps
@@ -609,6 +614,10 @@ a missing entry or a hit too close to an edge triggers a full tree query.
 Rigid motion refreshes the instance entries along affected paths, keeping
 the static prefix of each list. The [rigid tree](../src/engine/lighting/transport/tracing/bodies.rs)
 publishes changed leaves and ancestors together in contiguous runs.
+Cached paths refer to leaves by slot. Replacing one of several instances
+of a mesh can shift a stationary instance into a different slot. A refit
+therefore checks each slot's previous and current bounds and transform,
+while shadow maps follow the physical casters by identity.
 Tint changes update radiance while preserving geometric visibility.
 Current pose bounds determine which paths
 also need a posed mesh test. For close views of small models and characters,
