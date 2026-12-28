@@ -212,7 +212,7 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
                    'installation': str(installed), 'state': str(state),
                    'package_sha256': imported_hash, 'settings_preserved': True,
                    'save_file_preserved': True,
-                   'limitations': ['explicit isolated user storage; default platform locations covered by pure path tests',
+                   'limitations': ['uses isolated user storage and does not check default platform locations',
                                    'system frameworks remain OS-provided; no clean-OS installer acceptance',
                                    'no Windows/Linux native, installer/signing or performance acceptance']}
         (output / 'installation-summary.json').write_text(json.dumps(summary, indent=2) + '\n')

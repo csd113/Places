@@ -251,14 +251,6 @@ fn architecture(
 }
 
 fn compare(triangles: &mut [Triangle], report: &mut SafetyReport) {
-    compare_with_budget(triangles, report, MAX_PAIR_VISITS);
-}
-
-pub(super) fn compare_with_budget(
-    triangles: &mut [Triangle],
-    report: &mut SafetyReport,
-    budget: usize,
-) {
     let mut prop_bounds = BTreeMap::<usize, Aabb>::new();
     for triangle in triangles.iter() {
         if let Some(prop) = triangle.prop {
@@ -268,7 +260,7 @@ pub(super) fn compare_with_budget(
     }
     let mut reported = BTreeSet::new();
     let mut contacts = BTreeSet::new();
-    let (work, complete) = candidates::visit(triangles, budget, |first, second| {
+    let (work, complete) = candidates::visit(triangles, MAX_PAIR_VISITS, |first, second| {
         let pair = if first.prop <= second.prop {
             (first.prop, second.prop)
         } else {
@@ -317,7 +309,7 @@ pub(super) fn compare_with_budget(
     support_note(report, &prop_bounds, contacts);
     let _coverage = write!(
         report.limitations,
-        " Model spatial audit examined {work}/{budget} bounded tree/pair steps; {}.",
+        " Model spatial audit examined {work}/{MAX_PAIR_VISITS} bounded tree/pair steps; {}.",
         if complete {
             "all spatial candidates covered"
         } else {

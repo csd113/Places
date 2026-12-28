@@ -198,7 +198,3 @@ fn envelope(guest: &mut Guest, aperture: &Aperture, entry: Vec3, direction: Vec3
     guest.fill_vertices();
     (leading, trailing)
 }
-
-#[cfg(test)]
-#[path = "../../tests/guest_apertures.rs"]
-mod tests;

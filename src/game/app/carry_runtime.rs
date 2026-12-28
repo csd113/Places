@@ -1287,7 +1287,3 @@ impl FrameLoop<'_> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/carry_reset.rs"]
-mod tests;

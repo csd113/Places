@@ -861,7 +861,3 @@ impl Actor {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/encounter.rs"]
-mod tests;

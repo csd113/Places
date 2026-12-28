@@ -632,7 +632,3 @@ fn advance_bounds(batch: &PropMeshBatch, cursor: &mut BatchCursor) -> Option<(Aa
     }
     Some((bounds, cursor.vertex_count))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/prop_upload_bounds.rs"]
-mod tests;

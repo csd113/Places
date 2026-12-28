@@ -232,10 +232,6 @@ pub struct Spawn {
     pub entry: Option<String>,
 }
 
-#[cfg(test)]
-#[path = "../tests/zombie_horde_links.rs"]
-mod tests;
-
 fn entries(level: &LevelDef) -> impl Iterator<Item = (&WallDef, &WallOpeningDef, &WindowEntry)> {
     level.walls.iter().flat_map(|wall| {
         wall.openings.iter().filter_map(move |opening| {

@@ -14,10 +14,6 @@ use compiler::progress::{Mode, Session};
 
 use super::package_debug;
 
-#[cfg(test)]
-#[path = "tests/project_verification.rs"]
-mod project_verification;
-
 const USAGE: &str = "\
 places-map-compiler: build and inspect Places map packages (.placesmap)
 

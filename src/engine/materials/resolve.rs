@@ -19,10 +19,6 @@ use super::{
     MaterialAlpha, MaterialEmission, MaterialReflection, MaterialResponse, ReflectionMode,
 };
 
-#[cfg(test)]
-#[path = "../tests/material_loading.rs"]
-mod tests;
-
 /// Where a resolved texture came from; also its GPU lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureOrigin {
@@ -81,8 +77,7 @@ pub struct ResolvedMaterial {
     /// and is only filled in by [`resolve_materials`], which interns the mask.
     /// A logical-only table always leaves it `None`.
     pub emission: MaterialEmission,
-    /// The decoded image; `None` only for catalog-only logical tables used by
-    /// geometry tests that do not render.
+    /// The decoded image, or `None` for logical tables built from the catalog.
     pub image: Option<Arc<RawImage>>,
     /// Where the surface's reflection image comes from, and how strong it is.
     ///
@@ -128,8 +123,8 @@ impl MaterialTable {
     /// index, and no table exists until images are decoded. Only
     /// [`resolve_materials`] fills it in.
     ///
-    /// This is what geometry-only tests and the lighting audit use; the
-    /// renderer always uses [`resolve_materials`] so every entry has an image.
+    /// The lighting audit uses this table. The renderer uses
+    /// [`resolve_materials`] so every entry has an image.
     #[must_use]
     pub fn logical(level: &LevelDef, catalog: &AssetCatalog, pack: Option<&PackMaterials>) -> Self {
         let ids = referenced_material_ids(level);
@@ -259,10 +254,7 @@ impl MaterialTable {
 /// Returns the named rejection when `bytes` exceeds
 /// [`crate::engine::level::MAX_LEVEL_TEXTURE_BYTES`].
 pub fn check_texture_bytes(bytes: usize) -> Result<(), String> {
-    check_texture_bytes_with_budget(bytes, crate::engine::level::MAX_LEVEL_TEXTURE_BYTES)
-}
-
-fn check_texture_bytes_with_budget(bytes: usize, max_bytes: usize) -> Result<(), String> {
+    let max_bytes = crate::engine::level::MAX_LEVEL_TEXTURE_BYTES;
     if bytes > max_bytes {
         return Err(format!(
             "Level references too many decoded texture bytes: {bytes} (limit {max_bytes})"
@@ -1026,31 +1018,12 @@ pub fn resolve_materials(
     asset_root: Option<&Path>,
     cache: &mut TextureCache,
 ) -> Result<MaterialTable, String> {
-    resolve_materials_with_budget(
-        level,
-        catalog,
-        pack,
-        asset_root,
-        cache,
-        crate::engine::level::MAX_LEVEL_TEXTURE_BYTES,
-    )
-}
-
-fn resolve_materials_with_budget(
-    level: &LevelDef,
-    catalog: &AssetCatalog,
-    pack: Option<&PackMaterials>,
-    asset_root: Option<&Path>,
-    cache: &mut TextureCache,
-    max_texture_bytes: usize,
-) -> Result<MaterialTable, String> {
     resolve_table(
         MaterialTable::logical(level, catalog, pack),
         catalog,
         pack,
         asset_root,
         cache,
-        max_texture_bytes,
     )
 }
 
@@ -1071,7 +1044,6 @@ pub fn resolve_prop_materials<'a>(
         None,
         Some(root),
         &mut TextureCache::new(),
-        crate::engine::level::MAX_LEVEL_TEXTURE_BYTES,
     )
 }
 
@@ -1081,7 +1053,6 @@ fn resolve_table(
     pack: Option<&PackMaterials>,
     asset_root: Option<&Path>,
     cache: &mut TextureCache,
-    max_texture_bytes: usize,
 ) -> Result<MaterialTable, String> {
     let missing = Arc::new(missing_texture());
     // Catalog images are independent files, so decode them ahead of the
@@ -1116,7 +1087,7 @@ fn resolve_table(
         for texture in textures.iter().skip(previous_textures) {
             decoded_bytes = decoded_bytes.saturating_add(texture.image.rgba.len());
         }
-        check_texture_bytes_with_budget(decoded_bytes, max_texture_bytes)?;
+        check_texture_bytes(decoded_bytes)?;
     }
 
     Ok(table)

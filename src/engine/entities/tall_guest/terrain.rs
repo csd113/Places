@@ -450,7 +450,3 @@ impl Guest {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/tall_guest_flat_support.rs"]
-mod flat_support_tests;

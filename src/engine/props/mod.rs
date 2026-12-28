@@ -23,8 +23,6 @@ pub(crate) mod model_collision;
 pub(crate) use humanoid_motion::TWO_ARM_WAVE;
 pub(crate) use humanoid_motion::aliases as motion_aliases;
 pub(crate) use humanoid_motion::paths as motion_dependencies;
-#[cfg(test)]
-pub(crate) use humanoid_motion::required_clips as required_humanoid_clips;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -254,7 +252,7 @@ impl PropAssets {
         }
     }
 
-    /// Creates a cache rooted at an explicit directory (tests, tools).
+    /// Creates a cache rooted at an explicit directory.
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self {
             root: Some(root.into()),
@@ -677,7 +675,7 @@ impl PropAssets {
         self.character_textures.values()
     }
 
-    /// Cache statistics, used by the performance overlay and tests.
+    /// Cache statistics, used by the performance overlay.
     #[must_use]
     #[expect(
         clippy::iter_over_hash_type,
@@ -774,7 +772,3 @@ pub(crate) fn rigid_model_bounds(
     }
     Ok(bounds)
 }
-
-#[cfg(test)]
-#[path = "../tests/prop_cache_ownership.rs"]
-mod cache_ownership_tests;

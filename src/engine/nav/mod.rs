@@ -133,9 +133,8 @@ impl NavAgentProfile {
 
 /// The live door state navigation queries against.
 ///
-/// The trait exists so a path query can be driven by the real [`Doors`]
-/// runtime, by a test double, or by a future overlay without the nav module
-/// owning door policy.
+/// A path query can use the [`Doors`] runtime or an overlay without
+/// the navigation module owning door policy.
 pub trait NavDoorState {
     /// True when a live, non-baked solid overlaps the body at this surface.
     ///
@@ -205,7 +204,7 @@ impl NavDoorState for Doors {
     }
 }
 
-/// No doors at all: used by tests and by a world with no authored doors.
+/// Navigation state for a world with no authored doors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoDoors;
 

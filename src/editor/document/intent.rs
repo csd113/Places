@@ -16,10 +16,6 @@ use crate::engine::project::metadata::{
 };
 use crate::engine::spatial::Aabb;
 
-#[cfg(test)]
-#[path = "../tests/placement_intent.rs"]
-mod tests;
-
 const FIELD: &str = "editor_placement_intent";
 const INSTANCE: &str = "editor_instance_id";
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);

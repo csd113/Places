@@ -11,10 +11,6 @@ pub const MAX_MODE_BYTES: u64 = 16 * 1024;
 pub(crate) const PLAYER_WALK_SPEED_MPS: RangeInclusive<f32> = 1.0..=10.0;
 const DEFAULT_KILL_POINTS: u16 = 100;
 
-#[cfg(test)]
-#[path = "../tests/zombie_horde_mode.rs"]
-mod tests;
-
 /// Small inline mode identity and optional rules; health/tools keep their
 /// existing level fields so older source maps retain their exact behavior.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

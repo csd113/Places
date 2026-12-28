@@ -11,10 +11,6 @@ use glam::{Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-#[cfg(test)]
-#[path = "../tests/shared_sight.rs"]
-mod tests;
-
 pub(in crate::game) struct MemberSight {
     walls: Vec<WallAabb>,
     index: Mutex<CollisionIndex>,

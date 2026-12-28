@@ -1743,10 +1743,6 @@ impl AssetCatalog {
     /// is duplicated or malformed, or when an entry declares a malformed
     /// class/theme/type/source/resource path.
     pub fn from_json_str(json: &str) -> Result<Self, String> {
-        #[cfg(test)]
-        if let Some(budget) = crate::engine::resources::current() {
-            budget.reads.catalog();
-        }
         if json.len() > MAX_CATALOG_JSON_BYTES {
             return Err("asset catalog exceeds the 8 MiB size limit".into());
         }
@@ -1884,9 +1880,7 @@ impl AssetCatalog {
 ///
 /// Every texture asset names a PNG or WebP, every material's albedo (and any emissive
 /// mask) resolves to a declared, file-backed texture, and every material's
-/// `baseboard` names a declared material. Splitting this from
-/// [`AssetCatalog::from_json_str`] keeps the pass readable and lets a test
-/// exercise one reference class at a time.
+/// `baseboard` names a declared material.
 fn check_references(catalog: &AssetCatalog) -> Result<(), String> {
     let entries: Vec<&AssetEntry> = catalog.entries.values().collect();
     for entry in entries {

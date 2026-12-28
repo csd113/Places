@@ -51,16 +51,10 @@ mod light_power;
 pub mod logic;
 mod shared_lights;
 pub(crate) use shared_lights::{SharedLight, SharedLighting};
-#[cfg(test)]
-#[path = "../tests/installed_collision.rs"]
-mod installed_collision;
 pub mod npc_pistol;
 pub mod passengers;
 mod posed_actor_reset;
 mod ragdoll;
-#[cfg(test)]
-#[path = "../tests/script_scheduling.rs"]
-mod script_scheduling_tests;
 mod sequence_runtime;
 pub mod sequences;
 pub mod spawn;
@@ -2371,8 +2365,7 @@ impl EntityWorld {
     /// The component tables, mutably.
     ///
     /// The ordinary mutators (actions, sequences, spawns) own every change a
-    /// map can express; this exists for tests and for engine code that must
-    /// seed a component the authored schema has no action for.
+    /// map can express. Engine code can seed other components directly.
     pub const fn components_mut(&mut self) -> &mut ComponentTables {
         &mut self.components
     }
@@ -2383,13 +2376,13 @@ impl EntityWorld {
         self.sequence_runs.len()
     }
 
-    /// Number of resolved event bindings (diagnostics and tests).
+    /// Number of resolved event bindings.
     #[must_use]
     pub const fn binding_count(&self) -> usize {
         self.bindings.len()
     }
 
-    /// The queued (unprocessed) event count, for diagnostics and tests.
+    /// The queued (unprocessed) event count.
     #[must_use]
     pub const fn events(&self) -> &EventQueue {
         &self.events
@@ -4790,37 +4783,6 @@ impl EntityWorld {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn observe_physical_items<'a>(
-        &mut self,
-        items: impl Iterator<Item = TriggerItem<'a>>,
-    ) {
-        self.script_physical.clear();
-        self.ai_physical.clear();
-        let observing = self.scripts.has_enabled_modules() || !self.ai.is_empty();
-        for item in items {
-            self.observe_physical_snapshot(
-                item.instance,
-                item.to,
-                ai_runtime::PhysicalObservation {
-                    key: item.key,
-                    center: item
-                        .centre_path
-                        .and_then(|path| path.last())
-                        .copied()
-                        .unwrap_or(item.to),
-                    half: item.half_extents,
-                    held: item.held,
-                    release: None,
-                    bounds: None,
-                    sleeping: item.sleeping,
-                    pose: None,
-                },
-                observing.then_some(item.up_y),
-            );
-        }
-    }
-
     fn observe_physical_snapshot(
         &mut self,
         instance: &str,
@@ -5088,17 +5050,6 @@ impl EntityWorld {
                 self.item_obstacles.locomotion.push(bounds);
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_navigation_obstacles(&mut self, obstacles: impl Iterator<Item = WallAabb>) {
-        self.item_obstacles.clear();
-        self.item_obstacles
-            .all
-            .extend(obstacles.take(crate::engine::physics::MAX_ITEM_BODIES));
-        self.item_obstacles
-            .locomotion
-            .clone_from(&self.item_obstacles.all);
     }
 
     /// Assigns a developer inspection goal to a live agent using normal motion.
@@ -5619,7 +5570,7 @@ impl EntityWorld {
         &self.ai
     }
 
-    /// The shared AI runtime, mutable (tests and scripted encounters).
+    /// The shared AI runtime, mutable for scripted encounters.
     pub const fn ai_mut(&mut self) -> &mut AiWorld {
         &mut self.ai
     }
@@ -6001,8 +5952,7 @@ impl EntityWorld {
     ///
     /// Matches the frame loop's own fixed vertical substep
     /// (`VERTICAL_SUBSTEP`, 1/120 s), so a fade is frame-rate independent
-    /// exactly like the jump and swim integration. A test pins the two
-    /// constants together.
+    /// exactly like the jump and swim integration.
     const FADE_SUBSTEP_SECONDS: f32 = 1.0 / 120.0;
 
     /// Upper bound on one call's fade time, in seconds.

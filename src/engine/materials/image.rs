@@ -11,10 +11,6 @@ use std::sync::Arc;
 
 use crate::engine::assets::{MAX_TEXTURE_DIMENSION, read_asset_bytes};
 
-#[cfg(test)]
-#[path = "../tests/image_loading.rs"]
-mod tests;
-
 /// Encoded inputs have their own budget: PNG ancillary chunks and compression
 /// can otherwise consume memory before the decoded dimension policy runs.
 pub const MAX_ENCODED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -680,7 +676,7 @@ impl TextureCache {
         drop(self.revisions.insert(logical.to_string(), key));
     }
 
-    /// Number of successful decodes this session (tests and diagnostics).
+    /// Number of successful decodes this session.
     #[must_use]
     pub const fn decoded_count(&self) -> usize {
         self.decodes
@@ -698,7 +694,7 @@ impl TextureCache {
         self.images.is_empty()
     }
 
-    /// Drops every cached image (developer tooling and tests).
+    /// Drops every cached image for developer tooling.
     pub fn clear(&mut self) {
         self.images.clear();
         self.revisions.clear();

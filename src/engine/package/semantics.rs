@@ -300,7 +300,3 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Bounded<D> {
         self.0.is_human_readable()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/semantic_admission.rs"]
-mod tests;

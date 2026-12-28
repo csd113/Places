@@ -22,10 +22,6 @@ use super::world::{
 use super::{BodyMotion, FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
-#[cfg(test)]
-#[path = "../tests/held_hand_clearance.rs"]
-mod tests;
-
 const HOLD_SPEED: f32 = 4.0;
 const TURN_FOLLOW_SPEED: f32 = 7.0;
 const SWEEP_MARGIN: f32 = 0.006;

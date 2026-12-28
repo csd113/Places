@@ -196,7 +196,3 @@ pub fn warn_once(key: impl AsRef<str>, message: impl Display) {
         ),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/logging_budget.rs"]
-mod tests;

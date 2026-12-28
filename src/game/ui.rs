@@ -72,7 +72,7 @@ impl SettingsPage {
     /// The Graphics page's Advanced group changes the count: collapsed it is
     /// one row (`Advanced`), expanded it includes Texture Filtering and
     /// Reflections and character self shadows. Lighting remains visible when collapsed. [`settings_rows`]
-    /// generates exactly this many rows; a unit test pins the two together.
+    /// generates exactly this many rows.
     #[must_use]
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {

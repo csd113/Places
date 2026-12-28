@@ -360,7 +360,7 @@ pub fn build_level_geometry_with_materials(
 }
 
 /// Builds level geometry, drawing every prop as its catalogue placeholder box
-/// (no GLB assets are read). Used by tests and by the asset-less fallback path.
+/// without reading GLB assets. Used by the asset-less fallback path.
 #[must_use]
 pub fn build_level_geometry_with_catalog(
     level: &LevelDef,

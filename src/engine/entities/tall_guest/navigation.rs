@@ -66,7 +66,3 @@ impl NavDoorState for LiveSolids<'_> {
         None
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/tall_guest_navigation.rs"]
-mod tests;

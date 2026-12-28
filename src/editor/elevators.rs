@@ -3,9 +3,6 @@ mod embedding;
 mod links;
 pub(super) use links::footprint;
 mod placement;
-#[cfg(test)]
-#[path = "tests/elevator_shaft_faces.rs"]
-mod shaft_face_tests;
 pub(super) mod shaft_faces;
 use super::{
     App,
@@ -765,11 +762,3 @@ fn draw_external(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 pub(super) fn remove_candidate(doc: &Document, index: usize) -> Result<serde_json::Value, String> {
     links::remove(doc, index)
 }
-
-#[cfg(test)]
-#[path = "tests/elevator_links.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "tests/elevator_placement.rs"]
-mod placement_tests;

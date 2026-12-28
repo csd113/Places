@@ -139,7 +139,7 @@ pub enum PathResult {
     Invalid(String),
 }
 
-/// Reusable A\* storage. One per agent (or per test) keeps pathfinding free of
+/// Reusable A\* storage. One per agent keeps pathfinding free of
 /// per-frame allocation after warmup.
 #[derive(Debug, Default)]
 pub struct NavScratch {
@@ -1726,7 +1726,7 @@ pub const fn cell_is_surface(flags: u8) -> bool {
     flags & CELL_SURFACE != 0
 }
 
-/// The sentinel for "no region" is re-exported for tests and diagnostics.
+/// The sentinel for "no region" is re-exported for diagnostics.
 pub const NO_REGION_CELL: u16 = NO_REGION;
 
 /// Inclusive slab intersection prevents a narrow excluded volume being skipped

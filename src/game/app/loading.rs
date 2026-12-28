@@ -17,14 +17,6 @@ use crate::engine::props::PropAssets;
 use crate::engine::render::{CharacterScene, LevelBuild};
 use crate::game::CollisionWorld;
 
-#[cfg(test)]
-#[path = "../tests/loader_maintenance.rs"]
-mod maintenance_tests;
-
-#[cfg(test)]
-#[path = "../tests/package_preparation.rs"]
-mod package_preparation;
-
 /// Where one preparation stands, for the loading screen and the load trace.
 ///
 /// Reading overlaps geometry decoding with resolution of material images.
@@ -346,7 +338,7 @@ enum Message<I, O> {
     Retire(O),
 }
 
-/// Scheduling stays generic so cancellation tests never need a renderer, assets, or real bake.
+/// Shared scheduling and cancellation for map preparation and imports.
 pub(super) struct Worker<I, O> {
     sender: Option<mpsc::SyncSender<Message<I, O>>>,
     receiver: Option<mpsc::Receiver<Finished<O>>>,

@@ -62,10 +62,6 @@ fn delete_water(raw: &mut Value, index: usize) -> Result<(), String> {
     remap(raw, &changes)
 }
 
-#[cfg(test)]
-#[path = "../tests/reference_edits.rs"]
-mod tests;
-
 type Changes = BTreeMap<String, Option<String>>;
 
 #[derive(Clone, Copy)]

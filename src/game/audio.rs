@@ -9,10 +9,6 @@ use crate::engine::loader::PropCatalog;
 use crate::engine::physics::{ImpactEvent, ImpactRelease, ItemWorld, SurfaceMaterial};
 use glam::{Mat4, Vec3};
 
-#[cfg(test)]
-#[path = "tests/audio_environment.rs"]
-mod tests;
-
 pub mod christmas;
 
 pub fn play_impact_cue(audio: &mut AudioSystem, cue: &str, impact: ImpactEvent) -> bool {

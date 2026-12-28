@@ -461,17 +461,6 @@ impl PlayerHullSweep {
     }
 }
 
-/// Exact fixed-orientation player hull; the disc API remains available to AI.
-#[cfg(test)]
-pub fn sweep_player_hull(
-    world: &HorizontalWorld<'_>,
-    path: (Vec2, Vec2),
-    body: (f32, f32, f32),
-    allow_steps: bool,
-) -> Vec2 {
-    sweep_player_hull_path(world, path, body, allow_steps, &[]).end()
-}
-
 fn player_wall_hit(
     world: &HorizontalWorld<'_>,
     position: Vec2,

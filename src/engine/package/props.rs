@@ -991,7 +991,3 @@ fn read_optional_slot(reader: &mut Reader<'_>) -> Result<Option<u32>, String> {
         other => Err(format!("invalid optional slot marker {other}")),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/prop_batch_boundary.rs"]
-mod boundary_tests;

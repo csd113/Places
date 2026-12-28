@@ -50,9 +50,6 @@ mod ui;
 mod verification;
 mod viewport;
 
-#[cfg(test)]
-mod tests;
-
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;

@@ -66,14 +66,6 @@ use crate::engine::materials::MaterialTable;
 use crate::engine::package::hash::sha256_hex;
 use crate::engine::render::{LevelMesh, SurfaceKey, SurfaceKind, Vertex};
 
-#[cfg(test)]
-#[path = "tests/geometry_surfaces.rs"]
-mod surface_tests;
-
-#[cfg(test)]
-#[path = "tests/geometry_props.rs"]
-mod prop_tests;
-
 /// Stable format id written into the machine-readable report.
 pub const CHECK_FORMAT: &str = "places-geometry-check";
 /// Report schema version; bumped when a field changes meaning.

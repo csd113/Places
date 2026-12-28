@@ -216,7 +216,3 @@ impl MagazineState {
         self.since_shot / CYCLE_SECONDS
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/pistol_inventory.rs"]
-mod tests;

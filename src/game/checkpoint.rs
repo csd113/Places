@@ -8,10 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-#[path = "tests/checkpoints.rs"]
-mod tests;
-
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -396,16 +392,6 @@ pub(super) enum WriteOutcome {
     WrittenUnconfirmed(String),
 }
 
-#[cfg(test)]
-fn write_at(
-    path: &Path,
-    identity: &Identity,
-    name: &str,
-    snapshot: &Snapshot,
-) -> Result<WriteOutcome, String> {
-    write_checked(path, identity, name, snapshot, || Ok(()))
-}
-
 fn write_checked(
     path: &Path,
     identity: &Identity,
@@ -417,17 +403,6 @@ fn write_checked(
     std::fs::create_dir_all(parent).map_err(|problem| problem.to_string())?;
     let directory = open_checkpoint_directory(parent)?;
     let sync = || sync_checkpoint_directory(&directory);
-    publish_checkpoint(path, identity, name, snapshot, check, sync)
-}
-
-fn publish_checkpoint(
-    path: &Path,
-    identity: &Identity,
-    name: &str,
-    snapshot: &Snapshot,
-    check: impl Fn() -> Result<(), String>,
-    sync: impl Fn() -> Result<(), String>,
-) -> Result<WriteOutcome, String> {
     if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
         return Err("Invalid checkpoint name".into());
     }

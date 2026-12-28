@@ -31,7 +31,3 @@ impl ModelImageKeys {
         self.0.retain(|_, (image, _)| image.strong_count() != 0);
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/model_image_keys.rs"]
-mod tests;

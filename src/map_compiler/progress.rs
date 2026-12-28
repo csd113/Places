@@ -1,5 +1,5 @@
-//! Opt-in compiler feedback. Engine preparation and tests pay only a disabled
-//! atomic check; active workers publish counts, never terminal output.
+//! Opt-in compiler feedback. When disabled, engine preparation pays only
+//! for an atomic check. Active workers publish counts, never terminal output.
 
 use std::fmt::Write;
 use std::io::{self, IsTerminal};

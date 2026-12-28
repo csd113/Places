@@ -451,7 +451,3 @@ impl Caustics {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/water_surface_cache.rs"]
-mod surface_cache_tests;

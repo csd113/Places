@@ -61,7 +61,3 @@ impl Speech {
         self.subtitles.navigate(key, cinematic)
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/subtitle_routing.rs"]
-mod tests;

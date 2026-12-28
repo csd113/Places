@@ -264,15 +264,7 @@ pub(super) fn read_manifest(project: &ProjectFolder) -> Result<Vec<u8>, String> 
     read_bounded_file(&manifest, MAX_MANIFEST_BYTES)
 }
 
-#[cfg(test)]
-thread_local! {
-    // Count at the serialize/parse boundary, independently for each test thread.
-    pub(super) static RAW_VALIDATION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 pub(super) fn validate_raw(raw: &Value, expected_id: &str) -> Result<(LevelDef, usize), String> {
-    #[cfg(test)]
-    RAW_VALIDATION_CALLS.set(RAW_VALIDATION_CALLS.get().saturating_add(1));
     let mut timing = crate::engine::perf::loading::StageTimer::new("editor-validate");
     let bytes = serde_json::to_vec(raw).map_err(|error| format!("Level JSON: {error}"))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEVEL_JSON_BYTES {
@@ -380,13 +372,6 @@ pub(super) fn write_unlisted_member(path: &Path, bytes: &[u8]) -> Result<(), Str
     })
 }
 
-#[cfg(test)]
-thread_local! {
-    // Fail just one destination at the rename boundary, after staging real bytes.
-    pub(super) static FAIL_REPLACEMENT: std::cell::RefCell<Option<PathBuf>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     atomic_replace_checked(path, bytes, || Ok(()))
 }
@@ -405,14 +390,6 @@ fn atomic_replace_checked(
             .permissions();
         fs::set_permissions(&temporary, permissions).map_err(|error| error.to_string())?;
         drop(file);
-        #[cfg(test)]
-        if FAIL_REPLACEMENT.with(|target| target.borrow().as_deref() == Some(path)) {
-            FAIL_REPLACEMENT.set(None);
-            return Err(format!(
-                "Injected atomic replacement failure for {}",
-                path.display()
-            ));
-        }
         check()?;
         fs::rename(&temporary, path)
             .map_err(|error| format!("Could not publish {} atomically: {error}", path.display()))

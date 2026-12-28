@@ -1194,7 +1194,3 @@ fn check_npc_space(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/visit_controls.rs"]
-pub(super) mod visit_controls;

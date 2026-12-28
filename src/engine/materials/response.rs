@@ -39,8 +39,7 @@ pub const DEFAULT_ROUGHNESS: f32 = 0.6;
 
 /// Shine a material keeps when it authors no shine and no roughness.
 ///
-/// The author-facing spelling of [`DEFAULT_ROUGHNESS`]; the two are inverses
-/// and pinned together by a test.
+/// Authors express shine as one minus [`DEFAULT_ROUGHNESS`].
 pub const DEFAULT_SHINE: f32 = 1.0 - DEFAULT_ROUGHNESS;
 
 /// The shader-facing roughness of an author-facing shine value.

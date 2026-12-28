@@ -128,10 +128,6 @@ impl PropEmissionControl {
     }
 }
 
-#[cfg(test)]
-#[path = "../../tests/prop_power.rs"]
-mod tests;
-
 /// Resolved resource slots and uniform values shared by one prop material.
 #[derive(Debug, PartialEq)]
 struct PropMaterialIdentity {

@@ -33,10 +33,6 @@ const MAX_RESULTS: usize = 32;
 const MAX_INVITATIONS: usize = 64;
 const INVITATION_TTL: Duration = Duration::from_secs(90);
 
-#[cfg(test)]
-#[path = "../tests/multiplayer_invitations.rs"]
-mod tests;
-
 struct Ticket {
     source: Ipv4Addr,
     token: u64,

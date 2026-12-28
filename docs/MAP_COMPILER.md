@@ -281,8 +281,8 @@ fail admission. Single-map `verify` keeps its existing report.
 - It does not edit source files or invent geometry. The editor owns authoring.
 - It does not load a map for gameplay. `validate` and `verify` inspect records
   without starting the game.
-- Full-map builds are explicit developer operations. Rust tests use small
-  fixtures and work without preparing a shipped map.
+- Full-map builds are explicit developer operations. The Cargo checks run
+  without preparing a shipped map.
 
 ## Reference
 

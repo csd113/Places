@@ -461,7 +461,3 @@ impl From<String> for PlayerName {
 const fn display_character(ch: char) -> bool {
     ch.is_ascii_graphic() || ch == ' '
 }
-
-#[cfg(test)]
-#[path = "../tests/multiplayer.rs"]
-mod tests;

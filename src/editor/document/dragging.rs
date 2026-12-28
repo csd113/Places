@@ -386,14 +386,4 @@ impl Document {
         objects::set_transform(&mut raw, self.level(), id, pose)?;
         Ok(raw)
     }
-    #[cfg(test)]
-    pub(in crate::editor) fn apply_drag(
-        &mut self,
-        id: ObjectId,
-        pose: Transform,
-        catalog: &crate::engine::assets::AssetCatalog,
-    ) -> Result<(), String> {
-        let raw = self.drag_raw(id, pose, catalog)?;
-        self.accept_edit(raw)
-    }
 }

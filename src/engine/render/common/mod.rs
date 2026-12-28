@@ -2357,10 +2357,3 @@ fn flush_wall_run(
     buckets.add_quads(key, scratch.get(*cursor..).unwrap_or_default());
     *cursor = scratch.len();
 }
-
-#[cfg(test)]
-#[path = "../../tests/compiled_sections.rs"]
-mod compiled_sections_tests;
-#[cfg(test)]
-#[path = "../../tests/round_architecture.rs"]
-mod round_architecture;

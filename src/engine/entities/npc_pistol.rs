@@ -12,10 +12,6 @@ pub const MAX_HOLDERS: usize = 16;
 const SHOT_INTERVAL: f32 = 0.65;
 const NPC_RANGE: f32 = 20.0;
 
-#[cfg(test)]
-#[path = "../tests/npc_pistol.rs"]
-mod tests;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Definition {

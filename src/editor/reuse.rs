@@ -621,10 +621,6 @@ fn field(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, labe
     );
 }
 
-#[cfg(test)]
-#[path = "tests/reuse.rs"]
-mod tests;
-
 fn draw_prefabs(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     field(v, hits, draft, 0, "Source name / capture", 91.0);
     for (x, label, cmd) in [

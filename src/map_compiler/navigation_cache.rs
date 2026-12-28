@@ -21,7 +21,7 @@ struct Cached {
     warnings: Vec<String>,
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(super) fn fingerprint(level: &LevelDef) -> Result<String, String> {
     fingerprint_with_collision(level, &CompiledCollision::from_level(level))
 }

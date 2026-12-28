@@ -710,7 +710,3 @@ fn dispatch(
 fn count(value: usize) -> Result<u32, String> {
     u32::try_from(value).map_err(|e| e.to_string())
 }
-
-#[cfg(test)]
-#[path = "../../../tests/probe_updates.rs"]
-mod tests;

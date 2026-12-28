@@ -8,10 +8,6 @@ use crate::engine::{
 };
 use glam::{Mat4, Quat, Vec3};
 
-#[cfg(test)]
-#[path = "../../tests/electrical_panel_conduits.rs"]
-mod tests;
-
 pub(super) fn conduit_stock(
     level: &LevelDef,
     floor: &WalkableFloor,

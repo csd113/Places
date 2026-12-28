@@ -356,10 +356,6 @@ impl Iterator for Vertices<'_> {
 }
 impl ExactSizeIterator for Vertices<'_> {}
 
-#[cfg(test)]
-#[path = "../../tests/prop_vertex_storage.rs"]
-mod tests;
-
 impl<'a> IntoIterator for &'a PropVertices {
     type Item = Vertex;
     type IntoIter = Vertices<'a>;

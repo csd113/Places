@@ -334,8 +334,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
 ///
 /// Unknown ids deliberately resolve to the office fluorescent panel: levels
 /// written before the fixture table existed, or against a future catalog, keep
-/// loading and keep lighting the room. The catalog consistency test reports the
-/// mismatch instead of the renderer failing at load.
+/// loading and keep lighting the room.
 #[must_use]
 pub fn fixture_profile(fixture_id: &str) -> FixtureProfile {
     let kind = match fixture_id {

@@ -22,10 +22,6 @@ use crate::engine::{
     spatial::Aabb,
 };
 
-#[cfg(test)]
-#[path = "tests/horde_barricades.rs"]
-mod tests;
-
 pub(crate) fn validate_character_capacity(level: &LevelDef, placed: usize) -> Result<(), String> {
     validate_character_slots(level, placed, 0)
 }

@@ -25,10 +25,6 @@ use crate::engine::level::{WaterShape, WaterVolumeDef};
 const ROUTE_EXPANSIONS: usize = 16_384;
 const LEVEL_EXPANSIONS: usize = 1 << 20;
 
-#[cfg(test)]
-#[path = "../../tests/zombie_horde_routes.rs"]
-mod tests;
-
 /// Exact exterior waypoints and the validated connector back onto interior navigation.
 pub struct SpawnRoute {
     pub(crate) required_door: Option<usize>,

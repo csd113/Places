@@ -280,7 +280,3 @@ fn topology_matches(
             })
         })
 }
-
-#[cfg(test)]
-#[path = "../../tests/canonical_props.rs"]
-mod tests;

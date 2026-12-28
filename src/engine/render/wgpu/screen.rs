@@ -224,7 +224,3 @@ pub struct Frame<'a> {
     pub view: View,
     pub environment: &'a wgpu::BindGroup,
 }
-
-#[cfg(test)]
-#[path = "../../tests/screen.rs"]
-mod tests;

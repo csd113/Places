@@ -90,8 +90,8 @@ pub const MATERIAL_FLAG_MASK: u32 = MATERIAL_FLAG_NORMAL_ENABLED
 /// ----------------------------------------------------- 112 bytes, align 16
 /// ```
 ///
-/// `#[repr(C, align(16))]` plus `Pod` make the byte view explicit; the unit
-/// tests pin the size and every offset against this table and the WGSL source.
+/// `#[repr(C, align(16))]` plus `Pod` make the byte view explicit.
+/// The size and offsets must match the WGSL layout.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct MaterialUniform {

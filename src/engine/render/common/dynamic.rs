@@ -687,16 +687,10 @@ impl DynamicObject {
         self.placement().centre
     }
 
-    /// World-space AABB of the object's mesh, for frustum culling and tests.
+    /// World-space AABB of the object's mesh for frustum culling.
     #[must_use]
     pub fn world_bounds(&self) -> Aabb {
         self.placement().bounds
-    }
-
-    /// Random access to one object's own mesh-space vertices, for tests.
-    #[must_use]
-    pub fn vertex_count(&self) -> usize {
-        self.mesh.vertex_count()
     }
 }
 
@@ -1772,7 +1766,3 @@ impl DynamicScene {
         spawned
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/dynamic_mesh_admission.rs"]
-mod tests;

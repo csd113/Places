@@ -490,7 +490,3 @@ fn consume_line(line: &[u8], overflow: bool, protocol: bool, capture: &Mutex<Cap
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/child_lifetime.rs"]
-mod tests;

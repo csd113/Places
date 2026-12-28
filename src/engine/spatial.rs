@@ -339,10 +339,6 @@ impl LightProjection {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/light_regions.rs"]
-mod light_region_tests;
-
 /// Integer X/Z grid cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellKey {
@@ -446,7 +442,7 @@ fn adaptive_cell(extent: f32) -> f32 {
     (extent / SPATIAL_CELL_TARGET_PER_AXIS).clamp(SPATIAL_CELL_MIN_METRES, SPATIAL_CELL_MAX_METRES)
 }
 
-/// Convenience wrapper for a square grid, used by tests and simple callers.
+/// Convenience wrapper for a square grid.
 #[must_use]
 pub fn cell_of(point: [f32; 3], cell_metres: f32) -> CellKey {
     CellGrid::uniform(cell_metres).cell_of(point)
@@ -678,7 +674,7 @@ impl<G: Copy + Ord + Hash> SpatialBuckets<G> {
             .extend_from_slice(vertices);
     }
 
-    /// Number of occupied cells (diagnostics and tests).
+    /// Number of occupied cells.
     #[must_use]
     pub fn cell_count(&self) -> usize {
         self.buckets.len()

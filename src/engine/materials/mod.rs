@@ -43,7 +43,6 @@
 //! decal.rs     external PNG decal sheets
 //! emission.rs  additive emission: how bright a surface reads
 //! response.rs  lightweight normal/specular/roughness response and alpha mode
-//! tests.rs     unit tests for the whole pipeline
 //! ```
 
 mod builtin;

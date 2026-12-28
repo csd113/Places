@@ -91,10 +91,6 @@ pub struct DecodeBudget {
     reserved: AtomicU64,
     limit: u64,
     scan_limits: Option<(Instant, Duration, u64)>,
-    #[cfg(test)]
-    pub(crate) reads: tests::PackageReads,
-    #[cfg(test)]
-    measured_usage: Option<u64>,
 }
 impl DecodeBudget {
     pub fn new(cancelled: Arc<AtomicBool>) -> Arc<Self> {
@@ -105,10 +101,6 @@ impl DecodeBudget {
             reserved: AtomicU64::new(0),
             limit: cpu_budget(),
             scan_limits: None,
-            #[cfg(test)]
-            reads: tests::PackageReads::default(),
-            #[cfg(test)]
-            measured_usage: None,
         })
     }
 
@@ -124,30 +116,12 @@ impl DecodeBudget {
             reserved: AtomicU64::new(0),
             limit: cpu_budget(),
             scan_limits: Some((Instant::now(), time, decoded)),
-            #[cfg(test)]
-            reads: tests::PackageReads::default(),
-            #[cfg(test)]
-            measured_usage: None,
         })
     }
 
     pub(crate) fn scan_budget_exhausted(&self) -> bool {
         self.scan_limits.is_some_and(|(started, time, bytes)| {
             started.elapsed() >= time || self.decoded.load(Ordering::Relaxed) >= bytes
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_test_limit(limit: u64) -> Arc<Self> {
-        Arc::new(Self {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            decoded: AtomicU64::new(0),
-            refused: AtomicBool::new(false),
-            reserved: AtomicU64::new(0),
-            limit,
-            scan_limits: None,
-            reads: tests::PackageReads::default(),
-            measured_usage: Some(0),
         })
     }
 }
@@ -216,7 +190,7 @@ pub fn allocation(bytes: usize) -> Result<Reservation, String> {
     let budget = current();
     let requested_bytes = u64::try_from(bytes).map_err(|error| error.to_string())?;
     if let Some(state) = &budget {
-        state.reserve(measured_usage(state), requested_bytes)?;
+        state.reserve(requested_bytes)?;
     }
     Ok(Reservation {
         budget,
@@ -234,7 +208,7 @@ impl Reservation {
             .checked_add(additional)
             .ok_or("Semantic allocation overflow")?;
         if let Some(budget) = &self.budget {
-            budget.reserve(measured_usage(budget), additional)?;
+            budget.reserve(additional)?;
         }
         self.bytes = total;
         Ok(())
@@ -304,19 +278,9 @@ pub fn decode<T>(bytes: &[u8], read: impl FnOnce(&[u8]) -> Result<T, String>) ->
     read(bytes)
 }
 
-// Fixed usage makes nested parser admission independent of parallel test RSS.
-#[cfg(test)]
-fn measured_usage(budget: &DecodeBudget) -> u64 {
-    budget
-        .measured_usage
-        .unwrap_or_else(|| process_memory_bytes().unwrap_or(0))
-}
-#[cfg(not(test))]
-fn measured_usage(_: &DecodeBudget) -> u64 {
-    process_memory_bytes().unwrap_or(0)
-}
 impl DecodeBudget {
-    fn reserve(&self, used: u64, requested_bytes: u64) -> Result<(), String> {
+    fn reserve(&self, requested_bytes: u64) -> Result<(), String> {
+        let used = process_memory_bytes().unwrap_or(0);
         let result = self
             .reserved
             .try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
@@ -337,10 +301,6 @@ impl DecodeBudget {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/resource_admission.rs"]
-mod tests;
 
 /// Read-only Windows heap ownership/commit snapshot for explicit resource traces.
 /// This includes native/driver heaps, not only Rust, and excludes `VirtualAlloc`

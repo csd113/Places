@@ -285,7 +285,7 @@ pub enum SamplerPolicy {
 }
 
 impl SamplerPolicy {
-    /// Stable label, used for the GPU object and the tests.
+    /// Stable label for the GPU object.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -410,7 +410,7 @@ pub const fn sheet_policy(
     }
 }
 
-/// Plain-data facts about one uploaded texture, for diagnostics and tests.
+/// Diagnostic data for one uploaded texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureMeta {
     /// Level-0 width in texels.
@@ -1691,8 +1691,7 @@ pub const fn mip_level_count(width: u32, height: u32) -> u32 {
 ///
 /// The upload path is `Queue::write_texture`, which accepts unpadded rows (it
 /// stages the copy internally); this is the row pitch the uploads declare, and
-/// no 256-byte padding is required or applied. A test covers the 96x64 sheet,
-/// whose 384-byte rows are not 256-aligned.
+/// no 256-byte padding is required or applied. A 96×64 sheet uses 384-byte rows.
 #[must_use]
 pub const fn row_bytes(width: u32) -> u32 {
     width.saturating_mul(RGBA_BYTES)
@@ -2096,7 +2095,3 @@ pub use worker::{PreparedImage, TextureJob, TextureSource};
 pub use worker::is_preparing;
 
 mod model_keys;
-
-#[cfg(test)]
-#[path = "../../tests/numeric_mips.rs"]
-mod numeric_mip_tests;

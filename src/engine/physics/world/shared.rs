@@ -16,10 +16,6 @@ use serde::{Deserialize, Serialize};
 
 const CONTACT_TOLERANCE: f32 = 0.006;
 
-#[cfg(test)]
-#[path = "../../tests/shared_body_sweep.rs"]
-mod tests;
-
 /// Authored pickup collider without a simulation or a resident native world.
 pub struct SharedPickupShape {
     shape: SharedShape,

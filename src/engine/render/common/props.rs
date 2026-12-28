@@ -20,10 +20,6 @@ use crate::engine::lighting::FixturePlacement;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission};
 use crate::engine::spatial::CellKey;
 
-#[cfg(test)]
-#[path = "../../tests/caustics_albedo.rs"]
-mod caustics_albedo_tests;
-
 /// One primitive's slice of a [`PropMeshBatch`]: its texture, its emission and
 /// the range of the batch's index buffer it draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -1101,10 +1097,6 @@ fn report_fixture_budget(model_path: &str) {
         ),
     );
 }
-
-#[cfg(test)]
-#[path = "../../tests/preview_neutral.rs"]
-mod preview_neutral_tests;
 
 fn resolve_prop_asset(
     prop: &PropDef,

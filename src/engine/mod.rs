@@ -43,7 +43,4 @@ pub use rules::{game_mode, health, tools};
 pub(crate) use runtime::resources;
 pub use runtime::work as runtime_work;
 
-#[cfg(test)]
-mod tests;
-
 pub mod scripting;

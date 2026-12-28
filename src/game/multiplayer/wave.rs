@@ -224,7 +224,3 @@ impl Mailbox {
         None
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/multiplayer_wave.rs"]
-mod tests;

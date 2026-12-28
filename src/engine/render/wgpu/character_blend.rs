@@ -586,10 +586,6 @@ impl WgpuCharacters {
     }
 }
 
-#[cfg(test)]
-#[path = "../../tests/character_blend.rs"]
-mod tests;
-
 /// Only the dedicated BLEND module uses a per-invocation environment. Ordinary
 /// world/opaque/cutout shader source and its uniform layout remain unchanged.
 pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {

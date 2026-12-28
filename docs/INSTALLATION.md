@@ -117,12 +117,10 @@ gameplay video using that exact release candidate. Show the new features and
 standout features shipping in the release. Routine development pushes follow
 the standard development checks.
 
-Automated tests run without authored maps or prepared packages. They exercise
-production Luau failures with bounded inputs. Before preparing a release,
-run the following checks manually. The source gate checks the maintained
-editor projects, the shipped asset catalog and file references, the real
-geometry and weather admission code, and the production Luau boundary.
-It does not bake levels. Use Python for the source and release checks.
+Before preparing a release, run the following checks manually.
+The Python source gate runs bounded Luau failure cases through the release
+compiler. It also checks the maintained editor projects, shipped asset catalog,
+file references, geometry and weather without baking levels.
 
 ```sh
 cargo fmt --all --check
@@ -140,8 +138,7 @@ The release suite covers hosted publishing gates, native Windows packaging,
 macOS bundle/export safety, map archive integrity and package comparison.
 On Windows, use `python` and a native compiler for the staging fixture.
 The POSIX packaging and rollback fixture runs on a POSIX host with `sh`.
-The native geometry regressions are in the Cargo run. For an explicit
-read-only check of a selected source, run
+For a read-only geometry check of a selected source, run
 `places --check-geometry --level <level.json>` with `PLACES_ASSET_ROOT` pointing
 to the checkout's assets.
 

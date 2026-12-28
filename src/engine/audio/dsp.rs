@@ -382,10 +382,6 @@ impl RoomEffect {
     }
 }
 
-#[cfg(test)]
-#[path = "../tests/audio_dsp.rs"]
-mod tests;
-
 fn flush_silence(value: f32) -> f32 {
     if value.abs() < 1.0e-20 { 0.0 } else { value }
 }

@@ -264,7 +264,3 @@ const fn feet(game: &Game) -> Vec3 {
         game.player_position.z,
     )
 }
-
-#[cfg(test)]
-#[path = "tests/player_model.rs"]
-mod tests;

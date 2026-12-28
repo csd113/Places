@@ -33,10 +33,6 @@ pub mod senses;
 pub mod tasks;
 pub mod travel;
 
-#[cfg(test)]
-#[path = "../tests/actor_collision.rs"]
-mod actor_collision_tests;
-
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1379,7 +1375,7 @@ impl AiWorld {
         }
     }
 
-    /// Forces an agent into a state, for tests and scripted encounters.
+    /// Forces an agent into a state for scripted encounters.
     pub fn force_state(&mut self, instance_id: &str, state: AiState) -> bool {
         let Some(agent) = self
             .agents

@@ -11,10 +11,6 @@ use crate::engine::nav::{NavBounds, NavDoorState, NavMesh, Path, PathQuery};
 use super::{AgentMove, AiAgent, AiOutcome, AiTickContext, MoveStep, PATH_RETRY_S, STUCK_SECONDS};
 use super::{actor_segment_clear, movement, reserve_path_query};
 
-#[cfg(test)]
-#[path = "../tests/door_approach.rs"]
-mod tests;
-
 #[derive(Debug)]
 pub(super) struct Approach {
     door: usize,

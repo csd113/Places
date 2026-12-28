@@ -312,16 +312,6 @@ impl ItemWorld {
         Some(id)
     }
 
-    #[cfg(test)]
-    pub(super) fn start_ragdoll(
-        &mut self,
-        id: &str,
-        input: &RagdollInput<'_>,
-        velocity: Vec3,
-    ) -> Result<(), String> {
-        self.install_ragdoll(id, input, Profile::mannequin(input.skin)?, velocity)
-    }
-
     /// Validates the character profile, displayed pose and budget before creating handles.
     /// # Errors
     /// Unregistered or invalid rig, invalid pose, duplicate actor or exhausted budgets.

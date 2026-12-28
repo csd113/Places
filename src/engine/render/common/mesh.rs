@@ -75,7 +75,7 @@ impl Vertex {
     }
 }
 
-/// The exact value a normalised byte decodes to, for tests and audits.
+/// The exact value a normalised byte decodes to.
 #[must_use]
 pub fn dequantize_unit(byte: u8) -> f32 {
     f32::from(byte) / 255.0
@@ -442,7 +442,7 @@ pub struct LevelMeshRange {
 /// The old representation was one flat vertex buffer with one draw range per
 /// material; this one keeps per-range vertex/index blocks so a range can be
 /// packed into a 16-bit-indexable GPU buffer without re-basing anything at draw
-/// time. `batches` still carries the per-material aggregate so tests, the
+/// time. `batches` still carries the per-material aggregate so the
 /// lighting audit and the developer log keep asking "how much wall did this
 /// level generate" in the same units as before (indices, six per quad).
 #[derive(Clone)]
@@ -458,9 +458,8 @@ pub struct LevelMesh {
 impl LevelMesh {
     /// Every vertex of one surface family, in draw order.
     ///
-    /// The renderer never does this — it hands indices straight to the GPU — but
-    /// tests and the lighting audit inspect geometry in the order it is drawn,
-    /// which is what the pre-indexing vertex buffer held.
+    /// The lighting audit inspects geometry in draw order. The renderer
+    /// hands indices straight to the GPU.
     #[must_use]
     pub fn triangles_for(&self, kind: SurfaceKind) -> Vec<Vertex> {
         let mut out = Vec::new();

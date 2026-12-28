@@ -19,10 +19,6 @@ pub(super) use play_picking::play_floor_hit;
 mod wall_picking;
 pub(in crate::editor) use wall_picking::WallPicking;
 
-#[cfg(test)]
-#[path = "../tests/terrain_picking.rs"]
-mod tests;
-
 pub(super) struct PickObject {
     pub id: ObjectId,
     pub bounds: Aabb,

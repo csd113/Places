@@ -45,7 +45,7 @@ def main():
         'compiler': str(compiler),
         'compiler_sha256': hashlib.sha256(compiler.read_bytes()).hexdigest(),
         'asset_root': str(assets),
-        'scope': 'Source initialization and production exception boundary; handler query cost is covered by the owning Rust regression.',
+        'scope': 'Source initialization and production exception boundary. Handler query cost is outside this check.',
         'projects': [], 'refusals': [],
     }
     for requested in args.project:

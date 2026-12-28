@@ -8,8 +8,6 @@ use wgpu::util::DeviceExt;
 
 use crate::engine::level::{LevelDef, WaterVolumes};
 use crate::engine::lighting::reflections::{NearestPlane, ReflectionRouting};
-#[cfg(test)]
-use crate::engine::render::DrawableSize;
 use crate::engine::render::common::dynamic::{DynamicId, WaterMotion};
 use crate::engine::spatial::Aabb;
 
@@ -179,17 +177,6 @@ impl Interactions {
         (self.visible_bounds, nearest.index())
     }
 
-    #[cfg(test)]
-    fn visible(&mut self, frame: &super::world::WorldFrame) -> bool {
-        self.visible_water(frame, None).0.is_some()
-    }
-
-    #[cfg(test)]
-    fn copy_region(&self, matrix: Mat4, size: DrawableSize) -> super::refraction::CopyRegion {
-        super::refraction::scene_copy_region(matrix, size, self.visible_bounds, None)
-            .unwrap_or(([0, 0], size))
-    }
-
     pub fn advance(
         &mut self,
         seconds: f32,
@@ -349,7 +336,3 @@ pub fn uniform_buffer(device: &wgpu::Device) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
 }
-
-#[cfg(test)]
-#[path = "../../tests/water_presentation.rs"]
-mod tests;

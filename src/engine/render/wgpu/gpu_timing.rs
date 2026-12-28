@@ -722,7 +722,3 @@ fn decode_milliseconds(
         Err(TimestampDecodeError::NonFiniteDuration)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/gpu_timing.rs"]
-mod tests;

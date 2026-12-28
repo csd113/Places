@@ -149,7 +149,7 @@ impl Default for PostTargetStats {
 
 /// One frame's resolve parameters, as the fragment uniform.
 ///
-/// WGSL layout, pinned by the tests:
+/// WGSL layout
 ///
 /// ```text
 /// offset  0  bloom_strength    f32

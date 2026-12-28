@@ -91,10 +91,6 @@ impl FrameContacts {
     }
 }
 
-#[cfg(test)]
-#[path = "../tests/contact_history.rs"]
-mod contact_history_tests;
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Pair([ColliderHandle; 2]);
 

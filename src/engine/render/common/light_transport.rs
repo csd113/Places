@@ -111,22 +111,6 @@ pub fn prepare_runtime_transport(
     )
 }
 
-#[cfg(test)]
-pub fn build_surface_scene(
-    level: &LevelDef,
-    mesh: &LevelMesh,
-    batches: &[PropMeshBatch],
-    materials: &MaterialTable,
-) -> Option<(std::sync::Arc<TransportScene>, WaterSheets)> {
-    surface_scene(
-        level,
-        mesh,
-        batches,
-        materials,
-        WaterSheets::new(level, mesh, materials),
-    )
-}
-
 fn surface_scene(
     level: &LevelDef,
     mesh: &LevelMesh,

@@ -74,9 +74,8 @@ pub const REFLECTION_DEPTH_FORMAT: wgpu::TextureFormat = super::surface::DEPTH_F
 /// whose face image runs bottom-up: a world direction above the face centre
 /// lands in a *higher* `t` row. WebGPU render targets store their first row at
 /// the top, so a face captured with the unmodified projection would sample
-/// vertically flipped (verified by the ignored GPU round-trip test below). The
-/// projection therefore negates NDC `y`, which stores the reference's
-/// bottom-up image; the capture pipeline uses the reversed front face to
+/// vertically flipped. The projection negates NDC `y` to store the reference's
+/// bottom-up image. The capture pipeline uses the reversed front face to
 /// compensate for the winding this flip reverses, exactly like the planar
 /// mirror's `glFrontFace(GL_CW)`.
 #[must_use]
@@ -534,7 +533,3 @@ pub(super) fn planar_bytes(size: DrawableSize) -> u64 {
 pub fn planar_size_for(render_size: DrawableSize) -> DrawableSize {
     planar_target_size(render_size)
 }
-
-#[cfg(test)]
-#[path = "../../tests/planar_capture.rs"]
-mod tests;

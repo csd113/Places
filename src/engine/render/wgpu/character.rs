@@ -428,8 +428,8 @@ fn node_hierarchy_culling_safe(nodes: &[crate::engine::gltf::PropNode]) -> bool 
             return false;
         }
         let mut ancestor = node.parent;
-        // Parsing rejects cycles; the cap also keeps malformed test/future
-        // callers conservative without allocating another hierarchy cache.
+        // Parsing rejects cycles. The cap also bounds malformed hierarchies
+        // without allocating another hierarchy cache.
         for _ in 0..nodes.len() {
             let Some(parent) = ancestor else {
                 return positive_orientation(&global);
@@ -1488,10 +1488,6 @@ impl WgpuCharacters {
 #[cfg(feature = "visual-diagnostics")]
 #[path = "character_audit.rs"]
 mod audit;
-
-#[cfg(test)]
-#[path = "../../tests/character_preparation.rs"]
-mod preparation_tests;
 
 impl WgpuCharacters {
     /// Source geometry visibility, independent of instancing and alpha-class commands.

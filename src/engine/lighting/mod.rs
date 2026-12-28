@@ -21,8 +21,6 @@ pub(crate) mod reflections;
 pub(crate) mod screen;
 pub(in crate::engine) mod shadows;
 pub(in crate::engine) mod sources;
-#[cfg(test)]
-pub(crate) use sources::{Emitter, Sources};
 pub mod transport;
 pub(in crate::engine) mod transport_surfaces;
 

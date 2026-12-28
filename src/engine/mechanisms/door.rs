@@ -48,7 +48,7 @@ impl DoorPhase {
         }
     }
 
-    /// Stable lowercase name, for logs and tests.
+    /// Stable lowercase name for logs.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {

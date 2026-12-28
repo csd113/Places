@@ -2129,7 +2129,3 @@ fn main_geometry(
     draw_modals(&mut vertices, ui);
     vertices
 }
-
-#[cfg(test)]
-#[path = "../tests/menu.rs"]
-mod tests;

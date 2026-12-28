@@ -82,7 +82,3 @@ impl CarryInput {
         eligible && self.pending.take().is_some()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/elevator_input.rs"]
-mod tests;

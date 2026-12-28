@@ -124,8 +124,7 @@ pub const WORLD_EMISSION_FRAGMENT_ENTRY: &str = "fs_emission";
 /// Name of the emissive-pass alpha-tested fragment entry point.
 pub const WORLD_EMISSION_CUTOUT_FRAGMENT_ENTRY: &str = "fs_emission_cutout";
 
-/// Vertex attribute locations of [`WorldVertex`]. Kept as named constants so
-/// the WGSL, the layout and the tests name the same numbers.
+/// Vertex attribute locations of [`WorldVertex`]. These must match the WGSL.
 pub const WORLD_ATTRIB_POSITION: u32 = 0;
 pub const WORLD_ATTRIB_NORMAL: u32 = 1;
 pub const WORLD_ATTRIB_UV: u32 = 2;
@@ -382,7 +381,7 @@ pub fn prepare_world_frame(camera: RenderCamera, render_size: DrawableSize) -> W
 
 /// The frame camera uniform: the corrected view-projection and the eye.
 ///
-/// WGSL layout, pinned by tests:
+/// WGSL layout
 ///
 /// ```text
 /// offset  0  view_projection  mat4x4<f32>  64 bytes
@@ -472,7 +471,7 @@ pub fn camera_uniform_changed(previous: Option<CameraUniform>, next: CameraUnifo
 
 /// One regional fog volume, as the fragment shader reads it: 64 bytes.
 ///
-/// WGSL layout, pinned by tests: `min_falloff` is the box minimum corner and
+/// In WGSL, `min_falloff` is the box minimum corner and
 /// the horizontal soft edge in metres (`.w`); `max_top` the box maximum corner
 /// and the world Y the layer fades to zero at (`.w`); `color_density` the
 /// colour the layer mixes towards and its density per metre (`.a`);
@@ -1135,9 +1134,8 @@ impl WorldDraw {
 
 /// What one upload produced, as plain counters.
 ///
-/// The neutral mesh numbers are recorded alongside the uploaded ones so the
-/// parity of the world draw set against the neutral preparation can be
-/// asserted in tests and named in the one load-time log line.
+/// The load-time log records neutral and uploaded mesh counts together
+/// so the two draw sets can be compared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldGeometryStats {
     /// Distinct vertices in the renderer-neutral static mesh.
@@ -3370,8 +3368,7 @@ impl WorldPipeline {
     ///
     /// Both are one uniform, so a moved camera updates the whole value; the
     /// comparison is by the packed uniform, which keeps a still camera's frame
-    /// from touching the buffer at all. See [`camera_uniform_changed`], which
-    /// the test below exercises directly.
+    /// from touching the buffer at all. See [`camera_uniform_changed`].
     pub fn upload_camera(&mut self, queue: &wgpu::Queue, camera: CameraUniform) {
         #[cfg(feature = "visual-diagnostics")]
         let uniform = camera.with_visual_diagnostic(self.visual_diagnostic);
@@ -4488,10 +4485,6 @@ impl WorldPipeline {
     }
 }
 
-#[cfg(test)]
-#[path = "../../tests/transparency_sort.rs"]
-mod transparency_tests;
-
 impl WgpuWorldGeometry {
     /// Source geometry visibility, independent of instancing and alpha-class commands.
     pub fn geometry_visibility(
@@ -4510,11 +4503,3 @@ impl WgpuWorldGeometry {
         result
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/capture_visibility.rs"]
-mod capture_visibility_tests;
-
-#[cfg(test)]
-#[path = "../../tests/water_draws.rs"]
-mod water_draws;

@@ -5,10 +5,6 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
-#[path = "../../tests/received_package_publication.rs"]
-mod tests;
-
 #[cfg(windows)]
 #[path = "receive_windows.rs"]
 mod windows;

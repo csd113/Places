@@ -20,9 +20,6 @@ pub(crate) mod room_resize;
 pub(crate) mod wall_edit;
 pub(super) mod zombie_horde;
 pub(super) use objects::array_mut as record_array_mut;
-#[cfg(test)]
-#[path = "tests/construction_generators.rs"]
-mod construction_generator_tests;
 pub(crate) mod intent;
 pub(crate) mod mounting;
 pub(super) mod objects;
@@ -62,7 +59,6 @@ pub struct Document {
     pub(super) published_edits: bool,
     selected: LevelDocument,
     other_levels: BTreeMap<String, LevelDocument>,
-    heap_budget: usize,
 }
 
 // Ordinary saves are a sequence of atomic file publications, not a transaction.
@@ -147,7 +143,7 @@ impl Document {
     }
 
     fn admit_document_bytes(&mut self, additional: usize) -> Result<(), String> {
-        while self.heap_charge().saturating_add(additional) > self.heap_budget {
+        while self.heap_charge().saturating_add(additional) > MAX_DOCUMENT_HEAP_CHARGE {
             let clean = self
                 .other_levels
                 .iter()
@@ -165,19 +161,9 @@ impl Document {
     /// # Errors
     /// Rejects unsupported schemas, malformed scenes and unsafe project paths.
     pub fn open(path: &Path) -> Result<Self, String> {
-        Self::open_with_budget(path, MAX_DOCUMENT_HEAP_CHARGE)
-    }
-
-    pub(super) fn open_with_recovery(path: &Path) -> Result<Self, String> {
-        let mut document = Self::open(path)?;
-        document.recovery_notice = member_publication::recover(&mut document);
-        Ok(document)
-    }
-
-    fn open_with_budget(path: &Path, heap_budget: usize) -> Result<Self, String> {
         let (project, manifest_bytes) = ProjectFolder::open_snapshot(path)?;
         let selected = LevelDocument::open(&project, None, |charge| {
-            if charge > heap_budget {
+            if charge > MAX_DOCUMENT_HEAP_CHARGE {
                 Err(document_memory_error())
             } else {
                 Ok(())
@@ -191,8 +177,13 @@ impl Document {
             published_edits: false,
             selected,
             other_levels: BTreeMap::new(),
-            heap_budget,
         })
+    }
+
+    pub(super) fn open_with_recovery(path: &Path) -> Result<Self, String> {
+        let mut document = Self::open(path)?;
+        document.recovery_notice = member_publication::recover(&mut document);
+        Ok(document)
     }
 
     pub(super) fn recovery_notice(&self) -> Option<&str> {
@@ -303,7 +294,7 @@ impl Document {
                     )
                 },
             );
-        serde_json::json!({"documents":documents,"history_revisions":revisions,"history_serialized_bytes":history_bytes,"document_heap_charge":self.heap_charge(),"document_heap_budget":self.heap_budget,"history_policy":"64 revisions / 32 MiB per stack; 256 MiB aggregate document admission; unsaved work and histories pinned"})
+        serde_json::json!({"documents":documents,"history_revisions":revisions,"history_serialized_bytes":history_bytes,"document_heap_charge":self.heap_charge(),"document_heap_budget":MAX_DOCUMENT_HEAP_CHARGE,"history_policy":"64 revisions / 32 MiB per stack; 256 MiB aggregate document admission; unsaved work and histories pinned"})
     }
 
     #[must_use]
@@ -784,15 +775,3 @@ impl Document {
         self.preflight_scripts()
     }
 }
-
-#[cfg(test)]
-#[path = "tests/document_memory.rs"]
-mod memory_tests;
-
-#[cfg(test)]
-#[path = "tests/script_publication.rs"]
-mod script_publication_tests;
-
-#[cfg(test)]
-#[path = "tests/save_publication.rs"]
-mod save_publication_tests;

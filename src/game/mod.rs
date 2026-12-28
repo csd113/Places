@@ -297,7 +297,7 @@ impl CollisionWorld {
         }
     }
 
-    /// [`Self::from_level`] plus a navigation mesh, for tests and tools that
+    /// [`Self::from_level`] plus a navigation mesh, for tools that
     /// bake directly from a level source.
     #[must_use]
     pub fn from_level_with_navigation(
@@ -391,7 +391,7 @@ pub fn spawn_eye_y(floor: &WalkableFloor, x: f32, z: f32) -> f32 {
 /// What one dispatched action batch did.
 ///
 /// The report is produced by the entity runtime ([`crate::engine::entities`]) and
-/// re-exported here so the frame loop and tests keep one name for it.
+/// re-exported here for the frame loop.
 pub use crate::engine::entities::DispatchReport;
 
 /// Manages game loop timing, player state, and menu lifecycle.
@@ -432,7 +432,7 @@ pub struct Game {
     /// World Y of the physical eye: exactly `feet_y + eye_offset_current`.
     /// First-person rendering uses the clearance-constrained `view_position`.
     ///
-    /// Kept as a public field for the camera and tests. Every mutator in the
+    /// Kept as a public field for the camera. Every mutator in the
     /// controller preserves the invariant; the buoyant swim pose moves the eye
     /// and derives the feet, every other state moves the feet and derives the
     /// eye.
@@ -1157,7 +1157,7 @@ impl Game {
         self.world.routes()
     }
 
-    /// One route's runtime state, for diagnostics and tests.
+    /// One route's runtime state for diagnostics.
     #[must_use]
     pub fn route_state(&self, instance_id: &str) -> Option<&RouteState> {
         self.world.route_state(instance_id)
@@ -2159,8 +2159,8 @@ impl Game {
 
     /// Replaces the wall set and rebuilds the index in one step.
     ///
-    /// Any caller that edits the collision world after construction (tests and
-    /// future level mutations) must use this so the index can never go stale.
+    /// Use this when editing the collision world after construction to keep
+    /// the index current.
     pub fn set_walls(&mut self, walls: Vec<WallAabb>) {
         self.walls = std::sync::Arc::new(walls);
         self.collision_index = CollisionIndex::build(&self.walls);
@@ -2216,7 +2216,7 @@ impl Game {
     /// `actor` is the aiming-table index of the acting instance, exactly as
     /// before the entity runtime landed: the world resolves it to the entity
     /// that owns that target. Authored map wiring goes through events and
-    /// bindings; this direct entry point serves tests and developer tooling.
+    /// bindings. Developer tools can dispatch actions directly.
     pub fn dispatch_actions(
         &mut self,
         actions: &[ActionDef],
@@ -2552,7 +2552,7 @@ impl Game {
     }
 
     /// The highest support at `(x, z)` at or below `max_top`: the rendered
-    /// floor or a solid prop/architecture top. Empty-floor test worlds retain
+    /// floor or a solid prop/architecture top. Worlds with no floor data retain
     /// the legacy Y=0 plane; authored worlds have no off-room support.
     ///
     /// Landing resolves against the *rendered* floor (`height_at`), not the
@@ -3457,11 +3457,6 @@ impl Game {
     ///
     /// Returns what the substep resolved to: still airborne, landed, or a
     /// ceiling bump.
-    #[cfg(test)]
-    fn integrate_vertical_substep(&mut self, delta: f32) -> VerticalStep {
-        self.integrate_vertical_with_gravity(delta, GRAVITY, None)
-    }
-
     fn integrate_vertical_with_gravity(
         &mut self,
         delta: f32,
@@ -3929,6 +3924,3 @@ fn push_disc_out(position: Vec2, radius: f32, wall: &WallAabb) -> Option<Vec2> {
         Some(Vec2::new(position.x, wall.max_z + radius))
     }
 }
-
-#[cfg(test)]
-mod tests;

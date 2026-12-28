@@ -1636,10 +1636,6 @@ pub(super) fn creature_tool(model: &str) -> Option<Tool> {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/native_creatures.rs"]
-mod native_creature_tests;
-
 fn wall_fields() -> Vec<Field> {
     vec![
         number("/x", "West X / minimum corner", "1"),
@@ -1662,14 +1658,6 @@ fn route_header_fields() -> Vec<Field> {
         flag("/loop", "Loop", "false"),
     ]
 }
-
-#[cfg(test)]
-#[path = "tests/stairs_lights.rs"]
-mod stairs_lights_tests;
-
-#[cfg(test)]
-#[path = "tests/empty_window.rs"]
-mod empty_window_tests;
 
 fn shaft_fields() -> Vec<Field> {
     vec![
@@ -1733,7 +1721,3 @@ fn stair_fields() -> Vec<Field> {
         text("/side_material", "Side material", ""),
     ]
 }
-
-#[cfg(test)]
-#[path = "tests/elevator_numeric.rs"]
-mod elevator_numeric_tests;

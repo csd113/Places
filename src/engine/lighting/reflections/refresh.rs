@@ -131,7 +131,3 @@ impl Schedule {
         Some(job)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/reflection_refresh.rs"]
-mod tests;

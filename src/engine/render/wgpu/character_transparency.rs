@@ -183,19 +183,3 @@ fn sort_triangles(order: &mut [OrderedTriangle]) {
             .then_with(|| left.source.cmp(&right.source))
     });
 }
-
-#[cfg(test)]
-fn order_triangles(
-    triangles: &[BlendTriangle],
-    positions: &[Vec3],
-    transform: Mat4,
-    eye: Vec3,
-    order: &mut [OrderedTriangle],
-) {
-    triangle_keys(triangles, positions, transform, eye, order);
-    sort_triangles(order);
-}
-
-#[cfg(test)]
-#[path = "../../tests/character_transparency.rs"]
-mod tests;

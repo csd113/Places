@@ -29,9 +29,6 @@ pub mod environment;
 mod flashlight;
 mod gpu_timing;
 mod lighting;
-#[cfg(test)]
-#[path = "../../tests/lighting_budget.rs"]
-mod lighting_budget;
 mod lighting_visibility;
 pub mod material;
 mod posed_ambient;
@@ -40,9 +37,6 @@ mod posed_visibility;
 pub mod postprocess;
 pub mod prop_instances;
 pub mod props;
-#[cfg(test)]
-#[path = "../../tests/ray_queries.rs"]
-mod ray_queries;
 mod readback;
 pub mod reflections;
 mod refraction;

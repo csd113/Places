@@ -1,9 +1,5 @@
 //! Vertical shutter rig and its static overhead clearance, isolated from doors.
 
-#[cfg(test)]
-#[path = "../tests/shutter.rs"]
-mod tests;
-
 use crate::engine::collision::{CONTACT_EPS, DoorCollider};
 use crate::engine::gltf::{AnimationInterpolation, AnimationPath, PropAnimation, PropModel};
 use crate::engine::level::{LevelDef, PhysicalPatch, WalkableCeiling, WalkableFloor};

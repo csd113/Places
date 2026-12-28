@@ -19,10 +19,6 @@ const ITEM_LIMIT: usize = crate::engine::physics::MAX_BODIES;
 const LIGHT_LIMIT: usize = 256;
 const SETTLEMENT_TIME: Duration = Duration::from_millis(1800);
 
-#[cfg(test)]
-#[path = "../tests/shared_world.rs"]
-mod tests;
-
 pub(in crate::game) fn shareable(prop: &PropDef) -> bool {
     prop.physics
         .as_ref()

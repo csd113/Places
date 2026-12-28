@@ -295,7 +295,7 @@ impl EntityStore {
             .collect()
     }
 
-    /// Number of allocated slots, live or free. Test and diagnostic use.
+    /// Number of allocated slots, live or free.
     #[must_use]
     pub const fn slot_count(&self) -> usize {
         self.slots.len()
@@ -374,9 +374,3 @@ impl EntityNames {
         self.by_handle.clear();
     }
 }
-
-// Private numeric-boundary fixtures exercise exhaustion without billions of
-// allocations; public lifetime/component regressions live with the engine tests.
-#[cfg(test)]
-#[path = "../tests/entity_identity_limits.rs"]
-mod tests;

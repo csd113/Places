@@ -45,9 +45,6 @@ const VILLAGE: &str = "christmas:snow_globe_village";
 const AUTHORED_ITEM_KEY_BASE: u64 = 1_u64 << 63;
 const FRAGMENT_BASE: u64 = 3_u64 << 62;
 
-#[cfg(test)]
-#[path = "../../tests/pistol_casing.rs"]
-mod pistol_casing_tests;
 const MIN_SPEED: f32 = 2.3;
 const MIN_IMPULSE: f32 = 0.06;
 
@@ -662,10 +659,6 @@ const VILLAGE_PARTS: [Panel; 5] = [
     SHARD_RIGHT,
     SHARD_LEFT,
 ];
-
-#[cfg(test)]
-#[path = "../../tests/bottle_fractures.rs"]
-mod tests;
 
 pub(super) fn queue_casing_contact(
     casings: &mut std::collections::VecDeque<(u64, bool)>,

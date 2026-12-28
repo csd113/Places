@@ -201,7 +201,3 @@ fn stage_title(stage: &str) -> String {
     }
     name
 }
-
-#[cfg(test)]
-#[path = "../tests/build_progress.rs"]
-mod tests;

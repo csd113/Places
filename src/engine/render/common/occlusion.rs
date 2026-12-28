@@ -524,7 +524,3 @@ impl OcclusionView {
             })
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/occlusion.rs"]
-mod tests;

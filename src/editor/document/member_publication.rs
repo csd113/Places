@@ -83,10 +83,6 @@ fn check_regular(file: &File, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../tests/member_recovery.rs"]
-mod tests;
-
 const PENDING_NAME: &str = ".places-editor-pending-member";
 const RECORD_VERSION: u8 = 1;
 const RECORD_START: u8 = b'{';

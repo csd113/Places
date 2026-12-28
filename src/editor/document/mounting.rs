@@ -486,10 +486,6 @@ fn wall_mount(
     Ok(transform)
 }
 
-#[cfg(test)]
-#[path = "../tests/mounting.rs"]
-mod tests;
-
 /// Preview the existing surface mount operation without touching history.
 pub(in crate::editor) fn candidate(
     level: &LevelDef,

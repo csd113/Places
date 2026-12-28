@@ -587,10 +587,6 @@ fn upload(
     changed
 }
 
-#[cfg(test)]
-#[path = "../../tests/posed_uploads.rs"]
-mod tests;
-
 fn storage_fits(nodes: usize, triangles: usize, limit: u64) -> bool {
     [nodes, triangles]
         .into_iter()

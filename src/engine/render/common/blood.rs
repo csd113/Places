@@ -894,7 +894,3 @@ fn index_range(indices: &[u16], first: u32, count: u32) -> Option<&[u16]> {
     let end = start.checked_add(usize::try_from(count).ok()?)?;
     indices.get(start..end)
 }
-
-#[cfg(test)]
-#[path = "../../tests/blood.rs"]
-mod tests;

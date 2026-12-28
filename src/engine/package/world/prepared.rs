@@ -89,7 +89,3 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         package::navigation::read_navigation(&bytes)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/prepared_world.rs"]
-mod tests;

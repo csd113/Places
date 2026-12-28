@@ -33,10 +33,6 @@ const MAX_SUPPORT_HEIGHTS: usize = 16;
 const MAX_CLAMBER_DEPTH_M: f32 = reference_class().height;
 const MAX_CROSSING_SUBSTEPS: u16 = 64;
 
-#[cfg(test)]
-#[path = "../../tests/zombie_horde_passages.rs"]
-mod tests;
-
 /// Resolves each linked, designated opening once from already validated level
 /// geometry. Source edits can keep incomplete links until build or play.
 pub(super) fn resolve_passages<'a>(

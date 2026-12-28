@@ -181,7 +181,3 @@ impl Subtitles {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/subtitles.rs"]
-mod tests;

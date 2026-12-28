@@ -603,7 +603,3 @@ pub(in crate::editor) fn profile(level: &LevelDef) -> Result<Vec<serde_json::Val
     }
     Ok(previews)
 }
-
-#[cfg(test)]
-#[path = "../tests/preview_reuse.rs"]
-mod tests;

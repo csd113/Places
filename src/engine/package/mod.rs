@@ -37,7 +37,7 @@
 //!
 //! The writer lives in the same module tree so the compiler and the player can
 //! never drift: the writer produces exactly what the reader accepts, and both
-//! share the validation boundaries exercised in `src/engine/tests/package_loading.rs`.
+//! share the same validation boundaries.
 
 pub mod archive;
 pub mod binary;

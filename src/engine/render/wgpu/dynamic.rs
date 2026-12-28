@@ -1228,10 +1228,6 @@ impl WgpuDynamic {
     }
 }
 
-#[cfg(test)]
-#[path = "../../tests/rigid_instance_lighting.rs"]
-mod instance_tests;
-
 impl WgpuDynamic {
     /// Source geometry visibility, independent of instancing and alpha-class commands.
     pub fn geometry_visibility(

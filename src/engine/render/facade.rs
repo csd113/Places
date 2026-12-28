@@ -728,8 +728,7 @@ impl Renderer {
         self.renderer.set_runtime_emission(key, scale)
     }
 
-    /// Live runtime-spawned object count (spawned-object budget
-    /// diagnostics/tests).
+    /// Live runtime-spawned object count for budget diagnostics.
     #[must_use]
     pub fn runtime_spawn_count(&self) -> usize {
         self.renderer.runtime_spawn_count()

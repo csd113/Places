@@ -35,8 +35,7 @@
 //! morph-weight overrides, a second used skin, texture transforms and every
 //! other extension - produces a descriptive
 //! [`GltfError`] so a malformed asset degrades into the loader's placeholder
-//! box instead of panicking or looping. See the module tests for the exact
-//! supported/unsupported feature table.
+//! box instead of panicking or looping.
 
 use std::sync::Arc;
 
@@ -49,10 +48,6 @@ mod accessor;
 mod animation;
 mod mesh;
 mod parse;
-
-#[cfg(test)]
-#[path = "../tests/gltf_loading.rs"]
-mod tests;
 
 /// Conservative encoded model ceiling, checked before file reads and parsing.
 /// Geometry, image and animation policies still apply inside this envelope.

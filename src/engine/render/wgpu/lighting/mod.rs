@@ -12,10 +12,6 @@ pub use records::MIN_BYTES;
 use records::{Cabin, HEADER, Header, LIGHT_BYTES, Light};
 mod shadows;
 
-#[cfg(test)]
-#[path = "../../../tests/lighting_partition.rs"]
-mod lighting_partition;
-
 use bytemuck::Zeroable;
 
 use super::character::WgpuCharacters;

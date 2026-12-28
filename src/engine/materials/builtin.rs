@@ -14,12 +14,10 @@ pub enum BuiltinImage {
 }
 
 impl BuiltinImage {
-    /// Decodes an immutable build resource. Tests pin every dimension and RGBA
-    /// byte against the reviewed sheets, so a failure identifies a
-    /// broken repository build rather than malformed user content.
+    /// Decodes an immutable build resource. A failure indicates a broken build.
     #[expect(
         clippy::expect_used,
-        reason = "Only this closed set of immutable include_bytes images can reach the decoder; tests validate their dimensions and complete pixel hashes before shipping."
+        reason = "Only the fixed engine images embedded with include_bytes! reach this accessor. External images use fallible decoding."
     )]
     pub(crate) fn decode(self) -> RawImage {
         let bytes: &[u8] = match self {

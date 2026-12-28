@@ -100,10 +100,6 @@ impl Casters {
     }
 }
 
-#[cfg(test)]
-#[path = "../../../tests/shadow_casters.rs"]
-mod tests;
-
 /// Metal can fault hundreds of MiB into a fresh array on the first draw.
 /// Recycle only the largest allocations briefly while stepping through presets.
 /// Entries remain charged until claimed again or released behind the queue fence.

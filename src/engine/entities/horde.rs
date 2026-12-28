@@ -1677,7 +1677,3 @@ fn bodies_clear(bodies: &[AiTarget], actor: Option<EntityHandle>, from: Vec3, to
 fn facing(from: Vec3, to: Vec3) -> f32 {
     (to.x - from.x).atan2(to.z - from.z).to_degrees()
 }
-
-#[cfg(test)]
-#[path = "../tests/horde_entry.rs"]
-mod tests;

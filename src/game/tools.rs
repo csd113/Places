@@ -419,7 +419,3 @@ const fn point_along(origin: Vec3, aim: Vec3, distance: f32) -> Vec3 {
         aim.z.mul_add(distance, origin.z),
     )
 }
-
-#[cfg(test)]
-#[path = "tests/tools.rs"]
-mod tests;

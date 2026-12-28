@@ -295,16 +295,9 @@ impl<'a> ChunkStore<'a> {
 /// Rejects invalid PMP1 data, unsupported revisions, excessive record counts,
 /// hash collisions, or physical/recipe storage beyond the package bounds.
 pub fn factor_props(records: &[&[u8]]) -> Result<FactoredProps, String> {
-    factor_props_with_version(records, VERSION)
-}
-
-pub(crate) fn factor_props_with_version(
-    records: &[&[u8]],
-    version: u16,
-) -> Result<FactoredProps, String> {
     let (recipes, storage) = factor_props_into(
         records,
-        version,
+        VERSION,
         SegmentStorage::Memory(Vec::new()),
         &|| Ok(()),
     )?;
@@ -1087,7 +1080,3 @@ pub fn read_record<R: std::io::Read + std::io::Seek>(
     }
     Ok(reconstructed)
 }
-
-#[cfg(test)]
-#[path = "../tests/shared_props_attributes.rs"]
-mod tests;

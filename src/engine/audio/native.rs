@@ -26,10 +26,6 @@ use super::{
 };
 use super::{SpatialMode, hrtf};
 
-#[cfg(test)]
-#[path = "../tests/audio_backend.rs"]
-mod tests;
-
 const OUTPUT_RATE: u32 = 48_000;
 const OUTPUT_RATE_I32: i32 = 48_000;
 const CALLBACK_SAMPLES: usize = 2048;

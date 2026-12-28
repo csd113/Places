@@ -131,16 +131,6 @@ impl Document {
         resize_walls(&mut raw, self.level(), old, edge, old_edge, delta)?;
         Ok(raw)
     }
-    #[cfg(test)]
-    pub(crate) fn resize_room_edge(
-        &mut self,
-        id: ObjectId,
-        edge: Edge,
-        delta: f32,
-    ) -> Result<(), String> {
-        let raw = self.room_edge_raw(id, edge, delta)?;
-        self.accept_edit(raw)
-    }
 }
 
 fn check_support(level: &LevelDef, old: &RoomDef, new: &RoomDef) -> Result<(), String> {

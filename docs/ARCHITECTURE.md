@@ -321,6 +321,7 @@ extra network field is needed.
 | `maps/compiled/` | Loose local exports; not the source of truth |
 | `maps/levels/` | Release map inventory and distribution notes |
 | `maps/archive/` | Retired editable sources retained outside the release inventory |
+| `tests/` | Python verification scripts and [native and map fixtures](../tests/fixtures/levels/README.md) |
 
 ## Read the four guides
 
@@ -332,7 +333,7 @@ extra network field is needed.
 Useful existing references:
 
 - [Editor controls and workflow, including spawn templates](EDITOR.md#basic-authoring)
-- [Installation, paths and source verification](INSTALLATION.md)
+- [Installation and paths](INSTALLATION.md) and [source verification](INSTALLATION.md#desktop-verification-from-source)
 - [Map distribution](../maps/levels/README.md)
 - [0.14.0 release notes](0.14.0/README.md)
 

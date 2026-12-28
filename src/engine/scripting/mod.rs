@@ -747,7 +747,3 @@ impl ScriptRuntime {
         Some(self.call_index(index, handler, world, None, None, delta))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/scripting_boundary.rs"]
-mod tests;

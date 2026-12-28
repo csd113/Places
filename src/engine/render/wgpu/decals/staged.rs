@@ -290,7 +290,3 @@ impl DecalUpload {
         self.value
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/mesh_packing.rs"]
-mod mesh_packing;

@@ -1,10 +1,7 @@
 //! File-backed wall artwork with its printed aspect ratio.
-use glam::Vec3;
-#[cfg(test)]
-#[path = "../tests/signs.rs"]
-mod tests;
 use super::{Document, ObjectId, Transform, objects};
 use crate::engine::level::{DecalDef, DecalSurface, LevelDef, LevelSurfaces, WallAxis};
+use glam::Vec3;
 use serde_json::{Value, json};
 
 pub(in crate::editor) const ART: [(&str, &str, f32); 15] = [

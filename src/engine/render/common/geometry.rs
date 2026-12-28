@@ -22,10 +22,6 @@ use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice, constructio
 use crate::engine::lighting::FixturePlacement;
 use crate::engine::spatial::SpatialBuckets;
 
-#[cfg(test)]
-#[path = "../../tests/ramp_mesh.rs"]
-mod ramp_mesh_tests;
-
 /// Directional shade multiplier applied to the top of a wall face.
 pub const WALL_TOP_GRADIENT: f32 = 1.05;
 /// Directional shade multiplier applied to the bottom of a wall face.

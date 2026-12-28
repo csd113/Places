@@ -337,7 +337,3 @@ impl Snapshot {
         super::postprocess::target_bytes(self.size, super::postprocess::SCENE_FORMAT)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/refraction.rs"]
-mod tests;

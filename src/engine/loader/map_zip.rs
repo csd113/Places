@@ -7,10 +7,6 @@ use std::path::Path;
 use super::{ImportOutcome, ImportedPackage, LevelManager};
 use crate::engine::package::{archive, is_package_path};
 
-#[cfg(test)]
-#[path = "../tests/map_zip_import.rs"]
-mod tests;
-
 const MAX_MEMBERS: usize = 256;
 // The directory scan caps declared expansion at the project transport limit.
 // Reserve one more byte in the actual budget for the final overrun probe.

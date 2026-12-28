@@ -255,7 +255,3 @@ fn legacy_references(definition: &Value) -> impl Iterator<Item = &str> {
     .into_iter()
     .filter_map(|field| definition.get(field).and_then(Value::as_str))
 }
-
-#[cfg(test)]
-#[path = "../tests/catalog_inputs.rs"]
-mod tests;

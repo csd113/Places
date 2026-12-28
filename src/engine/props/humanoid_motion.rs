@@ -186,31 +186,6 @@ const TWO_HAND_INTERACTIONS: &[&str] = &[
     "door_close_generic",
 ];
 
-#[cfg(test)]
-pub fn required_clips() -> impl Iterator<Item = &'static str> {
-    [
-        GESTURES,
-        SEAT_VARIATIONS,
-        SEAT_TRANSITIONS,
-        TRAVEL,
-        INTERACTIONS,
-        TWO_HAND_INTERACTIONS,
-        &[
-            "walk",
-            "run",
-            "crouch_idle",
-            "crouch_walk",
-            "wave",
-            "point",
-            "turn_to_face_left",
-            "turn_to_face_right",
-        ],
-    ]
-    .into_iter()
-    .flatten()
-    .copied()
-}
-
 impl Supplement {
     fn clip_groups(self) -> [&'static [&'static str]; 5] {
         let feltling = self.model == super::feltling_carry::BASE_MODEL;

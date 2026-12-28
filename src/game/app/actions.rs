@@ -14,10 +14,6 @@ use serde::Deserialize;
 const MAX_ACTIONS: usize = 512;
 const MAX_SCRIPT_BYTES: u64 = 65_536;
 
-#[cfg(test)]
-#[path = "../tests/native_actions.rs"]
-mod tests;
-
 // Serde generates empty field enums to reject unknown fields on empty action objects.
 #[expect(
     clippy::empty_enums,

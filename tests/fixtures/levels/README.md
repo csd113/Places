@@ -1,8 +1,8 @@
 # Internal test maps
 
 These authored levels sit outside the playable release roster. Many have
-manual or native checks that complement smaller CPU tests. Preserve negative
-and boundary controls even when they are not playable.
+manual or native checks. Preserve negative and boundary controls even when
+they are not playable.
 
 ## Counting
 
@@ -81,4 +81,4 @@ PLACES_STATE_ROOT=/tmp/places-fixture PLACES_LEVEL=test_room ./target/release/pl
 
 `water_flow.json` is the stage 3 manual water example: west still, centre +X
 0.8 m/s, east −X 1.6 m/s; matching floating/dense props and bank geometry.
-Explicit native authoring/acceptance only; Cargo tests use tiny metadata worlds.
+Use it for explicit native authoring and acceptance checks.

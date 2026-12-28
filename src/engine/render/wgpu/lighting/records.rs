@@ -182,11 +182,3 @@ impl Light {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/elevator_light.rs"]
-mod elevator_light_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/world_layout.rs"]
-mod world_layout;

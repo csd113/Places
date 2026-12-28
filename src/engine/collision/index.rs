@@ -230,13 +230,13 @@ impl CollisionIndex {
         self.boxes
     }
 
-    /// Cell edge, in metres (diagnostics and tests).
+    /// Cell edge in metres.
     #[must_use]
     pub const fn cell_metres(&self) -> f32 {
         self.cell_m
     }
 
-    /// Cell counts, for diagnostics and tests.
+    /// Cell counts for diagnostics.
     #[must_use]
     pub const fn cells(&self) -> (u32, u32) {
         (self.cells_x, self.cells_z)

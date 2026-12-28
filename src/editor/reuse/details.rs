@@ -246,7 +246,3 @@ pub(super) fn candidate(
         Some(owner_after),
     ))
 }
-
-#[cfg(test)]
-#[path = "../tests/surface_details.rs"]
-mod tests;

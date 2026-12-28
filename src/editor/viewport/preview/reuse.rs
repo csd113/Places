@@ -35,14 +35,6 @@ impl BuildOwner {
 }
 
 impl Reuse {
-    #[cfg(test)]
-    pub(super) fn display_owner_only(&mut self) -> Option<Arc<LevelBuild>> {
-        let entry = self.previous.as_mut()?;
-        let displayed = entry.build.get()?;
-        entry.build = BuildOwner::Displayed(Arc::downgrade(&displayed));
-        Some(displayed)
-    }
-
     pub fn build(
         &mut self,
         level: &LevelDef,

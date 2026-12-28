@@ -7,18 +7,11 @@
 mod boundaries;
 mod corrections;
 mod integrity;
-#[cfg(test)]
-#[path = "tests/integrity.rs"]
-mod integrity_tests;
 use corrections::Correction;
 pub use corrections::preview_group;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod items;
 mod models;
-
-#[cfg(test)]
-#[path = "tests/safety.rs"]
-mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

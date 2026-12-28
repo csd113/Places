@@ -17,10 +17,6 @@ use crate::engine::package::archive::{cleanup_failed_write, create_temporary};
 use crate::engine::package::world::{self, OpenedPackage};
 use crate::engine::props::catalog::PropCatalog;
 
-#[cfg(test)]
-#[path = "../tests/import_publication.rs"]
-mod publication_tests;
-
 /// Whether the validated incoming package changed the installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportOutcome {

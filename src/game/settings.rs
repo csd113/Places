@@ -41,7 +41,7 @@ pub const DEFAULT_SETTINGS_PATH: &str = "settings.json";
 /// Width of the window a fresh installation opens with.
 ///
 /// Places is a desktop game: this is the one authoritative default, referenced
-/// by window creation, the settings model and the tests. Nothing else may
+/// by window creation and the settings model. Nothing else may
 /// hard-code a startup window dimension.
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1920;
 /// Height of the window a fresh installation opens with.
@@ -1539,10 +1539,8 @@ impl Settings {
 
     /// Loads settings from a JSON file, falling back safely to defaults on missing/corrupt data.
     ///
-    /// A file that cannot be read or parsed yields the defaults; this entry
-    /// point is used by tests and callers that want the raw behaviour. The
-    /// persistent load path is [`Self::load_or_default`], which additionally
-    /// reports and preserves a malformed file.
+    /// The persistent load path [`Self::load_or_default`] also reports and
+    /// preserves a malformed file.
     pub fn load_or_default_from_path<P: AsRef<Path>>(path: P) -> Self {
         let settings_path = path.as_ref();
         if !settings_path.exists() {
@@ -1584,7 +1582,7 @@ impl Settings {
         Ok(Self::load_or_default_reporting(Self::default_path()?))
     }
 
-    /// [`Self::load_or_default`] against an explicit path, for tests.
+    /// [`Self::load_or_default`] against an explicit path.
     #[must_use]
     pub fn load_or_default_reporting<P: AsRef<Path>>(path: P) -> Self {
         let settings_path = path.as_ref();
@@ -1642,23 +1640,6 @@ impl Settings {
             })?;
         }
         Ok(())
-    }
-
-    /// [`Self::ensure_saved`] against an explicit path, for tests.
-    pub fn ensure_saved_to_path<P: AsRef<Path>>(&self, path: P) {
-        let bindings_path = path.as_ref();
-        if bindings_path.exists() {
-            return;
-        }
-        if let Err(error) = self.save_to_path(bindings_path) {
-            crate::engine::logging::warn_once(
-                format!("settings-unwritable:{}", bindings_path.display()),
-                format!(
-                    "[settings] cannot create {}: {error}; changes will not persist",
-                    bindings_path.display()
-                ),
-            );
-        }
     }
 
     /// Saves current settings to the persistent state path.

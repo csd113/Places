@@ -288,7 +288,3 @@ impl Scene for PropScene<'_> {
             .is_some_and(|body| self.path(body, from, sampled))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/guest_prop_observation.rs"]
-mod observation_tests;

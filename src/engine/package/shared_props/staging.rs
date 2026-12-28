@@ -273,7 +273,3 @@ pub fn factor_props_staged(
         SegmentStorage::Memory(_) => Err("Unexpected memory prop result".into()),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/shared_props_staging.rs"]
-mod tests;

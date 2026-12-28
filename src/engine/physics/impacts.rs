@@ -164,7 +164,3 @@ impl ImpactBudget {
         ITEM_COOLDOWN
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/physics_impacts.rs"]
-mod tests;

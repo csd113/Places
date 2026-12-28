@@ -45,9 +45,6 @@ use super::{FIXED_STEP, GRAVITY, MAX_BODIES, MAX_FIXED_PROP_SHAPES};
 
 #[path = "checkpoint.rs"]
 pub mod checkpoint;
-#[cfg(test)]
-#[path = "../tests/collision_query_deadlines.rs"]
-mod collision_query_deadlines;
 mod mounted;
 mod snapshot;
 

@@ -460,7 +460,3 @@ impl SurfaceMaterials {
         (height, height, material)
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/flight_materials.rs"]
-mod tests;

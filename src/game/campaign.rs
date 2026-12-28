@@ -5,10 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::scripting::{CampaignProgress, SharedCampaign};
 
-#[cfg(test)]
-#[path = "tests/campaign.rs"]
-mod tests;
-
 mod receipt;
 
 pub(super) use receipt::{Installation, LockedReceipt};

@@ -32,9 +32,8 @@ pub struct StartupMark {
 
 /// The pure startup timeline behind the process-wide trace.
 ///
-/// Deliberately separate from the `PLACES_VERBOSE` gate and the global storage:
-/// the accumulation, the bounded capacity and the report format are exercised
-/// by unit tests without printing anything.
+/// Accumulation and report formatting are independent of the `PLACES_VERBOSE`
+/// gate and global storage.
 #[derive(Debug)]
 pub struct StartupTimeline {
     start: Instant,

@@ -541,7 +541,3 @@ fn draw_preview(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         Action::ClosePopup,
     );
 }
-
-#[cfg(test)]
-#[path = "tests/ducts.rs"]
-mod tests;

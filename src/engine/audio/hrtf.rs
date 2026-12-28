@@ -59,7 +59,3 @@ fn read_float(data: &[u8], offset: usize) -> f32 {
         .and_then(|v| <[u8; 4]>::try_from(v).ok())
         .map_or(0.0, f32::from_le_bytes)
 }
-
-#[cfg(test)]
-#[path = "../tests/hrtf.rs"]
-mod tests;

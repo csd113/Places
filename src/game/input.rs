@@ -6,7 +6,7 @@ use crate::game::settings::KeyBindings;
 /// One gameplay control the player can hold.
 ///
 /// The held controls live as bits in [`InputState`]; this enum is the named
-/// handle used by the event handler, the player simulation and the tests.
+/// handle used by the event handler and the player simulation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// Walk towards the way the camera faces.
@@ -61,7 +61,7 @@ impl Control {
 /// Every gameplay control, in bit order.
 ///
 /// The developer move script iterates this table so a scripted release always
-/// covers every control the script names; tests use it to drive each binding.
+/// covers every control the script names.
 pub const ALL_CONTROLS: [Control; 13] = [
     Control::MoveForward,
     Control::MoveBackward,

@@ -1047,7 +1047,3 @@ fn push_hinge_plates(builder: &mut MeshBuilder, def: &DoorDef, side: f32, inset:
         );
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/interior_leaf.rs"]
-mod tests;

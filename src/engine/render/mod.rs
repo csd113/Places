@@ -6,8 +6,6 @@
 
 mod common;
 pub(crate) use common::canonical_props::share_canonical_props;
-#[cfg(test)]
-pub(crate) use common::elevators::fixed_landings as elevator_landings;
 pub use common::prop_vertices::PropVertices;
 pub(crate) use common::props::override_material_textures as override_prop_textures;
 pub(crate) use common::subtract_rectangles;
@@ -24,19 +22,6 @@ pub use common::camera::RenderCamera;
 pub(crate) use common::character::PhysicalCharacterPose;
 pub(crate) use common::level_build::prepare_compiled_level_geometry;
 use common::light_transport::prepare_runtime_transport;
-#[cfg(test)]
-pub(crate) fn test_surface_scene(
-    level: &crate::engine::level::LevelDef,
-) -> Result<std::sync::Arc<crate::engine::lighting::transport::TransportScene>, String> {
-    common::light_transport::build_surface_scene(
-        level,
-        &build_level_geometry(level),
-        &[],
-        &crate::engine::materials::MaterialTable::default(),
-    )
-    .map(|(scene, _)| scene)
-    .ok_or_else(|| "no caster geometry".to_owned())
-}
 pub use common::materials::MaterialRenderState;
 pub use common::reflections::routing_from_mesh;
 pub use common::stats::{

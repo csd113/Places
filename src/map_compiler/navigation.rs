@@ -143,7 +143,7 @@ struct BakeCell {
 ///
 /// # Errors
 /// Returns a named error for invalid metadata, bounded allocation limits or
-/// region overflow. No shipped-map build is required by ordinary Rust tests.
+/// region overflow.
 #[expect(
     clippy::too_many_lines,
     reason = "Own the ordered worker, topology and region stages of building one complete navigation grid."

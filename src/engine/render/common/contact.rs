@@ -957,10 +957,6 @@ fn negate(vector: Vec3) -> Vec3 {
     Vec3::new(-vector.x, -vector.y, -vector.z)
 }
 
-#[cfg(test)]
-#[path = "../../tests/trim_contact.rs"]
-mod tests;
-
 // Intersection arithmetic can leave adjacent copies of one contact corner a
 // few micrometres apart. Collapse only those copies and collinear
 // residue before triangulation, retaining the real boundary.

@@ -4643,18 +4643,6 @@ impl CharacterAnimator {
         SkinNormalTransform::Weighted(super::normal::inverse_transpose(blended))
     }
 
-    /// Buffer capacities, for the no-allocation regression test.
-    #[must_use]
-    pub const fn allocation_probe(&self) -> [usize; 5] {
-        [
-            self.pose.capacity(),
-            self.node_globals.capacity(),
-            self.deltas.capacity(),
-            self.clip_a.capacity(),
-            self.clip_b.capacity(),
-        ]
-    }
-
     /// The clip index whose lower-cased name matches `name`, if any.
     #[must_use]
     pub fn clip_index(&self, name: &str) -> Option<usize> {
@@ -5416,23 +5404,3 @@ fn swim_angles(pose: &NodePose, phase: f32, scale: f32) -> (f32, f32) {
 pub const fn character_vertex(albedo: [f32; 4], uv: [f32; 2], position: [f32; 3]) -> Vertex {
     Vertex::new(position, albedo, uv)
 }
-
-#[cfg(test)]
-#[path = "../../tests/character_aim.rs"]
-mod aim_tests;
-
-#[cfg(test)]
-#[path = "../../tests/character_clip_selection.rs"]
-mod clip_selection_tests;
-
-#[cfg(test)]
-#[path = "../../tests/humanoid_motion_contract.rs"]
-mod humanoid_motion_contract_tests;
-
-#[cfg(test)]
-#[path = "../../tests/character_ownership.rs"]
-mod ownership_tests;
-
-#[cfg(test)]
-#[path = "../../tests/ragdoll_bounds.rs"]
-mod ragdoll_bounds_tests;

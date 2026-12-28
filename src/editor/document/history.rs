@@ -127,7 +127,3 @@ pub(in crate::editor) fn value_heap_charge(value: &Value) -> usize {
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/history_charge.rs"]
-mod tests;

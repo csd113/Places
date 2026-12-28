@@ -143,7 +143,7 @@ impl MaterialRenderState {
 /// active quality level into one description, applying exactly the rules the
 /// reference renderer's `static_surface_state` applied for a floor, ceiling or
 /// wall. It references the neutral material table by index and never names a
-/// GPU object, so the renderer and the tests share it.
+/// GPU object.
 ///
 /// Fixture, prop-placeholder and decal keys never bind a level material, so
 /// they resolve to the plain state (fallback texture, no response, opaque, no

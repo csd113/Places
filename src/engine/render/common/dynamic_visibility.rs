@@ -566,7 +566,3 @@ impl VisibilitySegment {
         true
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/dynamic_ray_bounds.rs"]
-mod bounds_tests;

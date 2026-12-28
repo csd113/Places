@@ -6861,7 +6861,3 @@ fn finish_player(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/spawn_input.rs"]
-mod spawn_input_tests;

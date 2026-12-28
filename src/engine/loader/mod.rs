@@ -90,5 +90,5 @@ impl LoadedLevel {
 ///
 /// The parser lives with the catalog that stores those colours
 /// ([`crate::engine::assets`]); this re-export keeps the level loader's existing call
-/// sites and tests unchanged.
+/// sites unchanged.
 pub use crate::engine::assets::parse_hex_color;

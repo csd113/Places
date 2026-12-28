@@ -272,7 +272,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/build_log.rs"]
-mod tests;

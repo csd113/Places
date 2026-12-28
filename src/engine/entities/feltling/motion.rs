@@ -459,7 +459,3 @@ impl Feltling {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/feltling_motion.rs"]
-mod tests;

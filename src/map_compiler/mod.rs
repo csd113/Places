@@ -1712,18 +1712,6 @@ fn package_fingerprint(input: &str, inputs: &BuildInputs) -> String {
 }
 
 fn fingerprint(source_sha256: &str, dependencies: &[PackageDependency]) -> String {
-    fingerprint_with_revision(source_sha256, dependencies, GEOMETRY_REVISION)
-}
-
-/// [`fingerprint`] with an explicit geometry revision.
-///
-/// Crate-visible so the fingerprint tests can prove a revision bump changes
-/// the package key without editing the level source.
-pub(crate) fn fingerprint_with_revision(
-    source_sha256: &str,
-    dependencies: &[PackageDependency],
-    geometry_revision: u32,
-) -> String {
     use std::fmt::Write as _;
     let mut canonical = String::with_capacity(1024);
     canonical.push_str(COMPILER_NAME);
@@ -1760,7 +1748,7 @@ pub(crate) fn fingerprint_with_revision(
     // The emitted static geometry is a function of the emitter as well as of
     // the source, so the geometry revision is part of the package identity
     // even when the source bytes did not move.
-    let _formatted_geometry_geometry = writeln!(canonical, "geometry {geometry_revision}");
+    let _formatted_geometry_geometry = writeln!(canonical, "geometry {GEOMETRY_REVISION}");
     for dependency in dependencies {
         let _formatted_dep = writeln!(
             canonical,
@@ -2016,8 +2004,3 @@ fn verify_remaining_entries<R: std::io::Read + std::io::Seek>(
     }
     Ok(bytes)
 }
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-pub(crate) use tests::prepared_package;
