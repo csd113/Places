@@ -2271,12 +2271,12 @@
   },
   "outdoor:grass_patch_large": {
     "path": "editor/previews/82daebe8b3e37a7e1e3c7e02.webp",
-    "sha256": "c27c0f88635cbb050120a0bdba4b5a3ce7fb5961adcb1d4f1421aeed49827a98",
+    "sha256": "8b92c94c3a594b534719f01a66f348ddda03f5e7cad26d7c4ac5215877457529",
     "source": "environments/outdoor/props/grass_patch_large.glb"
   },
   "outdoor:grass_patch_small": {
     "path": "editor/previews/86a88b6dd2c1f74071a03720.webp",
-    "sha256": "a4700b483de71a838b03c53d302060f318f09d41d75030e44317b177d64011ce",
+    "sha256": "716de690846749534c0b3d74a403a2138aa46f3f1b2eb20c40205cbc2a3f86a1",
     "source": "environments/outdoor/props/grass_patch_small.glb"
   },
   "outdoor:house_01_corner_trim": {
@@ -2866,7 +2866,7 @@
   },
   "winter:ice_fragment": {
     "path": "editor/previews/3570fbddef3a4dbad14f3cfc.webp",
-    "sha256": "f5e5bac24bf73ff1e4f7cbccfcf106c14c11889c34880b4d4904da8ad482a613",
+    "sha256": "aff6a3431b9f93e8c38f9827b587573123e76c383de11aa2d657e04f5ea0b3df",
     "source": "environments/winter/props/ice_fragment.glb"
   },
   "winter:icicle_cluster_mixed": {
