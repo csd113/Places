@@ -8701,6 +8701,56 @@ CC BY 4.0 attribution and modification history appear in the Sketchfab
 models section above.
 
 ========================================================================
+Places environment refresh - Arcade surfaces and prop atlases
+License: Creative Commons CC0 1.0 Universal for the following source textures
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Carpet016 by ambientCG
+https://ambientcg.com/a/Carpet016
+Pile detail fitted under the six redrawn Places carpet patterns.
+  assets/environments/arcade/textures/floors/carpet_arcade_grid_01.webp
+  assets/environments/arcade/textures/floors/carpet_cosmic_bowl_01.webp
+  assets/environments/arcade/textures/floors/carpet_geometric_01.webp
+  assets/environments/arcade/textures/floors/carpet_neon_confetti_01.webp
+  assets/environments/arcade/textures/floors/carpet_retro_swirl_01.webp
+  assets/environments/arcade/textures/floors/carpet_starburst_01.webp
+
+White Maple Veneer by Jenelle van Heerden (Poly Haven)
+https://polyhaven.com/a/white_maple_veneer
+Grain fitted to each existing lane board, colour and joint.
+  assets/environments/arcade/textures/floors/lane_wood_01.webp
+
+OfficeCeiling001 by ambientCG
+https://ambientcg.com/a/OfficeCeiling001
+Pinhole detail fitted to the existing panel colour and joints.
+  assets/environments/arcade/textures/ceilings/ceiling_acoustic_01.webp
+
+Plaster001 and PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/Plaster001
+https://ambientcg.com/a/PaintedPlaster017
+Relief fitted to the existing wall paints. The navy wall uses Plaster001 only.
+  assets/environments/arcade/textures/walls/wall_navy_01.webp
+  assets/environments/arcade/textures/walls/wall_party_purple_01.webp
+
+Metal009, Plastic010 and Leather037 by ambientCG
+https://ambientcg.com/a/Metal009
+https://ambientcg.com/a/Plastic010
+https://ambientcg.com/a/Leather037
+Fine metal, plastic and vinyl grain fitted to the existing palettes and UV
+layouts. Leather037 is used only on the bench upholstery.
+  assets/environments/arcade/textures/floors/gutter_dark_01.webp
+  assets/environments/arcade/props/cabinet_{action,fighting,racing,scifi,shooter}.glb
+  assets/environments/arcade/props/pinball_{comet,cosmic}.glb
+  assets/environments/arcade/props/{vending_machine,change_machine}.glb
+  assets/environments/arcade/props/score_monitor{,_inactive}.glb
+  assets/environments/arcade/props/{neon_bowl,blacklight_fixture}.glb
+  assets/environments/arcade/props/bench_three_seat_{blue_red_blue,red_blue_red}.glb
+  assets/environments/arcade/props/{fixed_chair_blue,fixed_chair_red,pedestal_table}.glb
+  assets/environments/arcade/props/{ball_rack,ball_return,bowling_pin}.glb
+  assets/environments/arcade/props/bowling_ball_{black,burgundy,cobalt,green,marbled,purple,red}.glb
+  assets/environments/arcade/props/{soda_bottle,litter_bottle_fallen,litter_can}.glb
+
+========================================================================
 Places Laboratory - chamber surfaces and service panel
 Creative Commons CC0 1.0 Universal
 https://creativecommons.org/publicdomain/zero/1.0/

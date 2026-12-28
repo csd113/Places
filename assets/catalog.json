@@ -9251,7 +9251,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_cosmic_bowl_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_cosmic_bowl_uv_mask_01",
@@ -9293,7 +9293,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_neon_confetti_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_neon_confetti_uv_mask_01",
@@ -9335,7 +9335,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_starburst_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_starburst_uv_mask_01",
@@ -9377,7 +9377,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_retro_swirl_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_retro_swirl_uv_mask_01",
@@ -9419,7 +9419,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_geometric_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_geometric_uv_mask_01",
@@ -9461,7 +9461,7 @@
       "source": "file",
       "model": "environments/arcade/textures/floors/carpet_arcade_grid_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
+      "description": "Opaque seamless 2048-square native artwork redrawn from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
     {
       "id": "arcade:tex_carpet_arcade_grid_uv_mask_01",
@@ -9651,7 +9651,7 @@
       "source": "file",
       "surface": "wall",
       "model": "environments/arcade/textures/walls/wall_party_purple_01.webp",
-      "description": "Seamless dark-purple commercial roller stipple; retained 1024 master, ordinary non-emissive 256 native."
+      "description": "Seamless dark-purple commercial roller stipple; retained 1024 master, ordinary non-emissive 2048 native."
     },
     {
       "id": "arcade:wall_party_purple_01",

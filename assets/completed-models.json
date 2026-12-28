@@ -837,9 +837,9 @@
     ]
   },
   "environments/arcade/props/ball_rack.glb": {
-    "sha256": "2d0854adc06b14320ce9b2b19ec486c745f4ab632485354b16c0d54031f5bdee",
+    "sha256": "50e5ce8adb254116f5d00c83942626e70060515cd0177c5feb481e8fbd362050",
     "triangles": 432,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:ball_rack"
     ],
@@ -855,9 +855,9 @@
     ]
   },
   "environments/arcade/props/ball_return.glb": {
-    "sha256": "dfb8dce2d5a61b88079d92845cec99fe7a0928d2e77bda3fff0ed5f8b68154ed",
+    "sha256": "23e241af7defc7cc13c554c4517bdcee66fc6c823f9ade0093e274934e9b5608",
     "triangles": 452,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:ball_return"
     ],
@@ -873,9 +873,9 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_blue_red_blue.glb": {
-    "sha256": "b1826eba19920a5244de5b8c8df881d4e3aa932857909f7338239587f1fbdde7",
+    "sha256": "ace448d603dda4bef42d277303974bcc604b726246c11aaf117943fd5f4dd3cd",
     "triangles": 1620,
-    "texture_edge": 128,
+    "texture_edge": 1024,
     "identities": [
       "arcade:bench_three_seat_blue_red_blue"
     ],
@@ -891,9 +891,9 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_red_blue_red.glb": {
-    "sha256": "d887a913b0995828d1195bcb6d52d778a503f67f276c2b127756362ddd8774be",
+    "sha256": "c3e3a97f7b4abb0f49e13035fcfec4f956656a69e69409289778385573746ed1",
     "triangles": 1620,
-    "texture_edge": 128,
+    "texture_edge": 1024,
     "identities": [
       "arcade:bench_three_seat_red_blue_red"
     ],
@@ -909,9 +909,9 @@
     ]
   },
   "environments/arcade/props/blacklight_fixture.glb": {
-    "sha256": "1df8a44192a68ce05605555139eefc968318493222ce275d0405a02a1383313c",
+    "sha256": "008a822cc2142108822114909b138da001ddbe3f0b3c3cf7e56defcd03c58386",
     "triangles": 456,
-    "texture_edge": 256,
+    "texture_edge": 1024,
     "identities": [
       "arcade:blacklight_fixture"
     ],
@@ -927,9 +927,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_black.glb": {
-    "sha256": "1a08487336cbf6b0839f565fd85a12b805c853c46e0008a159d62a043e9ca0c8",
+    "sha256": "4736079c9d727ba54cd461d57b64c425b684eeb616a6bb581707b93608a2232b",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_black"
     ],
@@ -945,9 +945,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_burgundy.glb": {
-    "sha256": "3053c1aaaecd188bd811e2bd7168f782c8c3d11bf93c93d8db53380d57e2bb48",
+    "sha256": "0d1388477da9d6cb8e4517862e0a130aa3f02554656373bc60578f6f15fc0b53",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_burgundy"
     ],
@@ -963,9 +963,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_cobalt.glb": {
-    "sha256": "0f406b96db7a89f70dc70d75443779fcf4017492d75232897a0f75c8fc208437",
+    "sha256": "6922b050d9c31498a2b10f4741ef6895606351def975e1a80d0051c22095977c",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_cobalt"
     ],
@@ -981,9 +981,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_green.glb": {
-    "sha256": "e8324aca8af46d9370165baec6c130bd6192ae2664067bcb016dc6b7c4147c82",
+    "sha256": "263ba9774c52559b4abf5989e0567a9af48716ffb99c3811cb6a51375dd1e407",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_green"
     ],
@@ -999,9 +999,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_marbled.glb": {
-    "sha256": "22c8a0393ec88ce708fac00ce5e72dbc3a3a4d7c5bc4407432fb3a7d4d73d087",
+    "sha256": "d0ad3cdb3500a2494c62c1f1eb1d3978f4b67ccac3ce58632f03c0cf461cfc0f",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_marbled"
     ],
@@ -1017,9 +1017,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_purple.glb": {
-    "sha256": "f0b98fb7e39898bebb297f291f73a9688e14ec6b15479e73d4dde1f46fffc660",
+    "sha256": "489b223998d394d2f7b2ed72db79f1fb62bd008b862559522e213964e064da72",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_purple"
     ],
@@ -1035,9 +1035,9 @@
     ]
   },
   "environments/arcade/props/bowling_ball_red.glb": {
-    "sha256": "806c8ec6c8a05bcdbdb14a780ea0bd0a6113243459d86bea5f74e082bb71b103",
+    "sha256": "e441b6da5cb2d96645de49c68c1fce7886238c8216994d0688896d376e0fec3f",
     "triangles": 654,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_ball_red"
     ],
@@ -1053,9 +1053,9 @@
     ]
   },
   "environments/arcade/props/bowling_pin.glb": {
-    "sha256": "c2072c095373014d289e4232f0ca656ff1ff46fa3a4cae2f0eb2e2c1a82e4d5f",
+    "sha256": "f348c4fcf4c8244ff441a32cca52e89342800b1f59383193803a8da9e5f45c72",
     "triangles": 356,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:bowling_pin"
     ],
@@ -1071,9 +1071,9 @@
     ]
   },
   "environments/arcade/props/cabinet_action.glb": {
-    "sha256": "b8ab6ad0d48e1fd8c2d3bfd52b876e994ab6ea054ca448d16aad5d59b58537f5",
+    "sha256": "0313245dc89b6d19c7cad98f6955c22e9838b6b4024554127429c1560b3711ae",
     "triangles": 1822,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:cabinet_action"
     ],
@@ -1089,9 +1089,9 @@
     ]
   },
   "environments/arcade/props/cabinet_fighting.glb": {
-    "sha256": "4f2d0d165b49bd11557689642dff97fe6347791bfd992b8e7070b8820e48e2a3",
+    "sha256": "58f8230873bc379bfb91466110d3f42a4681ec4e1fd74eee9c117ec0ccdd5b88",
     "triangles": 2430,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:cabinet_fighting"
     ],
@@ -1107,9 +1107,9 @@
     ]
   },
   "environments/arcade/props/cabinet_racing.glb": {
-    "sha256": "332c4ff2191793413ac2e5c0bb25283a890e36c547d6225af755ff1410b771aa",
+    "sha256": "b7c0fb2637cc865ea276e6eebe9245d6c38cca5da4ccc23a8c2b5fba4aa7a0e4",
     "triangles": 2058,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:cabinet_racing"
     ],
@@ -1125,9 +1125,9 @@
     ]
   },
   "environments/arcade/props/cabinet_scifi.glb": {
-    "sha256": "fed4ab3e6b58e39790b105b960a66fad4bd4996b37236438190a2621a276590d",
+    "sha256": "af739e19de59c1ed748c60706cb5538c2e61b1b8015a73d256bcf2edfd6b3ab2",
     "triangles": 1826,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:cabinet_scifi"
     ],
@@ -1143,9 +1143,9 @@
     ]
   },
   "environments/arcade/props/cabinet_shooter.glb": {
-    "sha256": "3f78b365543ca1036cb8794eb84f81274bb9a3625c1d0060c2be3b2fe9d7cc68",
+    "sha256": "f30a15bf752c622036620f94cdecee585fd009ca1441809812bb8d57ae56e975",
     "triangles": 1822,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:cabinet_shooter"
     ],
@@ -1179,9 +1179,9 @@
     ]
   },
   "environments/arcade/props/change_machine.glb": {
-    "sha256": "ff3e5ba7bea9f0747ceeb36c62533b4b933c37517ed191ababf1b157aa532484",
+    "sha256": "c47aea9703a0b2c7bf646cfd7caebceadc0ff5433ad8a28ab99d7e7a94ec8b09",
     "triangles": 788,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:change_machine"
     ],
@@ -1197,9 +1197,9 @@
     ]
   },
   "environments/arcade/props/fixed_chair_blue.glb": {
-    "sha256": "acd59fdd2558440bc345c627c3128f59d079da4e15a6fc401821a692ff42c419",
+    "sha256": "2ebf7e92eba71565cc944f8fe947d4ace549304ad09059ed9b94a8ca50445e60",
     "triangles": 244,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "arcade:fixed_chair_blue"
     ],
@@ -1215,9 +1215,9 @@
     ]
   },
   "environments/arcade/props/fixed_chair_red.glb": {
-    "sha256": "febba81040f7f455616ccf05807469350d482dfca47c9d52e13c34f8da820137",
+    "sha256": "baf72f6a14257f4f3dc4a755e3de4f2db69eb706ee75f9476e799d7b07508032",
     "triangles": 244,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "arcade:fixed_chair_red"
     ],
@@ -1269,9 +1269,9 @@
     ]
   },
   "environments/arcade/props/litter_bottle_fallen.glb": {
-    "sha256": "e8de170b50672397146d87124fe5a13bf3e98d59218cae552e894e050b897ac7",
+    "sha256": "fb9a9c5664108a7f9bdf7cbc1b910c99baac7ccddf75c00b4f975398e3ffe9f0",
     "triangles": 500,
-    "texture_edge": 512,
+    "texture_edge": 1024,
     "identities": [
       "arcade:litter_bottle_fallen"
     ],
@@ -1287,9 +1287,9 @@
     ]
   },
   "environments/arcade/props/litter_can.glb": {
-    "sha256": "8804bf15e5c1749b91069d8f60a4a3e25a48bbd3ba5ecc4afb6a3a2873511247",
+    "sha256": "4ff1bd2209923fe25f282b66e7ccd738557a75d23f49c4f7512ed15a9de40961",
     "triangles": 440,
-    "texture_edge": 512,
+    "texture_edge": 1024,
     "identities": [
       "arcade:litter_can"
     ],
@@ -1359,9 +1359,9 @@
     ]
   },
   "environments/arcade/props/neon_bowl.glb": {
-    "sha256": "bfa244b340cb05c62e00051e2042cd576c4f845adc4050361e2c3c428c065a10",
+    "sha256": "ce3a027e3a4fc30ea49d70f89c7abba49ca45f2413ffddd1b04cd06ed87c36d3",
     "triangles": 1548,
-    "texture_edge": 256,
+    "texture_edge": 1024,
     "identities": [
       "arcade:neon_bowl"
     ],
@@ -1377,9 +1377,9 @@
     ]
   },
   "environments/arcade/props/pedestal_table.glb": {
-    "sha256": "fe267b63375de2395f3face662686de5c334cb36f89ffc3e27867ad68f3a09af",
+    "sha256": "e06429d771a464837b7adbaaeaf4c37f126552f0ee43dd410ba9fa6242c08274",
     "triangles": 364,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "arcade:pedestal_table"
     ],
@@ -1395,9 +1395,9 @@
     ]
   },
   "environments/arcade/props/pinball_comet.glb": {
-    "sha256": "72da85dbd32c2851f3976c640205451274b3fd5f5014c55248c92849e6c10da4",
+    "sha256": "93eccee76572b49b4a2e7bbc11cfe7042063a378bb53c41c320f3212e59f7e56",
     "triangles": 1532,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:pinball_comet"
     ],
@@ -1413,9 +1413,9 @@
     ]
   },
   "environments/arcade/props/pinball_cosmic.glb": {
-    "sha256": "4c334221c43afce2242bd81543da19cb7deb2576baf4c1aca1dd11459ba3e6f9",
+    "sha256": "2de96f556da8c6a45bf23c61d342c8aae1f70f81a886fb3973be37e8d34c36ec",
     "triangles": 1532,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:pinball_cosmic"
     ],
@@ -1431,9 +1431,9 @@
     ]
   },
   "environments/arcade/props/score_monitor.glb": {
-    "sha256": "4dd1c748d356dd3e449d5b6beace008f8ad88f7c2b287240bde11acfe98bd924",
+    "sha256": "58499b8b716569c9a53285cbeec66632ba84e019a80e37319cfe89e3d241d2b2",
     "triangles": 646,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:score_monitor"
     ],
@@ -1449,9 +1449,9 @@
     ]
   },
   "environments/arcade/props/score_monitor_inactive.glb": {
-    "sha256": "5fc4bdca2fc9f2027f55440b5b2b870d33dde0f826c3a1edd1d7350b052368d6",
+    "sha256": "bb9e5d1557273be384b78c283832ea7b0919b46507651a5671d90c8e31666fd2",
     "triangles": 646,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:score_monitor_inactive"
     ],
@@ -1467,9 +1467,9 @@
     ]
   },
   "environments/arcade/props/soda_bottle.glb": {
-    "sha256": "9ba1900aaa2fe2210d61c73d92579fbe55b4380f11dfd57f9907d6657f146077",
+    "sha256": "8876067804f8633b76c9843c3059df18b11f35b071a0e4b6feea7499f88c9b31",
     "triangles": 500,
-    "texture_edge": 512,
+    "texture_edge": 1024,
     "identities": [
       "arcade:soda_bottle"
     ],
@@ -1485,9 +1485,9 @@
     ]
   },
   "environments/arcade/props/vending_machine.glb": {
-    "sha256": "2ba876be1e6521b931698fd739bcfe131e2d58500df45b3336cb02412574c088",
+    "sha256": "7fe2fc84a5ab62c046e7effa1c960cfd98f1acd479a175a1cc898246eda883c5",
     "triangles": 1284,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "arcade:vending_machine"
     ],

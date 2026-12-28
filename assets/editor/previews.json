@@ -1,27 +1,27 @@
 {
   "arcade:ball_rack": {
     "path": "editor/previews/c53f8797423addcafd278531.webp",
-    "sha256": "2d0854adc06b14320ce9b2b19ec486c745f4ab632485354b16c0d54031f5bdee",
+    "sha256": "50e5ce8adb254116f5d00c83942626e70060515cd0177c5feb481e8fbd362050",
     "source": "environments/arcade/props/ball_rack.glb"
   },
   "arcade:ball_return": {
     "path": "editor/previews/90f28cf2ff5be9d36cdd126d.webp",
-    "sha256": "dfb8dce2d5a61b88079d92845cec99fe7a0928d2e77bda3fff0ed5f8b68154ed",
+    "sha256": "23e241af7defc7cc13c554c4517bdcee66fc6c823f9ade0093e274934e9b5608",
     "source": "environments/arcade/props/ball_return.glb"
   },
   "arcade:bench_three_seat_blue_red_blue": {
     "path": "editor/previews/bc2db1c05b9a546a3abe4e98.webp",
-    "sha256": "b1826eba19920a5244de5b8c8df881d4e3aa932857909f7338239587f1fbdde7",
+    "sha256": "ace448d603dda4bef42d277303974bcc604b726246c11aaf117943fd5f4dd3cd",
     "source": "environments/arcade/props/bench_three_seat_blue_red_blue.glb"
   },
   "arcade:bench_three_seat_red_blue_red": {
     "path": "editor/previews/e55d0fbebd2e4352c2d83b4c.webp",
-    "sha256": "d887a913b0995828d1195bcb6d52d778a503f67f276c2b127756362ddd8774be",
+    "sha256": "c3e3a97f7b4abb0f49e13035fcfec4f956656a69e69409289778385573746ed1",
     "source": "environments/arcade/props/bench_three_seat_red_blue_red.glb"
   },
   "arcade:blacklight_fixture": {
     "path": "editor/previews/3f7580247a9ef0e035532f2e.webp",
-    "sha256": "1df8a44192a68ce05605555139eefc968318493222ce275d0405a02a1383313c",
+    "sha256": "008a822cc2142108822114909b138da001ddbe3f0b3c3cf7e56defcd03c58386",
     "source": "environments/arcade/props/blacklight_fixture.glb"
   },
   "arcade:blacklight_tube": {
@@ -33,97 +33,97 @@
   },
   "arcade:bowling_ball_black": {
     "path": "editor/previews/ffac1a7ae28a386b3eab4c8f.webp",
-    "sha256": "1a08487336cbf6b0839f565fd85a12b805c853c46e0008a159d62a043e9ca0c8",
+    "sha256": "4736079c9d727ba54cd461d57b64c425b684eeb616a6bb581707b93608a2232b",
     "source": "environments/arcade/props/bowling_ball_black.glb"
   },
   "arcade:bowling_ball_burgundy": {
     "path": "editor/previews/02595c31aff2cb3cda982f39.webp",
-    "sha256": "3053c1aaaecd188bd811e2bd7168f782c8c3d11bf93c93d8db53380d57e2bb48",
+    "sha256": "0d1388477da9d6cb8e4517862e0a130aa3f02554656373bc60578f6f15fc0b53",
     "source": "environments/arcade/props/bowling_ball_burgundy.glb"
   },
   "arcade:bowling_ball_cobalt": {
     "path": "editor/previews/fc187ea732b9fb3a0b9d9dad.webp",
-    "sha256": "0f406b96db7a89f70dc70d75443779fcf4017492d75232897a0f75c8fc208437",
+    "sha256": "6922b050d9c31498a2b10f4741ef6895606351def975e1a80d0051c22095977c",
     "source": "environments/arcade/props/bowling_ball_cobalt.glb"
   },
   "arcade:bowling_ball_green": {
     "path": "editor/previews/54a68348536e28848e9eb329.webp",
-    "sha256": "e8324aca8af46d9370165baec6c130bd6192ae2664067bcb016dc6b7c4147c82",
+    "sha256": "263ba9774c52559b4abf5989e0567a9af48716ffb99c3811cb6a51375dd1e407",
     "source": "environments/arcade/props/bowling_ball_green.glb"
   },
   "arcade:bowling_ball_marbled": {
     "path": "editor/previews/5ddbaaa60f2efa887696e122.webp",
-    "sha256": "22c8a0393ec88ce708fac00ce5e72dbc3a3a4d7c5bc4407432fb3a7d4d73d087",
+    "sha256": "d0ad3cdb3500a2494c62c1f1eb1d3978f4b67ccac3ce58632f03c0cf461cfc0f",
     "source": "environments/arcade/props/bowling_ball_marbled.glb"
   },
   "arcade:bowling_ball_purple": {
     "path": "editor/previews/c6a15c5355a869fc9c621a06.webp",
-    "sha256": "f0b98fb7e39898bebb297f291f73a9688e14ec6b15479e73d4dde1f46fffc660",
+    "sha256": "489b223998d394d2f7b2ed72db79f1fb62bd008b862559522e213964e064da72",
     "source": "environments/arcade/props/bowling_ball_purple.glb"
   },
   "arcade:bowling_ball_red": {
     "path": "editor/previews/a9fc6962583f383bd3325c27.webp",
-    "sha256": "806c8ec6c8a05bcdbdb14a780ea0bd0a6113243459d86bea5f74e082bb71b103",
+    "sha256": "e441b6da5cb2d96645de49c68c1fce7886238c8216994d0688896d376e0fec3f",
     "source": "environments/arcade/props/bowling_ball_red.glb"
   },
   "arcade:bowling_pin": {
     "path": "editor/previews/ba1f7812445c678277aaa805.webp",
-    "sha256": "c2072c095373014d289e4232f0ca656ff1ff46fa3a4cae2f0eb2e2c1a82e4d5f",
+    "sha256": "f348c4fcf4c8244ff441a32cca52e89342800b1f59383193803a8da9e5f45c72",
     "source": "environments/arcade/props/bowling_pin.glb"
   },
   "arcade:cabinet_action": {
     "path": "editor/previews/c333b2d4cf3f24ad981b3aa2.webp",
-    "sha256": "b8ab6ad0d48e1fd8c2d3bfd52b876e994ab6ea054ca448d16aad5d59b58537f5",
+    "sha256": "0313245dc89b6d19c7cad98f6955c22e9838b6b4024554127429c1560b3711ae",
     "source": "environments/arcade/props/cabinet_action.glb"
   },
   "arcade:cabinet_fighting": {
     "path": "editor/previews/38604e9d38e13a3f71b5f29a.webp",
-    "sha256": "4f2d0d165b49bd11557689642dff97fe6347791bfd992b8e7070b8820e48e2a3",
+    "sha256": "58f8230873bc379bfb91466110d3f42a4681ec4e1fd74eee9c117ec0ccdd5b88",
     "source": "environments/arcade/props/cabinet_fighting.glb"
   },
   "arcade:cabinet_racing": {
     "path": "editor/previews/d2abcbfdb84a853f687d7943.webp",
-    "sha256": "332c4ff2191793413ac2e5c0bb25283a890e36c547d6225af755ff1410b771aa",
+    "sha256": "b7c0fb2637cc865ea276e6eebe9245d6c38cca5da4ccc23a8c2b5fba4aa7a0e4",
     "source": "environments/arcade/props/cabinet_racing.glb"
   },
   "arcade:cabinet_scifi": {
     "path": "editor/previews/90b62711a075cd2bb67180a7.webp",
-    "sha256": "fed4ab3e6b58e39790b105b960a66fad4bd4996b37236438190a2621a276590d",
+    "sha256": "af739e19de59c1ed748c60706cb5538c2e61b1b8015a73d256bcf2edfd6b3ab2",
     "source": "environments/arcade/props/cabinet_scifi.glb"
   },
   "arcade:cabinet_shooter": {
     "path": "editor/previews/9d0926689871aa7c117223b7.webp",
-    "sha256": "3f78b365543ca1036cb8794eb84f81274bb9a3625c1d0060c2be3b2fe9d7cc68",
+    "sha256": "f30a15bf752c622036620f94cdecee585fd009ca1441809812bb8d57ae56e975",
     "source": "environments/arcade/props/cabinet_shooter.glb"
   },
   "arcade:carpet_arcade_grid_01": {
     "path": "editor/previews/80f03702d8ee249f5b64e7b0.webp",
-    "sha256": "0307fe9f3e57759f368e612fba6e4960cfe9e368f7784fee62f3b02d41be27b2",
+    "sha256": "2c2b13609f52c69de530706056f9d033a61f69656f780f4bfaf8666d670d4570",
     "source": "environments/arcade/textures/floors/carpet_arcade_grid_01.webp"
   },
   "arcade:carpet_cosmic_bowl_01": {
     "path": "editor/previews/3b9eeafb75fc04d277c9eeca.webp",
-    "sha256": "de328a8ee7adc5e28ead63c16c38585de4c34e2a4f5110d488994c88235c4ba3",
+    "sha256": "b140880125c5a87ea8e43ccca7c695c219381b4402148a4024f2ea16190e0d76",
     "source": "environments/arcade/textures/floors/carpet_cosmic_bowl_01.webp"
   },
   "arcade:carpet_geometric_01": {
     "path": "editor/previews/f22b3ce5640ce972bc4151a1.webp",
-    "sha256": "14a6c6ac9b0924625a8f32d32c6a15ebbcb932bbd71602ce03fc33b12557034c",
+    "sha256": "35df51e4b0bcd480df78ce0b228f18c1b687d806f9de42f476a7971a176ce23c",
     "source": "environments/arcade/textures/floors/carpet_geometric_01.webp"
   },
   "arcade:carpet_neon_confetti_01": {
     "path": "editor/previews/d4a98e827dded66919d47873.webp",
-    "sha256": "00d4227905dfe470a9d231f0d8406f81a189d03177d7a32e9930278d5f6e64e1",
+    "sha256": "c31ce32c74bd01cad1580bf228239c4e7f01b83776481849d554e3be83860e9b",
     "source": "environments/arcade/textures/floors/carpet_neon_confetti_01.webp"
   },
   "arcade:carpet_retro_swirl_01": {
     "path": "editor/previews/1f594e6b8710ba93bdae229e.webp",
-    "sha256": "3a3dd5d1e9854aa188006f77b9ad62602d9d594ea1d9dbb305b847b080256bf6",
+    "sha256": "83cb6f734fc2f91f5d37f9bb4ee7d218db2f15577aa8c46eb96d20763daa347a",
     "source": "environments/arcade/textures/floors/carpet_retro_swirl_01.webp"
   },
   "arcade:carpet_starburst_01": {
     "path": "editor/previews/45a2e5ff50278cefa7c094c1.webp",
-    "sha256": "7a74cee924aed6c7beb18f60fc4bc94a7e4bbcb0fe19700982f22142d7822a27",
+    "sha256": "035b2ca422db7e893b489e082d6359c300124585c8f0bfd2e83fc08f4cc76c81",
     "source": "environments/arcade/textures/floors/carpet_starburst_01.webp"
   },
   "arcade:cat_plush": {
@@ -133,12 +133,12 @@
   },
   "arcade:ceiling_acoustic_01": {
     "path": "editor/previews/496ddb4018865e25b17341d1.webp",
-    "sha256": "64bccfc33529f21266effc63951c3821273b43c88438b89faadbdc94497fcd5e",
+    "sha256": "220522fe017ceb5e266cad08badacf6862ae52b372e98e25196a1fe97adbd96c",
     "source": "environments/arcade/textures/ceilings/ceiling_acoustic_01.webp"
   },
   "arcade:change_machine": {
     "path": "editor/previews/f3249556d19177ab4b34ec40.webp",
-    "sha256": "ff3e5ba7bea9f0747ceeb36c62533b4b933c37517ed191ababf1b157aa532484",
+    "sha256": "c47aea9703a0b2c7bf646cfd7caebceadc0ff5433ad8a28ab99d7e7a94ec8b09",
     "source": "environments/arcade/props/change_machine.glb"
   },
   "arcade:decal_bowling_mural_01": {
@@ -158,12 +158,12 @@
   },
   "arcade:fixed_chair_blue": {
     "path": "editor/previews/b334d23dfe27843f4039cbbc.webp",
-    "sha256": "acd59fdd2558440bc345c627c3128f59d079da4e15a6fc401821a692ff42c419",
+    "sha256": "2ebf7e92eba71565cc944f8fe947d4ace549304ad09059ed9b94a8ca50445e60",
     "source": "environments/arcade/props/fixed_chair_blue.glb"
   },
   "arcade:fixed_chair_red": {
     "path": "editor/previews/d50bb9abe4c3491077ae74e1.webp",
-    "sha256": "febba81040f7f455616ccf05807469350d482dfca47c9d52e13c34f8da820137",
+    "sha256": "baf72f6a14257f4f3dc4a755e3de4f2db69eb706ee75f9476e799d7b07508032",
     "source": "environments/arcade/props/fixed_chair_red.glb"
   },
   "arcade:fluorescent_panel_01": {
@@ -175,7 +175,7 @@
   },
   "arcade:gutter_dark_01": {
     "path": "editor/previews/485a8a72e39d9ffd6866ef4e.webp",
-    "sha256": "173ae27f1e692fcfde5cf7b9206a9550bc9dce651934013659549aaf9de24df0",
+    "sha256": "91edc03843f1e2046ce6c968f9514a012ae7eeb7946b05071c3cd4f65c87ff1c",
     "source": "environments/arcade/textures/floors/gutter_dark_01.webp"
   },
   "arcade:gutter_segment": {
@@ -190,17 +190,17 @@
   },
   "arcade:lane_wood_01": {
     "path": "editor/previews/46cf4d680ae76130fc194e6d.webp",
-    "sha256": "de23479781dc23474f53284189ed15f42d92431774c331b2f019170c6265fda5",
+    "sha256": "bab5ff4df01837d5723761c918068dc0fa36a780e6f36b36ee3a713d4268db7e",
     "source": "environments/arcade/textures/floors/lane_wood_01.webp"
   },
   "arcade:litter_bottle_fallen": {
     "path": "editor/previews/8550e758c12e82440422a305.webp",
-    "sha256": "e8de170b50672397146d87124fe5a13bf3e98d59218cae552e894e050b897ac7",
+    "sha256": "fb9a9c5664108a7f9bdf7cbc1b910c99baac7ccddf75c00b4f975398e3ffe9f0",
     "source": "environments/arcade/props/litter_bottle_fallen.glb"
   },
   "arcade:litter_can": {
     "path": "editor/previews/dfe4492f541ac5c19283c3e9.webp",
-    "sha256": "8804bf15e5c1749b91069d8f60a4a3e25a48bbd3ba5ecc4afb6a3a2873511247",
+    "sha256": "4ff1bd2209923fe25f282b66e7ccd738557a75d23f49c4f7512ed15a9de40961",
     "source": "environments/arcade/props/litter_can.glb"
   },
   "arcade:litter_cup": {
@@ -220,7 +220,7 @@
   },
   "arcade:neon_bowl": {
     "path": "editor/previews/18892a39c1774b5e27800f05.webp",
-    "sha256": "bfa244b340cb05c62e00051e2042cd576c4f845adc4050361e2c3c428c065a10",
+    "sha256": "ce3a027e3a4fc30ea49d70f89c7abba49ca45f2413ffddd1b04cd06ed87c36d3",
     "source": "environments/arcade/props/neon_bowl.glb"
   },
   "arcade:party_balloon": {
@@ -415,17 +415,17 @@
   },
   "arcade:pedestal_table": {
     "path": "editor/previews/e259f803ee2cf69541513eea.webp",
-    "sha256": "fe267b63375de2395f3face662686de5c334cb36f89ffc3e27867ad68f3a09af",
+    "sha256": "e06429d771a464837b7adbaaeaf4c37f126552f0ee43dd410ba9fa6242c08274",
     "source": "environments/arcade/props/pedestal_table.glb"
   },
   "arcade:pinball_comet": {
     "path": "editor/previews/9ad88bd59b980ccebe79221c.webp",
-    "sha256": "72da85dbd32c2851f3976c640205451274b3fd5f5014c55248c92849e6c10da4",
+    "sha256": "93eccee76572b49b4a2e7bbc11cfe7042063a378bb53c41c320f3212e59f7e56",
     "source": "environments/arcade/props/pinball_comet.glb"
   },
   "arcade:pinball_cosmic": {
     "path": "editor/previews/64d867c7e9dc34c3c338ed35.webp",
-    "sha256": "4c334221c43afce2242bd81543da19cb7deb2576baf4c1aca1dd11459ba3e6f9",
+    "sha256": "2de96f556da8c6a45bf23c61d342c8aae1f70f81a886fb3973be37e8d34c36ec",
     "source": "environments/arcade/props/pinball_cosmic.glb"
   },
   "arcade:restroom_grab_bar": {
@@ -495,32 +495,32 @@
   },
   "arcade:score_monitor": {
     "path": "editor/previews/81d9428999f8437c0ceeb63f.webp",
-    "sha256": "4dd1c748d356dd3e449d5b6beace008f8ad88f7c2b287240bde11acfe98bd924",
+    "sha256": "58499b8b716569c9a53285cbeec66632ba84e019a80e37319cfe89e3d241d2b2",
     "source": "environments/arcade/props/score_monitor.glb"
   },
   "arcade:score_monitor_inactive": {
     "path": "editor/previews/379739f21d635ca5fc4e3f2f.webp",
-    "sha256": "5fc4bdca2fc9f2027f55440b5b2b870d33dde0f826c3a1edd1d7350b052368d6",
+    "sha256": "bb9e5d1557273be384b78c283832ea7b0919b46507651a5671d90c8e31666fd2",
     "source": "environments/arcade/props/score_monitor_inactive.glb"
   },
   "arcade:soda_bottle": {
     "path": "editor/previews/b316ac46a754944a1078df59.webp",
-    "sha256": "9ba1900aaa2fe2210d61c73d92579fbe55b4380f11dfd57f9907d6657f146077",
+    "sha256": "8876067804f8633b76c9843c3059df18b11f35b071a0e4b6feea7499f88c9b31",
     "source": "environments/arcade/props/soda_bottle.glb"
   },
   "arcade:vending_machine": {
     "path": "editor/previews/d1e60e85a9888661a022a729.webp",
-    "sha256": "2ba876be1e6521b931698fd739bcfe131e2d58500df45b3336cb02412574c088",
+    "sha256": "7fe2fc84a5ab62c046e7effa1c960cfd98f1acd479a175a1cc898246eda883c5",
     "source": "environments/arcade/props/vending_machine.glb"
   },
   "arcade:wall_navy_01": {
     "path": "editor/previews/8164eb34d4c58d7734528088.webp",
-    "sha256": "ddcdf44facbd3633db076f5763f44fd8cbf56851182a022ba236ea803d42a2e2",
+    "sha256": "a3e8b25bf6cf5a2651a6a95a8418f6702750828e8758a1573364583c31a2e559",
     "source": "environments/arcade/textures/walls/wall_navy_01.webp"
   },
   "arcade:wall_party_purple_01": {
     "path": "editor/previews/a755857be4b5ca0f2609b3dc.webp",
-    "sha256": "1a46bae8572832b3416369f4a712ad98c237f383a70efaae1e914ca7fc09925e",
+    "sha256": "708c20db70c0557b251d3aaa1732ca14f858519043dd2117fe9416c3145bc3f9",
     "source": "environments/arcade/textures/walls/wall_party_purple_01.webp"
   },
   "backrooms:acoustic_cream_01": {
