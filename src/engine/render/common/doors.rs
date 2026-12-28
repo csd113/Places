@@ -846,8 +846,6 @@ fn push_interior_leaf(builder: &mut MeshBuilder, def: &DoorDef, slab_tile: f32, 
     let panel_half = (half - INTERIOR_PANEL_RECESS_M).max(half * 0.4);
     let middle_lo = middle_rail.mul_add(-0.5, def.height * 0.5);
     let middle_hi = middle_rail.mul_add(0.5, def.height * 0.5);
-    let panel_lo = bottom_rail + JOINT_OVERLAP_M;
-    let panel_hi = (def.height - top_rail - JOINT_OVERLAP_M).max(panel_lo);
     let panel_x0 = stile - JOINT_OVERLAP_M;
     let panel_x1 = def.width - stile + JOINT_OVERLAP_M;
 
@@ -870,39 +868,28 @@ fn push_interior_leaf(builder: &mut MeshBuilder, def: &DoorDef, slab_tile: f32, 
         [def.width - stile, bottom_rail, half],
         wood,
     );
-    // The recessed panels. Each is thinner than the frame around it, so both
-    // faces show a real recess; `0.93` stands in for the reduced light a
-    // recessed surface receives.
-    let upper_lo = (middle_hi - JOINT_OVERLAP_M).max(panel_lo);
-    let panel_spans = [
-        (panel_lo, middle_lo - JOINT_OVERLAP_M),
-        (upper_lo, panel_hi),
-    ];
-    let mut panelled = false;
-    for (lo, hi) in panel_spans {
-        if hi - lo < 0.08 || panel_x1 - panel_x0 < 0.08 {
-            continue;
+    // Extend each recessed panel into both adjoining rails, just as it
+    // extends into the stiles. A clearance here opens a sightline through
+    // the closed leaf for both the camera and the lighting queries.
+    let openings = [(bottom_rail, middle_lo), (middle_hi, def.height - top_rail)];
+    if panel_x1 - panel_x0 >= 0.08 && openings.iter().all(|&(lo, hi)| hi - lo >= 0.08) {
+        for (lo, hi) in openings {
+            builder.push_box(
+                [panel_x0, lo - JOINT_OVERLAP_M, -panel_half],
+                [panel_x1, hi + JOINT_OVERLAP_M, panel_half],
+                Paint::new(SLOT_LEAF, slab_tile, 0.93),
+            );
         }
-        builder.push_box(
-            [panel_x0, lo, -panel_half],
-            [panel_x1, hi, panel_half],
-            Paint::new(SLOT_LEAF, slab_tile, 0.93),
-        );
-        panelled = true;
-    }
-    if !panelled {
-        // A leaf too small to hold a panel keeps a solid slab instead of an
-        // empty gap between its stiles.
-        builder.push_box(
-            [stile, bottom_rail, -half],
-            [def.width - stile, def.height - top_rail, half],
-            wood,
-        );
-    }
-    if middle_rail > JOINT_OVERLAP_M * 2.0 {
         builder.push_box(
             [stile, middle_lo, -half],
             [def.width - stile, middle_hi, half],
+            wood,
+        );
+    } else {
+        // If only one opening fits a panel the other must still be solid.
+        builder.push_box(
+            [stile, bottom_rail, -half],
+            [def.width - stile, def.height - top_rail, half],
             wood,
         );
     }
@@ -1060,3 +1047,7 @@ fn push_hinge_plates(builder: &mut MeshBuilder, def: &DoorDef, side: f32, inset:
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/interior_leaf.rs"]
+mod tests;

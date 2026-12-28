@@ -6820,6 +6820,9 @@ impl WgpuRenderer {
         }
     }
 
+    /// The opaque receiver pass and colour pass draw the same geometry
+    /// with `LessEqual`. Keep the first pass's depth to reject hidden
+    /// shading. A missing prepass still needs a fresh clear.
     fn encode_receiver_visibility(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -6827,7 +6830,7 @@ impl WgpuRenderer {
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         layer: PathLayer,
-    ) {
+    ) -> wgpu::LoadOp<f32> {
         let capture_plane = if let PathLayer::Plane(index) = layer {
             Some(index)
         } else {
@@ -6851,7 +6854,7 @@ impl WgpuRenderer {
             self.environment.as_ref(),
         )
         else {
-            return;
+            return wgpu::LoadOp::Clear(1.0);
         };
         let checkpoint = timer.map(GpuTimer::pass_checkpoint);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -6864,7 +6867,7 @@ impl WgpuRenderer {
                 view: depth,
                 depth_ops: (!blend).then_some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -6912,17 +6915,17 @@ impl WgpuRenderer {
         if let (Some(clock), Some(start)) = (timer, checkpoint) {
             clock.record_pass_draws(start, submitted.draw_calls);
         }
-        if blend && submitted.draw_calls == 0 {
-            return;
+        if !blend || submitted.draw_calls != 0 {
+            paths.encode(
+                &self.device,
+                encoder,
+                &programs.receivers,
+                &self.static_visibility,
+                timer,
+                blend,
+            );
         }
-        paths.encode(
-            &self.device,
-            encoder,
-            &programs.receivers,
-            &self.static_visibility,
-            timer,
-            blend,
-        );
+        wgpu::LoadOp::Load
     }
 
     fn encode_opaque_scene(
@@ -6935,7 +6938,8 @@ impl WgpuRenderer {
     ) -> Option<WorldDrawTotals> {
         let (scene_view, details) = post.opaque_views(self.environment.is_some())?;
         let depth_view = post.scene_depth_view()?;
-        self.encode_receiver_visibility(encoder, depth_view, frame, timer, PathLayer::Opaque);
+        let depth_load =
+            self.encode_receiver_visibility(encoder, depth_view, frame, timer, PathLayer::Opaque);
         // Before installation this pass only clears the target. Metal's
         // vertex/fragment stage boundaries do not exist for that pass.
         let scene_timer = timer.filter(|_| {
@@ -6971,7 +6975,12 @@ impl WgpuRenderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    // An editor workspace may scissor only the colour pass.
+                    load: if workspace.is_some() {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        depth_load
+                    },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -7106,7 +7115,8 @@ impl WgpuRenderer {
             post.copy_opaque_scene(encoder, snapshot, region);
         }
         if let (Some(scene), Some(depth)) = (post.resolved_scene_view(), post.scene_depth_view()) {
-            self.encode_receiver_visibility(encoder, depth, frame, timer, PathLayer::Blend);
+            // Both transparent passes only read the opaque depth.
+            let _ = self.encode_receiver_visibility(encoder, depth, frame, timer, PathLayer::Blend);
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("places-refraction-transparency"),
@@ -7810,6 +7820,7 @@ impl WgpuRenderer {
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
         view: ReflectionView,
+        depth_load: wgpu::LoadOp<f32>,
     ) -> Option<wgpu::RenderPass<'a>> {
         let (color, depth, label, clear) = match view {
             ReflectionView::Plane(_) => {
@@ -7835,7 +7846,7 @@ impl WgpuRenderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: depth_load,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -7887,7 +7898,7 @@ impl WgpuRenderer {
         let Some((depth, layer)) = receivers else {
             return false;
         };
-        self.encode_receiver_visibility(
+        let depth_load = self.encode_receiver_visibility(
             &mut encoder,
             depth,
             &capture_frame,
@@ -7897,7 +7908,7 @@ impl WgpuRenderer {
         let checkpoint = self.gpu_timer.pass_checkpoint();
         let pass_draws;
         {
-            let Some(mut pass) = self.reflection_pass(&mut encoder, view) else {
+            let Some(mut pass) = self.reflection_pass(&mut encoder, view, depth_load) else {
                 return false;
             };
             if let ReflectionView::Plane(plane_index) = view

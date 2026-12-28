@@ -19,7 +19,22 @@ fn receiver_targets_charge_one_queue_and_only_main_view_history() {
         shared
             .saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536 + 131_072 * 8)
     );
-    assert_eq!(bytes(image, View::Capture), shared.saturating_add(128));
+    // Capture support is bounded by both the pixel count and the queue
+    // limit. Only the dummy path slot is needed alongside that scratch.
+    assert_eq!(
+        bytes(image, View::Capture),
+        shared.saturating_add(128 + 131_072 * 8)
+    );
+    assert_eq!(
+        bytes(DrawableSize::new(64, 64), View::Capture),
+        64_u64 * 64 * (48 + 8) + 2 * 40 + 128
+    );
+    // The primary queue just fits the portable 128 MiB storage binding.
+    // Preserve it and use serial support when the extension cannot fit.
+    assert_eq!(
+        bytes(DrawableSize::new(4096, 4080), View::Capture),
+        4096_u64 * 4080 * 48 + 2 * 40 + 128
+    );
     // An oversize history can fall back to the queue alone.
     assert_eq!(
         bytes(DrawableSize::new(3840, 2160), View::Main),

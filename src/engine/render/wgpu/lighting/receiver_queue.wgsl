@@ -19,6 +19,12 @@ const SUPPORT_ROW: u32 = 256u;
 
 const CELL_CAPACITY: u32 = 65536u;
 
+// On the main view, two history words per pixel separate the two queues.
+// Captures append at most one job per pixel directly after the first queue.
+fn support_index(area: u32, slot: u32) -> u32 {
+    return select(area,3u*area,arrayLength(&patches)>1u)+slot;
+}
+
 // Requests occupy the same range as extended jobs, before refinement.
 // Counting back from the cell flags also works in the refresh shader,
 // which has no screen texture binding.

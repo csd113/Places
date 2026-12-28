@@ -172,7 +172,8 @@ fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> Pro
     let normals = surface_normals(in,front_facing,0u);
     let normal = normals.receiver;
     let direction=pack_direction(normals);
-    let color = textureSample(base_texture,base_sampler,in.uv);
+    // Match shade's explicit gradients for the same cutout coverage.
+    let color = textureSampleGrad(base_texture,base_sampler,in.uv,dpdx(in.uv),dpdy(in.uv));
     let alpha = color.a * in.color.a * material.opacity * environment.opacity;
     if water_blend_pass && in.water_surface>0.5 {discard;}
     if clip && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}

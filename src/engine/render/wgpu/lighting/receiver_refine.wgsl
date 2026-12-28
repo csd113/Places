@@ -61,7 +61,7 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             if slot%(SUPPORT_ROW*4u)==0u {
                 atomicMax(&jobs.extended.height,slot/(SUPPORT_ROW*4u)+1u);
             }
-            jobs.pixels[3u*area+slot] = vec2<u32>(job.x,visible);
+            jobs.pixels[support_index(area,slot)] = vec2<u32>(job.x,visible);
             return;
         }
     }

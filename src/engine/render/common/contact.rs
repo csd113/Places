@@ -26,10 +26,43 @@ pub(super) enum PatchKind {
 struct Plane {
     normal: Vec3,
     offset: f32,
+    edge: Option<[(f32, f32); 2]>,
 }
 impl Plane {
+    const fn new(normal: Vec3, offset: f32) -> Self {
+        Self {
+            normal,
+            offset,
+            edge: None,
+        }
+    }
+
     fn distance(self, point: [f32; 3]) -> f32 {
         self.normal.dot(Vec3::from_array(point)) - self.offset
+    }
+
+    // Solving the two sides of a joint independently can round them to
+    // different coordinates. Use the actual prism corner when the cut
+    // reaches it, and preserve constant coordinates on a straight run.
+    fn intersection(self, from: Vertex, to: Vertex, fraction: f32) -> Vertex {
+        let mut hit = interpolate(from, to, fraction);
+        let Some([start, end]) = self.edge else {
+            return hit;
+        };
+        let [x, y, z] = hit.pos;
+        for (px, pz) in [start, end] {
+            if Vec3::new(x - px, 0.0, z - pz).length_squared() <= CONTACT_POINT_SQUARED {
+                hit.pos = [px, y, pz];
+                return hit;
+            }
+        }
+        if start.0.to_bits() == end.0.to_bits() {
+            hit.pos[0] = start.0;
+        }
+        if start.1.to_bits() == end.1.to_bits() {
+            hit.pos[2] = start.1;
+        }
+        hit
     }
 }
 struct Solid {
@@ -463,10 +496,7 @@ fn wall_prisms(
             let slope_z = roof(x0, z1) - start;
             let normal =
                 Vec3::new(slope_x / (x1 - x0), -1.0, slope_z / (z1 - z0)).normalize_or_zero();
-            let plane = Plane {
-                normal,
-                offset: normal.dot(Vec3::new(x0, start, z0)),
-            };
+            let plane = Plane::new(normal, normal.dot(Vec3::new(x0, start, z0)));
             if follows && let Some(top) = solid.planes.get_mut(1) {
                 *top = plane;
                 solid.bounds.max[1] = start.max(end);
@@ -505,10 +535,7 @@ fn box_prism(
             WallAxis::Z => Vec3::new(0.0, z1 - z0, -rise),
         }
         .normalize_or_zero();
-        *bottom = Plane {
-            normal,
-            offset: normal.dot(Vec3::new(x0, start_y, z0)),
-        };
+        *bottom = Plane::new(normal, normal.dot(Vec3::new(x0, start_y, z0)));
     }
     solid
 }
@@ -528,10 +555,7 @@ fn arc_prism(points: [(f32, f32); 3], heights: [f32; 3], base: f32) -> Solid {
     if normal.y < 0.0
         && let Some(plane) = solid.planes.get_mut(1)
     {
-        *plane = Plane {
-            normal,
-            offset: normal.dot(a),
-        };
+        *plane = Plane::new(normal, normal.dot(a));
     }
     solid
 }
@@ -542,16 +566,7 @@ fn prism(points: &[(f32, f32)], bottom: f32, top: f32) -> Solid {
     let centre = points.iter().fold(Vec3::ZERO, |sum, (x, z)| {
         Vec3::new(sum.x + x / divisor, 0.0, sum.z + z / divisor)
     });
-    let mut planes = vec![
-        Plane {
-            normal: Vec3::Y,
-            offset: bottom,
-        },
-        Plane {
-            normal: Vec3::NEG_Y,
-            offset: -top,
-        },
-    ];
+    let mut planes = vec![Plane::new(Vec3::Y, bottom), Plane::new(Vec3::NEG_Y, -top)];
     for (a, b) in points
         .iter()
         .zip(points.iter().cycle().skip(1))
@@ -567,6 +582,7 @@ fn prism(points: &[(f32, f32)], bottom: f32, top: f32) -> Solid {
         planes.push(Plane {
             normal,
             offset: normal.dot(origin),
+            edge: Some([*a, *b]),
         });
     }
     Solid {
@@ -620,6 +636,7 @@ fn subtract(
             Plane {
                 normal: negate(plane.normal),
                 offset: -plane.offset,
+                edge: plane.edge,
             },
         );
         if area(&outer) > 1.0e-9 {
@@ -641,7 +658,7 @@ fn clip_half(polygon: &[Vertex], plane: Plane) -> Vec<Vertex> {
     for vertex in polygon {
         let distance = plane.distance(vertex.pos);
         if (distance >= 0.0) != (previous_distance >= 0.0) {
-            out.push(interpolate(
+            out.push(plane.intersection(
                 previous,
                 *vertex,
                 previous_distance / (previous_distance - distance),
@@ -730,13 +747,7 @@ pub(super) fn clip_quad(
             (Vec3::Z, rect.z0),
             (Vec3::NEG_Z, -rect.z1),
         ] {
-            polygon = clip_half(
-                &polygon,
-                Plane {
-                    normal: axis,
-                    offset,
-                },
-            );
+            polygon = clip_half(&polygon, Plane::new(axis, offset));
         }
         polygon = clean_polygon(polygon);
         if area(&polygon) <= 1.0e-9 {
@@ -754,6 +765,135 @@ pub(super) fn clip_quad(
     for mut piece in pieces {
         emit_clipped_piece(vertices, &mut piece, normal);
     }
+}
+
+/// Merge boundaries and contact cuts can both split just one side of a
+/// shared edge. After projection a long edge and a row of shorter ones
+/// can round to different pixels. Match the cuts within one material grid
+/// before triangulation so the two sides submit identical edge endpoints.
+pub(super) fn clip_surface_grid(
+    contacts: &Contacts,
+    vertices: &mut Vec<Vertex>,
+    first: usize,
+    kind: PatchKind,
+) {
+    let Some(grid) = vertices.get(first..) else {
+        return;
+    };
+    let mut pieces = Vec::new();
+    for &[a, b, c, _, _, d] in grid.as_chunks::<6>().0 {
+        let normal = Vec3::from_array(quad_normal([a.pos, b.pos, c.pos, d.pos]));
+        for piece in contacts.clip(vec![a, b, c, d], normal, None, kind) {
+            pieces.push((piece, normal));
+        }
+    }
+    vertices.truncate(first);
+    let mut cuts = Vec::new();
+    if pieces.len() > 1 {
+        for (piece, _) in &pieces {
+            for (a, b) in perimeter(piece) {
+                cuts.push((a, Vec3::from_array(b.pos)));
+                cuts.push((b, Vec3::from_array(a.pos)));
+            }
+        }
+        cuts.sort_unstable_by(|a, b| a.0.pos[0].total_cmp(&b.0.pos[0]));
+    }
+    for (mut piece, normal) in pieces {
+        if !cuts.is_empty() && emit_joined_piece(vertices, &piece, &cuts, normal) {
+            continue;
+        }
+        emit_clipped_piece(vertices, &mut piece, normal);
+    }
+}
+
+fn perimeter(piece: &[Vertex]) -> impl Iterator<Item = (Vertex, Vertex)> {
+    piece
+        .iter()
+        .copied()
+        .zip(piece.iter().copied().cycle().skip(1))
+}
+
+// Use the same coincidence tolerance as clean_polygon. A point must
+// belong to an edge on the same line, not just lie near this boundary.
+const CONTACT_POINT_SQUARED: f32 = 4.0e-10;
+
+fn emit_joined_piece(
+    vertices: &mut Vec<Vertex>,
+    piece: &[Vertex],
+    cuts: &[(Vertex, Vec3)],
+    normal: Vec3,
+) -> bool {
+    let mut ring = Vec::with_capacity(piece.len());
+    let mut splits = Vec::new();
+    let margin = CONTACT_POINT_SQUARED.sqrt();
+    let mut first_clear = false;
+    let mut previous_clear = false;
+    let mut anchor = None;
+    for (start_vertex, end_vertex) in perimeter(piece) {
+        let origin = Vec3::from_array(start_vertex.pos);
+        let end = Vec3::from_array(end_vertex.pos);
+        let edge = difference(end, origin);
+        let length_squared = edge.length_squared();
+        let on_line = |delta: Vec3| {
+            delta.cross(edge).length_squared() <= CONTACT_POINT_SQUARED * length_squared
+        };
+        let left = cuts.partition_point(|(v, _)| v.pos[0] < origin.x.min(end.x) - margin);
+        let right = cuts.partition_point(|(v, _)| v.pos[0] <= origin.x.max(end.x) + margin);
+        splits.clear();
+        for &(vertex, adjacent) in cuts.get(left..right).unwrap_or_default() {
+            let point = Vec3::from_array(vertex.pos);
+            let delta = difference(point, origin);
+            let t = delta.dot(edge);
+            if t > 0.0
+                && t < length_squared
+                && delta.length_squared() > CONTACT_POINT_SQUARED
+                && difference(point, end).length_squared() > CONTACT_POINT_SQUARED
+                && on_line(delta)
+                && on_line(difference(adjacent, origin))
+                && !piece.contains(&vertex)
+            {
+                splits.push((t, vertex));
+            }
+        }
+        if ring.is_empty() {
+            first_clear = splits.is_empty();
+        } else if anchor.is_none() && previous_clear && splits.is_empty() {
+            anchor = Some(ring.len());
+        }
+        previous_clear = splits.is_empty();
+        ring.push(start_vertex);
+        splits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        splits.dedup_by(|a, b| {
+            difference(Vec3::from_array(a.1.pos), Vec3::from_array(b.1.pos)).length_squared()
+                <= CONTACT_POINT_SQUARED
+        });
+        ring.extend(splits.iter().map(|&(_, v)| v));
+    }
+    if ring.len() == piece.len() {
+        return false;
+    }
+    // A fan from a corner must not skip a cut on either incident edge.
+    if first_clear && previous_clear {
+        anchor = Some(0);
+    }
+    if let Some(index) = anchor {
+        ring.rotate_left(index);
+        emit_clipped_piece(vertices, &mut ring, normal);
+    } else {
+        let Some((&first, rest)) = piece.split_first() else {
+            return false;
+        };
+        let mut centre = first;
+        let mut count = 1.0_f32;
+        for &corner in rest {
+            count += 1.0;
+            centre = interpolate(centre, corner, count.recip());
+        }
+        for (a, b) in perimeter(&ring) {
+            vertices.extend([centre, a, b, centre, b, b]);
+        }
+    }
+    true
 }
 
 // Clipping preserves convexity in exact arithmetic. A rounded intersection
@@ -826,7 +966,8 @@ mod tests;
 // residue before triangulation, retaining the real boundary.
 fn clean_polygon(mut polygon: Vec<Vertex>) -> Vec<Vertex> {
     let same = |a: Vertex, b: Vertex| {
-        difference(Vec3::from_array(a.pos), Vec3::from_array(b.pos)).length_squared() <= 4.0e-10
+        difference(Vec3::from_array(a.pos), Vec3::from_array(b.pos)).length_squared()
+            <= CONTACT_POINT_SQUARED
     };
     polygon.dedup_by(|a, b| same(*a, *b));
     if polygon

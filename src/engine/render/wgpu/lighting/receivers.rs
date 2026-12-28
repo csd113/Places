@@ -124,15 +124,16 @@ impl Allocation {
         // Where the same binding has room, append the previous exact
         // endpoints, a shared scratch list for requests and extended
         // support, and a change flag per fine cell for the main pass.
-        let extended = prefix
-            .saturating_add(area.saturating_mul(16))
-            .saturating_add(CELL_BYTES)
-            .saturating_add(SUPPORT_BYTES);
-        let queue = if view == View::Main && extended <= limit {
-            extended
-        } else {
-            prefix
+        let extended = match view {
+            View::Main => prefix
+                .saturating_add(area.saturating_mul(16))
+                .saturating_add(CELL_BYTES)
+                .saturating_add(SUPPORT_BYTES),
+            // Captures have no endpoint history or cell flags. Each
+            // primary job can emit at most one structural support job.
+            View::Capture => prefix.saturating_add(area.saturating_mul(8).min(SUPPORT_BYTES)),
         };
+        let queue = if extended <= limit { extended } else { prefix };
         let (history, motion) = match view {
             View::Main => (u64::from(SLOTS).saturating_mul(SLOT_BYTES), MOTION_BYTES),
             View::Capture => (SLOT_BYTES, 0),

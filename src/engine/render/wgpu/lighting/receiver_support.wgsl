@@ -11,7 +11,7 @@ fn support(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     let index = (group.x+group.y*SUPPORT_ROW)*4u+(lane>>3u);
     let dims = textureDimensions(receivers);
     let valid = index<min(SUPPORT_LIMIT,atomicLoad(&jobs.extended.size));
-    let job = jobs.pixels[3u*dims.x*dims.y+select(0u,index,valid)];
+    let job = jobs.pixels[support_index(dims.x*dims.y,select(0u,index,valid))];
     let at = vec2<i32>(i32(job.x%dims.x),i32(job.x/dims.x));
     let sample = textureLoad(receivers,at,0);
     let p = bitcast<vec3<f32>>(sample.xyz);
