@@ -3107,8 +3107,8 @@
     ]
   },
   "environments/home/props/armchair.glb": {
-    "sha256": "cc52d5913566994a86fe40fb312a598621de4e8ad2d48163d64b15ef89a2b9c8",
-    "triangles": 3552,
+    "sha256": "4928ae046df4b99d75af9bfcaf05b916ed50933a4324b3d0f4d13ec354d6acc9",
+    "triangles": 1750,
     "justification": "Original Blender mesh uses extra geometry for the curved arms, tufted back and cushion piping. Reuses the existing 2K Home upholstery atlas.",
     "texture_edge": 2048,
     "identities": [
@@ -3144,8 +3144,8 @@
     ]
   },
   "environments/home/props/beer_bottle.glb": {
-    "sha256": "dbeff316957d35dbdc54a7d3a5ce70fb1c57aa7033e0ff82f077f1d463538955",
-    "triangles": 856,
+    "sha256": "8a526a3a1d7eab96d533dcb5e8d5ed0810366407582ec3838c673736d9d76f57",
+    "triangles": 714,
     "texture_edge": 256,
     "identities": [
       "core:beer_bottle"
@@ -3540,8 +3540,8 @@
     ]
   },
   "environments/home/props/gin_bottle.glb": {
-    "sha256": "162ccd124d25e4f2bc9110afb51e7d8658105c08a014c755f56a9574c63288be",
-    "triangles": 952,
+    "sha256": "7ee7820fc942645f2d990c270f1574914b12861adca4d9336a8e1e3ac67b1066",
+    "triangles": 890,
     "texture_edge": 256,
     "identities": [
       "core:gin_bottle"
@@ -3612,8 +3612,8 @@
     ]
   },
   "environments/home/props/mug.glb": {
-    "sha256": "8345c18732ef556be8ed5b69f6d5c91d40209fd9968dc15c8939c109f455bac2",
-    "triangles": 4932,
+    "sha256": "012fc648df38f2ca50d1a8769dd568e5b95595cf2ffc2f06cbc6fa79d875cfe2",
+    "triangles": 2398,
     "texture_edge": 0,
     "identities": [
       "home:mug"
@@ -3720,8 +3720,8 @@
     ]
   },
   "environments/home/props/sofa.glb": {
-    "sha256": "c3f8b6df4499404e255c5a4b7d56afec32b2fb1e7766c9baf745e1a48cd225bc",
-    "triangles": 5968,
+    "sha256": "670cdf5f107069b17a401d1fe56d849631a9422b98284618b0517cf0f34c91ea",
+    "triangles": 3000,
     "justification": "Original Blender mesh uses extra geometry for three shaped seat and back cushions, button tufts and piping. Reuses the existing 2K Home upholstery atlas.",
     "texture_edge": 2048,
     "identities": [
@@ -3829,8 +3829,8 @@
     ]
   },
   "environments/home/props/vodka_bottle.glb": {
-    "sha256": "fb45576a7edab3f45fd310f2a03dd1a9ef8d73f55596a5f2c811dd0872a9f041",
-    "triangles": 904,
+    "sha256": "7920a6c9fe3d07d3f53599272a6324182c38e72aa57d94c57cb6adea8ec1930d",
+    "triangles": 809,
     "texture_edge": 256,
     "identities": [
       "core:vodka_bottle"
@@ -6932,8 +6932,8 @@
     ]
   },
   "environments/home/props/wine_bottle.glb": {
-    "sha256": "fc60739d8a06885d7f91444122ff8e9ef58e9fb1ac95d1c8cb52afc8b3e2b2d1",
-    "triangles": 1000,
+    "sha256": "8134ca34a68e3dc7763808233e714587cd3a66d92899030dc698b62860cf3fce",
+    "triangles": 862,
     "texture_edge": 256,
     "identities": [
       "core:wine_bottle"
@@ -7257,8 +7257,8 @@
     ]
   },
   "shared/props/bookshelf.glb": {
-    "sha256": "10bd34dcad1d75a15343f025fb22a590c65cfdea7dceb7ebf666e7d51333934b",
-    "triangles": 5061,
+    "sha256": "3ee16c9828ecf69cd5f69cd624a2e405f8e5ada58906cbf3dd247f2e6a6e3e07",
+    "triangles": 1912,
     "texture_edge": 512,
     "identities": [
       "core:bookshelf"

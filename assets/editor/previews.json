@@ -1035,7 +1035,7 @@
   },
   "core:bookshelf": {
     "path": "editor/previews/d0ba0a0adf9d761205db5f46.webp",
-    "sha256": "10bd34dcad1d75a15343f025fb22a590c65cfdea7dceb7ebf666e7d51333934b",
+    "sha256": "3ee16c9828ecf69cd5f69cd624a2e405f8e5ada58906cbf3dd247f2e6a6e3e07",
     "source": "shared/props/bookshelf.glb"
   },
   "core:cabinet": {
@@ -1707,7 +1707,7 @@
   },
   "home:armchair": {
     "path": "editor/previews/1c8cf3cc4dadfb4697bbb3a1.webp",
-    "sha256": "cc52d5913566994a86fe40fb312a598621de4e8ad2d48163d64b15ef89a2b9c8",
+    "sha256": "4928ae046df4b99d75af9bfcaf05b916ed50933a4324b3d0f4d13ec354d6acc9",
     "source": "environments/home/props/armchair.glb"
   },
   "home:backsplash_01": {
@@ -1894,7 +1894,7 @@
   },
   "home:mug": {
     "path": "editor/previews/671fa70a973eee2ef72e2d82.webp",
-    "sha256": "8345c18732ef556be8ed5b69f6d5c91d40209fd9968dc15c8939c109f455bac2",
+    "sha256": "012fc648df38f2ca50d1a8769dd568e5b95595cf2ffc2f06cbc6fa79d875cfe2",
     "source": "environments/home/props/mug.glb"
   },
   "home:outlet": {
@@ -1929,7 +1929,7 @@
   },
   "home:sofa": {
     "path": "editor/previews/6d99da2fabfe95f4a8ffcce0.webp",
-    "sha256": "c3f8b6df4499404e255c5a4b7d56afec32b2fb1e7766c9baf745e1a48cd225bc",
+    "sha256": "670cdf5f107069b17a401d1fe56d849631a9422b98284618b0517cf0f34c91ea",
     "source": "environments/home/props/sofa.glb"
   },
   "home:spoon": {
