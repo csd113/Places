@@ -7977,8 +7977,8 @@
     ]
   },
   "environments/backrooms/props/stackable_chair_institutional.glb": {
-    "sha256": "94a92d2b736f89db024ff84cb5c09023dfc4d9c4448b38677b6c1ae53713c60b",
-    "triangles": 2110,
+    "sha256": "261da354baee3fb3bed79af3a293d5edd78c9e3d56d46aebbc114dea037abe6b",
+    "triangles": 4684,
     "texture_edge": 1024,
     "identities": [
       "backrooms:stackable_chair_institutional"
@@ -8468,8 +8468,8 @@
     ]
   },
   "environments/mall/props/storefront_mullion_2600.glb": {
-    "sha256": "0f089bf6859ad9a6deb74009874ecd88b4545c7f8593bf5df95d469c37909e0d",
-    "triangles": 60,
+    "sha256": "8d3ccc6a5fb5f397c7cf9fa7e3f596afa3642651f7d79cbdca3577793d471db0",
+    "triangles": 188,
     "texture_edge": 2048,
     "identities": [
       "mall:storefront_mullion_2600"
@@ -8486,8 +8486,8 @@
     ]
   },
   "environments/mall/props/storefront_transom_1200.glb": {
-    "sha256": "9dd7eea40b838b827748a65b184d797225c07b451db3542caf9a0cc2cf14ab39",
-    "triangles": 60,
+    "sha256": "ddfa4aa1828234696a90ce637082da7f7245a89dcc6bfb52043db5f88688fa49",
+    "triangles": 92,
     "texture_edge": 2048,
     "identities": [
       "mall:storefront_transom_1200"

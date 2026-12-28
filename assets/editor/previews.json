@@ -3384,12 +3384,12 @@
   },
   "mall:storefront_mullion_2600": {
     "path": "editor/previews/c8dda158724e2524863843f0.webp",
-    "sha256": "0f089bf6859ad9a6deb74009874ecd88b4545c7f8593bf5df95d469c37909e0d",
+    "sha256": "8d3ccc6a5fb5f397c7cf9fa7e3f596afa3642651f7d79cbdca3577793d471db0",
     "source": "environments/mall/props/storefront_mullion_2600.glb"
   },
   "mall:storefront_transom_1200": {
     "path": "editor/previews/8716aaa408ff941b234e3fe7.webp",
-    "sha256": "9dd7eea40b838b827748a65b184d797225c07b451db3542caf9a0cc2cf14ab39",
+    "sha256": "ddfa4aa1828234696a90ce637082da7f7245a89dcc6bfb52043db5f88688fa49",
     "source": "environments/mall/props/storefront_transom_1200.glb"
   },
   "mall:ivory_panel_01": {
