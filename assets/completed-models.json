@@ -3885,9 +3885,9 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_body.glb": {
-    "sha256": "5dada86c8c1a500119fbb57cc21f8fa5904506695516ee260fd8171df48aa6a9",
+    "sha256": "fa3cf404e261696ca669113107fc148084235a384c218d70f5afd0892383c2e9",
     "triangles": 1328,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "bounds_min": [
       -0.28931477665901184,
       -0.36000001430511475,
@@ -3903,7 +3903,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_conduit_clamp.glb": {
-    "sha256": "bdbf6afbd14be99e42ad8b7100f62010af4389561804fbae37c84ae3ba85086a",
+    "sha256": "57d0a964074f644e25bf151bf9b32960a9862b9615b854d27d89e472a5e800b9",
     "triangles": 212,
     "bounds_min": [
       -0.19850000739097595,
@@ -3915,13 +3915,13 @@
       0.020999999716877937,
       0.0950000062584877
     ],
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "maintenance:electrical_panel_conduit_clamp"
     ]
   },
   "environments/maintenance/props/electrical_panel_conduit_collars.glb": {
-    "sha256": "fe8bc5d55490d6084ca150d270ba6e412ce9c34511803e654128fbade10a1547",
+    "sha256": "f88dc2babb7ac7c9ac9c87892dfadad2ce8e299c4e8470ed9de48e06e72294c6",
     "triangles": 224,
     "bounds_min": [
       -0.19098076224327087,
@@ -3933,13 +3933,13 @@
       0.022999998182058334,
       0.09800000488758087
     ],
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "maintenance:electrical_panel_conduit_collars"
     ]
   },
   "environments/maintenance/props/electrical_panel_conduits.glb": {
-    "sha256": "400fc465a950f29d2e58089325c54fec86fe5fcb5a0784dc07a1ae895ffaf572",
+    "sha256": "c29d7036e31821eae1948fe996e571cf1d0675511c7a33c81f0afe77867136ea",
     "triangles": 144,
     "bounds_min": [
       -0.18497219681739807,
@@ -3951,15 +3951,15 @@
       1,
       0.09100000560283661
     ],
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "maintenance:electrical_panel_conduits"
     ]
   },
   "environments/maintenance/props/electrical_panel_door.glb": {
-    "sha256": "e3946b0f947f36c659dbcbf25b2da0310d72d73d8c64fa33948a09358e1f9370",
+    "sha256": "e8ca4eb6ede45aad2cee5228f301831a7cd53d1038e4975a222f37a217f0b3c0",
     "triangles": 336,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "bounds_min": [
       -0.01141268014907837,
       -0.3479999899864197,
@@ -3975,9 +3975,9 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_lever.glb": {
-    "sha256": "91269fc943233f785f4eaf7cc6e9ef00838e0e1aab33a9962e9394f9f9127531",
+    "sha256": "3d03c2e06e63b20f452e817139ed7b4d63f4f24a92bdfe43e517736f7d0ae2d3",
     "triangles": 124,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "bounds_min": [
       -0.03500000014901161,
       -0.019972188398241997,
@@ -6968,8 +6968,8 @@
     ]
   },
   "environments/janitor_closet/models/cleaner_jug.glb": {
-    "sha256": "649a858331114091fea8d16f296cf60a25ae7ee7e60c04437fa5abd888a5121b",
-    "triangles": 266,
+    "sha256": "dbfe1897d53facc99851033c165966137c33b3c91b5bc12e5653d5058b69c86e",
+    "triangles": 1050,
     "texture_edge": 1024,
     "identities": [
       "janitor:cleaner_jug"
@@ -6986,8 +6986,8 @@
     ]
   },
   "environments/janitor_closet/models/detergent_bottle.glb": {
-    "sha256": "b58dd805c169b18721a01ce521ece5e5a5747ff7f066e1682f85fbdcfb6391d9",
-    "triangles": 204,
+    "sha256": "3957f2c6b58d9615fbca4658b3285305f5e9846c721f0b2dee1469df59a61e0a",
+    "triangles": 1484,
     "texture_edge": 1024,
     "identities": [
       "janitor:detergent_bottle"
@@ -7004,8 +7004,8 @@
     ]
   },
   "environments/janitor_closet/models/folded_towel.glb": {
-    "sha256": "ffbc6f541cb2a8a2f1d9bf6f7dd43733c589839d9a2925169683728b0a84ebfd",
-    "triangles": 112,
+    "sha256": "a0c28dab343b73bc50c86b5eff941bece18677f4e772ebcc365fddf1aa4c6e35",
+    "triangles": 624,
     "texture_edge": 1024,
     "identities": [
       "janitor:folded_towel",
@@ -7041,8 +7041,8 @@
     ]
   },
   "environments/janitor_closet/models/lidded_storage_bin.glb": {
-    "sha256": "412cf9e4baf8ed2a250bf63deae19382b4d8a2632f3b089551b47c8e4b4fd0b8",
-    "triangles": 304,
+    "sha256": "19cf9501270f6d50a2d809ccbd11ac696878214191aa97a32357fd2d2f48fc1c",
+    "triangles": 1056,
     "texture_edge": 1024,
     "identities": [
       "janitor:lidded_storage_bin"
@@ -7059,9 +7059,9 @@
     ]
   },
   "environments/janitor_closet/models/metal_storage_rack.glb": {
-    "sha256": "fe35d2af61cadd9646628f87de0e28d3e3ff8be2323740b49bc3560b4d41c5a6",
+    "sha256": "6048a0737556fc8d4a58fd00cbbe89282da678a23eeeca575777a7809a7802e0",
     "triangles": 5336,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "janitor:metal_storage_rack"
     ],
@@ -7095,8 +7095,8 @@
     ]
   },
   "environments/janitor_closet/models/paper_towel_roll.glb": {
-    "sha256": "cb99b7e1f14238c1a0f7c1aa183e7c6f9d6a46e19df69ebfb81310db238a3bb4",
-    "triangles": 524,
+    "sha256": "21efa593d7b0759204987444eea19e80fa59aeae3d293797ff05f28a1405df26",
+    "triangles": 1548,
     "texture_edge": 1024,
     "identities": [
       "janitor:paper_towel_roll"
@@ -7131,8 +7131,8 @@
     ]
   },
   "environments/janitor_closet/models/spray_cleaner_bottle.glb": {
-    "sha256": "4f48628c5321c91b8248f7ff35cb41b5f61a5b0806e2b41ef4a828f66a303b47",
-    "triangles": 242,
+    "sha256": "233d82ddf655938afc4ff8c5a07f4da49a07bd3f427e16003c42ef51af728a71",
+    "triangles": 1286,
     "texture_edge": 1024,
     "identities": [
       "janitor:spray_cleaner_bottle"
@@ -7167,8 +7167,8 @@
     ]
   },
   "environments/janitor_closet/models/toilet_paper_roll.glb": {
-    "sha256": "883eece4ea70d646d421900773624a589026e0826ee465036bf2a2449d43c262",
-    "triangles": 524,
+    "sha256": "5dfe05a307a5fa48149f7e5442d7ea207ef0966f22fda33191f0603e7b9216b4",
+    "triangles": 1548,
     "texture_edge": 1024,
     "identities": [
       "janitor:toilet_paper_roll"
@@ -7185,8 +7185,8 @@
     ]
   },
   "environments/janitor_closet/models/utility_sink.glb": {
-    "sha256": "71c77b2b86ff483df05b63d7064d14797f3b344c0a2f0e9fd38b6f1e3ef2ac1f",
-    "triangles": 964,
+    "sha256": "20d75eee9277856e16de5524a60bc9d46290a1219f3597d4fc8932a546d12490",
+    "triangles": 3196,
     "texture_edge": 1024,
     "identities": [
       "janitor:utility_sink"

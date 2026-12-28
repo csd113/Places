@@ -1999,22 +1999,22 @@
   },
   "janitor:cleaner_jug": {
     "path": "editor/previews/9d450c43e52353e9a132e808.webp",
-    "sha256": "649a858331114091fea8d16f296cf60a25ae7ee7e60c04437fa5abd888a5121b",
+    "sha256": "dbfe1897d53facc99851033c165966137c33b3c91b5bc12e5653d5058b69c86e",
     "source": "environments/janitor_closet/models/cleaner_jug.glb"
   },
   "janitor:detergent_bottle": {
     "path": "editor/previews/9d26ecafa5139c29b03e4453.webp",
-    "sha256": "b58dd805c169b18721a01ce521ece5e5a5747ff7f066e1682f85fbdcfb6391d9",
+    "sha256": "3957f2c6b58d9615fbca4658b3285305f5e9846c721f0b2dee1469df59a61e0a",
     "source": "environments/janitor_closet/models/detergent_bottle.glb"
   },
   "janitor:folded_towel": {
     "path": "editor/previews/afa895280f3b6ed1b739159d.webp",
-    "sha256": "ffbc6f541cb2a8a2f1d9bf6f7dd43733c589839d9a2925169683728b0a84ebfd",
+    "sha256": "a0c28dab343b73bc50c86b5eff941bece18677f4e772ebcc365fddf1aa4c6e35",
     "source": "environments/janitor_closet/models/folded_towel.glb"
   },
   "janitor:folded_towel_blue": {
     "path": "editor/previews/22e1a6bfbcf16e8408f9eb84.webp",
-    "sha256": "ffbc6f541cb2a8a2f1d9bf6f7dd43733c589839d9a2925169683728b0a84ebfd",
+    "sha256": "a0c28dab343b73bc50c86b5eff941bece18677f4e772ebcc365fddf1aa4c6e35",
     "source": "environments/janitor_closet/models/folded_towel.glb"
   },
   "janitor:janitor_cart": {
@@ -2024,12 +2024,12 @@
   },
   "janitor:lidded_storage_bin": {
     "path": "editor/previews/1802145987df9d6f1650bdd1.webp",
-    "sha256": "412cf9e4baf8ed2a250bf63deae19382b4d8a2632f3b089551b47c8e4b4fd0b8",
+    "sha256": "19cf9501270f6d50a2d809ccbd11ac696878214191aa97a32357fd2d2f48fc1c",
     "source": "environments/janitor_closet/models/lidded_storage_bin.glb"
   },
   "janitor:metal_storage_rack": {
     "path": "editor/previews/01e48ff5d49729f4ae35c763.webp",
-    "sha256": "fe35d2af61cadd9646628f87de0e28d3e3ff8be2323740b49bc3560b4d41c5a6",
+    "sha256": "6048a0737556fc8d4a58fd00cbbe89282da678a23eeeca575777a7809a7802e0",
     "source": "environments/janitor_closet/models/metal_storage_rack.glb"
   },
   "janitor:mop_wringer_bucket": {
@@ -2039,7 +2039,7 @@
   },
   "janitor:paper_towel_roll": {
     "path": "editor/previews/5f73613259e19ab2da61d087.webp",
-    "sha256": "cb99b7e1f14238c1a0f7c1aa183e7c6f9d6a46e19df69ebfb81310db238a3bb4",
+    "sha256": "21efa593d7b0759204987444eea19e80fa59aeae3d293797ff05f28a1405df26",
     "source": "environments/janitor_closet/models/paper_towel_roll.glb"
   },
   "janitor:perforated_supply_crate": {
@@ -2049,7 +2049,7 @@
   },
   "janitor:spray_cleaner_bottle": {
     "path": "editor/previews/25024f38fcc5aaa2324d1ada.webp",
-    "sha256": "4f48628c5321c91b8248f7ff35cb41b5f61a5b0806e2b41ef4a828f66a303b47",
+    "sha256": "233d82ddf655938afc4ff8c5a07f4da49a07bd3f427e16003c42ef51af728a71",
     "source": "environments/janitor_closet/models/spray_cleaner_bottle.glb"
   },
   "janitor:string_mop": {
@@ -2059,12 +2059,12 @@
   },
   "janitor:toilet_paper_roll": {
     "path": "editor/previews/e56759c6956695c393af3ca0.webp",
-    "sha256": "883eece4ea70d646d421900773624a589026e0826ee465036bf2a2449d43c262",
+    "sha256": "5dfe05a307a5fa48149f7e5442d7ea207ef0966f22fda33191f0603e7b9216b4",
     "source": "environments/janitor_closet/models/toilet_paper_roll.glb"
   },
   "janitor:utility_sink": {
     "path": "editor/previews/3990badfd9799b9d6ab5d7d6.webp",
-    "sha256": "71c77b2b86ff483df05b63d7064d14797f3b344c0a2f0e9fd38b6f1e3ef2ac1f",
+    "sha256": "20d75eee9277856e16de5524a60bc9d46290a1219f3597d4fc8932a546d12490",
     "source": "environments/janitor_closet/models/utility_sink.glb"
   },
   "janitor:wet_floor_sign": {
@@ -2159,22 +2159,22 @@
   },
   "maintenance:concrete_ceiling_01": {
     "path": "editor/previews/cfd814b91876e3302cacd6a7.webp",
-    "sha256": "8c54cab4f29756d5ece04cb3464c7cf2c7fb44b90f008b6fa0abaf02abdaa921",
+    "sha256": "82cc1a8a50208464b645dd3a7bddad9860e2ff9e962dc96c345d0d2f3b9e8afe",
     "source": "environments/janitor_closet/textures/concrete_formwork_01.webp"
   },
   "maintenance:concrete_floor_01": {
     "path": "editor/previews/2603c03970f54a2c04f1c4e.webp",
-    "sha256": "3c64a7f5d117f25332c966ca06eab9d32b0ab7e2fa3ef2c89047eabbea511442",
+    "sha256": "c53e10db0c8de3fe5bc52aa1db8bd56128d372de9a0aed95e70692168cc06c0a",
     "source": "environments/maintenance/textures/floors/concrete_floor_01.webp"
   },
   "maintenance:concrete_wall_01": {
     "path": "editor/previews/cfd814b91876e3302cacd6a7.webp",
-    "sha256": "8c54cab4f29756d5ece04cb3464c7cf2c7fb44b90f008b6fa0abaf02abdaa921",
+    "sha256": "82cc1a8a50208464b645dd3a7bddad9860e2ff9e962dc96c345d0d2f3b9e8afe",
     "source": "environments/janitor_closet/textures/concrete_formwork_01.webp"
   },
   "maintenance:concrete_wall_spalled_01": {
     "path": "editor/previews/ffa3c521f743d54105a28508.webp",
-    "sha256": "591a65b36c6fdd78311a1464a82cad0da002cff0c845935ab56cec7b955f4a7e",
+    "sha256": "f769bfba2ec19b63535945a648cab1ab2d61d73c3cb6cc02742cce0978c0f111",
     "source": "environments/janitor_closet/textures/concrete_formwork_spalled_01.webp"
   },
   "maintenance:warm_bulkhead": {
@@ -3411,5 +3411,10 @@
     "path": "editor/previews/2181fcbd5dbc73febfff0fea.webp",
     "sha256": "de7d531f51781342607a8bca39f41dda09dc14f751d0d6d86abccad636d42987",
     "source": "environments/mall/textures/walls/railing_glass_clear_01.webp"
+  },
+  "maintenance:electrical_panel": {
+    "path": "editor/previews/9029e9456a7d5cfd3fc9cb88.webp",
+    "sha256": "fa3cf404e261696ca669113107fc148084235a384c218d70f5afd0892383c2e9",
+    "source": "environments/maintenance/props/electrical_panel_body.glb"
   }
 }

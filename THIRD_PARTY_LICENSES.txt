@@ -8169,6 +8169,7 @@ Adapted GLB: assets/environments/home/props/crt_tv.glb
 Worn Metal Rack by Luca B
 https://polyhaven.com/a/worn_metal_rack
 Adapted GLB: assets/environments/janitor_closet/models/metal_storage_rack.glb
+The 2048 px albedo is fitted from the 4K diffuse on the original UV layout.
 
 Industrial Wall Lamp by Kuutti Siitonen
 https://polyhaven.com/a/industrial_wall_lamp
@@ -8257,7 +8258,7 @@ Adapted WebP:
 
 Concrete Floor 03 by Matterfield (photography) and Rob Tuytel (processing)
 https://polyhaven.com/a/concrete_floor_03
-Adapted WebP:
+Adapted 2048 x 2048 WebP (from the 8K diffuse, fitted to the existing colour and 4 m repeat):
   assets/environments/maintenance/textures/floors/concrete_floor_01.webp
 
 ========================================================================
@@ -8784,6 +8785,27 @@ Fine surface grain fitted to the existing palettes and UV layouts.
   assets/environments/mall/props/sale_sign_{blowout,final_markdown,weekend}.glb
   assets/environments/mall/props/{advertising_lightbox,print_directory_kiosk,retail_island_kiosk}.glb
   assets/environments/mall/props/{bench,trash_can,takeaway_coffee_cup}.glb
+
+========================================================================
+Places Maintenance - source textures
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Concrete034 by ambientCG
+https://ambientcg.com/a/Concrete034
+Fine concrete relief fitted to the existing colour, board joints and tie holes.
+The spalled sheet keeps the original Places crack, break and reinforcement.
+  assets/environments/janitor_closet/textures/concrete_formwork_01.webp
+  assets/environments/janitor_closet/textures/concrete_formwork_spalled_01.webp
+
+Metal009 by ambientCG
+https://ambientcg.com/a/Metal009
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+Bright metal and moulded plastic grain fitted to the existing panel palette.
+The powder coat is original Places artwork.
+  assets/environments/maintenance/props/electrical_panel_{body,door,lever}.glb
+  assets/environments/maintenance/props/electrical_panel_{conduits,conduit_collars,conduit_clamp}.glb
 
 ========================================================================
 Places Laboratory - chamber surfaces and service panel
