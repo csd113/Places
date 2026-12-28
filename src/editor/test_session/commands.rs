@@ -147,7 +147,7 @@ impl Session {
             return;
         }
         if let Some(Target::RepairBoard(target)) = self.target() {
-            use crate::editor::ui::{INK, rect, text};
+            use crate::editor::ui::{INK, Paint, rect, text};
 
             target.append_outline(vertices, camera, drawable);
             let prompt_start = vertices.len();
@@ -159,12 +159,13 @@ impl Session {
             } else {
                 232.0
             };
+            let mut paint = Paint::Draw(vertices);
             rect(
-                vertices,
+                &mut paint,
                 [left - 5.0, prompt_y, width + 10.0, 12.0],
                 [0.06, 0.07, 0.075, 0.9],
             );
-            text(vertices, &prompt, left, prompt_y + 2.0, INK, 64);
+            text(&mut paint, &prompt, left, prompt_y + 2.0, INK, 64);
             for vertex in vertices.iter_mut().skip(prompt_start) {
                 let [x, y] = layout.point([vertex.pos[0], vertex.pos[1]], true);
                 vertex.pos[0] = x;

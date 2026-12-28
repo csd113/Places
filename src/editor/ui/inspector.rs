@@ -1,11 +1,10 @@
 //! Contextual right dock: common edits first, precise and specialized work disclosed.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, rect, text, text_px};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, rect, text, text_px};
 use crate::editor::App;
 use crate::editor::document::{GameplaySetting as Setting, ObjectId, Transform};
 use crate::editor::gameplay_actions::{GameplayChoice, number_label};
 use crate::engine::level::DoorKind;
-use crate::engine::render::Vertex;
 
 const LEFT: f32 = 379.0;
 const WIDTH: f32 = 96.0;
@@ -13,7 +12,7 @@ const WIDTH: f32 = 96.0;
 /// Advanced wall form is fully expanded.
 const ROW: f32 = 10.4;
 
-pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn inspector(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(vertices, "PROPERTIES", LEFT, 41.0, ACCENT, 24);
     button(
         vertices,
@@ -27,24 +26,26 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
         floor_tools(app, vertices, hits);
         return;
     };
-    let object_name = document
-        .objects()
-        .iter()
-        .find(|object| object.id == id)
-        .map_or("Placed object", |object| object.label.as_str());
-    text(vertices, object_name, LEFT, 54.0, INK, 24);
-    text(
-        vertices,
-        if app.editable(id) {
-            heading(id)
-        } else {
-            "Locked / hidden"
-        },
-        LEFT,
-        64.0,
-        MUTED,
-        24,
-    );
+    if matches!(vertices, Paint::Draw(_)) {
+        let object_name = document
+            .objects()
+            .iter()
+            .find(|object| object.id == id)
+            .map_or("Placed object", |object| object.label.as_str());
+        text(vertices, object_name, LEFT, 54.0, INK, 24);
+        text(
+            vertices,
+            if app.editable(id) {
+                heading(id)
+            } else {
+                "Locked / hidden"
+            },
+            LEFT,
+            64.0,
+            MUTED,
+            24,
+        );
+    }
     let Ok(pose) = document.transform(id) else {
         text(vertices, "Selection unavailable", LEFT, 82.0, MUTED, 24);
         return;
@@ -109,7 +110,7 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
         Action::Workspace,
         true,
     );
-    if app.popup.is_none() {
+    if app.popup.is_none() && matches!(vertices, Paint::Draw(_)) {
         draw_focused_value(app, vertices);
     }
 }
@@ -118,7 +119,7 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
     clippy::wildcard_enum_match_arm,
     reason = "Only numeric inspector controls resolve to a number field."
 )]
-fn draw_focused_value(app: &App, vertices: &mut Vec<Vertex>) {
+fn draw_focused_value(app: &App, vertices: &mut Paint<'_>) {
     let Some(action) = app.focused_action() else {
         return;
     };
@@ -209,7 +210,7 @@ pub(in crate::editor) fn asset_value(app: &App, action: Action) -> Option<(&'sta
 
 fn advanced_controls(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     id: ObjectId,
     pose: Transform,
@@ -293,7 +294,7 @@ fn asset_action(kind: &str, name: &str) -> String {
     }
 }
 
-fn floor_tools(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn floor_tools(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some(rooms) = &app.viewport.selected_rooms {
         room_picker(app, vertices, hits, rooms);
         return;
@@ -316,7 +317,7 @@ fn floor_tools(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 
 fn room_controls(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     top: &mut f32,
     editable: bool,
@@ -344,7 +345,7 @@ fn room_controls(
 
 fn room_picker(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     selected: &std::collections::BTreeSet<usize>,
 ) {
@@ -423,7 +424,7 @@ fn room_picker(
 
 fn object_essentials(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     id: ObjectId,
     top: &mut f32,
@@ -529,7 +530,7 @@ fn object_essentials(
 
 fn wall_side_controls(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     index: usize,
     top: &mut f32,
@@ -560,7 +561,7 @@ fn wall_side_controls(
 }
 
 fn escalator_essentials(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     top: &mut f32,
     definition: &crate::engine::escalator::Definition,
@@ -593,7 +594,7 @@ fn escalator_essentials(
 }
 
 fn prop_mount_control(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     top: &mut f32,
     panel: bool,
@@ -620,7 +621,7 @@ fn prop_mount_control(
     }
 }
 
-fn light_essentials(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, top: &mut f32) {
+fn light_essentials(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, top: &mut f32) {
     let editable = app.selected.is_some_and(|id| app.editable(id));
     let fixture = object_value(app, "fixture").unwrap_or("Fixture");
     let name = app
@@ -705,7 +706,7 @@ fn setting_display(app: &App, setting: Setting) -> String {
 
 fn property(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     top: f32,
     label: &str,
@@ -723,7 +724,7 @@ fn property(
 }
 
 fn row_button(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     top: &mut f32,
     label: &str,
@@ -861,7 +862,7 @@ const fn heading(id: ObjectId) -> &'static str {
 
 fn scalar(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     index: usize,
     top: f32,

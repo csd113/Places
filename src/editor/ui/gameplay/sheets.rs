@@ -1,11 +1,11 @@
 //! Selection-specific capability layouts.
 
-use super::{Action, App, C, Hit, MUTED, ObjectId, S, Vertex, button, property, text};
+use super::{Action, App, C, Hit, MUTED, ObjectId, Paint, S, button, property, text};
 use crate::editor::gameplay_actions::number_label;
 
 pub(super) fn light_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     object: Option<&serde_json::Value>,
 ) {
@@ -76,7 +76,7 @@ pub(super) fn light_sheet(
 
 pub(super) fn audio_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     object: Option<&serde_json::Value>,
 ) {
@@ -122,7 +122,7 @@ pub(super) fn audio_sheet(
 
 pub(super) fn spawn_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     _object: Option<&serde_json::Value>,
     i: usize,
@@ -225,7 +225,7 @@ pub(super) fn spawn_sheet(
 
 pub(super) fn door_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     _object: Option<&serde_json::Value>,
 ) {
@@ -270,7 +270,7 @@ pub(super) fn door_sheet(
     );
 }
 
-fn checkpoint_field(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn checkpoint_field(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     use crate::editor::document::components::{Field, Kind, Target};
     let checkpoint = app
         .document
@@ -307,7 +307,7 @@ fn checkpoint_field(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
 
 pub(super) fn trigger_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     object: Option<&serde_json::Value>,
     _page: usize,
@@ -407,7 +407,7 @@ pub(super) fn trigger_sheet(
 
 pub(super) fn prop_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     _object: Option<&serde_json::Value>,
     index: usize,
@@ -516,7 +516,7 @@ pub(super) fn prop_sheet(
 
 pub(super) fn fog_sheet(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     _object: Option<&serde_json::Value>,
     id: ObjectId,

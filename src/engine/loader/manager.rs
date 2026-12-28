@@ -1,7 +1,7 @@
 //! Installed-level discovery, material resolution and transactional import.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, btree_map::Entry};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -300,19 +300,50 @@ impl LevelManager {
         self.menu_entries.get(index)
     }
 
+    pub(crate) const fn menu_submission(&self) -> MenuSubmission<'_> {
+        MenuSubmission {
+            manager: self,
+            identities: std::collections::BTreeMap::new(),
+        }
+    }
+
     /// Bounded visible-row image cache, independent of prepared level loading.
     #[must_use]
     pub fn menu_thumbnail(&self, index: usize) -> Option<Arc<RawImage>> {
-        let entry = self.get_menu_entry(index)?;
-        let identity = crate::engine::package::world::discovery_identity(&entry.path).ok()?;
-        let key = (entry.path.clone(), entry.id.clone(), identity);
-        let mut cache = self.menu_images.borrow_mut();
+        self.menu_submission().thumbnail(index)
+    }
+
+    /// Metadata only; reads no prepared world or texture records.
+    pub fn menu_description(&self, index: usize) -> String {
+        self.menu_submission().description(index)
+    }
+}
+
+/// Only successful package checks for the current selection and visible rows.
+/// Drop after each submission so a replacement at the same path is seen next time.
+pub struct MenuSubmission<'a> {
+    manager: &'a LevelManager,
+    identities: std::collections::BTreeMap<&'a Path, String>,
+}
+
+impl MenuSubmission<'_> {
+    pub(crate) fn thumbnail(&mut self, index: usize) -> Option<Arc<RawImage>> {
+        let entry = self.manager.get_menu_entry(index)?;
+        crate::engine::resources::checkpoint().ok()?;
+        let identity = match self.identities.entry(&entry.path) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(slot) => slot.insert(world::discovery_identity(&entry.path).ok()?),
+        };
+        let key = (entry.path.clone(), entry.id.clone(), identity.clone());
+        let mut cache = self.manager.menu_images.borrow_mut();
         if let Some(cached) = cache.get(&key) {
             return cached.clone();
         }
         let image = match crate::engine::package::project::menu_thumbnail(&entry.path, &entry.id) {
             Ok(image) => image.map(Arc::new),
             Err(error) => {
+                // Cancellation is transient, never a missing thumbnail.
+                crate::engine::resources::checkpoint().ok()?;
                 crate::engine::logging::warn_once(
                     format!("thumbnail:{}:{}", entry.path.display(), entry.id),
                     format!("[menu] {} thumbnail: {error}; using fallback", entry.id),
@@ -327,28 +358,34 @@ impl LevelManager {
         image
     }
 
-    /// Metadata only; reads no prepared world or texture records.
-    pub fn menu_description(&self, index: usize) -> String {
-        let Some(entry) = self.get_menu_entry(index) else {
+    /// Resolve the selection first so its checked receipt also covers sibling rows.
+    pub(crate) fn description(&mut self, index: usize) -> String {
+        let Some(entry) = self.manager.get_menu_entry(index) else {
             return String::new();
         };
-        let description = self
-            .current_metadata(&entry.path)
-            .and_then(|receipt| {
-                receipt.project.as_ref().and_then(|project| {
-                    project.level(Some(&entry.id)).ok().map(|level| {
-                        if level.description.trim().is_empty() && entry.id == project.entry_level {
-                            project.description.clone()
-                        } else {
-                            level.description.clone()
-                        }
-                    })
+        let receipt = self.manager.current_metadata(&entry.path);
+        if let Some(metadata) = &receipt {
+            drop(
+                self.identities
+                    .insert(&entry.path, metadata.identity.clone()),
+            );
+        }
+        let description = receipt
+            .as_ref()
+            .and_then(|metadata| metadata.project.as_ref())
+            .and_then(|project| {
+                project.level(Some(&entry.id)).ok().map(|level| {
+                    if level.description.trim().is_empty() && entry.id == project.entry_level {
+                        project.description.as_str()
+                    } else {
+                        level.description.as_str()
+                    }
                 })
             })
             .unwrap_or_default();
-        let version = self
-            .current_metadata(&entry.path)
-            .map_or_default(|receipt| format!("\nPackage version {}", receipt.version));
+        let version = receipt
+            .as_ref()
+            .map_or_default(|metadata| format!("\nPackage version {}", metadata.version));
         if description.trim().is_empty() {
             format!(
                 "{}\n\nA place to explore at your own pace.\n\nBy {}{version}",
@@ -366,7 +403,9 @@ impl LevelManager {
             )
         }
     }
+}
 
+impl LevelManager {
     /// Names from the just-discovered snapshot; startup does not reopen each
     /// project for menu naming. Import/refresh replaces this snapshot together.
     pub(crate) fn menu_names(&self) -> Vec<String> {
@@ -392,16 +431,13 @@ impl LevelManager {
     }
 
     fn current_metadata(&self, path: &Path) -> Option<Arc<MetadataReceipt>> {
-        let fresh_identity = crate::engine::package::world::discovery_identity(path).ok()?;
-        if let Some(receipt) = self
-            .metadata
-            .borrow()
-            .get(path)
-            .filter(|receipt| receipt.identity == fresh_identity)
+        // Full discovery already establishes the identity on a cache miss.
+        if let Some(receipt) = self.metadata.borrow().get(path)
+            && receipt.identity == world::discovery_identity(path).ok()?
         {
             return Some(Arc::clone(receipt));
         }
-        let (opened, project, identity) = crate::engine::package::world::discover(path).ok()?;
+        let (opened, project, identity) = world::discover(path).ok()?;
         let receipt = Arc::new(MetadataReceipt {
             identity,
             version: opened.manifest.package_version,

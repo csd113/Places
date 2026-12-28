@@ -4,12 +4,9 @@ use super::{
     App,
     actions::Popup,
     document::{Document, ObjectId},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::{
-    level::{LevelDef, MIN_STRUCTURE_M},
-    render::Vertex,
-};
+use crate::engine::level::{LevelDef, MIN_STRUCTURE_M};
 use serde_json::{Value, json};
 
 pub(super) struct Wizard {
@@ -473,7 +470,7 @@ impl App {
         true
     }
 }
-pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, w: &Wizard) {
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, w: &Wizard) {
     hits.clear();
     ui::rect(
         vertices,

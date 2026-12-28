@@ -1,8 +1,7 @@
-use crate::editor::ui::{self, Action, Hit};
+use crate::editor::ui::{self, Action, Hit, Paint};
 use crate::editor::{App, actions::Popup};
-use crate::engine::render::Vertex;
 
-pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [0.0, 38.0, 480.0, 204.0], [0.055, 0.08, 0.11, 1.0]);
     let Some(doc) = &app.document else {
         return;
@@ -84,7 +83,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
 
 fn draw_source(
     doc: &crate::editor::Document,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     path: &str,
     cursor: usize,
@@ -172,7 +171,7 @@ fn draw_source(
     );
 }
 
-fn draw_diagnostics(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_diagnostics(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "LUAU DIAGNOSTICS / last check or Play",
@@ -212,7 +211,7 @@ fn draw_diagnostics(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn draw_modules(doc: &crate::editor::Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_modules(doc: &crate::editor::Document, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "LEVEL SCRIPTS / shared project + selected map",

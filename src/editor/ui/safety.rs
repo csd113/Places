@@ -1,13 +1,12 @@
 //! Focused review keeps diagnostics and individual fixes readable on demand.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, PANEL, button, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, PANEL, Paint, button, rect, text};
 use crate::editor::App;
 use crate::editor::safety::{SafetyCategory, SafetyFinding};
-use crate::engine::render::Vertex;
 
 pub(in crate::editor) fn safety_popup(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     index: usize,
     preview: bool,
@@ -105,7 +104,7 @@ pub(in crate::editor) fn safety_popup(
     group_controls(app, v, hits, finding, index);
 }
 
-fn fix_preview(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, explanation: &str) {
+fn fix_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>, explanation: &str) {
     rect(v, [118.0, 178.0, 356.0, 60.0], PANEL);
     text(
         v,
@@ -143,7 +142,7 @@ fn fix_preview(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, explanation: &str) {
 }
 
 fn finding_details(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     finding: &SafetyFinding,
     index: usize,
@@ -249,7 +248,7 @@ fn finding_details(
     );
 }
 
-fn correction(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, finding: &SafetyFinding) {
+fn correction(v: &mut Paint<'_>, hits: &mut Vec<Hit>, finding: &SafetyFinding) {
     if let Some(state) = &finding.placement_ignore {
         text(v, "SAVED PLACEMENT INTENT", 128.0, 136.0, ACCENT, 94);
         wrapped(
@@ -300,7 +299,7 @@ fn correction(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, finding: &SafetyFinding)
 }
 
 pub(in crate::editor) fn wrapped(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     value: &str,
     [x, y]: [f32; 2],
     color: [f32; 4],
@@ -338,7 +337,7 @@ pub(in crate::editor) fn wrapped(
 
 fn group_controls(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     finding: &SafetyFinding,
     index: usize,

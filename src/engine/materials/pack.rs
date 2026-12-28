@@ -213,11 +213,16 @@ impl PackMaterials {
     /// carries bytes for the path.
     #[must_use]
     pub fn texture_for(&self, material_id: &str) -> Option<String> {
+        self.texture_reference(material_id).map(|(path, _)| path)
+    }
+
+    /// Keep the requested spelling for errors and the actual pack entry for reuse.
+    pub(super) fn texture_reference(&self, material_id: &str) -> Option<(String, &str)> {
         if let Some(definition) = self.definition(material_id)
             && !definition.texture.is_empty()
-            && self.lookup(&definition.texture).is_some()
+            && let Some((canonical, _)) = self.lookup_entry(&definition.texture)
         {
-            return Some(definition.texture.clone());
+            return Some((definition.texture.clone(), canonical));
         }
         let name = material_id.strip_prefix("pack:").unwrap_or(material_id);
         [
@@ -229,7 +234,10 @@ impl PackMaterials {
             name.to_string(),
         ]
         .into_iter()
-        .find(|candidate| self.lookup(candidate).is_some())
+        .find_map(|candidate| {
+            self.lookup_entry(&candidate)
+                .map(|(canonical, _)| (candidate, canonical))
+        })
     }
 
     /// The encoded image bytes behind a pack-relative path (or a catalog texture id

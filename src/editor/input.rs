@@ -376,7 +376,7 @@ impl App {
             self.dock.numeric = number_popup;
             self.ui_focus = None;
             if self.dock.search && self.browser_page().is_some() {
-                let (_, controls) = super::ui::build(self);
+                let controls = super::ui::hits(self);
                 self.ui_focus = controls
                     .iter()
                     .find(|hit| hit.action == Action::BrowserSearch)
@@ -386,7 +386,7 @@ impl App {
             self.ui_focus = self.ui_return_focus.take();
             self.dock.search = self.focused_action() == Some(Action::BrowserSearch);
         }
-        let (_, visible) = super::ui::build(self);
+        let visible = super::ui::hits(self);
         if !popup_before && matches!(self.popup, Some(Popup::SceneSearch(_))) {
             self.ui_focus = visible
                 .iter()

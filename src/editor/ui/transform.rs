@@ -1,14 +1,13 @@
 //! A deliberate advanced pose sheet leaves ordinary single-field edits intact.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, exact_text, popup_button, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, exact_text, popup_button, rect, text};
 use crate::editor::document::ObjectId;
 use crate::editor::transform::{Draft, Error};
-use crate::engine::render::Vertex;
 
 pub(in crate::editor) fn draw(
     app: &crate::editor::App,
     draft: &Draft,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
 ) {
     if draft.preview {
@@ -111,7 +110,7 @@ pub(in crate::editor) fn draw(
     }
 }
 
-fn draw_field_detail(v: &mut Vec<Vertex>, field: Option<(&str, &str)>) {
+fn draw_field_detail(v: &mut Paint<'_>, field: Option<(&str, &str)>) {
     if let Some((label, value)) = field {
         exact_text(v, &format!("{label}  {value}"), [126.0, 70.0], INK);
     } else {
@@ -126,7 +125,7 @@ fn draw_field_detail(v: &mut Vec<Vertex>, field: Option<(&str, &str)>) {
     }
 }
 
-fn draw_preview(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     rect(v, [122.0, 207.0, 348.0, 31.0], super::PANEL);
     text(
         v,

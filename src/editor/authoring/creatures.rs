@@ -1,5 +1,5 @@
 //! Native creature drafts retain one complete prop transaction and existing validation.
-use super::{App, Command, Draft, Field, Hit, Kind, Tool, Value, Vertex, flag, number, text, ui};
+use super::{App, Command, Draft, Field, Hit, Kind, Paint, Tool, Value, flag, number, text, ui};
 use crate::editor::document::Document;
 use serde_json::json;
 
@@ -391,7 +391,7 @@ pub(super) fn edit_list(doc: &Document, draft: &mut Draft, operation: &str) -> R
     }
     Ok(())
 }
-pub(super) fn draw_actions(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw_actions(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if draft.tool == Tool::TallGuest {
         for (x, label, op) in [
             (126.0, "Patrol", "patrol"),

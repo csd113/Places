@@ -1,10 +1,9 @@
 //! Beginner-facing copied presets; advanced scripting/import UI is intentionally separate future work.
 use super::{
     App,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
 use crate::engine::game_mode::{GameMode, MAX_MODE_BYTES};
-use crate::engine::render::Vertex;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Preset {
@@ -302,7 +301,7 @@ impl App {
     }
 }
 
-pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, page: usize) {
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, page: usize) {
     let Some(doc) = app.document.as_ref() else {
         return;
     };
@@ -369,7 +368,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, p
     );
 }
 
-fn draw_presets(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset: usize) {
+fn draw_presets(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: usize) {
     for (row, (index, preset)) in app
         .mode_presets
         .iter()

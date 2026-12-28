@@ -1,5 +1,5 @@
 //! First-class elevator setup: ordinary fields, installed destinations and one undo.
-use super::{App, Command, Draft, Field, Hit, Kind, Tool, Value, Vertex, flag, number, text, ui};
+use super::{App, Command, Draft, Field, Hit, Kind, Paint, Tool, Value, flag, number, text, ui};
 use crate::editor::document::{Document, ObjectId};
 
 pub(super) fn fields(record: Option<&Value>) -> Vec<Field> {
@@ -238,7 +238,7 @@ pub(super) fn edit_stop(draft: &mut Draft, add: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let record = draft.record().unwrap_or(Value::Null);
     let count = record
         .get("stops")
@@ -301,7 +301,7 @@ pub(super) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     draw_navigation(draft, count, v, hits);
 }
 
-fn draw_navigation(draft: &Draft, count: usize, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_navigation(draft: &Draft, count: usize, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if draft.page > 0 {
         ui::text(
             v,

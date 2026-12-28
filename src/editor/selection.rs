@@ -13,7 +13,7 @@ pub(super) const ROOM_PAGE_SIZE: usize = 8;
 
 pub(super) fn draw_search(
     app: &App,
-    v: &mut Vec<crate::engine::render::Vertex>,
+    v: &mut super::ui::Paint<'_>,
     hits: &mut Vec<super::ui::Hit>,
     value: &str,
 ) {

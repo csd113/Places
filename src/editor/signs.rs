@@ -3,9 +3,9 @@ use super::{
     App,
     actions::Popup,
     document::{ObjectId, signs::ART},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::{level::DecalSurface, render::Vertex};
+use crate::engine::level::DecalSurface;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -108,7 +108,7 @@ impl App {
         Ok(true)
     }
 }
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "WALL SIGN / ARTWORK & LETTERING",
@@ -165,7 +165,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     draw_placement(app, v, hits);
 }
 
-fn draw_placement(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_placement(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let detail = if let Some(ObjectId::Decal(index)) = app.selected {
         app.document
             .as_ref()

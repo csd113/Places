@@ -792,7 +792,7 @@ fn application(options: Options) -> Result<(), String> {
     while !app.closing {
         trace.pump(&app.viewport, &window);
         for event in events.poll_iter() {
-            let (_, hits) = ui::build(&app);
+            let hits = ui::hits(&app);
             app.event(&event, &window, &hits);
         }
         if (app.popup.is_some()

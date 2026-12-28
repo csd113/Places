@@ -31,6 +31,16 @@ source and validated before they enter history, so unknown authoring fields are
 preserved while supported fields stay typed. A project can hold several member
 levels; switching levels keeps their histories and dirty states.
 
+[Focused edits](../src/editor/focus.rs) check locks first. An exact match of
+the raw collection preserves every protected record, including duplicates.
+When a collection changes, the editor counts each protected value before and
+after the edit so reordering cannot conceal a removal.
+
+The [control layout](../src/editor/ui.rs) runs for each input event and again
+when focus needs reconciliation. `ui::hits` applies the same anchors, clipping
+and display scale as `ui::build` but skips vertex generation. The displayed
+frame uses `ui::build` after the event queue and window updates.
+
 The editor's own source is under [`src/editor/`](../src/editor/). The shared
 engine is under [`src/engine/`](../src/engine/); normal editing does not start
 the game's frame loop.

@@ -10,7 +10,7 @@ use super::App;
 use super::document::{Document, ObjectId, ObjectKind, wall_edit::WallSide};
 use super::operation_feedback::{self, Issue, Kind as OperationKind};
 use super::process::{BuildOutcome, CompileJob};
-use super::ui::{self, Action, Hit};
+use super::ui::{self, Action, Hit, Paint};
 
 #[derive(Clone)]
 pub(super) enum Pending {
@@ -136,7 +136,7 @@ impl Popup {
         )
     }
 
-    pub fn draw(&self, app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+    pub fn draw(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         hits.clear();
         if matches!(self, Self::Lighting) {
             super::lighting::draw(app, v, hits);
@@ -228,12 +228,7 @@ impl Popup {
         self.draw_content(app, v, hits);
     }
 
-    fn draw_project_content(
-        &self,
-        app: &App,
-        v: &mut Vec<crate::engine::render::Vertex>,
-        hits: &mut Vec<Hit>,
-    ) -> bool {
+    fn draw_project_content(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) -> bool {
         if matches!(
             self,
             Self::Project
@@ -253,12 +248,7 @@ impl Popup {
         true
     }
 
-    fn draw_content(
-        &self,
-        app: &App,
-        v: &mut Vec<crate::engine::render::Vertex>,
-        hits: &mut Vec<Hit>,
-    ) {
+    fn draw_content(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         match self {
             Self::Workspace => ui::workspace_popup(app, v, hits),
             Self::Help => ui::dock::help(v, hits),
@@ -349,7 +339,7 @@ impl Popup {
     }
 }
 
-fn draw_unsaved_prompt(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+fn draw_unsaved_prompt(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "Save changes before continuing?",
@@ -377,7 +367,7 @@ fn draw_unsaved_prompt(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Ve
 
 fn draw_number(
     app: &App,
-    vertices: &mut Vec<crate::engine::render::Vertex>,
+    vertices: &mut Paint<'_>,
     value: &str,
     field: usize,
     error: Option<&str>,
@@ -1664,7 +1654,7 @@ impl App {
 
 pub(super) const CHIMNEY_HEIGHT_FIELD: usize = 26;
 
-fn draw_numeric_hint(v: &mut Vec<crate::engine::render::Vertex>) {
+fn draw_numeric_hint(v: &mut Paint<'_>) {
     ui::text(
         v,
         "Position and size use the current snap step.",

@@ -4,7 +4,7 @@ use sdl3::keyboard::{Keycode, Mod};
 use sdl3::mouse::MouseButton;
 use sdl3::video::Window;
 
-use super::{Action, App, Command, Draft, Hit, Popup, Tool, Value, Vertex, generators, ui};
+use super::{Action, App, Command, Draft, Hit, Paint, Popup, Tool, Value, generators, ui};
 use crate::editor::document::Document;
 use crate::engine::level::{GlassFrosting, RIBBED_WINDOW_GLASS};
 
@@ -61,7 +61,7 @@ fn percent(draft: &Draft) -> u8 {
     )
 }
 
-pub(super) fn draw(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(glass) = glass_material(draft).and_then(|id| app.catalog.material(id)) else {
         return;
     };

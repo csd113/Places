@@ -8,12 +8,9 @@ use super::{
     App,
     actions::Popup,
     document::{Document, ObjectId, objects},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::{
-    level::{LevelDef, RoomDef},
-    render::Vertex,
-};
+use crate::engine::level::{LevelDef, RoomDef};
 use sdl3::{
     event::Event,
     keyboard::{Keycode, Mod},
@@ -539,7 +536,7 @@ impl App {
     }
 }
 
-pub(super) fn draw(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if draft.preview {
         ui::rect(v, [118.0, 190.0, 352.0, 48.0], [0.075, 0.11, 0.14, 1.0]);
         ui::text(
@@ -609,7 +606,7 @@ pub(super) fn draw(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec
         Action::ClosePopup,
     );
 }
-fn field(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, label: &str, y: f32) {
+fn field(v: &mut Paint<'_>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, label: &str, y: f32) {
     ui::text(v, label, 126.0, y + 3.0, ui::INK, 49);
     let value = draft.fields.get(i).map_or("", String::as_str);
     ui::popup_button(
@@ -621,7 +618,7 @@ fn field(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, labe
     );
 }
 
-fn draw_prefabs(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_prefabs(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     field(v, hits, draft, 0, "Source name / capture", 91.0);
     for (x, label, cmd) in [
         (126.0, "Capture room", Command::Capture),
@@ -695,7 +692,7 @@ fn draw_prefabs(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hi
     );
 }
 
-fn draw_styles(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::popup_button(
         v,
         hits,
@@ -753,7 +750,7 @@ fn draw_styles(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn draw_details(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_details(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let preset = draft
         .fields
         .get(13)
@@ -808,7 +805,7 @@ fn draw_details(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn draw_variation(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_variation(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (i, label, y) in [
         (4, "Seed / same baseline = same result", 94.0),
         (5, "Yaw variation +/- degrees / 0..180", 111.0),

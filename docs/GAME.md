@@ -39,8 +39,14 @@ returns to the same Settings screen. License notices accompany the installation.
 
 ## Choosing and loading a place
 
-Explore lists installed menu entries. Selecting one starts a load request. The
-loader runs on a worker while the game keeps its event loop responsive; the
+Explore lists installed menu entries. For each UI submission, `sync_menu_images`
+asks the [loader](ENGINE.md#loading-a-place) for a fresh package identity
+shared by visible cards from the same path. A selection change reads the
+member description and package version from one receipt. Thumbnails keep
+their individual member IDs and display order.
+
+Starting a place issues a separate load request. The
+loader runs on a worker while the game keeps its event loop responsive. The
 game waits for CPU preparation and GPU installation, then commits the world.
 The main handoff is `install_loaded_world` in
 [`src/game/app/mod.rs`](../src/game/app/mod.rs).

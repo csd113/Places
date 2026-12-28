@@ -8,12 +8,9 @@ use super::{
     App,
     actions::Popup,
     document::Document,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::{
-    elevator::ElevatorDef,
-    render::{DrawableSize, Vertex},
-};
+use crate::engine::{elevator::ElevatorDef, render::DrawableSize};
 use glam::Vec3;
 use sdl3::{
     event::{Event, WindowEvent},
@@ -603,7 +600,7 @@ fn external_target(doc: &Document, state: &State) -> Result<(String, ElevatorDef
     Ok(((*level).into(), lift.clone()))
 }
 
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::dim_window(app, v, 0.65);
     ui::rect(v, [116.0, 40.0, 354.0, 197.0], [0.075, 0.11, 0.14, 1.0]);
     ui::text(v, "ELEVATORS / PLACE AND LINK", 126.0, 49.0, ui::INK, 85);
@@ -620,7 +617,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         Action::ClosePopup,
     );
 }
-fn draw_main(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_main(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (y, label, command) in [
         (70.0, "Place another elevator", Command::Place),
         (92.0, "Link selected elevator >", Command::Link),
@@ -707,7 +704,7 @@ fn draw_main(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         90,
     );
 }
-fn draw_external(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_external(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "1. Place and save a cabin in the other level first.",

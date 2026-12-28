@@ -1,13 +1,13 @@
 //! Event navigation, conditions and actions are separate bounded subpanels.
 
 use super::{
-    Action, App, Field, Hit, INK, Kind, MUTED, ObjectId, Target, Value, Vertex, button, field_row,
+    Action, App, Field, Hit, INK, Kind, MUTED, ObjectId, Paint, Target, Value, button, field_row,
     pagination, text,
 };
 
 pub(super) fn draw(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     section: usize,
     offset: usize,
@@ -55,7 +55,7 @@ fn event_choices(
 
 fn event_panel(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     id: ObjectId,
     binding: usize,
@@ -152,7 +152,7 @@ fn event_panel(
 }
 
 fn event_controls(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     binding: usize,
     count: usize,
@@ -180,7 +180,7 @@ fn event_controls(
     }
 }
 
-fn condition_choices(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset: usize) {
+fn condition_choices(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: usize) {
     let Some(doc) = app.document.as_ref() else {
         return;
     };
@@ -217,7 +217,7 @@ fn condition_choices(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset
 
 fn conditions(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     record: Option<&Value>,
     binding: usize,
@@ -283,7 +283,7 @@ fn conditions(
     }
 }
 
-fn actions(_app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, record: Option<&Value>) {
+fn actions(_app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, record: Option<&Value>) {
     let actions = record
         .and_then(|entry| entry.get("actions"))
         .and_then(Value::as_array);

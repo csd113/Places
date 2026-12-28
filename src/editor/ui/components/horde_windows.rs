@@ -1,6 +1,6 @@
 //! Select an existing window before choosing which face is outside.
 
-use super::{Action, Document, Hit, INK, MUTED, ObjectId, Vertex, button, text};
+use super::{Action, Document, Hit, INK, MUTED, ObjectId, Paint, button, text};
 use crate::editor::authoring::{Command, Tool};
 use crate::editor::construction::Tool as PlacementTool;
 use crate::editor::document::wall_edit::WallSide;
@@ -13,7 +13,7 @@ pub(super) const PAGE: usize = 22;
 pub(super) fn draw(
     selected: Option<ObjectId>,
     document: &Document,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     selected_opening: usize,
 ) {
@@ -118,7 +118,7 @@ pub(super) fn draw(
 }
 
 fn designation(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     [near_face, far_face]: [WallSide; 2],
     existing: Option<&WindowEntry>,
@@ -191,7 +191,7 @@ fn designation(
 }
 
 fn board_controls(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     wall: usize,
     opening: usize,

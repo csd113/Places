@@ -1,11 +1,10 @@
 //! Creation choices and contextual floor operations stay out of the viewport.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
 use crate::editor::document::{ObjectId, ObjectKind};
-use crate::engine::render::Vertex;
 
-pub(in crate::editor) fn arches_popup(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn arches_popup(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     use crate::editor::construction::Tool;
     use crate::engine::level::OpeningShape;
 
@@ -51,7 +50,7 @@ pub(in crate::editor) fn arches_popup(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
     );
 }
 
-pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     super::rect(v, [130.0, 65.0, 260.0, 184.0], super::PANEL);
     text(v, "ADD GEOMETRY", 140.0, 74.0, ACCENT, 40);
     for (x, y, label, kind) in [
@@ -144,7 +143,7 @@ pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Vec<Vertex>, hits: &m
     generator_choices(app, v, hits);
 }
 
-fn generator_choices(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn generator_choices(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let floor = matches!(app.selected, Some(ObjectId::Room(_)));
     for (x, y, label, tool, enabled) in [
         (
@@ -211,7 +210,7 @@ fn generator_choices(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-pub(in crate::editor) fn shape_popup(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn shape_popup(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(v, "ROOM SHAPE", 140.0, 74.0, ACCENT, 45);
     for (index, label) in ["West", "East", "North", "South"].into_iter().enumerate() {
         let x = f32::from(u16::try_from(index).unwrap_or(0)).mul_add(61.0, 140.0);

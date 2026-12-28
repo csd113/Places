@@ -5752,13 +5752,12 @@ impl FrameLoop<'_> {
     }
 
     fn sync_menu_images(&mut self) {
+        let mut submission = self.level_manager.menu_submission();
         if self.game.app_state() == AppState::LevelSelect
             && self.ui_state.description_index != Some(self.ui_state.level_select_idx)
         {
             self.ui_state.description_index = Some(self.ui_state.level_select_idx);
-            let description = self
-                .level_manager
-                .menu_description(self.ui_state.level_select_idx);
+            let description = submission.description(self.ui_state.level_select_idx);
             if description != self.ui_state.level_description {
                 self.ui_state.level_description = description;
                 self.ui_state.description_page = 0;
@@ -5783,7 +5782,7 @@ impl FrameLoop<'_> {
             .filter_map(|row| {
                 Some(render::UiImage {
                     bounds: ui::level_icon_bounds(row),
-                    image: self.level_manager.menu_thumbnail(row.index)?,
+                    image: submission.thumbnail(row.index)?,
                 })
             })
             .collect()

@@ -5,13 +5,12 @@ use sheets::{
     audio_sheet, door_sheet, fog_sheet, light_sheet, prop_sheet, spawn_sheet, trigger_sheet,
 };
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
 use crate::editor::document::{GameplaySetting as S, ObjectId, ObjectKind};
 use crate::editor::gameplay_actions::GameplayChoice as C;
-use crate::engine::render::Vertex;
 
-pub(in crate::editor) fn create_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn create_popup(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(vertices, "ADD TO SCENE", 140.0, 73.0, ACCENT, 60);
     text(
         vertices,
@@ -98,7 +97,7 @@ pub(in crate::editor) fn create_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec
 }
 
 pub(in crate::editor) fn physics_prop_popup(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     model: &str,
     options: crate::editor::document::physics_placement::Options,
@@ -167,7 +166,7 @@ pub(in crate::editor) fn physics_prop_popup(
 
 fn property(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     row: u16,
     right: bool,
@@ -207,7 +206,7 @@ fn property(
 
 pub(in crate::editor) fn gameplay_popup(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     page: usize,
 ) {
@@ -301,7 +300,7 @@ pub(in crate::editor) fn gameplay_popup(
     );
 }
 
-pub(in crate::editor) fn action_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn action_popup(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(vertices, "ADD EVENT ACTION", 140.0, 73.0, ACCENT, 60);
     for (i, (label, choice)) in [
         ("Play a sound emitter", C::SoundAction),
@@ -337,7 +336,7 @@ pub(in crate::editor) fn action_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec
 
 pub(in crate::editor) fn choices_popup(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     choice: C,
     page: usize,

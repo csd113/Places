@@ -3,9 +3,8 @@ use super::{
     App,
     actions::Popup,
     document::{ObjectId, ObjectKind},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::render::Vertex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -190,7 +189,7 @@ impl App {
     }
 }
 
-pub(super) fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if app.popup.is_none() && app.document.is_some() {
         ui::button(
             v,
@@ -237,7 +236,7 @@ fn selection_prompt(app: &App) -> &'static str {
     }
 }
 
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [112.0, 40.0, 364.0, 178.0], [0.07, 0.10, 0.13, 1.0]);
     ui::text(v, "LIGHT CIRCUITS", 120.0, 47.0, ui::INK, 60);
     ui::text(v, selection_prompt(app), 120.0, 58.0, ui::MUTED, 80);
@@ -323,7 +322,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn draw_members(app: &App, doc: &super::Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_members(app: &App, doc: &super::Document, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let ids = doc.level().light_instance_ids();
     for (row, (index, light)) in doc
         .level()

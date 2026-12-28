@@ -1,8 +1,7 @@
 use super::{App, Command, Draft};
 use crate::editor::document::cinematics::value_at;
-use crate::editor::ui::{self, Action, Hit};
-use crate::engine::render::Vertex;
-pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+use crate::editor::ui::{self, Action, Hit, Paint};
+pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [0.0, 38.0, 480.0, 204.0], [0.055, 0.08, 0.11, 1.0]);
     ui::text(v, "ADVANCED / CINEMATICS", 6.0, 42.0, ui::INK, 55);
     ui::popup_button(
@@ -22,7 +21,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     footer(d, v, hits);
 }
 
-fn setup(app: &App, d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn setup(app: &App, d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (x, width, label, command) in [
         (6.0, 36.0, "New", Command::New),
         (46.0, 42.0, "Apply", Command::Apply),
@@ -87,7 +86,7 @@ fn setup(app: &App, d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn sequences(app: &App, d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn sequences(app: &App, d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(v, "SEQUENCES (click to edit)", 6.0, 86.0, ui::MUTED, 36);
     if let Some(rows) = app
         .document
@@ -127,7 +126,7 @@ fn sequences(app: &App, d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn rows(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn rows(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(v, "ORDERED STEPS", 122.0, 86.0, ui::MUTED, 32);
     if let Some(rows) = value_at(&d.sequence, "/steps").as_array() {
         let start = (d.row / 5).saturating_mul(5);
@@ -201,7 +200,7 @@ fn rows(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn fields(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn fields(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "FIELDS / world metres; angles in degrees",
@@ -269,7 +268,7 @@ fn fields(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn footer(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn footer(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let row = value_at(&d.sequence, &format!("/steps/{}", d.row));
     button(
         v,
@@ -313,7 +312,7 @@ fn footer(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn button(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, rect: [f32; 4], label: &str, command: Command) {
+fn button(v: &mut Paint<'_>, hits: &mut Vec<Hit>, rect: [f32; 4], label: &str, command: Command) {
     ui::popup_button(v, hits, rect, label, Action::Cinematic(command));
 }
 fn line(index: usize) -> f32 {

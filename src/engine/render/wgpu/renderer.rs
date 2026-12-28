@@ -42,8 +42,8 @@ use super::surface::{
 use super::texture::{TextureCache, TextureFiltering};
 use super::ui::UiRenderer;
 use super::world::{
-    BeamUniform, EnvironmentUniform, WgpuWorldGeometry, WorldDrawTotals, WorldPipeline,
-    WorldTextures, environment_bind_group_layout, prepare_world_frame,
+    BeamUniform, EnvironmentUniform, PreparedTransparency, WgpuWorldGeometry, WorldDrawTotals,
+    WorldPipeline, WorldTextures, environment_bind_group_layout, prepare_world_frame,
 };
 use crate::engine::lighting::flashlight::{
     Flashlight, PosedBlocker, PosedVisibilityCache, camera_attached_light,
@@ -496,11 +496,11 @@ struct PreparedDynamic {
 }
 
 #[derive(Clone, Copy)]
-enum PathLayer {
+enum PathLayer<'a> {
     Opaque,
     Cube,
     Plane(usize),
-    Blend,
+    Blend(&'a PreparedTransparency<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -6802,7 +6802,7 @@ impl WgpuRenderer {
 
     fn receiver_pass(
         &self,
-        layer: PathLayer,
+        layer: PathLayer<'_>,
     ) -> Option<(&super::lighting::receivers::Receivers, &WorldPipeline)> {
         match layer {
             PathLayer::Cube => Some((
@@ -6813,7 +6813,7 @@ impl WgpuRenderer {
                 self.reflection_targets.planar()?.paths.as_ref()?,
                 self.capture_receiver_pipeline.as_ref()?,
             )),
-            PathLayer::Opaque | PathLayer::Blend => Some((
+            PathLayer::Opaque | PathLayer::Blend(_) => Some((
                 self.post.as_ref()?.paths()?,
                 self.receiver_pipeline.as_ref()?,
             )),
@@ -6829,7 +6829,7 @@ impl WgpuRenderer {
         depth: &wgpu::TextureView,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
-        layer: PathLayer,
+        layer: PathLayer<'_>,
     ) -> wgpu::LoadOp<f32> {
         let capture_plane = if let PathLayer::Plane(index) = layer {
             Some(index)
@@ -6837,7 +6837,7 @@ impl WgpuRenderer {
             None
         };
         let reflected = matches!(layer, PathLayer::Cube | PathLayer::Plane(_));
-        let blend = matches!(layer, PathLayer::Blend);
+        let blend = matches!(layer, PathLayer::Blend(_));
         let (
             Some((paths, pipeline)),
             Some(programs),
@@ -6876,7 +6876,7 @@ impl WgpuRenderer {
                     PathLayer::Cube => "cube-receivers",
                     PathLayer::Plane(_) => "plane-receivers",
                     PathLayer::Opaque => "receivers",
-                    PathLayer::Blend => "transparent-receivers",
+                    PathLayer::Blend(_) => "transparent-receivers",
                 })
             }),
             occlusion_query_set: None,
@@ -6887,28 +6887,28 @@ impl WgpuRenderer {
                 super::refraction::planar_capture_region(frame.view_projection, paths.size, plane);
             pass.set_scissor_rect(x, y, extent.width, extent.height);
         }
-        let inputs = super::world::WorldEncodeInputs {
-            handheld: false,
-            refraction: false,
-            geometry: world,
-            textures,
-            materials,
-            environment: if reflected {
-                environment.capture_bind_group()
-            } else {
-                environment.bind_group()
-            },
-            props: self.world_props.as_ref(),
-            dynamic: self.world_dynamic.as_ref(),
-            characters: self.world_characters.as_ref(),
-            capture_plane,
-            filtering: self.filtering,
-            frame,
-            cull: self.culling,
-        };
-        let submitted = if blend {
-            pipeline.encode_transparency(&mut pass, inputs, false)
+        let submitted = if let PathLayer::Blend(prepared) = layer {
+            pipeline.encode_prepared_transparency(&mut pass, prepared, false)
         } else {
+            let inputs = super::world::WorldEncodeInputs {
+                handheld: false,
+                refraction: false,
+                geometry: world,
+                textures,
+                materials,
+                environment: if reflected {
+                    environment.capture_bind_group()
+                } else {
+                    environment.bind_group()
+                },
+                props: self.world_props.as_ref(),
+                dynamic: self.world_dynamic.as_ref(),
+                characters: self.world_characters.as_ref(),
+                capture_plane,
+                filtering: self.filtering,
+                frame,
+                cull: self.culling,
+            };
             pipeline.encode_opaque(&mut pass, inputs)
         };
         drop(pass);
@@ -7002,7 +7002,7 @@ impl WgpuRenderer {
         {
             pass.set_scissor_rect(x, y, width, height);
         }
-        let (scene_totals, pass_draws) = self.encode_scene_body(&mut pass, frame, 1);
+        let (scene_totals, pass_draws) = self.encode_opaque_body(&mut pass, frame);
 
         drop(pass);
         if let (Some(active_timer), Some(beginning_query)) = (scene_timer, checkpoint) {
@@ -7066,8 +7066,8 @@ impl WgpuRenderer {
             .live
             .as_ref()
             .is_some_and(|lighting| lighting.probes.mode >= 2);
-        let transparent = if diagnostic {
-            WorldDrawTotals::default()
+        let (transparent, prepared) = if diagnostic {
+            (WorldDrawTotals::default(), None)
         } else {
             self.encode_scene_overlays(encoder, frame, timer)
         };
@@ -7075,10 +7075,12 @@ impl WgpuRenderer {
         totals.absorb(transparent);
         let blooms =
             !diagnostic && self.bloom_requested && settings.blooms() && totals.emissive_visible;
-        if blooms && self.emissive_pipeline.is_some() {
+        if blooms
+            && let (Some(pipeline), Some(order)) = (&self.emissive_pipeline, prepared.as_ref())
+        {
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             if let Some(mut pass) = post.emissive_begin(encoder, timer) {
-                let emission_draws = self.encode_emissive_body(&mut pass, frame).draw_calls;
+                let emission_draws = pipeline.encode_emissive(&mut pass, order).draw_calls;
                 drop(pass);
                 if let (Some(active_timer), Some(beginning_query)) = (timer, checkpoint) {
                     active_timer.record_pass_draws(beginning_query, emission_draws);
@@ -7086,6 +7088,7 @@ impl WgpuRenderer {
             }
             post.encode_blur(encoder, settings.bloom_strength, timer);
         }
+        drop(prepared); // Release this eye's ordering scratch before the independent tool view.
         // The resolve (or present copy) lands on the presented target, the
         // backend's default-framebuffer equivalent; the UI blends into it in
         // display space and it is encoded to the sRGB surface afterwards.
@@ -7098,14 +7101,14 @@ impl WgpuRenderer {
         totals
     }
 
-    fn encode_scene_overlays(
-        &self,
+    fn encode_scene_overlays<'a>(
+        &'a self,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &super::world::WorldFrame,
+        frame: &'a super::world::WorldFrame,
         timer: Option<&GpuTimer>,
-    ) -> WorldDrawTotals {
+    ) -> (WorldDrawTotals, Option<PreparedTransparency<'a>>) {
         let Some(post) = self.post.as_ref() else {
-            return WorldDrawTotals::default();
+            return (WorldDrawTotals::default(), None);
         };
         let refraction = self
             .refraction_snapshot
@@ -7115,8 +7118,23 @@ impl WgpuRenderer {
             post.copy_opaque_scene(encoder, snapshot, region);
         }
         if let (Some(scene), Some(depth)) = (post.resolved_scene_view(), post.scene_depth_view()) {
-            // Both transparent passes only read the opaque depth.
-            let _ = self.encode_receiver_visibility(encoder, depth, frame, timer, PathLayer::Blend);
+            // Both passes read the same opaque depth. Refraction changes the
+            // colour binding, never the selected geometry or its order.
+            let prepared = self
+                .scene_pipeline
+                .as_ref()
+                .or(self.receiver_pipeline.as_ref())
+                .zip(self.scene_inputs(frame))
+                .map(|(pipeline, inputs)| pipeline.prepare_transparency(inputs));
+            if let Some(order) = &prepared {
+                let _ = self.encode_receiver_visibility(
+                    encoder,
+                    depth,
+                    frame,
+                    timer,
+                    PathLayer::Blend(order),
+                );
+            }
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("places-refraction-transparency"),
@@ -7139,61 +7157,54 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let phase = if refraction.is_some() { 2 } else { 3 };
-            let (transparent, draws) = self.encode_scene_body(&mut pass, frame, phase);
+            let mut transparent = WorldDrawTotals::default();
+            if let (Some(pipeline), Some(order)) = (&self.scene_pipeline, &prepared) {
+                self.encode_globe_snow(
+                    &mut pass,
+                    self.effects_scene_pipeline.as_ref(),
+                    &mut transparent,
+                );
+                transparent.absorb(pipeline.encode_prepared_transparency(
+                    &mut pass,
+                    order,
+                    refraction.is_some(),
+                ));
+                transparent.translucent_draws = transparent.visible_batches;
+                // Ambient effects blend over the finished world, outside its sorted ranges.
+                self.encode_effects(
+                    &mut pass,
+                    self.effects_scene_pipeline.as_ref(),
+                    &mut transparent,
+                );
+            }
             drop(pass);
             if let (Some(active_timer), Some(beginning_query)) = (timer, checkpoint) {
-                active_timer.record_pass_draws(beginning_query, draws);
+                active_timer.record_pass_draws(beginning_query, transparent.draw_calls);
             }
-            return transparent;
+            return (transparent, prepared);
         }
-        WorldDrawTotals::default()
+        (WorldDrawTotals::default(), None)
     }
 
-    /// Encodes the emissive pass body (static classes, props and dynamics with
-    /// emission only; no decals) with the raw-format pipeline.
-    fn encode_emissive_body<'a>(
+    fn scene_inputs<'a>(
         &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
         frame: &'a super::world::WorldFrame,
-    ) -> WorldDrawTotals {
-        let (
-            Some(pipeline),
-            Some(scene),
-            Some(world),
-            Some(textures),
-            Some(materials),
-            Some(environment),
-        ) = (
-            self.emissive_pipeline.as_ref(),
-            self.scene_pipeline.as_ref(),
-            self.world.as_ref(),
-            self.world_textures.as_ref(),
-            self.world_materials.as_ref(),
-            self.environment.as_ref(),
-        )
-        else {
-            return WorldDrawTotals::default();
-        };
-        pipeline.encode_emissive(
-            pass,
-            super::world::WorldEncodeInputs {
-                handheld: false,
-                refraction: false,
-                geometry: world,
-                textures,
-                materials,
-                environment: environment.bind_group(),
-                props: self.world_props.as_ref(),
-                dynamic: self.world_dynamic.as_ref(),
-                characters: self.world_characters.as_ref(),
-                capture_plane: None,
-                filtering: self.filtering,
-                frame,
-                cull: self.culling,
-            },
-            scene,
-        )
+    ) -> Option<super::world::WorldEncodeInputs<'a>> {
+        Some(super::world::WorldEncodeInputs {
+            handheld: false,
+            refraction: false,
+            geometry: self.world.as_ref()?,
+            textures: self.world_textures.as_ref()?,
+            materials: self.world_materials.as_ref()?,
+            environment: self.environment.as_ref()?.bind_group(),
+            props: self.world_props.as_ref(),
+            dynamic: self.world_dynamic.as_ref(),
+            characters: self.world_characters.as_ref(),
+            capture_plane: None,
+            filtering: self.filtering,
+            frame,
+            cull: self.culling,
+        })
     }
 
     fn scene_sky(&self) -> Option<(&WgpuSky, &SkyPipeline)> {
@@ -7204,24 +7215,16 @@ impl WgpuRenderer {
         self.sky.as_ref().zip(self.sky_pipeline.as_ref())
     }
 
-    /// Encodes the world body (static classes, props, dynamics, decals) with
-    /// the scene-format pipeline into an open pass.
-    fn encode_scene_body<'a>(
+    /// Encodes the opaque and cutout body, including decals, before refraction.
+    fn encode_opaque_body<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         frame: &'a super::world::WorldFrame,
-        phase: u8,
     ) -> (WorldDrawTotals, usize) {
-        let mut totals = WorldDrawTotals::default();
         let mut additional_draws = 0_usize;
-        let (Some(pipeline), Some(world), Some(textures), Some(materials), Some(environment)) = (
-            self.scene_pipeline.as_ref(),
-            self.world.as_ref(),
-            self.world_textures.as_ref(),
-            self.world_materials.as_ref(),
-            self.environment.as_ref(),
-        ) else {
-            return (totals, 0);
+        let (Some(pipeline), Some(inputs)) = (&self.scene_pipeline, self.scene_inputs(frame))
+        else {
+            return (WorldDrawTotals::default(), 0);
         };
         #[cfg(feature = "visual-diagnostics")]
         let diagnostic_active = self.visual_diagnostic_active();
@@ -7229,57 +7232,14 @@ impl WgpuRenderer {
         let diagnostic_active = false;
         // The night sky paints the cleared background first; the world body
         // draws over it with depth testing, so a solid ceiling always hides it.
-        if phase < 2
-            && let Some((sky, sky_pipeline)) = self.scene_sky()
-        {
+        if let Some((sky, sky_pipeline)) = self.scene_sky() {
             sky_pipeline.encode_scene(pass, sky, self.filtering);
             additional_draws = additional_draws.saturating_add(1);
         }
-        let inputs = super::world::WorldEncodeInputs {
-            handheld: false,
-            refraction: phase == 2,
-            geometry: world,
-            textures,
-            materials,
-            environment: environment.bind_group(),
-            props: self.world_props.as_ref(),
-            dynamic: self.world_dynamic.as_ref(),
-            characters: self.world_characters.as_ref(),
-            capture_plane: None,
-            filtering: self.filtering,
-            frame,
-            cull: self.culling,
-        };
-        totals = match phase {
-            2 | 3 => {
-                let mut under_glass = WorldDrawTotals::default();
-                self.encode_globe_snow(
-                    pass,
-                    self.effects_scene_pipeline.as_ref(),
-                    &mut under_glass,
-                );
-                under_glass.absorb(pipeline.encode_transparency(pass, inputs, false));
-                under_glass
-            }
-            _ => pipeline.encode_opaque(pass, inputs),
-        };
-        if phase >= 2 {
-            totals.translucent_draws = totals.visible_batches;
+        let mut totals = pipeline.encode_opaque(pass, inputs);
+        if !diagnostic_active {
+            self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
         }
-        if phase == 1 {
-            if !diagnostic_active {
-                self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
-            }
-            return (totals, totals.draw_calls.saturating_add(additional_draws));
-        }
-        // Ambient effects blend over the finished world body, depth-testing
-        // against it with depth writes off. Drawn after the decals: a decal
-        // writes depth, so a plume behind one is correctly occluded, and a
-        // plume in front of one blends over it. Effects are not captured into
-        // the reflection probes or the planar mirror, and they are not ordered
-        // against the world's own translucent draws (see the effects module's
-        // draw-order note).
-        self.encode_effects(pass, self.effects_scene_pipeline.as_ref(), &mut totals);
         (totals, totals.draw_calls.saturating_add(additional_draws))
     }
 
@@ -7481,7 +7441,7 @@ impl WgpuRenderer {
                 self.encode_decals(&mut pass, self.decal_pipeline.as_ref(), frame, &mut totals);
             }
             self.encode_globe_snow(&mut pass, self.effects_pipeline.as_ref(), &mut totals);
-            let transparent = pipeline.encode_transparency(&mut pass, inputs, false);
+            let transparent = pipeline.encode_transparency(&mut pass, inputs);
             totals.translucent_draws = transparent.visible_batches;
             totals.absorb(transparent);
             self.encode_effects(&mut pass, self.effects_pipeline.as_ref(), &mut totals);
@@ -7946,7 +7906,7 @@ impl WgpuRenderer {
                 &capture_frame,
                 &mut capture_draws,
             );
-            capture_draws.absorb(capture_pipeline.encode_transparency(&mut pass, inputs, false));
+            capture_draws.absorb(capture_pipeline.encode_transparency(&mut pass, inputs));
             pass_draws = capture_draws
                 .draw_calls
                 .saturating_add(usize::from(self.sky.is_some()));

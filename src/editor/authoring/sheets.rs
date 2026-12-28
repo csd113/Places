@@ -1,5 +1,5 @@
-use super::{Action, App, Command, Draft, Hit, Popup, Tool, Value, Vertex, ui};
-pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+use super::{Action, App, Command, Draft, Hit, Paint, Popup, Tool, Value, ui};
+pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some(Popup::AuthoringForm(draft)) = &app.popup
         && draft.preview
     {
@@ -57,7 +57,7 @@ pub(in crate::editor) fn draw_trim_finish(
     app: &App,
     draft: &Draft,
     page: usize,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
 ) {
     ui::dim_window(app, v, 0.65);
@@ -153,7 +153,7 @@ fn trim_material(draft: &Draft) -> &str {
         .map_or("", |(_, value)| value.as_str())
 }
 
-fn draw_trim_current(app: &App, current: &str, v: &mut Vec<Vertex>) {
+fn draw_trim_current(app: &App, current: &str, v: &mut Paint<'_>) {
     if let Some(entry) = app.catalog.get(current) {
         ui::text_px(
             v,
@@ -177,7 +177,7 @@ fn draw_trim_current(app: &App, current: &str, v: &mut Vec<Vertex>) {
     }
 }
 
-fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_form(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         &format!(
@@ -248,7 +248,7 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
     draw_form_navigation(app, draft, v, hits);
 }
 
-fn draw_form_fields(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_form_fields(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (index, (field, value)) in draft
         .fields
         .iter()
@@ -330,7 +330,7 @@ fn draw_form_fields(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Ve
     }
 }
 
-fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if matches!(draft.tool, Tool::Elevator | Tool::EmptyWindow) {
         return;
     }
@@ -362,7 +362,7 @@ fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mu
     }
 }
 
-fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_hub(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(v, "SPACE, ENVIRONMENT AND LOGIC", 126.0, 50.0, ui::INK, 80);
     for (index, tool) in [
         Tool::Elevator,
@@ -423,7 +423,7 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn draw_navigation(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, simple: bool) {
+fn draw_navigation(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>, simple: bool) {
     let editable = draft.glazing_prerequisite().is_none();
     if editable && draft.page > 0 {
         ui::popup_button(
@@ -479,7 +479,7 @@ fn draw_navigation(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, simp
     }
 }
 
-fn draw_water_slice(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_water_slice(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(doc) = &app.document else { return };
     let Ok(record) = draft.record() else { return };
     let value = |key: &str, default: f32| {
@@ -557,7 +557,7 @@ fn draw_water_slice(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Ve
     );
 }
 
-fn draw_wall_selection(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_wall_selection(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(doc) = &app.document else { return };
     let selection = draft
         .fields

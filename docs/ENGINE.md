@@ -248,6 +248,11 @@ the lenses from orange to blue.
 the bundled asset folder and the writable user levels folder. Discovery,
 importing and loading are separate steps.
 
+`LevelManager::menu_submission` shares successful metadata checks by path for
+one Explore submission. The identity covers the manifest and complete project
+index, including thumbnail hashes. A thumbnail miss still validates the
+selected member's image. The next submission checks the package again.
+
 [`world::open`](../src/engine/package/world.rs) checks the manifest, reads
 `semantics.json` through the bounded level parser and validates capabilities,
 catalog provenance and installed dependencies. For Play, a
@@ -311,6 +316,11 @@ The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it
 engine collision and floor information. AI and scripted actors use the same
 scene rules.
+
+During [acoustic scene construction](../src/engine/audio/acoustics.rs), each
+wall's solid slices supply both the sound barriers and the clipped area inside
+each room. Rooms accumulate material contributions in authored wall order,
+then apply floor patches. Live doors and elevators update independently.
 
 Interaction targeting queries current geometry in authored table order. It
 skips occlusion for hits that cannot beat an already visible target and shares
@@ -762,8 +772,19 @@ effect. `PLACES_MAP_GPU_MIB` overrides the default
 within 128–8192 MiB. A refused graphics change keeps the current world and
 its applied quality active.
 
-Texture preparation uses the shared CPU pool within each memory-bounded batch. Transparent draws
-share bindings only across consecutive compatible entries in sorted order.
+Texture preparation uses the shared CPU pool within each memory-bounded batch.
+After prefetch, [fixture resolution](../src/engine/materials/fixture_sheets.rs)
+checks current content once per successful catalog path or pack entry.
+Placements share pixels and a content key within that preparation. Each keeps
+its own fixture kind and material slot. A subsequent load or full editor
+preview checks the sources again.
+
+The main eye's [transparent order](../src/engine/render/wgpu/world.rs) lives
+in frame scratch. The Blend receiver, colour and bloom emission passes borrow
+the same sorted ranges and posed spans, including non-emitting coverage.
+Refraction changes the colour pass bindings. Captures, shadows and direct
+rendering prepare their own ranges. Transparent draws share bindings only
+across consecutive compatible entries in sorted order.
 GPU skinning indexes active pose candidates by mesh and palette checksum
 each frame. Sharing still requires an exact palette and albedo match. A
 character that loses its match refreshes its own output before drawing.

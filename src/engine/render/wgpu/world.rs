@@ -3544,6 +3544,13 @@ pub struct WorldEncodeInputs<'a> {
     pub refraction: bool,
 }
 
+/// Keep the exact view and geometry with their draw order. Borrowing the
+/// scratch prevents another view from replacing it between passes.
+pub(super) struct PreparedTransparency<'a> {
+    inputs: WorldEncodeInputs<'a>,
+    items: std::cell::RefMut<'a, Vec<TransparentEntry>>,
+}
+
 impl WorldPipeline {
     /// Encodes one frame's world draws into `pass`.
     ///
@@ -3558,7 +3565,7 @@ impl WorldPipeline {
         inputs: WorldEncodeInputs<'a>,
     ) -> WorldDrawTotals {
         let mut totals = self.encode_opaque(pass, inputs);
-        let transparent = self.encode_transparency(pass, inputs, false);
+        let transparent = self.encode_transparency(pass, inputs);
         totals.translucent_draws = transparent.visible_batches;
         totals.absorb(transparent);
         totals
@@ -3617,15 +3624,23 @@ impl WorldPipeline {
         totals
     }
 
-    /// The scene and emission passes use one order across all transparent families.
-    /// Animated BLEND triangles join the global order; other families retain
-    /// their existing spatial ranges. Intersecting triangles still need splitting.
+    /// Independent views, including shadows, prepare and consume their own order.
     pub fn encode_transparency<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         inputs: WorldEncodeInputs<'a>,
-        emission_only: bool,
     ) -> WorldDrawTotals {
+        let prepared = self.prepare_transparency(inputs);
+        self.encode_prepared_transparency(pass, &prepared, inputs.refraction)
+    }
+
+    /// The receiver, scene and emission passes share one order across all families.
+    /// Animated BLEND triangles join the global order; other families retain
+    /// their existing spatial ranges. Intersecting triangles still need splitting.
+    pub(super) fn prepare_transparency<'a>(
+        &'a self,
+        inputs: WorldEncodeInputs<'a>,
+    ) -> PreparedTransparency<'a> {
         let mut items = self.transparent_scratch.borrow_mut();
         Self::transparent_items(inputs, &mut items, self.programs.format == DEPTH_FORMAT);
         // Depth writes only need coverage. Shadow entries include whole posed
@@ -3634,7 +3649,20 @@ impl WorldPipeline {
             sort_transparency(&mut items);
             coalesce_character_triangles(&mut items);
         }
-        self.encode_transparent_items(pass, inputs, &items, emission_only)
+        PreparedTransparency { inputs, items }
+    }
+
+    pub(super) fn encode_prepared_transparency<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        prepared: &PreparedTransparency<'a>,
+        refraction: bool,
+    ) -> WorldDrawTotals {
+        let inputs = WorldEncodeInputs {
+            refraction,
+            ..prepared.inputs
+        };
+        self.encode_transparent_items(pass, inputs, &prepared.items, false)
     }
 
     fn encode_transparent_items<'a>(
@@ -4232,12 +4260,12 @@ impl WorldPipeline {
 
     /// Isolate emitted radiance for bloom. Fog, storm transmission and
     /// non-emitting foreground coverage still attenuate it.
-    pub fn encode_emissive<'a>(
+    pub(super) fn encode_emissive<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
-        inputs: WorldEncodeInputs<'a>,
-        scene: &Self,
+        prepared: &PreparedTransparency<'a>,
     ) -> WorldDrawTotals {
+        let inputs = prepared.inputs;
         let mut totals = WorldDrawTotals::default();
         for pass_kind in [BatchPass::Opaque, BatchPass::Cutout] {
             let class = self.encode_class(
@@ -4266,10 +4294,8 @@ impl WorldPipeline {
                 totals.absorb(self.encode_extra_class(pass, inputs, true, pass_kind));
             }
         }
-        // The caller has completed this view's scene/water transparency. Reuse
-        // that exact order, including nonemitters that cover emission behind them.
-        let items = scene.transparent_scratch.borrow();
-        totals.absorb(self.encode_transparent_items(pass, inputs, &items, true));
+        // Include nonemitters that cover emission behind them.
+        totals.absorb(self.encode_transparent_items(pass, inputs, &prepared.items, true));
         totals
     }
 

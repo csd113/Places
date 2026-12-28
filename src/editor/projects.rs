@@ -9,7 +9,7 @@ use super::{
     actions::Popup,
     operation_feedback::{self, Kind as OperationKind},
     process::CompileJob,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
 
 pub(super) use super::package_session::PackageSession;
@@ -132,7 +132,7 @@ impl Field {
     }
 }
 
-pub(super) fn draw_open(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw_open(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(v, "OPEN EXISTING CONTENT", 140.0, 80.0, ui::INK, 60);
     for (y, label, action) in [
         (98.0, "Project folder", Action::OpenProjectFolder),
@@ -148,7 +148,7 @@ pub(super) fn draw_open(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut V
     }
 }
 
-pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::dim_window(app, v, 0.7);
     ui::rect(v, [20.0, 26.0, 440.0, 210.0], [0.075, 0.11, 0.14, 1.0]);
     if matches!(app.popup, Some(Popup::Thumbnail)) {
@@ -211,11 +211,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: 
     );
 }
 
-fn draw_thumbnail(
-    app: &App,
-    vertices: &mut Vec<crate::engine::render::Vertex>,
-    hits: &mut Vec<Hit>,
-) {
+fn draw_thumbnail(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         vertices,
         "SELECTED LEVEL / MENU IMAGE",
@@ -263,7 +259,7 @@ fn draw_thumbnail(
 }
 
 fn draw_text(
-    v: &mut Vec<crate::engine::render::Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     field: Field,
     value: &str,
@@ -366,7 +362,7 @@ fn draw_text(
         },
     );
 }
-fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+fn draw_project(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some(doc) = &app.document {
         ui::text(
             v,
@@ -457,7 +453,7 @@ const fn project_export_control(opened_package: bool) -> (&'static str, Action) 
 fn draw_level(
     doc: &super::document::Document,
     opened_package: bool,
-    v: &mut Vec<crate::engine::render::Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
 ) {
     for (x, label, page) in [(30.0, "Map settings >", 10), (126.0, "Game Modes >", 17)] {
@@ -743,8 +739,7 @@ impl App {
                 error: _
             })
         ) {
-            self.ui_focus = ui::build(self)
-                .1
+            self.ui_focus = ui::hits(self)
                 .iter()
                 .find(|hit| hit.action == Action::ProjectInput)
                 .map(|hit| hit.id);

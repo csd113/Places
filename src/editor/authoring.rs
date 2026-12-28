@@ -9,9 +9,8 @@ mod wiring;
 use super::{
     App,
     actions::Popup,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::render::Vertex;
 use serde_json::Value;
 pub(super) use sheets::{draw, draw_trim_finish};
 use std::borrow::Cow;

@@ -5,8 +5,7 @@ mod error_log;
 use super::App;
 use super::actions::Popup;
 use super::process::CompileJob;
-use super::ui::{self, Action, Hit};
-use crate::engine::render::Vertex;
+use super::ui::{self, Action, Hit, Paint};
 
 const PAGE_ROWS: usize = 15;
 
@@ -204,7 +203,7 @@ impl App {
     }
 }
 
-pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw_details(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(failure) = &app.operation_failure else {
         return;
     };
@@ -262,7 +261,7 @@ pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
 }
 
 pub(super) fn draw_field_error(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     message: &str,
     [x, y]: [f32; 2],
     columns: usize,

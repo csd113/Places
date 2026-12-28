@@ -5,11 +5,10 @@ mod fields;
 pub(in crate::editor) mod horde_spawns;
 mod horde_windows;
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
 use crate::editor::document::components::{Field, Kind, Target};
 use crate::editor::document::{Document, ObjectId};
-use crate::engine::render::Vertex;
 use serde_json::Value;
 
 pub(in crate::editor) const HORDE_ECONOMY: usize = 24;
@@ -17,7 +16,7 @@ const HORDE_SWITCHES: usize = 25;
 
 pub(in crate::editor) fn draw(
     app: &App,
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     page: usize,
 ) {
@@ -132,7 +131,7 @@ fn component_fields(doc: &Document, id: ObjectId, section: usize) -> Vec<Field> 
 }
 
 fn pistol_navigation(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     section: usize,
     id: ObjectId,
@@ -160,7 +159,7 @@ fn pistol_navigation(
     );
 }
 
-fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize) {
+fn section_back(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: usize) {
     if section != 0 {
         let (label, parent) = match section {
             14 | 16 | 18 | 19 | 21 => ("< Modes", 17),
@@ -196,7 +195,7 @@ fn identity_fields(doc: &Document, id: ObjectId) -> Vec<Field> {
     fields
 }
 
-fn wave_fields(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn wave_fields(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let rules = doc
         .level()
         .game_mode
@@ -270,7 +269,7 @@ fn wave_fields(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut
     );
 }
 
-fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn horde(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let enabled = crate::engine::level::zombie_horde::enabled(doc.level());
     button(
         vertices,
@@ -337,7 +336,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
 fn horde_economy_pages(
     app: &App,
     doc: &Document,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     section: usize,
     offset: usize,
@@ -351,7 +350,7 @@ fn horde_economy_pages(
     }
 }
 
-fn horde_economy(app: &App, doc: &Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn horde_economy(app: &App, doc: &Document, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     use crate::engine::level::zombie_horde::{Reward, reward_switch_target};
 
     field_row(app, v, hits, fields::horde_kill_points(), 0, 97.0, 240.0);
@@ -439,7 +438,7 @@ fn horde_economy(app: &App, doc: &Document, v: &mut Vec<Vertex>, hits: &mut Vec<
 fn horde_switches(
     app: &App,
     doc: &Document,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     offset: usize,
 ) {
@@ -488,7 +487,7 @@ fn horde_switches(
     pagination(v, hits, HORDE_SWITCHES, page, pages);
 }
 
-fn health_navigation(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize) {
+fn health_navigation(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: usize) {
     if section == 10 {
         button(
             vertices,
@@ -563,7 +562,7 @@ fn health_navigation(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>,
     }
 }
 
-fn map_settings_help(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn map_settings_help(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     button(
         vertices,
         hits,
@@ -613,7 +612,7 @@ const fn section_title(section: usize) -> &'static str {
     }
 }
 
-fn hub(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn hub(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let supported = matches!(
         app.selected,
         Some(
@@ -723,7 +722,7 @@ fn has_component(record: Option<&Value>, kind: &str) -> bool {
 
 fn form(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     fields: &[Field],
     section: usize,
@@ -744,7 +743,7 @@ fn form(
 
 pub(super) fn field_row(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     field: Field,
     row: usize,
@@ -755,13 +754,7 @@ pub(super) fn field_row(
     field_button(app, v, hits, field, [140.0, y, width, 11.0]);
 }
 
-fn field_button(
-    app: &App,
-    v: &mut Vec<Vertex>,
-    hits: &mut Vec<Hit>,
-    field: Field,
-    bounds: [f32; 4],
-) {
+fn field_button(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, field: Field, bounds: [f32; 4]) {
     let Some(doc) = app.document.as_ref() else {
         return;
     };
@@ -787,7 +780,7 @@ fn field_button(
     );
 }
 
-fn states(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset: usize) {
+fn states(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: usize) {
     let Some((doc, id)) = app.document.as_ref().zip(app.selected) else {
         return;
     };
@@ -844,7 +837,7 @@ fn states(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset: usize) {
     pagination(v, hits, 1, offset, entries.len().div_ceil(3));
 }
 
-fn source(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, index: usize) {
+fn source(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, index: usize) {
     let Some((doc, ObjectId::Prop(prop))) = app.document.as_ref().zip(app.selected) else {
         return;
     };
@@ -886,7 +879,7 @@ fn source(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, index: usize) {
 }
 
 pub(in crate::editor) fn pagination(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     section: usize,
     offset: usize,
@@ -913,7 +906,7 @@ pub(in crate::editor) fn pagination(
 }
 
 pub(in crate::editor) fn draw_text(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     field: Field,
     value: &str,
@@ -962,7 +955,7 @@ pub(in crate::editor) fn draw_text(
     );
 }
 
-fn native_creature_button(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn native_creature_button(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some((doc, ObjectId::Prop(index))) = app.document.as_ref().zip(app.selected)
         && let Some(prop) = doc.level().props.get(index)
         && let Some(tool) = crate::editor::authoring::creature_tool(&prop.model)

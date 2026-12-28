@@ -1,10 +1,9 @@
 //! Navigation stays contextual and leaves the scene viewport unobstructed.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
-use crate::engine::render::Vertex;
 
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let nav = &app.navigation;
     text(v, "NAVIGATION", 5.0, 43.0, ACCENT, 28);
     button(
@@ -58,7 +57,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     text(v, &nav.feedback, 117.0, 231.0, INK, 100);
 }
 
-fn agent(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn agent(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let nav = &app.navigation;
     text(v, "AGENT / BODY", 5.0, 80.0, ACCENT, 28);
     text(
@@ -113,7 +112,7 @@ fn agent(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn coverage(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn coverage(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let nav = &app.navigation;
     text(v, "COVERAGE / HEIGHT", 5.0, 151.0, ACCENT, 29);
     for (x, width, label, action) in [

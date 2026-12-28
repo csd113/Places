@@ -1,7 +1,6 @@
 use super::{Action, App, Block, Command, Draft, Hit, Popup};
-use crate::editor::ui;
-use crate::engine::render::Vertex;
-pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+use crate::editor::ui::{self, Paint};
+pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if !matches!(app.popup, Some(Popup::Behavior)) {
         return;
     }
@@ -85,7 +84,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
         130,
     );
 }
-fn properties(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn properties(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(draft) = &app.behavior else {
         return;
     };
@@ -160,7 +159,7 @@ fn properties(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn blocks(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn blocks(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(v, "DRAG OR CLICK", 6.0, 72.0, ui::MUTED, 25);
     for (index, kind) in Block::ALL.into_iter().enumerate() {
         let y = f32::from(u16::try_from(index).unwrap_or(0)).mul_add(13.0, 84.0);
@@ -240,7 +239,7 @@ fn blocks(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn fields(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (index, field) in draft
         .fields()
         .iter()
@@ -301,7 +300,7 @@ fn fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn runtime(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn runtime(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "REAL PLAYER SNAPSHOT / Refresh reads the latest sample",

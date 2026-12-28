@@ -1,9 +1,10 @@
 //! One stage at a time. Only the compiler's terminal event can confirm publication.
 use crate::editor::{App, process::CompileJob};
-use crate::engine::render::Vertex;
 use crate::map_compiler::events::Work;
 
-use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, button, dock, rect, text, text_px};
+use super::{
+    ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, Paint, button, dock, rect, text, text_px,
+};
 
 pub(super) fn height(job: &CompileJob) -> f32 {
     let base = if job.details_open { 67.0 } else { 36.0 };
@@ -21,7 +22,7 @@ fn warning(job: &CompileJob) -> Option<&str> {
         .find(|line| line.starts_with("warning:") || line.starts_with("Warning:"))
 }
 
-pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(job) = &app.compile else { return };
     let height = height(job);
     let top = 272.0 - height;
@@ -44,7 +45,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let count_x = (475.0 - crate::game::ui::text_width(count, 0.5)).max(239.0);
     context(app, job, vertices, top + 16.0, count_x - 6.0);
 
-    let first = (vertices.len(), hits.len());
+    let first = (vertices.mark(), hits.len());
     let elapsed = job.elapsed().as_secs();
     text(
         vertices,
@@ -84,7 +85,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     dock::anchor_right(
         app,
-        vertices.get_mut(first.0..).unwrap_or_default(),
+        vertices.since(first.0),
         hits.get_mut(first.1..).unwrap_or_default(),
     );
 
@@ -114,7 +115,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn context(app: &App, job: &CompileJob, v: &mut Vec<Vertex>, y: f32, right: f32) {
+fn context(app: &App, job: &CompileJob, v: &mut Paint<'_>, y: f32, right: f32) {
     use crate::editor::operation_feedback::Kind;
     let kind = app.project_operation.as_ref().map_or(
         Kind::FinalBuild,
@@ -142,7 +143,7 @@ fn context(app: &App, job: &CompileJob, v: &mut Vec<Vertex>, y: f32, right: f32)
     text_px(v, &label, 5.0, y, MUTED, right - 5.0);
 }
 
-fn details(job: &CompileJob, v: &mut Vec<Vertex>, y: f32) {
+fn details(job: &CompileJob, v: &mut Paint<'_>, y: f32) {
     text(v, job.scope(), 5.0, y, MUTED, 117);
     if let Some(p) = job.progress() {
         let raw = format!("{}  /  {}", p.source, p.stage);

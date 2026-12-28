@@ -1,9 +1,8 @@
 //! Test the unsaved scene in the editor. Temporary poses never enter the document.
 use super::{
     App,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::render::Vertex;
 use crate::game::{CollisionWorld, Game, play_spawn::Pose};
 
 pub(super) const TEST_STOPPED_PREFIX: &str = "Test stopped: ";
@@ -69,7 +68,7 @@ impl App {
 }
 pub(super) const PANEL: [f32; 4] = [120.0, 71.0, 240.0, 130.0];
 
-pub(super) fn draw(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let [left, top, width, _] = PANEL;
     let x = left + 10.0;
     let inner = width - 20.0;

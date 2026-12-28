@@ -1,6 +1,6 @@
 //! Basic spawn management and window selection.
 
-use super::{Action, Document, Hit, INK, MUTED, Vertex, button, pagination, text};
+use super::{Action, Document, Hit, INK, MUTED, Paint, button, pagination, text};
 use crate::editor::App;
 use crate::editor::construction::Tool;
 use crate::engine::level::zombie_horde::{self, WindowEntry};
@@ -14,7 +14,7 @@ pub(in crate::editor) const fn spawn_page(index: usize) -> usize {
 
 pub(super) fn draw(
     document: &Document,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     requested_index: usize,
 ) {
@@ -106,7 +106,7 @@ pub(super) fn draw(
 
 pub(in crate::editor) fn draw_windows(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     spawn: Option<usize>,
     requested_page: usize,
@@ -187,7 +187,7 @@ pub(in crate::editor) fn draw_windows(
 }
 
 fn window_row(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     y: f32,
     (wall, opening, entry): (usize, usize, &WindowEntry),

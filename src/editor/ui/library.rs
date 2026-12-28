@@ -1,6 +1,6 @@
 //! Theme-filtered actual model/material previews with keyboard and paging.
 use super::{
-    Action, Hit, INK, MUTED, button,
+    Action, Hit, INK, MUTED, Paint, button,
     dock::{Catalog, Tab},
     popup_button, rect, text, text_px,
 };
@@ -10,11 +10,10 @@ use crate::editor::{
     document::ObjectId,
     gameplay_actions::GameplayChoice,
 };
-use crate::engine::render::Vertex;
 
 pub(in crate::editor) fn draw_library(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     materials: bool,
     page: usize,
@@ -24,7 +23,7 @@ pub(in crate::editor) fn draw_library(
 
 pub(in crate::editor) fn draw_grid(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     ids: &[String],
     page: usize,
@@ -123,7 +122,7 @@ pub(in crate::editor) fn draw_grid(
     }
 }
 
-fn draw_material_target(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_material_target(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if matches!(
         app.popup,
         Some(crate::editor::actions::Popup::Library {
@@ -163,7 +162,7 @@ fn draw_material_target(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 
 fn draw_tiles<'a>(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     ids: &'a [String],
     page: usize,
@@ -190,7 +189,10 @@ fn draw_tiles<'a>(
     focused
 }
 
-fn draw_tile(app: &App, v: &mut Vec<Vertex>, tile: &Tile, id: &str) {
+fn draw_tile(app: &App, v: &mut Paint<'_>, tile: &Tile, id: &str) {
+    if matches!(v, Paint::HitsOnly) {
+        return;
+    }
     let [x, y, width, height] = tile.image;
     if app.browser.image(id).is_none() {
         let missing = app.browser.feedback(id) == "Preview unavailable";
@@ -227,7 +229,7 @@ fn draw_tile(app: &App, v: &mut Vec<Vertex>, tile: &Tile, id: &str) {
     tile_caption(v, &caption, tile.caption, color);
 }
 
-fn tile_caption(v: &mut Vec<Vertex>, name: &str, [x, y, width, height]: [f32; 4], color: [f32; 4]) {
+fn tile_caption(v: &mut Paint<'_>, name: &str, [x, y, width, height]: [f32; 4], color: [f32; 4]) {
     if height >= 15.0 && crate::game::ui::text_width(name, 0.5) > width {
         // Break between words. If even the first word is too wide, keep
         // the second line for the variant instead of a stray final letter.
@@ -245,7 +247,7 @@ fn tile_caption(v: &mut Vec<Vertex>, name: &str, [x, y, width, height]: [f32; 4]
     text_px(v, name, x, (height - 7.0).mul_add(0.5, y), color, width);
 }
 
-pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn draw_dock(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let layout = app.dock_layout();
     let placeholder = match app.dock.catalog {
         Catalog::Materials => "Search materials",
@@ -303,7 +305,7 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Ve
 
 fn draw_dock_pages(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     count: usize,
     layout: DockLayout,
@@ -355,7 +357,7 @@ fn search_label(app: &App, placeholder: &str) -> String {
 
 fn draw_dock_tiles<'a>(
     app: &App,
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     ids: &'a [String],
 ) -> Option<&'a str> {
@@ -392,8 +394,8 @@ fn asset_name<'a>(app: &'a App, id: &'a str) -> &'a str {
     )
 }
 
-fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
-    if app.popup.is_some() || app.compile.is_some() {
+fn draw_dock_details(app: &App, v: &mut Paint<'_>, focused: Option<&str>) {
+    if matches!(v, Paint::HitsOnly) || app.popup.is_some() || app.compile.is_some() {
         return;
     }
     let chosen = app.chosen_asset();
@@ -405,7 +407,7 @@ fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
     ];
     let count = f32::from(u8::try_from(details.iter().flatten().count()).unwrap_or(0));
     let mut y = count.mul_add(-20.0, 252.0);
-    let start = v.len();
+    let start = v.mark();
     for (role, id, color) in details.into_iter().flatten() {
         let name = asset_name(app, id);
         let columns = role
@@ -421,11 +423,11 @@ fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
         draw_asset_identity(v, role, name, id, [115.0, y + 2.0], color);
         y += 20.0;
     }
-    super::dock::anchor_bottom(app, v.get_mut(start..).unwrap_or_default(), &mut []);
+    super::dock::anchor_bottom(app, v.since(start), &mut []);
 }
 
 fn draw_asset_identity(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     role: &str,
     name: &str,
     id: &str,
@@ -437,7 +439,7 @@ fn draw_asset_identity(
     text_px(v, id, x, y + 9.0, MUTED, width);
 }
 
-fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, focused: Option<&str>) {
+fn draw_dock_actions(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, focused: Option<&str>) {
     if app.popup.is_some() {
         return;
     }
@@ -532,7 +534,7 @@ fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, focuse
     }
 }
 
-fn draw_popup_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_popup_actions(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if app.chosen_asset().is_none()
         && let Some(catalog) = app.asset_catalog()
     {

@@ -1,6 +1,6 @@
 //! Catalog and pack artwork for the visible faces of light fixtures.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,6 +23,41 @@ pub struct ResolvedFixtureSheet {
     pub image: Arc<RawImage>,
 }
 
+/// Each preparation has one asset root, at most one pack, and one fixture-face
+/// colour interpretation. Catalog paths double as logical keys. Pack aliases
+/// resolve to the supplying entry in that pack's own namespace.
+#[derive(PartialEq, Eq, Hash)]
+enum SheetSource<'a> {
+    Catalog(&'a str),
+    Pack(&'a str),
+}
+
+#[derive(Default)]
+struct FixtureSheets<'a> {
+    ordered: Vec<ResolvedFixtureSheet>,
+    first: HashMap<SheetSource<'a>, usize>,
+}
+
+impl<'a> FixtureSheets<'a> {
+    /// Reuse the first successful placement's pixels and content key. A failed
+    /// read leaves no entry, so a later placement can retry it.
+    fn image(
+        &mut self,
+        source: SheetSource<'a>,
+        load: impl FnOnce() -> Result<(Arc<RawImage>, String), String>,
+    ) -> Result<(Arc<RawImage>, String), String> {
+        if let Some(&index) = self.first.get(&source)
+            && let Some(sheet) = self.ordered.get(index)
+        {
+            return Ok((Arc::clone(&sheet.image), sheet.key.clone()));
+        }
+        let image = load()?;
+        // The caller appends every successful sheet or aborts the preparation.
+        let _previous = self.first.insert(source, self.ordered.len());
+        Ok(image)
+    }
+}
+
 /// Resolves the visible-face sheets of the fixture families a level places.
 ///
 /// Built-in fixtures resolve the image their catalog entry names, exactly like an
@@ -36,7 +71,7 @@ pub struct ResolvedFixtureSheet {
 /// read or decoded logs the fixture id and falls back in the same way.
 ///
 /// # Errors
-/// Returns the level texture-budget error before retaining excessive sheets.
+/// Returns cancellation or a level texture-budget error before retaining excessive sheets.
 pub fn resolve_fixture_sheets(
     level: &LevelDef,
     catalog: &crate::engine::assets::AssetCatalog,
@@ -55,77 +90,75 @@ pub fn resolve_fixture_sheets(
     // a level's own materials: each family's sheet is one independent image, and
     // a level with many fixtures of one family then pays its decode once.
     if let Some(asset_root) = root.as_deref() {
-        let references: Vec<(String, String)> = level
+        let references = level
             .ceiling_lights
             .iter()
             .filter_map(|light| catalog.fixture_sheet_path(&light.fixture))
-            .map(|path| (path.to_string(), path.to_string()))
-            .collect();
-        cache.prefetch_catalog(asset_root, &references);
+            .map(|path| (path, path));
+        cache.prefetch_references(asset_root, references);
     }
-    let mut sheets = Vec::new();
+    // Prefetch is speculative. Only the serial read below establishes the
+    // current image revision for the rest of this preparation.
+    let mut sheets = FixtureSheets::default();
     for (fixture_index, light) in level.ceiling_lights.iter().enumerate() {
+        crate::engine::resources::checkpoint()?;
         let kind = crate::engine::lighting::fixture_profile(&light.fixture).kind;
-        let slot = crate::engine::level::fixture_face_material_index(fixture_index);
-        let source = match resolve_fixture_sheet(
+        let mut sheet = match resolve_fixture_sheet(
             &light.fixture,
             kind,
             catalog,
             pack,
             root.as_deref(),
             cache,
+            &mut sheets,
         ) {
-            Ok(Some(mut sheet)) => {
-                sheet.slot = slot;
-                Some(sheet)
-            }
-            Ok(None) => None,
+            Ok(Some(sheet)) => sheet,
+            Ok(None) => continue,
             Err(error) => {
                 crate::engine::logging::warn_once(
                     format!("fixture-sheet:{}:{error}", light.fixture),
                     format!("[fixtures] {error}; drawing the untextured sheet instead"),
                 );
-                None
+                continue;
             }
         };
-        if let Some(sheet) = &source
-            && images.insert(Arc::as_ptr(&sheet.image))
-        {
+        if images.insert(Arc::as_ptr(&sheet.image)) {
             texture_bytes = texture_bytes.saturating_add(sheet.image.rgba.len());
             crate::engine::materials::check_texture_bytes(texture_bytes)?;
         }
-        if let Some(sheet) = source {
-            sheets.push(sheet);
-        }
+        sheet.slot = crate::engine::level::fixture_face_material_index(fixture_index);
+        sheets.ordered.push(sheet);
     }
-    Ok(sheets)
+    Ok(sheets.ordered)
 }
 
 /// One fixture family's sheet: the pack's own artwork for a `pack:` id, else
-/// the catalog PNG the light entry names, else nothing.
+/// the catalog image the light entry names, else nothing.
 ///
 /// `Ok(None)` is "this fixture has no sheet to draw" (an unknown id, a pack
 /// fixture the pack does not carry): a state to degrade from quietly. `Err` is a
 /// sheet that exists but cannot be decoded, which is an authoring mistake and is
 /// reported.
-fn resolve_fixture_sheet(
+fn resolve_fixture_sheet<'a>(
     fixture_id: &str,
     kind: crate::engine::lighting::FixtureKind,
-    catalog: &crate::engine::assets::AssetCatalog,
-    pack: Option<&PackMaterials>,
+    catalog: &'a crate::engine::assets::AssetCatalog,
+    pack: Option<&'a PackMaterials>,
     asset_root: Option<&Path>,
     cache: &mut TextureCache,
+    sheets: &mut FixtureSheets<'a>,
 ) -> Result<Option<ResolvedFixtureSheet>, String> {
     if fixture_id.starts_with("pack:") {
         let Some(pack_id) = pack else {
             return Ok(None);
         };
-        let Some(path) = pack_id.texture_for(fixture_id) else {
+        let Some((path, canonical)) = pack_id.texture_reference(fixture_id) else {
             return Ok(None);
         };
-        let key = pack_id.cache_key(&path);
-        let image = pack_id
-            .decode_texture(cache, &path)
+        let (image, key) = sheets
+            .image(SheetSource::Pack(canonical), || {
+                pack_id.decode_cached(cache, &path)
+            })
             .map_err(|error| format!("fixture `{fixture_id}`: {error}"))?;
         return Ok(Some(ResolvedFixtureSheet {
             kind,
@@ -144,8 +177,10 @@ fn resolve_fixture_sheet(
             "fixture `{fixture_id}` sheet `{path}`: the asset root is missing"
         ));
     };
-    let (image, key) = cache
-        .load_relative(root, path, path)
+    let (image, key) = sheets
+        .image(SheetSource::Catalog(path), || {
+            cache.load_relative(root, path, path)
+        })
         .map_err(|error| format!("fixture `{fixture_id}` sheet `{path}`: {error}"))?;
     Ok(Some(ResolvedFixtureSheet {
         kind,

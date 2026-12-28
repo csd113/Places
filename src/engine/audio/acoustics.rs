@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::collision::{DoorCollider, WallAabb};
 use crate::engine::door::DoorRuntime;
-use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis};
+use crate::engine::level::{LevelDef, LevelSurfaces, RoomDef, WallAxis, WallDef, WallSlice};
 
 /// Material absorption in low/mid/high bands and sound transmitted by a solid.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -205,46 +205,7 @@ impl AcousticScene {
                     AcousticMaterialDef::properties,
                 )
         };
-        for wall in &level.walls {
-            let (origin_x, origin_z) = wall.length_origin();
-            let mat = wall_material(wall, &level.defaults.wall, &material);
-            for slice in surfaces.wall_solid_slices(wall) {
-                let bounds = match wall.axis() {
-                    WallAxis::X => WallAabb::with_y(
-                        origin_x + slice.start,
-                        slice.bottom,
-                        wall.z.min(wall.z + wall.depth),
-                        slice.end - slice.start,
-                        slice.top - slice.bottom,
-                        wall.depth.abs(),
-                    ),
-                    WallAxis::Z => WallAabb::with_y(
-                        wall.x.min(wall.x + wall.width),
-                        slice.bottom,
-                        origin_z + slice.start,
-                        wall.width.abs(),
-                        slice.top - slice.bottom,
-                        slice.end - slice.start,
-                    ),
-                };
-                scene.surfaces.push(Surface {
-                    bounds,
-                    material: mat,
-                    plane: None,
-                });
-            }
-            for opening in &wall.openings {
-                if let Some(glass) = opening.glass_material()
-                    && let Some(bounds) = crate::engine::level::opening_glass_bounds(wall, opening)
-                {
-                    scene.surfaces.push(Surface {
-                        bounds,
-                        material: material(glass),
-                        plane: None,
-                    });
-                }
-            }
-        }
+        scene.build_walls_and_rooms(level, &surfaces, &material);
         // Reuse canonical cutout-aware architecture and authored solid-prop
         // proxies, without duplicating the material-bearing wall slices above.
         let mut known: std::collections::BTreeSet<_> = scene
@@ -288,9 +249,72 @@ impl AcousticScene {
             .collect();
         scene.elevators.reserve(192); // Authored maximum: eight landings, 24 shared boxes each.
         scene.update_elevators(&elevators);
-        scene.rooms = build_rooms(level, &material);
         scene
     }
+
+    fn build_walls_and_rooms(
+        &mut self,
+        level: &LevelDef,
+        surfaces: &LevelSurfaces<'_>,
+        material: &impl Fn(&str) -> AcousticMaterial,
+    ) {
+        let default_wall = material(&level.defaults.wall);
+        let mut rooms: Vec<_> = surfaces
+            .rooms()
+            .iter()
+            .map(|room| RoomBuilder::new(room, level, material, default_wall))
+            .collect();
+        for wall in &level.walls {
+            let (origin_x, origin_z) = wall.length_origin();
+            let mat = wall_material(wall, &level.defaults.wall, material);
+            let slices = surfaces.wall_solid_slices(wall);
+            // Each room sees walls in authored order, with only this profile live.
+            for room in &mut rooms {
+                room.add_wall(wall, &slices, mat, default_wall);
+            }
+            for slice in slices {
+                let bounds = match wall.axis() {
+                    WallAxis::X => WallAabb::with_y(
+                        origin_x + slice.start,
+                        slice.bottom,
+                        wall.z.min(wall.z + wall.depth),
+                        slice.end - slice.start,
+                        slice.top - slice.bottom,
+                        wall.depth.abs(),
+                    ),
+                    WallAxis::Z => WallAabb::with_y(
+                        wall.x.min(wall.x + wall.width),
+                        slice.bottom,
+                        origin_z + slice.start,
+                        wall.width.abs(),
+                        slice.top - slice.bottom,
+                        slice.end - slice.start,
+                    ),
+                };
+                self.surfaces.push(Surface {
+                    bounds,
+                    material: mat,
+                    plane: None,
+                });
+            }
+            for opening in &wall.openings {
+                if let Some(glass) = opening.glass_material()
+                    && let Some(bounds) = crate::engine::level::opening_glass_bounds(wall, opening)
+                {
+                    self.surfaces.push(Surface {
+                        bounds,
+                        material: material(glass),
+                        plane: None,
+                    });
+                }
+            }
+        }
+        self.rooms = rooms
+            .into_iter()
+            .map(|room| room.finish(level, material))
+            .collect();
+    }
+
     /// Updates exact oriented leaves and invalidates cached paths on a pose change.
     pub fn update_doors(&mut self, doors: &crate::engine::door::Doors) {
         for ((saved, closed), door) in self
@@ -583,10 +607,23 @@ fn build_node(nodes: &mut Vec<Node>, surfaces: &mut [Surface], base: usize) -> u
     index
 }
 
-fn build_rooms(level: &LevelDef, material: &impl Fn(&str) -> AcousticMaterial) -> Vec<Room> {
-    let mut rooms = Vec::with_capacity(level.rooms.len());
-    let surfaces = LevelSurfaces::new(level);
-    for room in surfaces.rooms() {
+struct RoomBuilder<'a> {
+    room: &'a RoomDef,
+    size: [f32; 3],
+    floor_area: f32,
+    wall_area: f32,
+    floor: AcousticMaterial,
+    weighted: [f32; 3],
+    aperture: f32,
+}
+
+impl<'a> RoomBuilder<'a> {
+    fn new(
+        room: &'a RoomDef,
+        level: &LevelDef,
+        material: &impl Fn(&str) -> AcousticMaterial,
+        wall: AcousticMaterial,
+    ) -> Self {
         let (x0, x1, z0, z1) = room.bounds();
         let w = x1 - x0;
         let d = z1 - z0;
@@ -597,7 +634,6 @@ fn build_rooms(level: &LevelDef, material: &impl Fn(&str) -> AcousticMaterial) -
                 .as_deref()
                 .unwrap_or(&level.defaults.ceiling),
         );
-        let wall = material(&level.defaults.wall);
         let mut weighted = [0.0_f32; 3];
         let floor_area = w * d;
         let wall_area = 2.0 * (w + d) * h;
@@ -610,75 +646,42 @@ fn build_rooms(level: &LevelDef, material: &impl Fn(&str) -> AcousticMaterial) -
                         + ceiling.absorption.get(i).copied().unwrap_or_default()),
             );
         }
-        apply_material_overrides(level, room, &surfaces, material, &mut weighted, floor, wall);
-        let mut aperture = 0.0;
-        for wall_def in &level.walls {
-            for opening in &wall_def.openings {
-                if opening.glass_material().is_none() {
-                    aperture += wall_room_area(
-                        room,
-                        wall_def,
-                        opening.offset,
-                        opening.end(),
-                        opening.bottom(wall_def.y),
-                        opening.top(wall_def.y),
-                    );
-                }
-            }
+        Self {
+            room,
+            size: [w, h, d],
+            floor_area,
+            wall_area,
+            floor,
+            weighted,
+            aperture: 0.0,
         }
-        if room.ceiling.is_open() {
-            aperture += floor_area;
-        }
-        let absorption_area = weighted
-            .iter()
-            .zip([0.2_f32, 0.6, 0.2])
-            .map(|(area, weight)| area * weight)
-            .sum::<f32>()
-            + aperture;
-        let area = 2.0f32.mul_add(floor_area, wall_area);
-        let volume = w * d * h;
-        rooms.push(Room {
-            bounds: WallAabb::with_y(x0, room.floor_y, z0, w, h, d),
-            response: RoomResponse {
-                wet: if room.ceiling.is_open() {
-                    0.0
-                } else {
-                    room.acoustics.wet
-                        * (1.0 - weighted.get(1).copied().unwrap_or_default() / area.max(1.0))
-                            .clamp(0.1, 1.0)
-                },
-                decay_seconds: 0.0,
-                damping: (weighted.get(2).copied().unwrap_or_default() / area.max(1.0))
-                    .clamp(0.05, 0.95),
-                size: [w, h, d],
-            },
-            volume,
-            absorption_area,
-            scale: room.acoustics.decay_scale,
-        });
     }
-    rooms
-}
 
-fn apply_material_overrides(
-    level: &LevelDef,
-    room: &crate::engine::level::RoomDef,
-    surfaces: &LevelSurfaces<'_>,
-    material: &impl Fn(&str) -> AcousticMaterial,
-    weighted: &mut [f32; 3],
-    floor: AcousticMaterial,
-    wall: AcousticMaterial,
-) {
-    let (x0, x1, z0, z1) = room.bounds();
-    // Only the solid face area actually inside this room replaces its default.
-    for wall_def in &level.walls {
-        let surface_area = surfaces
-            .wall_solid_slices(wall_def)
+    fn apply_override(&mut self, area: f32, authored: AcousticMaterial, base: AcousticMaterial) {
+        for ((total, value), default) in self
+            .weighted
+            .iter_mut()
+            .zip(authored.absorption)
+            .zip(base.absorption)
+        {
+            *total = f32::mul_add(area, value - default, *total);
+        }
+    }
+
+    fn add_wall(
+        &mut self,
+        wall: &WallDef,
+        slices: &[WallSlice],
+        authored: AcousticMaterial,
+        default_wall: AcousticMaterial,
+    ) {
+        // Only the solid face area actually inside this room replaces its default.
+        let surface_area = slices
             .iter()
             .map(|slice| {
                 wall_room_area(
-                    room,
-                    wall_def,
+                    self.room,
+                    wall,
                     slice.start,
                     slice.end,
                     slice.bottom,
@@ -686,28 +689,59 @@ fn apply_material_overrides(
                 )
             })
             .sum::<f32>();
-        let authored = wall_material(wall_def, &level.defaults.wall, material);
-        for (i, total) in weighted.iter_mut().enumerate() {
-            *total = f32::mul_add(
-                surface_area,
-                authored.absorption.get(i).copied().unwrap_or_default()
-                    - wall.absorption.get(i).copied().unwrap_or_default(),
-                *total,
-            );
+        self.apply_override(surface_area, authored, default_wall);
+        for opening in &wall.openings {
+            if opening.glass_material().is_none() {
+                self.aperture += wall_room_area(
+                    self.room,
+                    wall,
+                    opening.offset,
+                    opening.end(),
+                    opening.bottom(wall.y),
+                    opening.top(wall.y),
+                );
+            }
         }
     }
-    for patch in &level.floor_patches {
-        // Like the floor emitter, ignore malformed non-positive patch extents.
-        let area = ((patch.x + patch.width).min(x1) - patch.x.max(x0)).max(0.0)
-            * ((patch.z + patch.depth).min(z1) - patch.z.max(z0)).max(0.0);
-        let authored = material(&patch.material);
-        for (i, total) in weighted.iter_mut().enumerate() {
-            *total = f32::mul_add(
-                area,
-                authored.absorption.get(i).copied().unwrap_or_default()
-                    - floor.absorption.get(i).copied().unwrap_or_default(),
-                *total,
-            );
+
+    fn finish(mut self, level: &LevelDef, material: &impl Fn(&str) -> AcousticMaterial) -> Room {
+        let room = self.room;
+        let (x0, x1, z0, z1) = room.bounds();
+        for patch in &level.floor_patches {
+            // Like the floor emitter, ignore malformed non-positive patch extents.
+            let patch_area = ((patch.x + patch.width).min(x1) - patch.x.max(x0)).max(0.0)
+                * ((patch.z + patch.depth).min(z1) - patch.z.max(z0)).max(0.0);
+            self.apply_override(patch_area, material(&patch.material), self.floor);
+        }
+        if room.ceiling.is_open() {
+            self.aperture += self.floor_area;
+        }
+        let absorption_area = self
+            .weighted
+            .iter()
+            .zip([0.2_f32, 0.6, 0.2])
+            .map(|(area, weight)| area * weight)
+            .sum::<f32>()
+            + self.aperture;
+        let area = 2.0f32.mul_add(self.floor_area, self.wall_area);
+        let [w, h, d] = self.size;
+        let [_, mid, high] = self.weighted;
+        let volume = w * d * h;
+        Room {
+            bounds: WallAabb::with_y(x0, room.floor_y, z0, w, h, d),
+            response: RoomResponse {
+                wet: if room.ceiling.is_open() {
+                    0.0
+                } else {
+                    room.acoustics.wet * (1.0 - mid / area.max(1.0)).clamp(0.1, 1.0)
+                },
+                decay_seconds: 0.0,
+                damping: (high / area.max(1.0)).clamp(0.05, 0.95),
+                size: self.size,
+            },
+            volume,
+            absorption_area,
+            scale: room.acoustics.decay_scale,
         }
     }
 }

@@ -5,12 +5,11 @@ use sdl3::{event::Event, keyboard::Keycode, mouse::MouseButton, video::Window};
 use super::{
     App,
     actions::Popup,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
 use crate::engine::{
     escalator::{Dimensions, Fit},
     level::LevelDef,
-    render::Vertex,
     spatial::Aabb,
 };
 
@@ -304,7 +303,7 @@ pub(super) const fn options_bottom(app: &App) -> f32 {
     }
 }
 
-pub(super) fn draw_options(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw_options(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some(Draft::Free {
         dimensions,
         turn: _,

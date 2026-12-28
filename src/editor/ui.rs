@@ -279,6 +279,29 @@ impl Hit {
     }
 }
 
+/// Layout always records fresh hits. Only the displayed frame supplies a
+/// vertex buffer, including for controls drawn inside popups and overlays.
+pub(super) enum Paint<'a> {
+    HitsOnly,
+    Draw(&'a mut Vec<Vertex>),
+}
+
+impl Paint<'_> {
+    const fn mark(&self) -> usize {
+        match self {
+            Self::HitsOnly => 0,
+            Self::Draw(vertices) => vertices.len(),
+        }
+    }
+
+    fn since(&mut self, start: usize) -> &mut [Vertex] {
+        match self {
+            Self::HitsOnly => &mut [],
+            Self::Draw(vertices) => vertices.get_mut(start..).unwrap_or_default(),
+        }
+    }
+}
+
 fn quad(
     vertices: &mut Vec<Vertex>,
     [left, top, width, height]: [f32; 4],
@@ -303,11 +326,17 @@ fn quad(
     }
 }
 
-pub(super) fn rect(vertices: &mut Vec<Vertex>, bounds: [f32; 4], color: [f32; 4]) {
+fn draw_rect(vertices: &mut Vec<Vertex>, bounds: [f32; 4], color: [f32; 4]) {
     quad(vertices, bounds, color, get_white_uv());
 }
 
-pub(super) fn dim_window(app: &App, vertices: &mut Vec<Vertex>, opacity: f32) {
+pub(super) fn rect(paint: &mut Paint<'_>, bounds: [f32; 4], color: [f32; 4]) {
+    if let Paint::Draw(vertices) = paint {
+        draw_rect(vertices, bounds, color);
+    }
+}
+
+pub(super) fn dim_window(app: &App, vertices: &mut Paint<'_>, opacity: f32) {
     rect(
         vertices,
         app.viewport.layout().modal_backdrop(),
@@ -316,7 +345,7 @@ pub(super) fn dim_window(app: &App, vertices: &mut Vec<Vertex>, opacity: f32) {
 }
 
 pub(super) fn text(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     value: &str,
     x: f32,
     y: f32,
@@ -331,13 +360,16 @@ pub(super) fn text(
 
 /// Draws one line fitted to a measured pixel width.
 pub(super) fn text_px(
-    vertices: &mut Vec<Vertex>,
+    paint: &mut Paint<'_>,
     value: &str,
     x: f32,
     y: f32,
     color: [f32; 4],
     max_width: f32,
 ) {
+    let Paint::Draw(vertices) = paint else {
+        return;
+    };
     let clamped_width = max_width.min(475.0 - x).max(0.0);
     let fitted = crate::game::ui::fit_text(value, clamped_width, 0.5);
     let mut cursor = x;
@@ -348,16 +380,14 @@ pub(super) fn text_px(
 }
 
 /// Draw a measured detail line at the existing glyph size without ellipsizing it.
-pub(super) fn exact_text(
-    vertices: &mut Vec<Vertex>,
-    value: &str,
-    [x, y]: [f32; 2],
-    color: [f32; 4],
-) {
+pub(super) fn exact_text(paint: &mut Paint<'_>, value: &str, [x, y]: [f32; 2], color: [f32; 4]) {
+    let Paint::Draw(vertices) = paint else {
+        return;
+    };
     let mut cursor = x;
     for character in value.chars() {
         if character == '—' {
-            rect(vertices, [cursor, y + 3.3, 4.0, 0.75], color);
+            draw_rect(vertices, [cursor, y + 3.3, 4.0, 0.75], color);
         } else {
             bitmap_glyph(vertices, character, cursor, y, color);
         }
@@ -390,7 +420,7 @@ fn button_inset(label: &str, width: f32) -> Option<f32> {
 /// Rounded slate controls share a visible baseline; the primary test is emphasized.
 /// The entire supplied rectangle remains a keyboard/pointer target.
 pub(super) fn button(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     bounds: [f32; 4],
     label: &str,
@@ -398,6 +428,19 @@ pub(super) fn button(
     active: bool,
 ) {
     let [x, y, width, height] = bounds;
+    if active {
+        hits.push(Hit {
+            id: ControlId {
+                action,
+                origin: [x.to_bits(), y.to_bits()],
+            },
+            rect: bounds,
+            action,
+        });
+    }
+    if matches!(vertices, Paint::HitsOnly) {
+        return;
+    }
     let primary = active && matches!(action, Action::Play | Action::Stop | Action::PerimeterWalls);
     if primary {
         rounded_rect(vertices, bounds, [0.20, 0.43, 0.43, 1.0]);
@@ -426,20 +469,10 @@ pub(super) fn button(
             (-2.0_f32).mul_add(MIN_BUTTON_INSET, width),
         );
     }
-    if active {
-        hits.push(Hit {
-            id: ControlId {
-                action,
-                origin: [x.to_bits(), y.to_bits()],
-            },
-            rect: bounds,
-            action,
-        });
-    }
 }
 
 pub(super) fn popup_slider(
-    vertices: &mut Vec<Vertex>,
+    vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     bounds: [f32; 4],
     fraction: f32,
@@ -447,6 +480,9 @@ pub(super) fn popup_slider(
 ) {
     let [x, y, width, height] = bounds;
     popup_button(vertices, hits, bounds, "", action);
+    if matches!(vertices, Paint::HitsOnly) {
+        return;
+    }
     let center = height.mul_add(0.5, y);
     let travel = width * fraction.clamp(0.0, 1.0);
     rect(vertices, [x, center - 0.7, width, 1.4], MUTED);
@@ -456,18 +492,21 @@ pub(super) fn popup_slider(
 }
 
 fn rounded_rect(
-    vertices: &mut Vec<Vertex>,
+    paint: &mut Paint<'_>,
     [origin_x, origin_y, width, height]: [f32; 4],
     color: [f32; 4],
 ) {
+    let Paint::Draw(vertices) = paint else {
+        return;
+    };
     // A small chamfer keeps the shared quad renderer and avoids a heavy box edge.
     let edge = 1.5_f32.min(height * 0.25).min(width * 0.25);
-    rect(
+    draw_rect(
         vertices,
         [origin_x + edge, origin_y, edge.mul_add(-2.0, width), height],
         color,
     );
-    rect(
+    draw_rect(
         vertices,
         [origin_x, origin_y + edge, width, edge.mul_add(-2.0, height)],
         color,
@@ -504,7 +543,16 @@ pub(super) fn feedback_height(app: &App) -> Option<f32> {
 }
 
 pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
-    let mut v = Vec::new();
+    let mut vertices = Vec::new();
+    let hits = layout_controls(app, Paint::Draw(&mut vertices));
+    (vertices, hits)
+}
+
+pub(super) fn hits(app: &App) -> Vec<Hit> {
+    layout_controls(app, Paint::HitsOnly)
+}
+
+fn layout_controls(app: &App, mut v: Paint<'_>) -> Vec<Hit> {
     let mut hits = Vec::new();
     if app.runtime_active() || app.runtime_preparing() {
         let modal_start = runtime::draw(app, &mut v, &mut hits);
@@ -517,15 +565,15 @@ pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
     if app.lighting.painting || app.lighting.preview_off {
         super::lighting::toolbar(app, &mut v, &mut hits);
     }
-    let modal_start = v.len();
+    let modal_start = v.mark();
     if let Some(popup) = &app.popup {
         popup.draw(app, &mut v, &mut hits);
     }
-    let overlay = (v.len(), hits.len());
+    let overlay = (v.mark(), hits.len());
     build_progress::draw(app, &mut v, &mut hits);
     dock::anchor_bottom(
         app,
-        v.get_mut(overlay.0..).unwrap_or_default(),
+        v.since(overlay.0),
         hits.get_mut(overlay.1..).unwrap_or_default(),
     );
     fit_layout(app, v, hits, modal_start, overlay)
@@ -533,26 +581,16 @@ pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
 
 fn fit_layout(
     app: &App,
-    mut v: Vec<Vertex>,
+    paint: Paint<'_>,
     mut hits: Vec<Hit>,
     modal_start: usize,
     overlay: (usize, usize),
-) -> (Vec<Vertex>, Vec<Hit>) {
+) -> Vec<Hit> {
     let layout = app.viewport.layout();
-    let modal = app.popup.is_some() || app.runtime_active();
-    for (index, vertex) in v.iter_mut().enumerate() {
-        let [x, y] = layout.point(
-            [vertex.pos[0], vertex.pos[1]],
-            modal && index >= modal_start && index < overlay.0,
-        );
-        vertex.pos[0] = x;
-        vertex.pos[1] = y;
-    }
     for (index, hit) in hits.iter_mut().enumerate() {
         hit.rect = layout.rect(hit.rect, app.popup.is_some() && index < overlay.1);
     }
     let [left, top, right, bottom] = layout.bounds;
-    let [view_left, view_top, view_right, view_bottom] = layout.viewport();
     if let Some(height) = feedback_height(app) {
         let feedback_top = height.mul_add(-layout.scale, bottom);
         hits = hits
@@ -563,25 +601,38 @@ fn fit_layout(
             })
             .collect();
     }
+    let Paint::Draw(vertices) = paint else {
+        return hits;
+    };
+    let modal = app.popup.is_some() || app.runtime_active();
+    for (index, vertex) in vertices.iter_mut().enumerate() {
+        let [x, y] = layout.point(
+            [vertex.pos[0], vertex.pos[1]],
+            modal && index >= modal_start && index < overlay.0,
+        );
+        vertex.pos[0] = x;
+        vertex.pos[1] = y;
+    }
+    let [view_left, view_top, view_right, view_bottom] = layout.viewport();
     let mut background = Vec::new();
     for bounds in [
         [left, top, right - left, view_top - top],
         [left, view_bottom, right - left, bottom - view_bottom],
     ] {
-        rect(&mut background, bounds, PANEL);
+        draw_rect(&mut background, bounds, PANEL);
     }
     if !app.runtime_active() && !app.runtime_preparing() {
-        rect(
+        draw_rect(
             &mut background,
             [left, view_top, view_left - left, view_bottom - view_top],
             PANEL,
         );
-        rect(
+        draw_rect(
             &mut background,
             [view_left - 0.4, view_top, 0.4, view_bottom - view_top],
             LINE,
         );
-        rect(
+        draw_rect(
             &mut background,
             [
                 view_right,
@@ -591,13 +642,13 @@ fn fit_layout(
             ],
             PANEL,
         );
-        rect(
+        draw_rect(
             &mut background,
             [view_right, view_top, 0.4, view_bottom - view_top],
             LINE,
         );
     }
-    background.extend(v);
+    background.append(vertices);
     if let Some(hit) = hits.iter().find(|hit| Some(hit.id) == app.ui_focus) {
         let [focus_left, focus_top, width, height] = hit.rect;
         let edge = 0.5 * layout.scale;
@@ -607,14 +658,15 @@ fn fit_layout(
             [focus_left, focus_top, edge, height],
             [focus_left + width - edge, focus_top, edge, height],
         ] {
-            rect(&mut background, bounds, ACCENT);
+            draw_rect(&mut background, bounds, ACCENT);
         }
     }
-    (background, hits)
+    *vertices = background;
+    hits
 }
 
 pub(super) fn popup_button(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     bounds: [f32; 4],
     label: &str,

@@ -184,8 +184,10 @@ are installed. The main menu is static and starts without a loaded world.
 **Build/Edit Levels** [releases the player](GAME.md#starting-up) before starting
 the [native editor](EDITOR.md#what-belongs-to-the-editor) from the same
 [installation](INSTALLATION.md#0150-hosted-downloads). Both use the engine's
-desktop SDL startup and installed assets. Explore loads a
-selected entry through the loader, which reads and validates the package into a
+desktop SDL startup and installed assets.
+[Explore](GAME.md#choosing-and-loading-a-place) shares a fresh package identity
+across sibling cards for one UI submission. The loader independently validates
+the selected member for play and assembles a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and
 displayed worlds together, including during live graphics changes. The game
@@ -198,6 +200,8 @@ worker also removes a departed character's static pose from that visit.
 Runtime character revisions belong to the [GPU character set](../src/engine/render/wgpu/character.rs)
 installed for that visit.
 
+The [editor](EDITOR.md#what-belongs-to-the-editor) uses one control layout for
+input and drawing. Only the displayed frame needs UI vertices.
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
 the application state machine. The engine owns scene validation, collision,
 navigation, entity components and rendering. Its
@@ -236,7 +240,9 @@ individual paths can safely reuse an exact result. The main view and
 reflection captures can [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).
 The main view reuses request storage. Captures reserve a bounded list
 without retaining history. Opaque shading reuses the receiver depth
-when the passes have matching coverage. On Apple silicon, Metal can use
+when the passes have matching coverage. The main eye shares its
+[transparent draw order](ENGINE.md#prepared-world-installation) across receiver,
+colour and emission passes. On Apple silicon, Metal can use
 a larger main-view index, smaller workgroups for the first pass and a
 specialized [opaque shader](../src/engine/render/wgpu/world_fragment.wgsl)
 when the receiver answers are available.

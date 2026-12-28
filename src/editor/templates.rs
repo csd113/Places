@@ -3,9 +3,8 @@ use super::{
     App,
     actions::Popup,
     document::{Document, ObjectId},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::render::Vertex;
 use sdl3::{event::Event, keyboard::Keycode};
 use serde_json::{Value, json};
 
@@ -509,7 +508,7 @@ impl App {
         true
     }
 }
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(
         v,
         [0.0_f32, 38.0_f32, 480.0_f32, 204.0_f32],
@@ -587,7 +586,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
     draw_form(draft, v, hits);
 }
-fn draw_form(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_form(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let event = EVENTS.get(draft.event).copied().unwrap_or("?");
     let kind = KINDS.get(draft.kind).copied().unwrap_or("?");
     for (index, (label, value, command)) in [
@@ -690,7 +689,7 @@ fn picker_choices(doc: &Document, command: Command) -> Vec<String> {
     choices
 }
 
-fn draw_options(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_options(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let labels: &[&str] = if draft.contacts {
         &[
             "Approach X",

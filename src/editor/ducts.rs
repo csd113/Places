@@ -9,9 +9,8 @@ use serde::Deserialize;
 use super::App;
 use super::actions::Popup;
 use super::document::{ObjectId, Transform};
-use super::ui::{self, Action, Hit};
+use super::ui::{self, Action, Hit, Paint};
 use crate::engine::level::{LevelDef, LevelSurfaces, PropDef};
-use crate::engine::render::Vertex;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,7 +367,7 @@ impl App {
     }
 }
 
-pub(super) fn draw(draft: &Draft, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(draft: &Draft, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let action = |command| Action::Duct(command);
     if draft.preview {
         draw_preview(vertices, hits);
@@ -423,7 +422,7 @@ pub(super) fn draw(draft: &Draft, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit
     draw_targets(draft, vertices, hits);
 }
 
-fn draw_targets(draft: &Draft, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_targets(draft: &Draft, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let action = |command| Action::Duct(command);
     if let Some(target) = draft.targets.get(draft.target) {
         ui::text(
@@ -506,7 +505,7 @@ fn draw_targets(draft: &Draft, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
     );
 }
 
-fn draw_preview(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_preview(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let action = |command| Action::Duct(command);
     ui::rect(
         vertices,

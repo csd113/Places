@@ -6,11 +6,11 @@ use super::{
         mounting::FixturePlacement,
         wall_edit::{DoorwayPlacement, DoorwayTarget},
     },
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
 use crate::engine::{
     level::{DoorKind, LevelSurfaces, LightMount, OpeningShape},
-    render::{DrawableSize, Vertex},
+    render::DrawableSize,
 };
 use glam::Vec3;
 use sdl3::{
@@ -902,7 +902,7 @@ impl App {
         }
     }
 }
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if let Some(p) = &app.placement {
         ui::rect(v, [110.0, 34.0, 258.0, 29.0], [0.06, 0.13, 0.17, 1.0]);
         ui::text(v, p.hint(), 114.0, 36.0, ui::INK, 62);

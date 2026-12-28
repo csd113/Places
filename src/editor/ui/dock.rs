@@ -1,5 +1,5 @@
 //! Docked authoring chrome; presentation state never enters document history.
-use super::{ACCENT, Action, Hit, INK, MUTED, button, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, rect, text};
 use crate::editor::{App, browser::DockLayout, construction::Tool, document::ObjectKind};
 use crate::engine::render::Vertex;
 
@@ -43,35 +43,35 @@ pub(in crate::editor) struct State {
     pub room_surface: crate::editor::browser::RoomSurface,
 }
 
-pub(super) fn shell(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn shell(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     toolbar(app, v, hits);
     if app.navigation.visible {
         super::navigation::draw(app, v, hits);
     } else {
         left(app, v, hits);
     }
-    let first_vertex = v.len();
+    let first_vertex = v.mark();
     let first_hit = hits.len();
     super::inspector::inspector(app, v, hits);
     anchor_right(
         app,
-        v.get_mut(first_vertex..).unwrap_or_default(),
+        v.since(first_vertex),
         hits.get_mut(first_hit..).unwrap_or_default(),
     );
     if app.compile.is_some() {
         return;
     }
-    let footer_vertex = v.len();
+    let footer_vertex = v.mark();
     let footer_hit = hits.len();
     footer(app, v, hits);
     anchor_bottom(
         app,
-        v.get_mut(footer_vertex..).unwrap_or_default(),
+        v.since(footer_vertex),
         hits.get_mut(footer_hit..).unwrap_or_default(),
     );
 }
 
-fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(v, "PLACES / EDITOR", 5.0, 4.0, ACCENT, 28);
     let title = app.document.as_ref().map_or_else(
         || "Create or open a project".into(),
@@ -89,7 +89,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             !app.viewport.is_preparing() && app.compile.is_none(),
         );
     }
-    let saved_start = v.len();
+    let saved_start = v.mark();
     text(
         v,
         if app.has_unsaved_changes() {
@@ -102,16 +102,16 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         MUTED,
         21,
     );
-    anchor_right(app, v.get_mut(saved_start..).unwrap_or_default(), &mut []);
+    anchor_right(app, v.since(saved_start), &mut []);
     let open = app.document.is_some();
     for (x, width, label, action, enabled) in toolbar_actions(app) {
-        let first_vertex = v.len();
+        let first_vertex = v.mark();
         let first_hit = hits.len();
         button(v, hits, [x, 16.0, width, 12.0], label, action, enabled);
         if x >= 237.0 {
             anchor_right(
                 app,
-                v.get_mut(first_vertex..).unwrap_or_default(),
+                v.since(first_vertex),
                 hits.get_mut(first_hit..).unwrap_or_default(),
             );
         }
@@ -188,7 +188,7 @@ fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
     ]
 }
 
-fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn left(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (x, width, label, tab) in [
         (5.0, 24.0, "Build", Tab::Build),
         (32.0, 28.0, "Assets", Tab::Assets),
@@ -235,7 +235,7 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let open = app.document.is_some();
     match app.dock.tab {
         Tab::Build => {
@@ -324,31 +324,33 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    let selected = app.selected.and_then(|id| {
-        app.document
-            .as_ref()?
-            .objects()
-            .iter()
-            .find(|object| object.id == id)
-    });
-    text(
-        v,
-        selected.map_or_else(
-            || {
-                if app.document.is_some() {
-                    "Click an object to inspect"
-                } else {
-                    "Open a map for map actions"
-                }
-            },
-            |object| object.label.as_str(),
-        ),
-        5.0,
-        255.0,
-        MUTED,
-        27,
-    );
+fn footer(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    if matches!(v, Paint::Draw(_)) {
+        let selected = app.selected.and_then(|id| {
+            app.document
+                .as_ref()?
+                .objects()
+                .iter()
+                .find(|object| object.id == id)
+        });
+        text(
+            v,
+            selected.map_or_else(
+                || {
+                    if app.document.is_some() {
+                        "Click an object to inspect"
+                    } else {
+                        "Open a map for map actions"
+                    }
+                },
+                |object| object.label.as_str(),
+            ),
+            5.0,
+            255.0,
+            MUTED,
+            27,
+        );
+    }
     for (x, width, label, action) in [
         (
             119.0,
@@ -383,13 +385,13 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ),
         (421.0, 54.0, "Help >".into(), Action::Help),
     ] {
-        let first_vertex = v.len();
+        let first_vertex = v.mark();
         let first_hit = hits.len();
         button(v, hits, [x, 253.0, width, 10.0], &label, action, true);
         if x >= 421.0 {
             anchor_right(
                 app,
-                v.get_mut(first_vertex..).unwrap_or_default(),
+                v.since(first_vertex),
                 hits.get_mut(first_hit..).unwrap_or_default(),
             );
         }
@@ -404,7 +406,7 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         if failure { 109 } else { 132 },
     );
     if failure {
-        let first_vertex = v.len();
+        let first_vertex = v.mark();
         let first_hit = hits.len();
         button(
             v,
@@ -416,13 +418,13 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         );
         anchor_right(
             app,
-            v.get_mut(first_vertex..).unwrap_or_default(),
+            v.since(first_vertex),
             hits.get_mut(first_hit..).unwrap_or_default(),
         );
     }
 }
 
-pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn help(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     rect(v, [118.0, 49.0, 268.0, 182.0], super::PANEL);
     text(v, "EDITOR HELP", 128.0, 59.0, ACCENT, 60);
     for (row, line) in [

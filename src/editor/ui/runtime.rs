@@ -1,21 +1,22 @@
 //! In-editor test chrome and paged authored messages share the native renderer.
-use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, button, rect, text};
+use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, Paint, button, rect, text};
 use crate::editor::{App, test_session::MessageView};
-use crate::engine::render::Vertex;
 
-pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -> usize {
-    health_overlay(app, vertices);
-    if let Some(status) = app.viewport.runtime_flashlight_status() {
-        let y = app.viewport.layout().bottom_offset() + 214.0;
-        text(vertices, status, 402.0, y, INK, 20);
-    }
-    if let Some(prompt) = app.viewport.runtime_encounter_prompt() {
-        text(vertices, &prompt, 150.0, 205.0, INK, 100);
-    }
-    horde_overlay(app, vertices);
-    text(vertices, "TEST MAP    F2 Wiring", 7.0, 7.0, ACCENT, 86);
-    if let Some((page, lines)) = app.viewport.runtime_logic() {
-        logic_overlay(vertices, page, &lines);
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> usize {
+    if matches!(vertices, Paint::Draw(_)) {
+        health_overlay(app, vertices);
+        if let Some(status) = app.viewport.runtime_flashlight_status() {
+            let y = app.viewport.layout().bottom_offset() + 214.0;
+            text(vertices, status, 402.0, y, INK, 20);
+        }
+        if let Some(prompt) = app.viewport.runtime_encounter_prompt() {
+            text(vertices, &prompt, 150.0, 205.0, INK, 100);
+        }
+        horde_overlay(app, vertices);
+        text(vertices, "TEST MAP    F2 Wiring", 7.0, 7.0, ACCENT, 86);
+        if let Some((page, lines)) = app.viewport.runtime_logic() {
+            logic_overlay(vertices, page, &lines);
+        }
     }
     let preparing = app.runtime_preparing();
     let right = app.viewport.layout().right_offset();
@@ -35,6 +36,9 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         },
         true,
     );
+    if matches!(vertices, Paint::HitsOnly) {
+        return 0;
+    }
     text(
         vertices,
         app.runtime_warning()
@@ -66,7 +70,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         INK,
         128,
     );
-    let modal_start = vertices.len();
+    let modal_start = vertices.mark();
     let message = app.runtime_message();
     if app.runtime_active() && message.is_none() && !cinematic && !dead {
         crosshair(vertices);
@@ -79,7 +83,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
     modal_start
 }
 
-fn logic_overlay(vertices: &mut Vec<Vertex>, requested: usize, lines: &[String]) {
+fn logic_overlay(vertices: &mut Paint<'_>, requested: usize, lines: &[String]) {
     use crate::editor::test_session::LOGIC_ROWS as PAGE;
     let pages = lines.len().div_ceil(PAGE).max(1);
     let page = requested.min(pages.saturating_sub(1));
@@ -120,7 +124,7 @@ fn logic_overlay(vertices: &mut Vec<Vertex>, requested: usize, lines: &[String])
     }
 }
 
-fn horde_overlay(app: &App, vertices: &mut Vec<Vertex>) {
+fn horde_overlay(app: &App, vertices: &mut Paint<'_>) {
     if let Some(status) = app.viewport.runtime_horde_status() {
         text(vertices, &status, 7.0, 35.0, INK, 100);
     }
@@ -132,7 +136,7 @@ fn horde_overlay(app: &App, vertices: &mut Vec<Vertex>) {
     }
 }
 
-fn subtitle_card(vertices: &mut Vec<Vertex>, speaker: &str, rows: &[String]) {
+fn subtitle_card(vertices: &mut Paint<'_>, speaker: &str, rows: &[String]) {
     // The queue/layout contract is shared; glyph UVs belong to the editor atlas.
     let width = |value: &str| crate::game::ui::text_width(value, 0.5);
     let content_width = rows
@@ -168,13 +172,13 @@ fn subtitle_card(vertices: &mut Vec<Vertex>, speaker: &str, rows: &[String]) {
     }
 }
 
-fn crosshair(vertices: &mut Vec<Vertex>) {
+fn crosshair(vertices: &mut Paint<'_>) {
     // This suffix uses the centered modal transform at every window aspect.
     rect(vertices, [238.5, 135.75, 3.0, 0.5], INK);
     rect(vertices, [239.75, 134.5, 0.5, 3.0], INK);
 }
 
-fn message_card(vertices: &mut Vec<Vertex>, view: &MessageView<'_>) {
+fn message_card(vertices: &mut Paint<'_>, view: &MessageView<'_>) {
     // Only this appended geometry receives the centered modal transform.
     // The ordinary test chrome and Stop target keep their window anchors.
     rect(vertices, [0.0, 38.0, 480.0, 204.0], [0.0, 0.0, 0.0, 0.45]);
@@ -220,7 +224,7 @@ fn message_card(vertices: &mut Vec<Vertex>, view: &MessageView<'_>) {
 }
 
 /// Share heart geometry, but use the editor atlas and footer-safe anchoring.
-fn health_overlay(app: &App, vertices: &mut Vec<Vertex>) {
+fn health_overlay(app: &App, vertices: &mut Paint<'_>) {
     let Some((health, settings)) = app.viewport.runtime_health() else {
         return;
     };
@@ -243,11 +247,14 @@ fn health_overlay(app: &App, vertices: &mut Vec<Vertex>) {
         );
         return;
     }
-    let hearts = vertices.len();
-    crate::game::ui::append_player_health(vertices, &health, &settings);
+    let Paint::Draw(buffer) = vertices else {
+        return;
+    };
+    let hearts = buffer.len();
+    crate::game::ui::append_player_health(buffer, &health, &settings);
     let source = crate::engine::font::health_heart_uv();
     let destination = crate::engine::font::editor_health_heart_uv();
-    for vertex in vertices.get_mut(hearts..).unwrap_or_default() {
+    for vertex in buffer.get_mut(hearts..).unwrap_or_default() {
         vertex.pos[1] += y_offset;
         vertex.uv[0] = ((vertex.uv[0] - source[0]) / (source[2] - source[0]))
             .mul_add(destination[2] - destination[0], destination[0]);

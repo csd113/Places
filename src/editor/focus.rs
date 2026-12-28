@@ -3,9 +3,9 @@ use super::{
     App,
     actions::Popup,
     document::{ObjectId, objects},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::{level::LevelDef, render::Vertex};
+use crate::engine::level::LevelDef;
 
 #[derive(Clone, Default)]
 pub(super) struct Focus {
@@ -106,11 +106,20 @@ impl Focus {
         candidate: &serde_json::Value,
     ) -> Result<(), String> {
         super::Document::check_locked_scene(raw, objects, candidate)?;
+        // Exact raw equality proves every multiplicity, including duplicates and
+        // unknown fields. Only examine collections with a protected record.
+        let mut unchanged = std::collections::BTreeMap::new();
         for object in objects {
             if self.editable(raw, object.id) && self.included(level, object.id) {
                 continue;
             }
             let (key, i) = object.id.collection();
+            if *unchanged
+                .entry(key)
+                .or_insert_with(|| raw.get(key) == candidate.get(key))
+            {
+                continue;
+            }
             if let Some(old) = raw.get(key).and_then(|a| a.get(i))
                 && !candidate
                     .get(key)
@@ -253,7 +262,7 @@ impl App {
         Ok(true)
     }
 }
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [130.0, 55.0, 260.0, 187.0], [0.075, 0.11, 0.14, 1.0]);
     ui::text(v, "FOCUS / LAYERS", 139.0, 64.0, ui::INK, 60);
     for (i, name) in LAYERS.into_iter().enumerate() {

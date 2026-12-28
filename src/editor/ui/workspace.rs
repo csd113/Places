@@ -1,9 +1,8 @@
 //! Progressive disclosure for tools beyond the common room-building flow.
-use super::{ACCENT, Action, Hit, INK, MUTED, PANEL, button, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, PANEL, Paint, button, rect, text};
 use crate::editor::{App, document::ObjectId};
-use crate::engine::render::Vertex;
 
-pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     rect(v, [130.0, 65.0, 260.0, 177.0], PANEL);
     text(v, "CUSTOMIZE YOUR SPACE", 140.0, 74.0, ACCENT, 62);
 
@@ -37,7 +36,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     );
 }
 
-fn appearance(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn appearance(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (x, y, label, action, enabled) in [
         (140.0, 110.0, "Geometry / stairs >", Action::Geometry, true),
         (
@@ -92,7 +91,7 @@ fn appearance(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn project_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn project_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let selected = app.selected.is_some();
     let (context, context_action, context_enabled) = selection_tool(app);
     for (x, y, label, action, enabled) in [

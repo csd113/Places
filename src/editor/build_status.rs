@@ -3,9 +3,9 @@
 use super::{
     App,
     actions::Popup,
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::{engine::render::Vertex, map_compiler::VerifyReport};
+use crate::map_compiler::VerifyReport;
 use std::{
     path::PathBuf,
     sync::{
@@ -259,7 +259,7 @@ fn package_size(path: &PathBuf) -> Vec<String> {
         vec!["Complete-project export size: unavailable until exported.".into()]
     })
 }
-pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     hits.clear();
     ui::rect(
         vertices,
@@ -340,7 +340,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
 }
 
-fn draw_rows(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_rows(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     for (index, (id, result)) in app
         .build_status
         .rows

@@ -618,10 +618,23 @@ impl TextureCache {
     /// of which worker finishes first. At most 64 distinct keys are staged;
     /// further images resolve serially under the material residency budget.
     pub fn prefetch_catalog(&mut self, root: &Path, references: &[(String, String)]) {
+        self.prefetch_references(
+            root,
+            references
+                .iter()
+                .map(|(logical, path)| (logical.as_str(), path.as_str())),
+        );
+    }
+
+    /// Deduplicate borrowed references before staging, even for repeated placements.
+    pub(super) fn prefetch_references<'a>(
+        &mut self,
+        root: &Path,
+        references: impl Iterator<Item = (&'a str, &'a str)>,
+    ) {
         let mut seen = HashSet::new();
-        let jobs: Vec<&(String, String)> = references
-            .iter()
-            .filter(|(logical, _)| seen.insert(logical.as_str()))
+        let jobs: Vec<_> = references
+            .filter(|&(logical, _)| seen.insert(logical))
             .take(MAX_LEVEL_PREFETCH_IMAGES)
             .collect();
         if jobs.is_empty() {
@@ -631,14 +644,14 @@ impl TextureCache {
         self.decode_references(root, &jobs, workers);
     }
 
-    fn decode_references(&mut self, root: &Path, jobs: &[&(String, String)], workers: usize) {
+    fn decode_references(&mut self, root: &Path, jobs: &[(&str, &str)], workers: usize) {
         for group in jobs.chunks(workers.max(1)) {
             if crate::engine::resources::checkpoint().is_err() {
                 return;
             }
             let inputs: Vec<_> = group
                 .iter()
-                .filter_map(|(logical, relative)| {
+                .filter_map(|&(logical, relative)| {
                     let (key, bytes) =
                         read_relative_image(root, logical, relative, &self.images).ok()??;
                     Some((logical, key, bytes))

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use super::camera::{dimension, pixel_float};
+use crate::editor::ui::Paint;
 use crate::engine::font::get_white_uv;
 use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, zombie_horde::ExteriorSide};
 use crate::engine::render::{DrawableSize, Vertex};
@@ -305,13 +306,14 @@ impl Guides {
     pub fn wall_ends(&mut self, handles: &[[f32; 3]; 2]) {
         for (i, p) in handles.iter().enumerate() {
             if let Some([x, y]) = self.project(Vec3::from_array(*p)) {
+                let mut paint = Paint::Draw(&mut self.vertices);
                 crate::editor::ui::rect(
-                    &mut self.vertices,
+                    &mut paint,
                     [x - 3.0, y - 3.0, 6.0, 6.0],
                     [0.37, 0.95, 0.8, 1.0],
                 );
                 crate::editor::ui::text(
-                    &mut self.vertices,
+                    &mut paint,
                     if i == 0 { "Start" } else { "End" },
                     x + 4.0,
                     y - 3.0,
@@ -342,7 +344,7 @@ impl Guides {
         for handle in handles {
             if let Some([x, y]) = self.project(Vec3::from_array(*handle)) {
                 crate::editor::ui::rect(
-                    &mut self.vertices,
+                    &mut Paint::Draw(&mut self.vertices),
                     [x - 2.5, y - 2.5, 5.0, 5.0],
                     [1.0, 0.74, 0.2, 1.0],
                 );

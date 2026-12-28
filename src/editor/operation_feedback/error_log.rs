@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sdl3::dialog::{DialogError, DialogFileFilter, show_save_file_dialog};
 use sdl3::video::Window;
 
-use super::{Action, App, CompileJob, Hit, Issue, Kind, Vertex, ui};
+use super::{Action, App, CompileJob, Hit, Issue, Kind, Paint, ui};
 use crate::editor::{DialogPurpose, document::persistence::atomic_create};
 use crate::map_compiler::events::Progress;
 
@@ -75,7 +75,7 @@ impl Log {
         }
     }
 
-    pub(super) fn draw(&self, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, busy: bool) {
+    pub(super) fn draw(&self, v: &mut Paint<'_>, hits: &mut Vec<Hit>, busy: bool) {
         if let Some(notice) = &self.notice {
             let (label, color) = match notice {
                 Ok(saved) => (saved, ui::ACCENT),

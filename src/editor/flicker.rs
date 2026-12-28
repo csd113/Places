@@ -3,9 +3,8 @@ use super::{
     App,
     actions::Popup,
     document::{Document, ObjectId, flicker::Flicker},
-    ui::{self, Action, Hit},
+    ui::{self, Action, Hit, Paint},
 };
-use crate::engine::render::Vertex;
 use sdl3::{event::Event, keyboard::Keycode};
 use serde_json::Value;
 
@@ -322,11 +321,11 @@ impl App {
         true
     }
 }
-fn button(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, rect: [f32; 4], label: &str, command: Command) {
+fn button(v: &mut Paint<'_>, hits: &mut Vec<Hit>, rect: [f32; 4], label: &str, command: Command) {
     ui::popup_button(v, hits, rect, label, Action::Flicker(command));
 }
 fn field(
-    v: &mut Vec<Vertex>,
+    v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     draft: &Draft,
     index: usize,
@@ -350,7 +349,7 @@ fn field(
         Command::Field(index),
     );
 }
-pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [0.0, 38.0, 480.0, 204.0], [0.055, 0.08, 0.11, 1.0]);
     ui::text(
         v,
@@ -411,7 +410,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
     draw_footer(d, v, hits);
 }
-fn draw_glow(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_glow(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
         "GLOBAL ASSET SCOPE: every matching material or fixture face.",
@@ -463,7 +462,7 @@ fn draw_glow(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         125,
     );
 }
-fn draw_illumination(d: &Draft, doc: &Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_illumination(d: &Draft, doc: &Document, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let label = doc.flicker_members(d.id, d.config.circuit).map_or_else(
         |e| e,
         |members| {
@@ -518,7 +517,7 @@ fn draw_illumination(d: &Draft, doc: &Document, v: &mut Vec<Vertex>, hits: &mut 
         125,
     );
 }
-fn draw_footer(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_footer(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     button(
         v,
         hits,
