@@ -211,14 +211,21 @@ impl Motion {
             && !b.is_empty()
             && b.min.iter().chain(&b.max).all(|n| n.is_finite())
             && let Ok(i) = usize::try_from(index)
-            && let Some(row) = self.regions.get_mut(i)
+            && let Some((active, remaining)) = self.regions.split_at_mut_checked(i)
         {
-            row[0][..3].copy_from_slice(&b.min);
-            row[1][..3].copy_from_slice(&b.max);
-            self.header[0] = index.saturating_add(1);
-        } else {
-            self.header[0] = u32::MAX;
+            // A box can leave one leaf slot and enter another. Count it
+            // only once before deciding whether all paths must refresh.
+            let region = [b.min, b.max].map(|[x, y, z]| [x, y, z, 0.0]);
+            if active.contains(&region) {
+                return;
+            }
+            if let Some(row) = remaining.first_mut() {
+                *row = region;
+                self.header[0] = index.saturating_add(1);
+                return;
+            }
         }
+        self.header[0] = u32::MAX;
     }
 }
 
