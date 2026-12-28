@@ -1162,7 +1162,7 @@
   },
   "core:fluorescent_panel_housing": {
     "path": "editor/previews/eb9d7dbdfa207a64235dbc99.webp",
-    "sha256": "ea8dba1cb9834a77ec321a3d9b4bb8f52420b8a05815ad5fdd30fca6142aae97",
+    "sha256": "5096e7b0bd1e5471781df22293e15795fcabcbf017f45de7e77aa9e813348be3",
     "source": "shared/textures/walls/metal_panel_01.webp"
   },
   "core:food_can_closed": {
@@ -1212,12 +1212,12 @@
   },
   "core:glass_window_dirty_01": {
     "path": "editor/previews/c05c447446d931a200e081df.webp",
-    "sha256": "3f6c7a096bad11e2bfc8578585e327d57810101c6d6e5f565ba659e2f88bf172",
+    "sha256": "f6d9d56931c65774cdba38d535b2f64ecd0632ccf36979d40bf895814bfe6d62",
     "source": "shared/textures/glass/glass_dirty_01.webp"
   },
   "core:grille_vent_01": {
     "path": "editor/previews/2f3ff355b68b7351039a77c0.webp",
-    "sha256": "b9d3c17ad0b08d69c83330bce29a2c9ffafee915455d7cd877cf390db09058c5",
+    "sha256": "74e6204e4d0258cf960f294bf45d14ed7f9accacde43d6d6d8ec9b83a93ea389",
     "source": "shared/textures/walls/grille_01.webp"
   },
   "core:hollow_metal_exit_door_double": {
@@ -1237,7 +1237,7 @@
   },
   "core:linoleum_polished_01": {
     "path": "editor/previews/bb35f8c650189e89d66e8b0e.webp",
-    "sha256": "93da73cde7d8d51c4be874e8b455343880a5cc8aed92282ba8ad85bf97299da8",
+    "sha256": "73dba19cfa78b09cabbc9d8d3cea44e19997f27d68e826e102667e62c352ae54",
     "source": "shared/textures/floors/linoleum_01.webp"
   },
   "core:mannequin_black": {
@@ -1252,7 +1252,7 @@
   },
   "core:metal_brushed_01": {
     "path": "editor/previews/a1f285128246099ca691baa0.webp",
-    "sha256": "ea8dba1cb9834a77ec321a3d9b4bb8f52420b8a05815ad5fdd30fca6142aae97",
+    "sha256": "5096e7b0bd1e5471781df22293e15795fcabcbf017f45de7e77aa9e813348be3",
     "source": "shared/textures/walls/metal_panel_01.webp"
   },
   "core:office_filing_cabinet_tall": {
@@ -1307,7 +1307,7 @@
   },
   "core:plastic_panel_01": {
     "path": "editor/previews/00f15b9dbe987e6842903ca5.webp",
-    "sha256": "ae570db2f7fc0de6405e59d88b76616ca59e64c49d42ecee2b8a4b3e65292b6d",
+    "sha256": "59d2626a60217eff1b315391a6132afcd3dc947a7a5d312c740c324616900822",
     "source": "shared/textures/walls/plastic_panel_01.webp"
   },
   "core:pool_ceiling_01": {

@@ -8353,6 +8353,29 @@ https://polyhaven.com/a/grass_medium_02
 Rendered to foliage cards: grass_patch_large.glb and grass_patch_small.glb
 
 ========================================================================
+Places 0.15.0 environment refresh - Shared surfaces
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://docs.ambientcg.com/license/
+
+Places regraded the scans to its existing colours and kept each sheet's
+repeat, layout and transparency. All are 2048 x 2048 lossless WebP in
+assets/shared/textures/. The linoleum sheet is original Places artwork.
+
+Metal009 by ambientCG
+https://ambientcg.com/a/Metal009
+Brushed grain: walls/metal_panel_01.webp
+Fine grain on slats rendered by Places in Blender: walls/grille_01.webp
+
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+Surface grain under the redrawn Places speckle: walls/plastic_panel_01.webp
+
+SurfaceImperfections015 by ambientCG
+https://ambientcg.com/a/SurfaceImperfections015
+Dust grain within the existing dirt layout: glass/glass_dirty_01.webp
+
+========================================================================
 Places 0.15.0 environment refresh - Backrooms wallpaper and models
 License: Creative Commons CC0 1.0 Universal
 https://creativecommons.org/publicdomain/zero/1.0/
