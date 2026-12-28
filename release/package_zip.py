@@ -46,7 +46,8 @@ def archive_path_identity(path):
 class PackageZip(zipfile.ZipFile):
     """Preserve original ZIP metadata and bound all method-93 decompression."""
 
-    def __init__(self, file, mode="r", *args, **kwargs):
+    def __init__(self, file, mode="r", *args, compiler: Path | None = None, **kwargs):
+        self._compiler = compiler
         self._decoded = None
         self._scratch = None
         self._source = None
@@ -89,7 +90,7 @@ class PackageZip(zipfile.ZipFile):
         if not self.filename or not Path(self.filename).is_file():
             raise zipfile.BadZipFile("bounded Zstandard tooling requires a saved package path")
         executable = "places-map-compiler.exe" if os.name == "nt" else "places-map-compiler"
-        reader = Path(os.environ.get("PLACES_COMPILER", ROOT / "target/release" / executable))
+        reader = self._compiler or Path(os.environ.get("PLACES_COMPILER", ROOT / "target/release" / executable))
         if not reader.is_file():
             raise zipfile.BadZipFile("build places-map-compiler or set PLACES_COMPILER for bounded Zstandard reads")
         scratch = tempfile.TemporaryDirectory(prefix="places-package-read-")

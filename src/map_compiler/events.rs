@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::progress::{Session, Snapshot};
+use super::progress::{Failure, Session, Snapshot};
 use super::{BuildReport, BuildRequest};
 
 pub const PROTOCOL: u32 = 2;
@@ -79,11 +79,6 @@ enum Control {
     Cancel,
 }
 
-pub(super) enum Failure {
-    Failed(String),
-    Cancelled,
-}
-
 pub(super) fn emit(event: &Event) -> Result<(), String> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, event)
@@ -96,9 +91,7 @@ pub(super) fn emit(event: &Event) -> Result<(), String> {
 
 pub(super) fn build(
     request: &BuildRequest,
-    operation: &str,
-    compact: bool,
-    expected_index: Option<&str>,
+    operation: impl FnOnce() -> Result<BuildReport, String> + Send,
 ) -> Result<BuildReport, Failure> {
     emit(&Event::Started {
         protocol: PROTOCOL,
@@ -133,18 +126,8 @@ pub(super) fn build(
             cancellation.store(true, Ordering::Relaxed);
         })
         .map_err(|error| Failure::Failed(format!("could not start compiler control: {error}")))?;
-    let result = std::thread::scope(|scope| {
-        let build = scope.spawn(|| match operation {
-            "export-project" => {
-                super::distribution::export_with_expectation(request, expected_index)
-            }
-            "open-project-package" => super::distribution::recover_for_editor(request),
-            "check-project" => super::distribution::check(request),
-            "import-project" => super::distribution::recover(request),
-            "optimize-storage" if compact => super::storage::optimize_compact(request),
-            "optimize-storage" => super::storage::optimize(request),
-            _ => super::build(request),
-        });
+    std::thread::scope(|scope| {
+        let build = scope.spawn(operation);
         let mut stream_error = None;
         while !build.is_finished() {
             if let Some(snapshot) = session.snapshot() {
@@ -157,16 +140,16 @@ pub(super) fn build(
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let completed = build
-            .join()
-            .unwrap_or_else(|_| Err("compiler worker stopped unexpectedly".into()));
-        stream_error.map_or(completed, Err)
-    });
-    match result {
-        // Publication may have completed immediately before cancellation. Its
-        // successful report remains authoritative; never label valid output stale.
-        Ok(report) => Ok(report),
-        Err(_) if session.interrupted() => Err(Failure::Cancelled),
-        Err(error) => Err(Failure::Failed(error)),
-    }
+        let Ok(completed) = build.join() else {
+            return Err(Failure::Failed(
+                "compiler worker stopped unexpectedly".into(),
+            ));
+        };
+        // A broken event stream is a reporting failure even when stopping the
+        // worker caused it to observe cancellation.
+        if let Some(error) = stream_error {
+            return Err(Failure::Failed(error));
+        }
+        session.classify(completed)
+    })
 }

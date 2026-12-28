@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::engine::package::{MAX_BINARY_BYTES, MAX_ENTRIES, MAX_PROJECT_TOTAL_BYTES};
+use crate::engine::package::{MAX_ENTRIES, MAX_PROJECT_TOTAL_BYTES};
 use crate::engine::package::{PackageReader, archive, hash};
 
 pub(super) struct ProjectSpool {
@@ -16,7 +16,8 @@ pub(super) struct ProjectSpool {
 }
 
 impl ProjectSpool {
-    pub(super) fn new(temporary: &Path) -> Result<Self, String> {
+    #[cfg(not(unix))]
+    fn new(temporary: &Path) -> Result<Self, String> {
         let root = temporary.join("records");
         fs::create_dir(&root).map_err(|error| error.to_string())?;
         Ok(Self::at_root(root))
@@ -56,18 +57,6 @@ impl ProjectSpool {
             sha256,
             None,
         )
-    }
-
-    pub(super) fn add_entry<R: Read + Seek>(
-        &mut self,
-        reader: &mut PackageReader<R>,
-        name: &str,
-        check: &impl Fn() -> Result<(), String>,
-    ) -> Result<String, String> {
-        let mut file = self.incoming()?;
-        let (bytes, sha256) = reader.copy_entry_to(name, MAX_BINARY_BYTES, &mut file, check)?;
-        drop(file);
-        self.finish(bytes, sha256, None)
     }
 
     /// Keep a verified owned compressed snapshot instead of decoded disk bytes.

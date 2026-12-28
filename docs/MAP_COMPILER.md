@@ -199,7 +199,6 @@ most often are:
 | Command | Purpose |
 | --- | --- |
 | `build <source>` | Build one standalone map or selected project member |
-| `build-project <project> --out <dir>` | Build one package per member into a directory |
 | `export-project <project> --out <file>` | Build a complete multi-member package with sources |
 | `import-project <package> --out <new-folder>` | Recover editable sources from a complete package |
 | `check-project <project>` | Validate a project without publishing |
@@ -214,7 +213,8 @@ Useful options:
   level id.
 - `--asset-root <dir>` points at the installation's `assets/` directory. It can
   also come from `PLACES_ASSET_ROOT`.
-- `--compact` requests lossless compact storage for supported commands.
+- `--compact` requests lossless compact storage for `build` and `export-project`.
+  Both compare compressed prop layouts and preserve the decoded records.
 - `--workers N` bounds CPU parallelism. The compiler caps it at
   [`MAX_WORKERS`](../src/map_compiler/mod.rs).
 - `--force` bypasses package and navigation reuse. `--json` returns a
@@ -226,6 +226,18 @@ Useful options:
   `{"command":"cancel"}` on stdin or closing it requests safe cancellation.
 - Lighting profile and backend arguments have been removed. Update both the
   editor and compiler when switching package formats.
+
+The compiler exits with 0 after completion, 1 for an operation failure and
+2 for invalid arguments. A build, export, recovery or project check stopped
+at a cancellation checkpoint exits with 130 and reports `cancelled` in event
+mode. A cancelled publish leaves the previous package intact. Once publication
+or verification succeeds, a late request cannot change that result. A reused
+package reports `rebuilt: false` and includes the reuse reason.
+
+The editor uses `open-project-package` for editable recovery and passes
+`--expect-project-index` to guard updates against an external change.
+[Release tooling](../release/package_zip.py) uses `--debug repack` to read
+Zstandard records through the bounded Rust reader.
 
 For curved walls the checker projects the boxes onto each inner, centre
 and outer chord. The intervals must cover the full span from base to roof.

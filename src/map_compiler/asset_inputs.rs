@@ -19,17 +19,10 @@ struct ObservedDependency {
     identity: Result<PackageDependency, String>,
 }
 
-type CatalogSnapshot = (PathBuf, Vec<u8>, Arc<PropCatalog>, Arc<CatalogIndex>);
-
-#[derive(Default)]
-pub(super) struct CatalogCache {
-    snapshot: Option<CatalogSnapshot>,
-}
-
 pub(super) struct AssetInputs {
     root: PathBuf,
-    catalog: Arc<PropCatalog>,
-    catalog_index: Arc<CatalogIndex>,
+    catalog: PropCatalog,
+    catalog_index: CatalogIndex,
     bytes: Vec<u8>,
     catalog_hash: String,
     gameplay_hash: Option<String>,
@@ -39,13 +32,6 @@ pub(super) struct AssetInputs {
 
 impl AssetInputs {
     pub(super) fn read(requested_root: &Path) -> Result<Self, String> {
-        Self::read_cached(requested_root, &mut CatalogCache::default())
-    }
-
-    pub(super) fn read_cached(
-        requested_root: &Path,
-        cache: &mut CatalogCache,
-    ) -> Result<Self, String> {
         let root = std::fs::canonicalize(requested_root).map_err(|error| {
             format!(
                 "could not resolve asset root {}: {error}",
@@ -54,34 +40,12 @@ impl AssetInputs {
         })?;
         let path = root.join(CATALOG_FILE_NAME);
         let bytes = read_confined(&root, &path, MAX_CATALOG_JSON_BYTES)?;
-        let cached = cache
-            .snapshot
-            .as_ref()
-            .filter(|(cached_root, cached_bytes, _, _)| {
-                cached_root == &root && cached_bytes == &bytes
-            });
-        let (catalog, catalog_index) = if let Some((_, _, catalog, index)) = cached {
-            (Arc::clone(catalog), Arc::clone(index))
-        } else {
-            let text = std::str::from_utf8(&bytes).map_err(|error| {
-                format!("catalog {} is not valid UTF-8: {error}", path.display())
-            })?;
-            let catalog = Arc::new(
-                PropCatalog::from_json_str(text)
-                    .map_err(|error| format!("catalog {} is invalid: {error}", path.display()))?,
-            );
-            let catalog_index = Arc::new(
-                CatalogIndex::parse(&bytes)
-                    .map_err(|error| format!("catalog {} is invalid: {error}", path.display()))?,
-            );
-            cache.snapshot = Some((
-                root.clone(),
-                bytes.clone(),
-                Arc::clone(&catalog),
-                Arc::clone(&catalog_index),
-            ));
-            (catalog, catalog_index)
-        };
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| format!("catalog {} is not valid UTF-8: {error}", path.display()))?;
+        let catalog = PropCatalog::from_json_str(text)
+            .map_err(|error| format!("catalog {} is invalid: {error}", path.display()))?;
+        let catalog_index = CatalogIndex::parse(&bytes)
+            .map_err(|error| format!("catalog {} is invalid: {error}", path.display()))?;
         let catalog_hash = sha256_hex(&bytes);
         // Renderer bootstrap may load this optional runtime-only sidecar.
         let gameplay_hash = read_confined(
@@ -110,8 +74,8 @@ impl AssetInputs {
         &self.root
     }
 
-    pub(super) fn catalog(&self) -> &PropCatalog {
-        self.catalog.as_ref()
+    pub(super) const fn catalog(&self) -> &PropCatalog {
+        &self.catalog
     }
 
     pub(super) fn catalog_hash(&self) -> &str {

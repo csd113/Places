@@ -270,6 +270,11 @@ before decoding. Inspection can release mesh data before reading props. Play
 keeps the decoded world for installation together with the validated
 [`LoadedLevel`](../src/engine/loader/mod.rs) and resolved materials.
 
+When a [preparation checkpoint](../src/engine/diagnostics/progress.rs)
+stops work, it notifies the active progress reporter. The
+[compiler](MAP_COMPILER.md#command-line-contract) uses that notification to
+distinguish an interruption from a request that arrived after completion.
+
 Play checks doors and routes against the installed static geometry after
 placing travellers. The [floor model](../src/engine/level/runtime_collision.rs)
 binds deck tops and escalator lanes before sampling. Players, agents and

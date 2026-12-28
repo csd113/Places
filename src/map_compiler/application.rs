@@ -4,13 +4,13 @@
 //! Building never happens inside `cargo run`, `build.rs`, `cargo check` or the
 //! player. See `docs/MAP_COMPILER.md` for the workflow and package contract.
 //!
-//! Exit codes: `0` success, `1` operation failure, `2` usage error.
+//! Exit codes: `0` success, `1` operation failure, `2` usage error, `130` interrupted.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::map_compiler::{self as compiler, BuildRequest};
-use compiler::progress::{Mode, Session};
+use compiler::progress::{Failure, Mode, Session};
 
 use super::package_debug;
 
@@ -19,19 +19,11 @@ places-map-compiler: build and inspect Places map packages (.placesmap)
 
 USAGE:
   places-map-compiler build <source.json|project> [--level <id>] [--out <package>]
-                       [--asset-root <dir>] [--workers N] [--force] [--json]
-                       [--progress auto|plain|off] [--events]
-  places-map-compiler build-collection <dir>
-                       [--asset-root <dir>] [--workers N] [--force] [--json]
-                       [--progress auto|plain|off]
-  places-map-compiler build-project <project> --out <existing-directory>
-                       [--asset-root <dir>] [--workers N]
-                       [--force] [--json] [--progress auto|plain|off]
+                       [--asset-root <dir>] [--workers N] [--force] [--compact]
+                       [--progress auto|plain|off] [--json|--events]
   places-map-compiler export-project <project> --out <project.placesmap> [build options]
-  places-map-compiler optimize-storage <package> --out <NEW-package> [--asset-root <dir>] [--compact] [--json|--events]
-  places-map-compiler import-project <project.placesmap> --out <NEW-project-folder> [--events]
-  places-map-compiler check-project <project> [--events] [--asset-root <dir>]
-  places-map-compiler migrate-project <project> [--asset-root <dir>]
+  places-map-compiler import-project <project.placesmap> --out <NEW-project-folder> [--json|--events]
+  places-map-compiler check-project <project> [--json|--events] [--asset-root <dir>]
   places-map-compiler validate <package> [--asset-root <dir>] [--json]
   places-map-compiler inspect <package> [--json]
   places-map-compiler verify <source.json|project> [--level <id>] --package <package> [--asset-root <dir>] [--json]
@@ -39,8 +31,6 @@ USAGE:
   places-map-compiler verify-project <project> --package <package> [--asset-root <dir>] [--json]
                        [--require-current]
   places-map-compiler --debug repack <package> <new-package> <deflate-level 1..9>
-  places-map-compiler --debug package-read <package>
-  places-map-compiler --debug manifest-identity <package> <level>
   places-map-compiler --help | --version
 
 OPTIONS:
@@ -55,11 +45,11 @@ OPTIONS:
                       Also read from PLACES_TOOL_WORKERS; the flag wins.
   --out <path>        Build output package.
                       Build default: the source's sibling .placesmap.
-  --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
+  --compact           build/export-project: smaller lossless delivery archive.
   --force             Fresh build. Bypass package and navigation reuse
                       (including project members). Normal builds reuse verified work.
   --json              Machine-readable result on stdout.
-  --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
+  --events            build/export/import/check: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.
   --progress <mode>   Build feedback on stderr (default: auto). Auto redraws on
                       a capable terminal; redirected/CI output is plain text.
@@ -105,13 +95,9 @@ pub fn run() -> ExitCode {
             eprintln!("places-map-compiler: {message}");
             ExitCode::FAILURE
         }
-        Err(CliError::Interrupted) => {
-            emit_failure(
-                machine,
-                compiler::events::Outcome::Cancelled,
-                "build cancelled",
-            );
-            eprintln!("places-map-compiler: build interrupted");
+        Err(CliError::Interrupted(message)) => {
+            emit_failure(machine, compiler::events::Outcome::Cancelled, &message);
+            eprintln!("places-map-compiler: {message}");
             ExitCode::from(130)
         }
     }
@@ -130,7 +116,7 @@ fn emit_failure(machine: bool, outcome: compiler::events::Outcome, message: &str
 enum CliError {
     Usage(String),
     Failure(String),
-    Interrupted,
+    Interrupted(String),
 }
 
 fn dispatch_debug(args: &[String]) -> Result<(), CliError> {
@@ -143,10 +129,6 @@ fn dispatch_debug(args: &[String]) -> Result<(), CliError> {
                 .ok_or_else(|| CliError::Usage("Deflate level must be 1 through 9".into()))?;
             package_debug::repack(Path::new(input), Path::new(output), deflate_level)
         }
-        [mode, input] if mode == "package-read" => package_debug::read_only(Path::new(input)),
-        [mode, input, level] if mode == "manifest-identity" => {
-            package_debug::manifest_identity(Path::new(input), level)
-        }
         _ => {
             return Err(CliError::Usage(
                 "Expected a debug mode and its exact operands".into(),
@@ -154,6 +136,15 @@ fn dispatch_debug(args: &[String]) -> Result<(), CliError> {
         }
     };
     result.map_err(|error| CliError::Failure(error.to_string()))
+}
+
+impl From<Failure> for CliError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Failed(message) => Self::Failure(message),
+            Failure::Cancelled(message) => Self::Interrupted(message),
+        }
+    }
 }
 
 impl From<String> for CliError {
@@ -349,10 +340,10 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ));
     }
     if matches!(options.storage_profile, StorageProfile::Compact)
-        && !matches!(command, "build" | "export-project" | "optimize-storage")
+        && !matches!(command, "build" | "export-project")
     {
         return Err(CliError::Usage(
-            "--compact supports build, export-project and optimize-storage".into(),
+            "--compact supports build and export-project".into(),
         ));
     }
     if options.events
@@ -363,11 +354,10 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 | "import-project"
                 | "open-project-package"
                 | "check-project"
-                | "optimize-storage"
         ) || options.json)
     {
         return Err(CliError::Usage(
-            "--events supports build/export/import/check/optimize and cannot be combined with --json".into(),
+            "--events supports build/export/import/check and cannot be combined with --json".into(),
         ));
     }
     if options.level.is_some() && !matches!(command, "build" | "verify") {
@@ -380,29 +370,27 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         | "export-project"
         | "import-project"
         | "open-project-package"
-        | "optimize-storage" => {
-            if positional.len() != 1
-                || (command != "build" && option_value(&option_args, "--out").is_none())
-            {
-                return Err(CliError::Usage(format!(
-                    "{command} needs one source and export/import requires explicit --out"
-                )));
-            }
-            let source = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("build needs a source path".to_string()))?;
-            let out = if let Some(output) = option_value(&option_args, "--out") {
+        | "check-project" => {
+            let [input] = positional.as_slice() else {
+                return Err(CliError::Usage(format!("{command} needs one source path")));
+            };
+            let mut source = PathBuf::from(input.as_str());
+            let out = if command == "check-project" {
+                source = crate::engine::project::ProjectFolder::resolve_manifest(&source)?.0;
+                source.clone()
+            } else if let Some(output) = option_value(&option_args, "--out") {
                 PathBuf::from(output)
+            } else if command == "build" {
+                compiler::project::output_path(&source, options.level.as_deref())?
             } else {
-                compiler::project::output_path(
-                    std::path::Path::new(source.as_str()),
-                    options.level.as_deref(),
-                )?
+                return Err(CliError::Usage(format!(
+                    "{command} requires explicit --out"
+                )));
             };
             let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
             crate::engine::paths::configure_assets(&asset_root)?;
             let request = BuildRequest {
-                source: PathBuf::from(source.as_str()),
+                source,
                 project_level: options.level,
                 out,
                 asset_root,
@@ -410,17 +398,18 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 force: option_args.iter().any(|arg| arg == "--force"),
                 compact: matches!(options.storage_profile, StorageProfile::Compact),
             };
-            if options.events {
-                let report = compiler::events::build(
+            let operation = || match command {
+                "export-project" => compiler::distribution::export_with_expectation(
                     &request,
-                    command,
-                    matches!(options.storage_profile, StorageProfile::Compact),
                     expected_index.as_deref(),
-                )
-                .map_err(|failure| match failure {
-                    compiler::events::Failure::Failed(error) => CliError::Failure(error),
-                    compiler::events::Failure::Cancelled => CliError::Interrupted,
-                })?;
+                ),
+                "open-project-package" => compiler::distribution::recover_for_editor(&request),
+                "import-project" => compiler::distribution::recover(&request),
+                "check-project" => compiler::distribution::check(&request),
+                _ => compiler::build(&request),
+            };
+            if options.events {
+                let report = compiler::events::build(&request, operation)?;
                 compiler::events::emit(&compiler::events::Event::Finished {
                     outcome: compiler::events::Outcome::Success,
                     report: Some(Box::new(report)),
@@ -429,27 +418,11 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 return Ok(());
             }
             let session = Session::start(options.progress)?;
-            let result = match command {
-                "export-project" => compiler::distribution::export_with_expectation(
-                    &request,
-                    expected_index.as_deref(),
-                ),
-                "open-project-package" => compiler::distribution::recover_for_editor(&request),
-                "optimize-storage"
-                    if matches!(options.storage_profile, StorageProfile::Compact) =>
-                {
-                    super::storage::optimize_compact(&request)
-                }
-                "optimize-storage" => super::storage::optimize(&request),
-                "import-project" => compiler::distribution::recover(&request),
-                _ => compiler::build(&request),
-            };
-            if session.interrupted() {
-                return Err(CliError::Interrupted);
-            }
-            let report = result?;
+            let report = session.classify(operation())?;
             if options.json {
                 print_json(&report)?;
+            } else if command == "check-project" {
+                println!("Validated all project sources. No files changed.");
             } else {
                 println!(
                     "{} {} -> {} ({} bytes, {:.0} ms)",
@@ -470,167 +443,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 for warning in &report.warnings {
                     println!("  note: {warning}");
                 }
-            }
-            Ok(())
-        }
-        "check-project" | "migrate-project" => {
-            let source = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("check-project needs a project".into()))?;
-            let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
-            crate::engine::paths::configure_assets(&asset_root)?;
-            let folder = crate::engine::project::ProjectFolder::open(std::path::Path::new(source))?;
-            if options.events {
-                let request = BuildRequest {
-                    source: folder.root().into(),
-                    project_level: None,
-                    out: folder.root().into(),
-                    asset_root,
-                    workers: 0,
-                    force: false,
-                    compact: false,
-                };
-                let report = compiler::events::build(&request, "check-project", false, None)
-                    .map_err(|failure| match failure {
-                        compiler::events::Failure::Failed(error) => CliError::Failure(error),
-                        compiler::events::Failure::Cancelled => CliError::Interrupted,
-                    })?;
-                compiler::events::emit(&compiler::events::Event::Finished {
-                    outcome: compiler::events::Outcome::Success,
-                    report: Some(Box::new(report)),
-                    message: None,
-                })?;
-                return Ok(());
-            }
-            let session = Session::start(options.progress)?;
-            drop(crate::engine::package::project::snapshot(
-                &folder,
-                &compiler::progress::check_cancelled,
-            )?);
-            if session.interrupted() {
-                return Err(CliError::Interrupted);
-            }
-            println!(
-                "Supported project/level schema version 1; validated all sources. No conversion needed; no files changed."
-            );
-            Ok(())
-        }
-        "build-project" => {
-            if positional.len() != 1 {
-                return Err(CliError::Usage(
-                    "build-project needs one project folder or manifest".into(),
-                ));
-            }
-            let source = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("build-project needs a project".into()))?;
-            let out = option_value(&option_args, "--out").ok_or_else(|| {
-                CliError::Usage("build-project needs --out <existing-directory>".into())
-            })?;
-            let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
-            crate::engine::paths::configure_assets(&asset_root)?;
-            let template = BuildRequest {
-                source: PathBuf::from(source.as_str()),
-                project_level: None,
-                out: PathBuf::from(out),
-                asset_root,
-                workers: options.workers,
-                force: option_args.iter().any(|arg| arg == "--force"),
-                compact: matches!(options.storage_profile, StorageProfile::Compact),
-            };
-            compiler::project::check_output_directory(&template)?;
-            let session = Session::start(options.progress)?;
-            let assets = compiler::AssetInputs::read(crate::engine::paths::assets()?)?;
-            let _asset_scope = assets.scope();
-            let captured =
-                compiler::publication::ProjectInputs::capture(&template.source, |_, _| true);
-            if session.interrupted() {
-                return Err(CliError::Interrupted);
-            }
-            let (inputs, mut members) = captured?;
-            for request in compiler::project::build_requests(&template, &inputs.folder) {
-                let result = inputs
-                    .member(request.project_level.as_deref(), &mut members)
-                    .and_then(|member| {
-                        compiler::build_captured_member(
-                            &request,
-                            &assets,
-                            member,
-                            compiler::CapturedOwner::Project(&inputs),
-                        )
-                    });
-                if session.interrupted() {
-                    return Err(CliError::Interrupted);
-                }
-                let report = result?;
-                if options.json {
-                    print_json(&report)?;
-                } else {
-                    println!(
-                        "{} {}",
-                        if report.rebuilt { "built" } else { "current" },
-                        report.out
-                    );
-                }
-            }
-            Ok(())
-        }
-        "build-collection" => {
-            let directory = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("build-collection needs a directory".to_string()))?;
-            let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
-            crate::engine::paths::configure_assets(&asset_root)?;
-            let session = Session::start(options.progress)?;
-            let collection_result = compiler::build_collection(
-                &PathBuf::from(directory.as_str()),
-                &asset_root,
-                options.workers,
-                option_args.iter().any(|arg| arg == "--force"),
-            );
-            if session.interrupted() {
-                return Err(CliError::Interrupted);
-            }
-            let results = collection_result?;
-            let mut failures = 0_usize;
-            for result in &results {
-                match result {
-                    Ok(report) => {
-                        if options.json {
-                            print_json(report)?;
-                        } else {
-                            println!(
-                                "{} {} -> {}",
-                                if report.rebuilt { "built" } else { "current" },
-                                report.source,
-                                report.out
-                            );
-                            for decision in &report.cache_decisions {
-                                println!(
-                                    "  cache {} {}: {}",
-                                    decision.stage,
-                                    decision.status,
-                                    decision.reasons.join("; ")
-                                );
-                            }
-                        }
-                    }
-                    Err((source, error)) => {
-                        failures = failures.saturating_add(1);
-                        #[expect(
-                            clippy::print_stderr,
-                            reason = "A batch member's failure is written to stderr."
-                        )]
-                        {
-                            eprintln!("failed {source}: {error}");
-                        }
-                    }
-                }
-            }
-            if failures > 0 {
-                return Err(CliError::Failure(format!(
-                    "{failures} source(s) failed to build"
-                )));
             }
             Ok(())
         }

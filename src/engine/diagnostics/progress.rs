@@ -16,6 +16,8 @@ pub(crate) trait Reporter: Send + Sync {
     fn start_work(&self, label: &str, total: usize, unit: &'static str) -> Option<Arc<Counter>>;
     fn refresh(&self);
     fn cancellation_flag(&self) -> Arc<AtomicBool>;
+    /// A checkpoint is returning a cancellation error to its caller.
+    fn cancellation_observed(&self) {}
 }
 
 /// Keeps one observer installed until its front end stops the session.
@@ -63,7 +65,10 @@ pub(crate) fn cancellation_flag() -> Arc<AtomicBool> {
 
 pub(crate) fn check_cancelled() -> Result<(), String> {
     crate::engine::resources::checkpoint()?;
-    if active().is_some_and(|reporter| reporter.cancellation_flag().load(Ordering::Relaxed)) {
+    if let Some(reporter) = active()
+        && reporter.cancellation_flag().load(Ordering::Relaxed)
+    {
+        reporter.cancellation_observed();
         Err("build interrupted".into())
     } else {
         Ok(())

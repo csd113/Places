@@ -269,9 +269,7 @@ impl CompileJob {
         let cancelling = self.cancelling();
         let mut result = match polled {
             Ok(None) => return None,
-            Ok(Some(status)) => {
-                completed_build(status.success(), &self.output, &capture, cancelling)
-            }
+            Ok(Some(status)) => completed_build(status.code(), &self.output, &capture, cancelling),
             Err(error) => BuildOutcome::Unconfirmed { error, cancelling },
         };
         if let Some(progress) = &self.progress
@@ -335,7 +333,7 @@ impl CompileJob {
 }
 
 fn completed_build(
-    success: bool,
+    exit_code: Option<i32>,
     output: &Path,
     capture: &child::Capture,
     cancelling: bool,
@@ -348,16 +346,20 @@ fn completed_build(
     }
     match capture.terminal.as_ref() {
         Some((Outcome::Success, Some(report), _))
-            if success && capture.started && Path::new(&report.out) == output =>
+            if exit_code == Some(0) && capture.started && Path::new(&report.out) == output =>
         {
             BuildOutcome::Succeeded(report.clone())
         }
-        Some((Outcome::Cancelled, None, _)) if !success => BuildOutcome::Cancelled,
-        Some((Outcome::Failed, None, message)) if !success => BuildOutcome::Failed(
-            message
-                .clone()
-                .unwrap_or_else(|| "Compiler reported failure".into()),
-        ),
+        Some((Outcome::Cancelled, None, _)) if exit_code == Some(130) && capture.started => {
+            BuildOutcome::Cancelled
+        }
+        Some((Outcome::Failed, None, message)) if matches!(exit_code, Some(1 | 2)) => {
+            BuildOutcome::Failed(
+                message
+                    .clone()
+                    .unwrap_or_else(|| "Compiler reported failure".into()),
+            )
+        }
         Some(_) => BuildOutcome::Unconfirmed {
             error: "Compiler result and exit status do not agree".into(),
             cancelling,

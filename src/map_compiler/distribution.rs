@@ -13,7 +13,7 @@ use super::project_spool::ProjectSpool;
 use super::publication::ProjectInputs;
 use super::{AssetInputs, BuildReport, BuildRequest, progress};
 
-pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
+fn operation_report(request: &BuildRequest) -> BuildReport {
     BuildReport {
         source: request.source.display().to_string(),
         out: request.out.display().to_string(),
@@ -70,13 +70,10 @@ fn export_inner(
     let result = (|| {
         let (index, blobs, report) =
             stage_members(request, inputs, &mut members, &assets, &staging, reusable)?;
-        let publication = progress::BuildScope::start(&request.source, Some("project export"));
         progress::stage("checking source snapshot and publishing project");
         staging.with_path(|root| {
             let check = || staging.with_path(|_| check_publication());
-            let outcome = publish(request, &index, blobs, root, report, check, started);
-            publication.finish(&outcome);
-            outcome
+            publish(request, &index, blobs, root, report, check, started)
         })
     })();
     finish_staging(result, &staging)
@@ -370,12 +367,7 @@ fn build_staged(
     } else {
         super::project_cache::seed(&request.out, &level, out).err()
     };
-    let mut report = super::build_captured_member(
-        &selected,
-        assets,
-        snapshot,
-        super::CapturedOwner::Staging(staging),
-    )?;
+    let mut report = super::build_captured_member(&selected, assets, snapshot, staging)?;
     if let Some(error) = rejected {
         report.warnings.push(format!(
             "Previous prepared cache for '{level}' was rejected: {error}"
@@ -421,7 +413,7 @@ fn check_destination(
     Ok(true)
 }
 
-pub(super) fn package_entries(
+fn package_entries(
     index: &project::ProjectPackage,
     blobs: ProjectSpool,
     temporary: &std::path::Path,
@@ -515,7 +507,7 @@ pub(super) fn recover_for_editor(request: &BuildRequest) -> Result<BuildReport, 
     result
 }
 
-/// Validates supported source data without pretending a migration occurred.
+/// Validates all editable project sources without publishing.
 /// # Errors
 /// Returns unsupported schema, invalid source or cancellation errors.
 pub fn check(request: &BuildRequest) -> Result<BuildReport, String> {

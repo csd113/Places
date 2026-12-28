@@ -65,7 +65,9 @@ test session. The editable document and undo history stay in the editor.
 
 For [builds and exports](EDITOR.md#saving-and-building), the
 [editor footer](../src/editor/ui/build_progress.rs) displays stage-local work
-from compiler events. The [error log](../src/editor/operation_feedback/error_log.rs)
+from compiler events. The [compiler](MAP_COMPILER.md#command-line-contract)
+reports the same completion, reuse or interruption in the terminal and in
+editor events. The [error log](../src/editor/operation_feedback/error_log.rs)
 belongs to the retained failure and stays independent of later build receipts.
 
 ## Dependency direction
@@ -321,7 +323,7 @@ extra network field is needed.
 | `src/engine/` | Shared scene, assets, loader, packages, runtime systems and renderer |
 | `src/game/` | Player application, settings, menu, LAN and frame loop |
 | `src/editor/` | Native editor documents, panels, previews and tool processes |
-| `src/map_compiler/` | Offline preparation, baking, publication, verify and CLI |
+| `src/map_compiler/` | Offline geometry preparation, publication, source recovery, verification and CLI |
 | `assets/` | Installed asset catalog, models, textures and audio |
 | `maps/projects/` | Canonical editable projects |
 | `maps/compiled/` | Loose local exports; not the source of truth |

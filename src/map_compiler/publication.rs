@@ -155,7 +155,7 @@ impl Destination {
         Ok(())
     }
 
-    pub(super) fn protect_project(&self, inputs: &ProjectInputs) -> Result<(), String> {
+    fn protect_project(&self, inputs: &ProjectInputs) -> Result<(), String> {
         for path in inputs.files.keys() {
             super::progress::check_cancelled()?;
             self.reject_alias(&inputs.folder.resolve(path)?)?;
@@ -169,10 +169,6 @@ impl Destination {
 }
 
 impl Guard {
-    pub(super) fn new(source: &Path, out: &Path) -> Result<Self, String> {
-        Self::capture(source, out, |_, _| false).map(|(guard, _)| guard)
-    }
-
     pub(super) fn capture(
         source: &Path,
         out: &Path,

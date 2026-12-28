@@ -41,6 +41,7 @@ struct Current {
 struct State {
     current: Mutex<Option<Current>>,
     cancelled: Arc<AtomicBool>,
+    cancellation_observed: AtomicBool,
     stopped: AtomicBool,
     mode: Mode,
     terminal: bool,
@@ -83,6 +84,11 @@ impl Current {
     }
 }
 
+pub(super) enum Failure<E = String> {
+    Failed(E),
+    Cancelled(E),
+}
+
 /// A CLI-owned session. Dropping it clears the line and joins its display job.
 /// It never hides the cursor or changes terminal modes.
 pub struct Session {
@@ -110,6 +116,7 @@ impl Session {
         let state = Arc::new(State {
             current: Mutex::new(None),
             cancelled,
+            cancellation_observed: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             mode,
             terminal: use_terminal(
@@ -152,6 +159,13 @@ impl Session {
         self.state.cancelled.load(Ordering::Relaxed)
     }
 
+    pub(super) fn classify(
+        &self,
+        result: Result<super::BuildReport, String>,
+    ) -> Result<super::BuildReport, Failure> {
+        self.state.classify(result)
+    }
+
     /// Reads actual counters without touching compiler workers.
     #[must_use]
     pub fn snapshot(&self) -> Option<Snapshot> {
@@ -174,6 +188,9 @@ impl Session {
 
     /// Clears a prior cancellation. Call only after joining the previous build.
     pub fn reset_cancellation(&self) {
+        self.state
+            .cancellation_observed
+            .store(false, Ordering::Relaxed);
         self.state.cancelled.store(false, Ordering::Relaxed);
     }
 }
@@ -204,15 +221,20 @@ fn use_terminal(mode: Mode, tty: bool, term: Option<&str>, ci: bool) -> bool {
 }
 
 /// One source's lifetime, including early errors and cached-package returns.
-pub(crate) struct BuildScope(Option<Arc<State>>);
+pub(crate) struct BuildScope {
+    state: Option<Arc<State>>,
+    // A staged member or spool temporarily replaces the enclosing export.
+    previous: Option<Current>,
+}
 
 impl BuildScope {
     pub(crate) fn start(source: &Path, selected: Option<&str>) -> Self {
         let state = active();
+        let mut previous = None;
         if let Some(shared) = &state {
             if let Ok(mut current) = shared.current.lock() {
                 let now = Instant::now();
-                *current = Some(Current {
+                previous = current.replace(Current {
                     source: ascii(
                         &source
                             .file_name()
@@ -235,26 +257,28 @@ impl BuildScope {
             }
             shared.refresh(true);
         }
-        Self(state)
+        Self { state, previous }
     }
 
-    pub(crate) fn finish(&self, result: &Result<super::BuildReport, String>) {
-        if let Some(state) = &self.0
+    pub(crate) fn finish(mut self, result: &Result<super::BuildReport, String>) {
+        self.complete(result);
+    }
+
+    fn complete(&mut self, result: &Result<super::BuildReport, String>) {
+        if let Some(state) = self.state.take()
             && let Ok(mut current) = state.current.lock()
             && let Some(build) = current.take()
         {
+            *current = self.previous.take();
             if state.terminal {
                 crate::engine::logging::progress_line(None);
             }
             if state.mode != Mode::Off {
-                let status = if state.cancelled.load(Ordering::Relaxed) {
-                    "interrupted"
-                } else {
-                    match result {
-                        Ok(report) if !report.rebuilt => "current; verified package reused",
-                        Ok(_) => "complete",
-                        Err(_) => "failed",
-                    }
+                let status = match state.classify(result.as_ref()) {
+                    Ok(report) if !report.rebuilt => "current; verified package reused",
+                    Ok(_) => "complete",
+                    Err(Failure::Cancelled(_)) => "interrupted",
+                    Err(Failure::Failed(_)) => "failed",
                 };
                 crate::engine::logging::warn(format_args!(
                     "[compile {}] {}: {status}",
@@ -269,7 +293,7 @@ impl BuildScope {
 impl Drop for BuildScope {
     fn drop(&mut self) {
         // Unwinding still leaves a clean terminal and an honest final status.
-        self.finish(&Err("build did not complete".into()));
+        self.complete(&Err("build did not complete".into()));
     }
 }
 
@@ -297,12 +321,28 @@ impl Reporter for State {
         self.refresh(true);
     }
 
+    fn cancellation_observed(&self) {
+        self.cancellation_observed.store(true, Ordering::Relaxed);
+    }
+
     fn cancellation_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancelled)
     }
 }
 
 impl State {
+    // Only a checkpoint can interrupt work. A later request cannot undo a
+    // published or verified result, or turn an unrelated error into a cancel.
+    fn classify<T, E>(&self, result: Result<T, E>) -> Result<T, Failure<E>> {
+        result.map_err(|error| {
+            if self.cancellation_observed.load(Ordering::Relaxed) {
+                Failure::Cancelled(error)
+            } else {
+                Failure::Failed(error)
+            }
+        })
+    }
+
     fn update(&self, label: &str, counter: Option<Arc<Counter>>) {
         if let Ok(mut current) = self.current.lock()
             && let Some(build) = current.as_mut()
@@ -384,7 +424,7 @@ fn frame(build: &Current, width: usize, interrupted: bool) -> String {
         format!("[{}]", elapsed(build.started.elapsed()))
     };
     let label = if interrupted {
-        "interrupted; stopping current operation".into()
+        "cancellation requested".into()
     } else {
         build.stage.clone()
     };

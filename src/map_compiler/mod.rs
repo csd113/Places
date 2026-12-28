@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::level::LevelDef;
 use crate::engine::materials::{MaterialTable, TextureCache};
-use crate::engine::package::archive::PendingEntry;
+use crate::engine::package::archive::{OwnedStaging, PendingEntry};
 use crate::engine::package::collision::{CompiledCollision, write_collision};
 use crate::engine::package::hash::sha256_hex;
 use crate::engine::package::manifest::{
@@ -232,19 +232,12 @@ pub struct VerifyReport {
 /// encoded, or the archive cannot be published. A failed build never replaces
 /// an existing package.
 pub fn build(request: &BuildRequest) -> Result<BuildReport, String> {
-    build_with_catalog_cache(request, &mut asset_inputs::CatalogCache::default())
-}
-
-fn build_with_catalog_cache(
-    request: &BuildRequest,
-    catalog_cache: &mut asset_inputs::CatalogCache,
-) -> Result<BuildReport, String> {
     // Direct editor/API builds must use the same resource tree as fixture and
     // renderer consumers, just as compiler CLI builds do.
     crate::engine::paths::configure_assets(&request.asset_root)?;
     let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
     let result = crate::engine::paths::assets()
-        .and_then(|root| AssetInputs::read_cached(root, catalog_cache))
+        .and_then(AssetInputs::read)
         .and_then(|assets| build_inner(request, &assets, None));
     scope.finish(&result);
     result
@@ -254,42 +247,30 @@ fn build_captured_member(
     request: &BuildRequest,
     assets: &AssetInputs,
     snapshot: project::SourceSnapshot,
-    owner: CapturedOwner<'_>,
+    staging: &OwnedStaging,
 ) -> Result<BuildReport, String> {
     let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
-    let result = build_inner(request, assets, Some((snapshot, owner)));
+    let result = build_inner(request, assets, Some((snapshot, staging)));
     scope.finish(&result);
     result
 }
 
-// Private staged outputs depend on the outer export's live-input guard.
-#[derive(Clone, Copy)]
-enum CapturedOwner<'a> {
-    Staging(&'a crate::engine::package::archive::OwnedStaging),
-    Project(&'a publication::ProjectInputs),
-}
-
 enum BuildPublication<'a> {
     Live(publication::Guard),
-    Captured(publication::Destination, CapturedOwner<'a>),
+    Staged(publication::Destination, &'a OwnedStaging),
 }
 
 impl BuildPublication<'_> {
     fn check(&self) -> Result<(), String> {
         match self {
             Self::Live(guard) => guard.check(),
-            Self::Captured(destination, CapturedOwner::Staging(staging)) => {
-                staging.with_path(|_| destination.check())
-            }
-            Self::Captured(destination, CapturedOwner::Project(inputs)) => {
-                destination.check()?;
-                inputs.check()
-            }
+            Self::Staged(destination, staging) => staging.with_path(|_| destination.check()),
         }
     }
 
     fn check_assets(&self, assets: &AssetInputs) -> Result<(), String> {
-        if !matches!(self, Self::Captured(_, CapturedOwner::Staging(_))) {
+        // Private staged members depend on the outer export's live asset guard.
+        if matches!(self, Self::Live(_)) {
             assets.check()?;
         }
         self.check()?;
@@ -299,8 +280,7 @@ impl BuildPublication<'_> {
     fn project(&self) -> Option<&publication::ProjectInputs> {
         match self {
             Self::Live(guard) => guard.project(),
-            Self::Captured(_, CapturedOwner::Staging(_)) => None,
-            Self::Captured(_, CapturedOwner::Project(inputs)) => Some(inputs),
+            Self::Staged(..) => None,
         }
     }
 }
@@ -309,7 +289,7 @@ impl BuildPublication<'_> {
 fn build_inner(
     request: &BuildRequest,
     asset_inputs: &AssetInputs,
-    captured: Option<(project::SourceSnapshot, CapturedOwner<'_>)>,
+    captured: Option<(project::SourceSnapshot, &OwnedStaging)>,
 ) -> Result<BuildReport, String> {
     progress::check_cancelled()?;
     let started = Instant::now();
@@ -320,12 +300,9 @@ fn build_inner(
     let mut warnings = Vec::new();
 
     let _asset_scope = asset_inputs.scope();
-    let (snapshot, publication) = if let Some((snapshot, owner)) = captured {
+    let (snapshot, publication) = if let Some((snapshot, staging)) = captured {
         let destination = publication::Destination::new(&request.out)?;
-        if let CapturedOwner::Project(inputs) = owner {
-            destination.protect_project(inputs)?;
-        }
-        (snapshot, BuildPublication::Captured(destination, owner))
+        (snapshot, BuildPublication::Staged(destination, staging))
     } else {
         let (guard, mut members) =
             publication::Guard::capture(&request.source, &request.out, |manifest, id| {
@@ -794,57 +771,6 @@ fn build_inputs(
         tool_sha256: compiler_tool_sha256()?.into(),
         compact,
     })
-}
-
-/// Builds every `*.json` source in one directory into sibling packages.
-///
-/// Structural failures are reported per source, so one broken map never blocks
-/// an independent conversion.
-///
-/// # Errors
-///
-/// Returns an error only when the directory cannot be read.
-pub type CollectionBuildResult = Result<BuildReport, (String, String)>;
-
-/// # Errors
-///
-/// Returns an error only when the directory cannot be read; per-source failures
-/// are returned inside the result list.
-pub fn build_collection(
-    directory: &Path,
-    asset_root: &Path,
-    workers: usize,
-    force: bool,
-) -> Result<Vec<CollectionBuildResult>, String> {
-    let mut sources: Vec<PathBuf> = std::fs::read_dir(directory)
-        .map_err(|error| format!("could not read {}: {error}", directory.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .collect();
-    sources.sort();
-    let mut results = Vec::with_capacity(sources.len());
-    let mut catalog_cache = asset_inputs::CatalogCache::default();
-    for source in sources {
-        progress::check_cancelled()?;
-        let request = BuildRequest {
-            source: source.clone(),
-            project_level: None,
-            out: package_path_for(&source),
-            asset_root: asset_root.to_path_buf(),
-            workers,
-            force,
-            compact: false,
-        };
-        results.push(
-            build_with_catalog_cache(&request, &mut catalog_cache)
-                .map_err(|error| (source.display().to_string(), error)),
-        );
-    }
-    Ok(results)
 }
 
 /// Opens a package, decodes every record and checks every dependency.

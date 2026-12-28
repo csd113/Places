@@ -276,8 +276,11 @@ source recovery. Feedback and **Cancel build** remain visible above editor
 popups. Cancel requests
 safe cooperative shutdown with a bounded kill/reap fallback; the job stays active
 until the compiler is reaped. A job stopped before publication preserves any
-existing package. If the compiler cannot confirm completion, the editor keeps
-the diagnostic and the destination path. Check the package before retrying.
+existing package. A late request preserves a confirmed publication or reuse.
+The editor checks the terminal event against the process exit code and matches
+the reported output path on success. A missing or contradictory result leaves
+the job unconfirmed even if the file exists. The editor keeps the diagnostic
+and destination path so you can check the package before retrying.
 Source files saved before compilation stay saved.
 
 The editor records the last successful and failed builds separately in the user-data

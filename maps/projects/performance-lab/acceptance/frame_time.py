@@ -22,9 +22,10 @@ import statistics
 import subprocess
 import sys
 import time
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT))
+from release.package_zip import PackageZip
 
 
 def system_load_average() -> tuple[float, float, float] | None:
@@ -64,25 +65,9 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def bounded_manifest_identity(package: Path, level: str, reader: Path | None) -> str:
-    """Use the production window/output checks on every Python version."""
-    reader = reader or ROOT / "target/release" / ("places-map-compiler.exe" if os.name == "nt" else "places-map-compiler")
-    result = subprocess.run([str(reader), "--debug", "manifest-identity", str(package), level],
-                            check=True, capture_output=True, text=True)
-    identity = result.stdout.strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", identity):
-        raise ValueError("bounded package reader returned an invalid identity")
-    return identity
-
-
 def package_manifest_identity(package: Path, level: str, reader: Path | None = None) -> str:
     """Match the runtime's member-manifest identity, including project archives."""
-    with zipfile.ZipFile(package) as archive:
-        # Native ZIP-Zstd support in newer Python is not our bounded decoder.
-        # Route method 93 (including a compressed project index) through Rust.
-        if any(entry.compress_type == 93 for entry in archive.infolist()):
-            return bounded_manifest_identity(package, level, reader)
-
+    with PackageZip(package, compiler=reader) as archive:
         def metadata(name: str) -> bytes:
             if archive.getinfo(name).file_size > 2 * 1024 ** 2:
                 raise ValueError(f"package index/manifest exceeds the runtime bound: {name}")
@@ -95,10 +80,7 @@ def package_manifest_identity(package: Path, level: str, reader: Path | None = N
             if len(members) != 1:
                 raise ValueError(f"expected one package member named {level}")
             name = members[0]["records"][name]
-        try:
-            raw = metadata(name)
-        except NotImplementedError:
-            return bounded_manifest_identity(package, level, reader)
+        raw = metadata(name)
         if json.loads(raw)["id"] != level:
             raise ValueError(f"package manifest does not describe {level}")
         return hashlib.sha256(raw).hexdigest()
