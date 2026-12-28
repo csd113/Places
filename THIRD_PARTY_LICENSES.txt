@@ -8373,8 +8373,8 @@ https://polyhaven.com/a/modular_airduct_rectangular_01
 Collars and sheet metal refitted to the existing openings and bends:
   hvac_duct_short, hvac_duct_straight, hvac_duct_vertical, hvac_elbow_down,
   hvac_elbow_horizontal and hvac_elbow_up (.glb)
-Sheet metal only: fluorescent_hanging, fluorescent_recessed,
-  fluorescent_surface and suspended_ceiling_exposed_grid (.glb)
+Sheet metal only: fluorescent_hanging, fluorescent_recessed and
+  fluorescent_surface (.glb)
 
 School Chair 01 by Ethan Place
 https://polyhaven.com/a/SchoolChair_01
@@ -8395,8 +8395,8 @@ Wood grain in ladder_chair.glb and round_stool.glb
 Metal032 by ambientCG
 https://ambientcg.com/a/Metal032
 Brushed metal in the breaker_panel_*, electrical_cabinet_*, utility_*,
-hvac_*, stackable_chair_institutional, suspended_ceiling_exposed_grid,
-fluorescent_hanging, fluorescent_recessed and fluorescent_surface (.glb)
+hvac_*, stackable_chair_institutional, fluorescent_hanging,
+fluorescent_recessed and fluorescent_surface (.glb)
 
 ========================================================================
 Places 0.15.0 environment refresh - Winter surfaces and models

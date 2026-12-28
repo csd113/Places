@@ -449,10 +449,6 @@
       "environments/backrooms/props/hvac_elbow_horizontal.glb",
       "environments/backrooms/props/hvac_elbow_up.glb",
       "environments/backrooms/props/stackable_chair_institutional.glb",
-      "environments/backrooms/props/suspended_ceiling_crooked_tile.glb",
-      "environments/backrooms/props/suspended_ceiling_exposed_grid.glb",
-      "environments/backrooms/props/suspended_ceiling_missing_tile.glb",
-      "environments/backrooms/props/suspended_ceiling_stained_tiles.glb",
       "environments/backrooms/props/utility_door.glb",
       "environments/backrooms/props/utility_double_door_wired.glb"
     ],
