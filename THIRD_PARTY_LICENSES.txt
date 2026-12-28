@@ -8353,6 +8353,75 @@ https://polyhaven.com/a/grass_medium_02
 Rendered to foliage cards: grass_patch_large.glb and grass_patch_small.glb
 
 ========================================================================
+Places 0.15.0 environment refresh - Winter surfaces and models
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://polyhaven.com/license
+https://docs.ambientcg.com/license/
+
+Places graded the colours to its existing palette and kept the authored
+joints, fractures, repeats, dimensions, pivots, material slots and glow.
+File names without a folder are in assets/environments/winter/props/.
+The Sketchfab section below covers the firs, icicles and snow mound.
+
+Snow010A by ambientCG
+https://ambientcg.com/a/Snow010A
+Adapted 2048 x 2048 WebP:
+  assets/environments/winter/textures/floors/snow_01.webp
+Snow detail on original Places geometry in drift_*, snow_*, tree_snow_*,
+railing_snow_*, fence_*, boulder_snow, rock_face_snow, masonry_pier_snow,
+stone_wall_snow, door_hood_snow, ice_fragment, mound_irregular and
+timber_lantern (.glb)
+
+Ice003 by ambientCG
+https://ambientcg.com/a/Ice003
+Ice detail fitted to the existing fracture layout:
+  assets/environments/winter/textures/floors/ice_01.webp
+Ice detail in ice_fragment, icicle_long, icicle_medium, icicle_short,
+icicle_cluster_sparse and door_hood_snow (.glb)
+
+Rustic Stone Wall by Dimitrios Savva
+https://polyhaven.com/a/rustic_stone_wall
+Stone faces fitted to the existing coursing:
+  assets/environments/winter/textures/walls/stone_masonry_01.webp
+Stone faces in masonry_pier_snow.glb and stone_wall_snow.glb
+
+Wood Planks by Amal Kumar
+https://polyhaven.com/a/wood_planks
+Rough Wood by Rob Tuytel
+https://polyhaven.com/a/rough_wood
+Grain fitted to the existing boards:
+  assets/environments/winter/textures/walls/timber_01.webp
+
+Brown Planks 03 by Rob Tuytel
+https://polyhaven.com/a/brown_planks_03
+Timber in door_hood_snow, entrance_frame, fence_post_snow,
+railing_snow_corner_assembly, railing_snow_end,
+railing_snow_straight_assembly, timber_lantern and window_frame (.glb)
+
+WoodSiding009 by ambientCG
+https://ambientcg.com/a/WoodSiding009
+Painted timber in fence_two_rail_post_snow, fence_two_rail_section_snow,
+railing_snow_corner and railing_snow_straight (.glb)
+
+Asphalt031 by ambientCG
+https://ambientcg.com/a/Asphalt031
+Cast metal grain in the iron parts of the timber props, timber_lantern
+and string_lights_* (.glb)
+
+Street Lamp 02 by Josh Dean
+https://polyhaven.com/a/street_lamp_02
+Fitted the lantern to the Places timber post: timber_lantern.glb
+
+Namaqualand Boulder 05 by Jenelle van Heerden and Dario Barresi
+https://polyhaven.com/a/namaqualand_boulder_05
+Simplified, with Places snow on top: boulder_snow.glb
+
+Rock Face 01 by Dario Barresi
+https://polyhaven.com/a/rock_face_01
+Projected onto a closed rock, with Places snow on top: rock_face_snow.glb
+
+========================================================================
 Places 0.15.0 environment refresh - original Places surface artwork
 
 The following 2048 x 2048 colour sheets use original Places artwork
@@ -8396,6 +8465,25 @@ Source: https://sketchfab.com/3d-models/realistic-fir-trees-pack-lods-gameready-
 Places used the needle and bark textures on its own trunk and branch
 geometry, resampled them into one sheet, and graded the colours.
 Adapted GLB: assets/environments/outdoor/props/tree_03.glb
+Adapted GLB, with Places snow: assets/environments/winter/props/tree_snow_01.glb
+Adapted GLB, with Places snow: assets/environments/winter/props/tree_snow_02.glb
+
+Icicle 01 (baked) by Elin (https://sketchfab.com/ElinHohler)
+Source: https://sketchfab.com/3d-models/icicle-01-baked-8b90cf14a57148aead04adb5a85eb339
+Places fitted the whole row to the mixed cluster, traced single icicles
+from it for the others, and graded the colours to its ice palette.
+Adapted GLB: assets/environments/winter/props/icicle_cluster_mixed.glb
+Adapted GLB: assets/environments/winter/props/icicle_cluster_sparse.glb
+Adapted GLB: assets/environments/winter/props/icicle_long.glb
+Adapted GLB: assets/environments/winter/props/icicle_medium.glb
+Adapted GLB: assets/environments/winter/props/icicle_short.glb
+Adapted GLB: assets/environments/winter/props/door_hood_snow.glb (icicles only)
+
+snow pile "1" by vicente betoret ferrero (https://sketchfab.com/deathcow)
+Source: https://sketchfab.com/3d-models/snow-pile-1-c2e6a4a17404428aa1a4817c5c84f5ea
+Places rebuilt the surface at a lower triangle count, fitted it to the
+existing footprint and height, and removed the dirt from the artwork.
+Adapted GLB: assets/environments/winter/props/mound_irregular.glb
 
 Corkboard by Sousinho
 Source: https://sketchfab.com/3d-models/corkboard-1e5469eaf8b54337aacfc42a713b3a98

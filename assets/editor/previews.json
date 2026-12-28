@@ -2801,242 +2801,242 @@
   },
   "winter:boulder_snow": {
     "path": "editor/previews/35b666078b1cbd4ae59f8947.webp",
-    "sha256": "e115cb51c61070215a8dcfea68003e8f5c7bbf5d5ffba21bda3341f399832c7e",
+    "sha256": "4c3639d4d00c53c65091299597bb887f9a0fea26c2c4da46cab4ebf6d96ff631",
     "source": "environments/winter/props/boulder_snow.glb"
   },
   "winter:door_hood_snow": {
     "path": "editor/previews/e3bc5b6a430bdf30f43a5194.webp",
-    "sha256": "db18458e880762f7efe33e20a04e2fd2f4803434481aa44e746d0fb46da5181c",
+    "sha256": "396aa65598f78a7c433743ba54b6f505e610f9e1f4e7d037869ed1ddc230857a",
     "source": "environments/winter/props/door_hood_snow.glb"
   },
   "winter:drift_fence": {
     "path": "editor/previews/1e0e1a5891fbf34020b785c4.webp",
-    "sha256": "b87898bf6409558f0735ba1eae93d4d91065cddc5f352f3623aa4cd3c2f0cc41",
+    "sha256": "787c1de416319ed8fa87e90313717d5cbcb497642d89e7f3c8bfcd4f020f01c7",
     "source": "environments/winter/props/drift_fence.glb"
   },
   "winter:drift_large": {
     "path": "editor/previews/80535e84aca097ea6e663354.webp",
-    "sha256": "878d3b3c518a215104dddb9d8e54b207c9707fc1d5558b741ccbeb33b2be22b3",
+    "sha256": "66e9b7d7cae51fd7b45aada3818e8fc52add879f351fe30c321cabcae49cbb79",
     "source": "environments/winter/props/drift_large.glb"
   },
   "winter:drift_medium": {
     "path": "editor/previews/75dedf5ef638eeaf54ff99d2.webp",
-    "sha256": "c9024a83ada2076cb6bf3b88b6119a4c2c7af348084d646c1efa2b13089c0cc1",
+    "sha256": "596e6a39e4ce80bb58bfd160b93d2495f3f5b778bf274f913ef5dba28ea72393",
     "source": "environments/winter/props/drift_medium.glb"
   },
   "winter:drift_small": {
     "path": "editor/previews/27a26c7aab41172ff080bd91.webp",
-    "sha256": "74786824ccd9592208c0313ed3dda7aefbd23ee073cb4e413bdbe28d650b9de8",
+    "sha256": "2cac9895fbebc445faa3b1ba63b8a7f7e5c36968f4a849cda86c9ae9fc2261d3",
     "source": "environments/winter/props/drift_small.glb"
   },
   "winter:drift_wall": {
     "path": "editor/previews/9cd16a6d0a239c9cb9330531.webp",
-    "sha256": "72ac6b80f12cd3bf2a97b4f0b6cd9042f1b9e3ecf97b3aa5a2df40a66eba82cc",
+    "sha256": "3bd7e086b5fc42964146a5e1a73221bf2837c797c274d296b4fc0fe36bce6b41",
     "source": "environments/winter/props/drift_wall.glb"
   },
   "winter:entrance_frame": {
     "path": "editor/previews/ff31c6146fe605e4d610b9c3.webp",
-    "sha256": "2612608de283e24792a9ab5eb997515d01e26c8dc5444d262c40d1b007c3bfe8",
+    "sha256": "5f86086ab4ab7d58835168cc5003da02231843ec0a65e1552257649a903915c7",
     "source": "environments/winter/props/entrance_frame.glb"
   },
   "winter:fence_post_snow": {
     "path": "editor/previews/24d22ca56fc1908a38b98368.webp",
-    "sha256": "7eebf78002b8d743b7616732cf6b1d125a657b2d632a54ba6afc1983fd905d6d",
+    "sha256": "83ff988ec297314641eb2bc77ce093fbebe10cc425415dc828965c017839ac47",
     "source": "environments/winter/props/fence_post_snow.glb"
   },
   "winter:fence_two_rail_post_snow": {
     "path": "editor/previews/b8c34060a452267928a34f1e.webp",
-    "sha256": "049f4819c4c7d7c003260e822ef8e84d989bca3742258a7d8b2125790c967532",
+    "sha256": "743f91c8232d3d8c990d18e7bf3749a02e34598566b61882a570ddeadb8dadd2",
     "source": "environments/winter/props/fence_two_rail_post_snow.glb"
   },
   "winter:fence_two_rail_section_snow": {
     "path": "editor/previews/9412145beabaad60faac7f35.webp",
-    "sha256": "2d6c6793ef43c2720f3fcccb8f5b33f6a3075619af6748f1bf4d19c65fc969b2",
+    "sha256": "e4509001254060fbdc91e1e9e7a325bc23796b85e5d4cd1115d12cfc4084074b",
     "source": "environments/winter/props/fence_two_rail_section_snow.glb"
   },
   "winter:ice_01": {
     "path": "editor/previews/6a4d52be5fdb5794f025502d.webp",
-    "sha256": "61e31e79e0c09d642893038a84709a037e9fe5ebe171ab56b05018a8be72e3de",
+    "sha256": "9475ef5ff6270686fca9ab9f1a247005770f39864dd198122ea6be250052fbbb",
     "source": "environments/winter/textures/floors/ice_01.webp"
   },
   "winter:ice_depth_01": {
     "path": "editor/previews/f8f540ff6cc4a4525e7e7646.webp",
-    "sha256": "61e31e79e0c09d642893038a84709a037e9fe5ebe171ab56b05018a8be72e3de",
+    "sha256": "9475ef5ff6270686fca9ab9f1a247005770f39864dd198122ea6be250052fbbb",
     "source": "environments/winter/textures/floors/ice_01.webp"
   },
   "winter:ice_fragment": {
     "path": "editor/previews/3570fbddef3a4dbad14f3cfc.webp",
-    "sha256": "cd54aad173eef5b119cf8bff37de28e71bafdd5d20d5998668d9bb24769f0fd3",
+    "sha256": "f5e5bac24bf73ff1e4f7cbccfcf106c14c11889c34880b4d4904da8ad482a613",
     "source": "environments/winter/props/ice_fragment.glb"
   },
   "winter:icicle_cluster_mixed": {
     "path": "editor/previews/f418a7f00b44ad5b3bf1cad8.webp",
-    "sha256": "f9f71b39c314dfdafbd27d68c3d6b8ab5f354e117ff158b77f4c1b116ae6485c",
+    "sha256": "60bd9a9dbbe7f356062da54250dded0995ad836a13e6a74a6f7e152fc0ca7611",
     "source": "environments/winter/props/icicle_cluster_mixed.glb"
   },
   "winter:icicle_cluster_sparse": {
     "path": "editor/previews/fc17a3731912e05ac6458f9a.webp",
-    "sha256": "53d5fcda75fa7fb2674f9a8709358c2b5b2a6b99a26b381d1ce2189c622aacd8",
+    "sha256": "986296b4c9b057cabac58ecfd5fa4e4a9b28425b261b97c167ed64b54f0c46b6",
     "source": "environments/winter/props/icicle_cluster_sparse.glb"
   },
   "winter:icicle_long": {
     "path": "editor/previews/830f23c79d4ba2ed359e6fa3.webp",
-    "sha256": "2acd6be9cf730a58ce37b1d1ec102b5b08d805c6623d9542bcab57964618bac3",
+    "sha256": "87b80863967f7fa3090a883ecb47ee9d1399d465b6092d5924db15d1fb1458da",
     "source": "environments/winter/props/icicle_long.glb"
   },
   "winter:icicle_medium": {
     "path": "editor/previews/5feed8087fed68da69fae4f6.webp",
-    "sha256": "da92829a66c266bfb3862c0ee7088eb9221d301370412e462fad0c2b0c00d6cf",
+    "sha256": "dc772228b80a810b89ee321c7bb5e3e7c34368cc254a9a488277a4d646bd364c",
     "source": "environments/winter/props/icicle_medium.glb"
   },
   "winter:icicle_short": {
     "path": "editor/previews/dc5e985ebd1cad1b0206d3a3.webp",
-    "sha256": "9d1d126b1d5cae5cb8f0300585095ec18c9e0de7e0ed0bae06e417fb1b5f8bf8",
+    "sha256": "97e67b9549a2e57c2298910eefe7aa192bbf52a06c7f88a765f04055255e241f",
     "source": "environments/winter/props/icicle_short.glb"
   },
   "winter:masonry_pier_snow": {
     "path": "editor/previews/356f94dec3e6b6e52965ea24.webp",
-    "sha256": "18edc59f5a4094dada459b13d019ecb91c3606f5e6348e0faf95202a250e1043",
+    "sha256": "4ddcc782a8881499d63b487dc7060cf529bcadda71621378450f4ddd904f8b6d",
     "source": "environments/winter/props/masonry_pier_snow.glb"
   },
   "winter:mound_irregular": {
     "path": "editor/previews/98ba0c7650519a77a0373cb1.webp",
-    "sha256": "9b93a6f0533d1376237252e6cbdc3592cdae2c49cc33a4c00542588f0b4b18f3",
+    "sha256": "ffac66a96cdfd30eaa60d380e4836505604380ae8b40a7bc20917012fe90f7bc",
     "source": "environments/winter/props/mound_irregular.glb"
   },
   "winter:railing_snow_corner": {
     "path": "editor/previews/97295c34e0faf7e755fd0678.webp",
-    "sha256": "fa25d751947c56ab10e9952dc65887f0493fdeaa3da7da69b428ee82a37d46b6",
+    "sha256": "7820d091c20aef4d5ebc4661990c24c4472f5604f255cdb20a0334542f1c342b",
     "source": "environments/winter/props/railing_snow_corner.glb"
   },
   "winter:railing_snow_corner_assembly": {
     "path": "editor/previews/f4aca5e9fd7fe4025041f5db.webp",
-    "sha256": "3cf2ec05d99ff3d48e33c92d36a619e0c498bf58ee7231f0b7d14e54efd9eab0",
+    "sha256": "c2d3e2f871a12a64b6c1277dc3c88cbc4777692b43ae9b5f35b915494a8363db",
     "source": "environments/winter/props/railing_snow_corner_assembly.glb"
   },
   "winter:railing_snow_end": {
     "path": "editor/previews/628e47b1a22d766039af4196.webp",
-    "sha256": "89de2d1f1aa19524c9a08cf73ae482d1748360d73a013f157f92554d8da8142f",
+    "sha256": "ec1e1ecb3babe11daaa63597780a83f0615fc4014616b186785ca0bae43ce1eb",
     "source": "environments/winter/props/railing_snow_end.glb"
   },
   "winter:railing_snow_straight": {
     "path": "editor/previews/276e1e1285a3c940c3cdc8b8.webp",
-    "sha256": "5fd5c419ed4debe93ee39d67c2cf8baabca6c3f69b2785182eaecb8ceac49ab5",
+    "sha256": "7c3253a38f0634560cd6c5b3d86cb9724d019db8a8c967e1439ebaa5ee969a4d",
     "source": "environments/winter/props/railing_snow_straight.glb"
   },
   "winter:railing_snow_straight_assembly": {
     "path": "editor/previews/8e628675e544b5848837485a.webp",
-    "sha256": "c61801018a99d2604f2d6429ef20e40ed8b3130209a653b6a41cd7d46fac68b5",
+    "sha256": "b81c74c21c20c3d8f0f6344add7b5f51e3ed83e793a52ec7d08f2a83ceacc660",
     "source": "environments/winter/props/railing_snow_straight_assembly.glb"
   },
   "winter:rock_face_snow": {
     "path": "editor/previews/b38a4c86f0a51d6886694b80.webp",
-    "sha256": "498986d77e252102b85db1d94ae7284275074012d10f7f0ac09b2bd836d8d54f",
+    "sha256": "8fa7b0481756da4655b9796106fc101cc20c87a6dac0b9eb6fb22ddd6daa781b",
     "source": "environments/winter/props/rock_face_snow.glb"
   },
   "winter:snow_01": {
     "path": "editor/previews/28c4104c6e10eca481ad0f01.webp",
-    "sha256": "8328b8df0f76f1e256d256cfd491e16610e5a34fc4230866c32a652c56adbcde",
+    "sha256": "2cb6001246e26914831f771a0494a6643419c044d053a017ac4ea4facde1c768",
     "source": "environments/winter/textures/floors/snow_01.webp"
   },
   "winter:snow_awning": {
     "path": "editor/previews/483eea8d30c420bfa784ad73.webp",
-    "sha256": "39c4002de83b1d8c77cd67899ab7a6812fc423d2dbd4edc58e6e4727c8b079b2",
+    "sha256": "a5a8e5b03810aa2bc917a396b07f478be33cfc4739d9066c4e00f6a6b58222a0",
     "source": "environments/winter/props/snow_awning.glb"
   },
   "winter:snow_door_overhang": {
     "path": "editor/previews/38236f42f09ae35d1b274210.webp",
-    "sha256": "f2e0f440a268523c982f652a5b273f71b7276fed0ef7ecb2e3f62cca6fd3cc30",
+    "sha256": "9ef9c4ea6df80b4bd7a70149259eff55f3f0a867ba9906d0fd324403666efa6b",
     "source": "environments/winter/props/snow_door_overhang.glb"
   },
   "winter:snow_ledge": {
     "path": "editor/previews/61769b4609c7d030fd5c01ab.webp",
-    "sha256": "2d8cb511268fb1c2b536f8e73b0d139f58224a9662220518f17965b1d6c91a29",
+    "sha256": "20c2ced60a23a9f655fe923fc32eba7d7649cb73e08231dbf8af2003bee23e1a",
     "source": "environments/winter/props/snow_ledge.glb"
   },
   "winter:snow_packed_01": {
     "path": "editor/previews/7bf0966c45d3166240e180c2.webp",
-    "sha256": "8328b8df0f76f1e256d256cfd491e16610e5a34fc4230866c32a652c56adbcde",
+    "sha256": "2cb6001246e26914831f771a0494a6643419c044d053a017ac4ea4facde1c768",
     "source": "environments/winter/textures/floors/snow_01.webp"
   },
   "winter:snow_porch_edge": {
     "path": "editor/previews/c41f48ef314cd40f4b99931c.webp",
-    "sha256": "962d9d7b1d42a067f8bbca3ebedcf783e54931e3c312dbb2c88c624b5a081d26",
+    "sha256": "e089fa7198e2cf16dd6772c12e5a540595050650d5b47132352d0eef1d727463",
     "source": "environments/winter/props/snow_porch_edge.glb"
   },
   "winter:snow_post_cap": {
     "path": "editor/previews/c1340771b212a312f17bc151.webp",
-    "sha256": "9fa2d73211807c80045401f6f89a34864e94ebfe90873d43bc3986209bfd1b79",
+    "sha256": "e896fbe03f9ff15e8fa9f7700a06de88ad565c1129e375731e09515df84383db",
     "source": "environments/winter/props/snow_post_cap.glb"
   },
   "winter:snow_rail_top": {
     "path": "editor/previews/b92bb4473c28bf737fed8062.webp",
-    "sha256": "eab960cb7e096a75ac91f10e4f0809ae525e6627c2cc2a475db5b334d62f2e5d",
+    "sha256": "d3fa910c750acbf9b13e5f8e904cd514f18a85819981c2cb58d273e6923cf62c",
     "source": "environments/winter/props/snow_rail_top.glb"
   },
   "winter:snow_roof_blanket": {
     "path": "editor/previews/e1a869cb76ee026e2b82e46f.webp",
-    "sha256": "495bab2d5b54d117a782938e1c3353d75d0c57f2831e38a3df872d8d7220afc1",
+    "sha256": "7ba1ddf08f390b4fc03af768deb8cc4af275872aa5a8e24752f89f4b23794213",
     "source": "environments/winter/props/snow_roof_blanket.glb"
   },
   "winter:snow_roof_edge": {
     "path": "editor/previews/1202854bf6ec1fd955d8f905.webp",
-    "sha256": "0f5b7241d79528ada25f345100b95cb1dbdd24d6175e28f0b7ace924d2b78a06",
+    "sha256": "c85fa986e6c8b574e8c17bfd8426ae1878bcc4094b03646a0169ddfe53fcdd35",
     "source": "environments/winter/props/snow_roof_edge.glb"
   },
   "winter:snow_roof_slope": {
     "path": "editor/previews/cc690215702fc05430b49c32.webp",
-    "sha256": "a22134b79fe209a69df924e2653a9e133d4b487642e602902da3b0cec96b81ed",
+    "sha256": "a9731c66340cbadf6c5f93d1ba4e5281f4b8055f8fa751b1b1ef77073da4ac4a",
     "source": "environments/winter/props/snow_roof_slope.glb"
   },
   "winter:snow_stair_edge": {
     "path": "editor/previews/156f87ab326f47459ca7b023.webp",
-    "sha256": "8a74669e4c3f999cb6c1d89ad1d51c2c4ce2505806ccf63608334b8242028aab",
+    "sha256": "1b703031842289e8529442a5e79ac7c05930f448ab525a15bb5b68c2a062f555",
     "source": "environments/winter/props/snow_stair_edge.glb"
   },
   "winter:stone_masonry_01": {
     "path": "editor/previews/88f9f540075c3f2fdbe76720.webp",
-    "sha256": "15526e9025ef1499471f98278cdfc7f1b27b2b46dec90abe9667429cad9a06c2",
+    "sha256": "16af343999c5a61a7a084c8b813ee4aae29eac770fb423fd51092e5501dfc1f8",
     "source": "environments/winter/textures/walls/stone_masonry_01.webp"
   },
   "winter:stone_wall_snow": {
     "path": "editor/previews/07e65da4dbf8e6e1014cea39.webp",
-    "sha256": "4889b9651baf1a1d54b07270a7bd2c587a6877115a5f50809d75a9af1653bd38",
+    "sha256": "89bbbde775a53883d21dad35026f3ff6eb8ac4637268b51ba69d3727c19d76dd",
     "source": "environments/winter/props/stone_wall_snow.glb"
   },
   "winter:string_lights_long": {
     "path": "editor/previews/aa65bf198c290113f097632f.webp",
-    "sha256": "16452578103ca6a3ffa0a470f2a241fb82f78cb2bef4baf986a5980a4e2dd82d",
+    "sha256": "50ac118edfc766d3e4c0e7999e372a6c92ae3b7b072a227ce22688fba044e2f9",
     "source": "environments/winter/props/string_lights_long.glb"
   },
   "winter:string_lights_medium": {
     "path": "editor/previews/1304f57289e00888490d124e.webp",
-    "sha256": "d6cca8d7a1d2f1eef9d76b7bbbb0bcbc7668037aa7e564e49191707716150b53",
+    "sha256": "34fc3f335bdcbca47eb64ca4e890336c83704ad724f4de2ecf8bab27db83306c",
     "source": "environments/winter/props/string_lights_medium.glb"
   },
   "winter:string_lights_short": {
     "path": "editor/previews/5a127a17a07dd20b9c4892af.webp",
-    "sha256": "676c0fe088404b2f7bc1384180a48d1c696c39c5aab81965e7bac7f12c252374",
+    "sha256": "d986c38ca2633e78e2694b07c63953874e42deca834a03f0b0a52cbfd67b81dc",
     "source": "environments/winter/props/string_lights_short.glb"
   },
   "winter:timber_01": {
     "path": "editor/previews/bb32b13d57fba7d38473538e.webp",
-    "sha256": "19aaba62847d40a96ada97abc76431bff12a1fee2938dd7ad846f1cb48b8b3a1",
+    "sha256": "0d418c5dd34f1ca697382339fd2ee15bf527dd8668ef57bfda29a8b589a65d7e",
     "source": "environments/winter/textures/walls/timber_01.webp"
   },
   "winter:timber_lantern": {
     "path": "editor/previews/4069c069938e09ba18b2abdd.webp",
-    "sha256": "4c0b8c5f5c821d49c6eb91cfbce620f4c9ef51e6f5e575655e4a9f2f64e0a201",
+    "sha256": "9e27edd2ce38310b0e8070ec61f82e80292c6ce1c64d206bcfeef6c9cbed548b",
     "source": "environments/winter/props/timber_lantern.glb"
   },
   "winter:tree_snow_01": {
     "path": "editor/previews/31c43f6091ed03ce5775d60b.webp",
-    "sha256": "f07de12536045b976105fd04f7b0d51e2e881d704ecfcf2950ec6c7e45e2f1bc",
+    "sha256": "179362b082c420c31d67f7f3a695162b8e2908d3fdb71c78d1840402ad248914",
     "source": "environments/winter/props/tree_snow_01.glb"
   },
   "winter:tree_snow_02": {
     "path": "editor/previews/138352d307c93cae401df1d0.webp",
-    "sha256": "c4b186224e021fecc820f590926515927136f76e2c684784ab35d805ba6b8950",
+    "sha256": "41de41092a0acb2146563ca6e319c3ef0f95deecc8466d5c2b79872a95937f49",
     "source": "environments/winter/props/tree_snow_02.glb"
   },
   "winter:window_amber_01": {
@@ -3046,7 +3046,7 @@
   },
   "winter:window_frame": {
     "path": "editor/previews/7f20d11f8c925babf58bce42.webp",
-    "sha256": "e5680d47b13d4589688dc59eccb3710870f46cd9e53cd533e26f000fbb07252c",
+    "sha256": "63bed32019f5f48dccb6bc4fe99a59a1e7729a4ba8a0eeb13ba2303b49f9dbba",
     "source": "environments/winter/props/window_frame.glb"
   },
   "core:debris_rock_wedge": {
