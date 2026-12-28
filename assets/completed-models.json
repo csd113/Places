@@ -4228,8 +4228,8 @@
     ]
   },
   "environments/outdoor/props/boundary_ridge.glb": {
-    "sha256": "30ec2e0698742eee98316706403b1a12f7882d618d6e74c6726f5f60feefd84a",
-    "triangles": 10620,
+    "sha256": "8b4e8f368ca858906bea26ea37f56ea9541f6a71c9a47e421591e131f9194b5d",
+    "triangles": 3699,
     "texture_edge": 2048,
     "identities": [
       "outdoor:boundary_ridge"
@@ -5326,8 +5326,8 @@
     ]
   },
   "environments/outdoor/props/lamp_fence.glb": {
-    "sha256": "c02ced71c0630a6f613972a9a7091df7a917b6ebbd715eb6db569ddf0ac5130a",
-    "triangles": 2582,
+    "sha256": "5bac4bdb9d19eaeb6d2ffb9a089a8cfe42dbeab4c9301d8b0dd1b027d520e68f",
+    "triangles": 1299,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_fence"
@@ -5344,8 +5344,8 @@
     ]
   },
   "environments/outdoor/props/lamp_stand.glb": {
-    "sha256": "fb3ce158a49164ecf817e1ef5838da19efc3ad5ba931c5cb1ad5dc693060f25a",
-    "triangles": 3582,
+    "sha256": "ec530209e29d9d5079fd52f60596997c43a125e4b275c2e50c6472fd593fa700",
+    "triangles": 1797,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_stand"
@@ -5362,8 +5362,8 @@
     ]
   },
   "environments/outdoor/props/lamp_wall.glb": {
-    "sha256": "a7afd916d5990a1de9fd518efa522046478370922c942f5a28d7fde7574fec89",
-    "triangles": 2942,
+    "sha256": "a720ad45b74fee3f54576c3fb8a97afdcab171eea6ba406ddaebd37c1fa5bff1",
+    "triangles": 1514,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_wall"
@@ -5650,8 +5650,8 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face.glb": {
-    "sha256": "c9488e0fec5b56ea4ddacb6360462c6a7e1637e5169a9927e666b442f447f4ee",
-    "triangles": 13916,
+    "sha256": "10081285d0650451bc71b9b6a0c65e564ccad4f7c829b5af059e62608a1299f3",
+    "triangles": 4870,
     "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_rock_face"
@@ -5668,8 +5668,8 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face_variant.glb": {
-    "sha256": "270ec8ae222a5ef5fae92455adc7a04179b3912cff96504568b52500776168ae",
-    "triangles": 13916,
+    "sha256": "693c9852fd8a4a1d371b9b3156039207ad8cb9b1e87d83b7a4d2cae5229d38d9",
+    "triangles": 4870,
     "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_rock_face_variant"
@@ -5758,8 +5758,8 @@
     ]
   },
   "environments/outdoor/props/streetlight.glb": {
-    "sha256": "412ed47ea280c729763c6ad35af9ef4a270dfd57ab6554bb1f9e58a1501e1f13",
-    "triangles": 4482,
+    "sha256": "b36e4b5366c199b837b275f5651358d6c71ad2e3b1f5de193f7483afad8ba6e4",
+    "triangles": 2248,
     "texture_edge": 1024,
     "identities": [
       "outdoor:streetlight"
@@ -6228,7 +6228,7 @@
     ]
   },
   "environments/winter/props/boulder_snow.glb": {
-    "sha256": "4c3639d4d00c53c65091299597bb887f9a0fea26c2c4da46cab4ebf6d96ff631",
+    "sha256": "a354a94bead93330108ded67a76dceda06492664663b7a8d6e09f8efa317acd0",
     "triangles": 1728,
     "texture_edge": 2048,
     "identities": [
@@ -6498,7 +6498,7 @@
     ]
   },
   "environments/winter/props/masonry_pier_snow.glb": {
-    "sha256": "4ddcc782a8881499d63b487dc7060cf529bcadda71621378450f4ddd904f8b6d",
+    "sha256": "371b93c549100d9534180f557afe751c0612c5aa783343a3c780328479675f13",
     "triangles": 818,
     "texture_edge": 2048,
     "identities": [
@@ -6588,7 +6588,7 @@
     ]
   },
   "environments/winter/props/rock_face_snow.glb": {
-    "sha256": "8fa7b0481756da4655b9796106fc101cc20c87a6dac0b9eb6fb22ddd6daa781b",
+    "sha256": "120a92b74a28f66a5f7215e11c6688f6c6d12fd7c9caf362ddd319b1774b4d7a",
     "triangles": 1586,
     "texture_edge": 2048,
     "identities": [
@@ -6786,7 +6786,7 @@
     ]
   },
   "environments/winter/props/stone_wall_snow.glb": {
-    "sha256": "89bbbde775a53883d21dad35026f3ff6eb8ac4637268b51ba69d3727c19d76dd",
+    "sha256": "6ecd42b9260a090b0386f92926da170c90acdb4bda92defbbcd95f2808265df7",
     "triangles": 1672,
     "texture_edge": 2048,
     "identities": [
@@ -6858,8 +6858,8 @@
     ]
   },
   "environments/winter/props/timber_lantern.glb": {
-    "sha256": "9e27edd2ce38310b0e8070ec61f82e80292c6ce1c64d206bcfeef6c9cbed548b",
-    "triangles": 2558,
+    "sha256": "267be978e682b687504470ec43a18c7e994f873be7d6a6c9bcccc8c9c29dcb3d",
+    "triangles": 1768,
     "texture_edge": 2048,
     "identities": [
       "winter:timber_lantern"
