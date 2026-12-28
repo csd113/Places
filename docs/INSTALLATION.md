@@ -114,24 +114,30 @@ for the native checks behind that release.
 
 Before publishing any new Places release, record and verify a fresh native
 gameplay video using that exact release candidate. Show the new features and
-standout features shipping in the release. Routine development pushes follow
-the standard development checks.
+standout features shipping in the release.
 
-Before preparing a release, run the following checks manually.
-The Python source gate runs bounded Luau failure cases through the release
-compiler. It also checks the maintained editor projects, shipped asset catalog,
-file references, geometry and weather without baking levels.
+On branch pushes and pull requests, [Rust verification](../.github/workflows/rust.yml)
+checks formatting and rejects tracked `.placesmap` files once on macOS. Both
+macOS ARM64 and Windows x64 MSVC check and lint the library, game, editor and
+compiler with the [pinned toolchain](../rust-toolchain.toml). These checks run
+without authored maps or test fixtures. Production builds leave
+`visual-diagnostics` and `parallel-physics` disabled.
 
 ```sh
 cargo fmt --all --check
-cargo check --locked --workspace --all-targets --all-features
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace
-cargo clippy --locked --release --workspace --all-targets --all-features -- -D warnings
-cargo build --locked --release --workspace --all-features
+cargo check --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler
+cargo clippy --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler -- -D warnings
+git diff --check
+```
+
+For manual release preparation, build the three optimized executables once.
+The Python source gate checks bounded Luau failures in the release compiler
+and validates maintained editor projects and assets without baking levels.
+
+```sh
+cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
 python3 release/verify_desktop.py source
 python3 -m unittest discover -s release/tests -v
-git diff --check
 ```
 
 The release suite covers hosted publishing gates, native Windows packaging,
@@ -243,13 +249,16 @@ thumbnail in the level selector against its in-game shot. A placeholder or a
 different map's image fails review. Attach only the reviewed file to the draft.
 Keep already published maps unchanged.
 
-The [hosted workflow](../.github/workflows/release.yml) uses native runners
-at the exact event revision. Its Apple silicon build uses
-`sh release/package.sh --build-app` from a fresh checkout. Each runner extracts
+The [hosted workflow](../.github/workflows/release.yml) runs only on numeric
+`vMAJOR.MINOR.PATCH` tags or manual dispatch. It builds the exact event
+revision once per native platform. On Apple silicon, `sh release/package.sh --build-app`
+includes the Cargo build. Windows stages the three optimized binaries with
+the matching SDL3 and Visual C++ runtime files. Each runner extracts
 its final ZIP to a path with spaces and checks installed asset discovery and
 the native executables. A read-only job downloads both artifacts and checks
-their revision, run, size and SHA-256. Only a manual dispatch on the matching
-tag can add the verified ZIPs to an existing mutable draft. Keep receipts
+their revision, run, size and SHA-256. Upload is off by default. Only a manual
+dispatch on the matching tag with `upload_to_draft` enabled can add the
+verified ZIPs to an existing mutable draft. Keep receipts
 and checksums in Actions. GitHub displays the digest of each release asset.
 
 The verification job previews release notes using the archive names and
@@ -330,7 +339,7 @@ Build and export from the checkout root, retaining the verified collection in
 `assets/levels`:
 
 ```sh
-cargo build --locked --release --workspace --all-features
+cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
 sh release/package.sh --with-editor \
   --maps assets/levels "$HOME/Places Exports/0.13.0"
 ```

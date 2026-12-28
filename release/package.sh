@@ -181,7 +181,8 @@ if [ "$BUILD_APP" = 1 ]; then
     for asset in catalog.json gameplay.json shared/branding/places.png; do
         [ -s "$REPO/assets/$asset" ] || fail "missing assets/$asset"
     done
-    (cd "$REPO" && cargo build --locked --release --workspace --all-features --target-dir target)
+    (cd "$REPO" && cargo build --locked --release --no-default-features \
+        --bin places --bin places-editor --bin places-map-compiler --target-dir target)
 fi
 
 [ -d "$BIN_DIR" ] || fail "release binary directory not found: $BIN_DIR"
@@ -189,7 +190,7 @@ BIN_DIR=$(cd -P "$BIN_DIR" && pwd -P)
 BIN="$BIN_DIR/places"
 
 if [ ! -x "$BIN" ]; then
-    echo "package.sh: $BIN not found; run 'cargo build --release' first" >&2
+    echo "package.sh: $BIN not found; run 'cargo build --locked --release --no-default-features --bins' first" >&2
     exit 1
 fi
 if [ "$WITH_COMPILER" = 1 ]; then

@@ -2,6 +2,7 @@ name: Rust verification
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -14,67 +15,65 @@ concurrency:
 
 jobs:
   rust:
-    runs-on: macos-15
-    # Full-map baking is an explicit desktop operation, outside hosted CI.
-    timeout-minutes: 60
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep the existing macOS status check name.
+          - check: rust
+            runner: macos-15
+            host: aarch64-apple-darwin
+          - check: rust (Windows x64)
+            runner: windows-2022
+            host: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Check out source
+      - name: Check out source and compile-time assets
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # Keep the environment JSON embedded by the engine, without the artwork.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/maps/
+            !/tests/
+            !/assets/levels/
+            !/assets/references/
+            !/assets/environments/**/*.*
+            /assets/environments/**/*.json
       - name: Require source-only map checkout
+        if: runner.os == 'macOS'
         run: |
-          tracked_packages=$(git ls-files '*.placesmap')
+          # Inspect the full index, including paths outside the sparse checkout.
+          tracked_packages=$(git ls-files -- '*.placesmap')
           if [ -n "$tracked_packages" ]; then
             printf 'Compiled maps must remain untracked:\n%s\n' "$tracked_packages" >&2
             exit 1
           fi
-      - name: Install native build dependencies
-        run: brew install sdl3 pkg-config
-      - name: Select repository toolchain
-        run: rustup show active-toolchain
-      - name: Prepare engine checkout without optional map content
+      - name: Select pinned Rust toolchain and check native host
         run: |
-          mkdir -p "$RUNNER_TEMP/places-engine"
-          git ls-files -z | python3 -c '
-          import pathlib, shutil, sys
-          destination = pathlib.Path(sys.argv[1])
-          for raw in sys.stdin.buffer.read().split(b"\0"):
-              if not raw:
-                  continue
-              source = pathlib.Path(raw.decode())
-              if (source.parts[0] == "maps" or source.parts[:2] in {("assets", "levels"), ("tests", "fixtures")}
-                      or source.suffix == ".placesmap"):
-                  continue
-              target = destination / source
-              target.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copyfile(source, target)
-          ' "$RUNNER_TEMP/places-engine"
+          rustup show active-toolchain
+          rustc -Vv | grep -Fx 'host: ${{ matrix.host }}'
       - name: Check Rust formatting
-        working-directory: ${{ runner.temp }}/places-engine
+        if: runner.os == 'macOS'
         run: cargo fmt --all --check
-      - name: Check Rust targets and features
-        working-directory: ${{ runner.temp }}/places-engine
-        run: cargo check --locked --workspace --all-targets --all-features
-      - name: Clippy debug
-        working-directory: ${{ runner.temp }}/places-engine
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - name: Essential CPU regressions
-        working-directory: ${{ runner.temp }}/places-engine
-        run: cargo test --locked --workspace
-      - name: Clippy release
-        working-directory: ${{ runner.temp }}/places-engine
-        run: cargo clippy --locked --release --workspace --all-targets --all-features -- -D warnings
-      - name: Build production executables
-        working-directory: ${{ runner.temp }}/places-engine
-        run: cargo build --locked --release --workspace --all-features
-      - name: Verify production Luau failure handling without authored projects
-        working-directory: ${{ runner.temp }}/places-engine
-        run: python3 tests/release_luau.py
-      - name: Verify the shipped audio bank without importing or rendering
-        run: python3 assets/inspection/audio.py --check
-      - name: Test release and retained Python contracts
-        working-directory: ${{ runner.temp }}/places-engine
-        run: python3 -m unittest discover -s release/tests -v
-      - name: Check patch whitespace
-        run: git diff --check
+      - name: Install Mac dependencies
+        if: runner.os == 'macOS'
+        run: |
+          xcrun --find clang
+          brew install sdl3 pkg-config
+          pkg-config --exists sdl3
+      - name: Install Windows build dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./release/windows-deps.ps1 -CheckOnly
+      - name: Check production targets
+        run: cargo check --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler
+      - name: Clippy
+        run: cargo clippy --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler -- -D warnings

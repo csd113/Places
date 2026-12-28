@@ -89,13 +89,17 @@ dependencies for your platform.
 ```sh
 git clone --branch 0.15.0-dev https://github.com/csd113/Places.git
 cd Places
-cargo build --locked --release --workspace --all-features
+cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
 ```
 
 By default, Cargo puts `places`, `places-editor` and `places-map-compiler` in
 `target/release/` (with `.exe` on Windows). Keep the matching `assets/` directory
 in the checkout. If you build outside the checkout, set `PLACES_ASSET_ROOT` to
 the absolute path of that directory.
+
+Production builds leave the development `visual-diagnostics` and experimental
+`parallel-physics` features off. The [native checks](docs/INSTALLATION.md#desktop-verification-from-source)
+use the same feature selection.
 
 ### Make a map and play together
 

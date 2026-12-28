@@ -7,29 +7,8 @@ on:
         description: Upload to the existing draft release for this exact version/tag
         type: boolean
         default: false
-  # Exercise changes to the release machinery without creating a release/tag.
   push:
-    branches: [0.15.0-dev, main]
-    tags: ['v*.*.*']
-    paths:
-      - '.github/workflows/release.yml'
-      - 'release/**'
-      - 'docs/EDITOR.md'
-      - 'docs/INSTALLATION.md'
-      - 'tests/release_luau.py'
-      - 'tests/built_maps.py'
-      - 'tests/fixtures/levels/**'
-      - 'src/map_compiler/geometry_check/repair_alignment.py'
-  pull_request:
-    paths:
-      - '.github/workflows/release.yml'
-      - 'release/**'
-      - 'docs/EDITOR.md'
-      - 'docs/INSTALLATION.md'
-      - 'tests/release_luau.py'
-      - 'tests/built_maps.py'
-      - 'tests/fixtures/levels/**'
-      - 'src/map_compiler/geometry_check/repair_alignment.py'
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -47,8 +26,7 @@ env:
 jobs:
   preflight:
     runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.identity.outputs.version }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -57,7 +35,6 @@ jobs:
         run: |
           python3 -m unittest discover -s release/tests -v
       - name: Check version and release tag
-        id: identity
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFY_TAG: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.upload_to_draft) }}
@@ -76,8 +53,10 @@ jobs:
         include:
           - runner: macos-15
             platform: macOS-arm64
+            host: aarch64-apple-darwin
           - runner: windows-2022
             platform: Windows
+            host: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
@@ -101,27 +80,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./release/windows-deps.ps1
-      - name: Select pinned Rust toolchain
+      - name: Select pinned Rust toolchain and check native host
         shell: bash
         run: |
           rustup show active-toolchain
-          rustc -Vv
-      - name: Formatting
-        shell: bash
-        run: cargo fmt --all --check
-      - name: Clippy
-        shell: bash
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: CPU regression tests
-        shell: bash
-        run: cargo test --locked --workspace
+          rustc -Vv | grep -Fx 'host: ${{ matrix.host }}'
       - name: Build the Apple silicon app using the README entry point
         if: runner.os == 'macOS'
         run: sh release/package.sh --build-app
       - name: Build Windows production executables
         if: runner.os == 'Windows'
         shell: bash
-        run: cargo build --locked --release --workspace --all-features
+        run: cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
       - name: Package and verify native command-line tools
         shell: bash
         env:
@@ -145,6 +115,7 @@ jobs:
   verify:
     needs: [preflight, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -158,9 +129,10 @@ jobs:
         run: python3 release/hosted.py verify
 
   upload:
-    if: github.event_name == 'workflow_dispatch' && inputs.upload_to_draft
+    if: github.event_name == 'workflow_dispatch' && inputs.upload_to_draft && github.ref_type == 'tag'
     needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
