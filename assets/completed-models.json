@@ -873,7 +873,7 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_blue_red_blue.glb": {
-    "sha256": "ace448d603dda4bef42d277303974bcc604b726246c11aaf117943fd5f4dd3cd",
+    "sha256": "b677856c954109b783414dfadd534d024ea778d81eaa3962f1b65ef44f8cd30f",
     "triangles": 1620,
     "texture_edge": 1024,
     "identities": [
@@ -891,7 +891,7 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_red_blue_red.glb": {
-    "sha256": "c3e3a97f7b4abb0f49e13035fcfec4f956656a69e69409289778385573746ed1",
+    "sha256": "0ec801b8228edd1ac2c53bb472740dd06a83dfa59e092b01e537bf3f470156f4",
     "triangles": 1620,
     "texture_edge": 1024,
     "identities": [
@@ -4047,7 +4047,7 @@
     ]
   },
   "environments/office/props/cabinet.glb": {
-    "sha256": "b0109c532457741bf055d57dc0a3584476e1cbc2fb6425312c6c3e66056b02ac",
+    "sha256": "6994812c6a3f1d221513070c014eae3dab376c539e6c99f7c7de8712ffff5d12",
     "triangles": 324,
     "texture_edge": 2048,
     "identities": [
@@ -4083,7 +4083,7 @@
     ]
   },
   "environments/office/props/desk.glb": {
-    "sha256": "f9d69b31855c78b6b4512eca901e30d2f3d4c6d506d8a7788c45abf8f671f625",
+    "sha256": "b2b67ce61365d8276edabb4738176fa0fea5200795397098bc0588bceecfb501",
     "triangles": 640,
     "texture_edge": 2048,
     "identities": [
@@ -4101,7 +4101,7 @@
     ]
   },
   "environments/office/props/office_filing_cabinet_tall.glb": {
-    "sha256": "87b8f74193671145dd4d366c8ce8936d3a62eb979c8f2582a83e701140e6ab14",
+    "sha256": "666179ba5c6afecb6445fc9daea50d84213282713513f81b04ca1440378d92a8",
     "triangles": 428,
     "texture_edge": 2048,
     "identities": [
@@ -4173,8 +4173,8 @@
     ]
   },
   "environments/office/props/office_snack_machine.glb": {
-    "sha256": "dc38e5ba9685902ea1db98712e1aef5df5eb860d8a0b61746b3f391756dd95ad",
-    "triangles": 16240,
+    "sha256": "cc39044da59071fff5f33dce2939caec95ad98054ee8feea3c79451bf28e6af6",
+    "triangles": 7999,
     "texture_edge": 2048,
     "identities": [
       "core:office_snack_machine"
@@ -4189,7 +4189,7 @@
       1.9000000357627869,
       0.47099994453621696
     ],
-    "engine_triangle_limit": 16240
+    "engine_triangle_limit": 7999
   },
   "environments/office/props/vending_machine.glb": {
     "sha256": "4d79e21fff2c3cc0ea7b542ed16064f83af710a3d61238946a2ffea6ca89d3fa",
@@ -4210,7 +4210,7 @@
     ]
   },
   "environments/office/props/water_cooler.glb": {
-    "sha256": "b77331b22bea02041194be880490f4946dbd52b4e840c391e468bffbfa6ac3a1",
+    "sha256": "7f2e5661795d04f0b4e42c327c8b42458623364c0322101225bfbb66041c31fc",
     "triangles": 772,
     "texture_edge": 2048,
     "identities": [
@@ -6986,8 +6986,8 @@
     ]
   },
   "environments/janitor_closet/models/detergent_bottle.glb": {
-    "sha256": "3957f2c6b58d9615fbca4658b3285305f5e9846c721f0b2dee1469df59a61e0a",
-    "triangles": 1484,
+    "sha256": "fde88d890a098d3009e7bd0e9d41b4a4032ddf0cf8804eef3f33bcb7536e5466",
+    "triangles": 516,
     "texture_edge": 1024,
     "identities": [
       "janitor:detergent_bottle"
@@ -7059,8 +7059,8 @@
     ]
   },
   "environments/janitor_closet/models/metal_storage_rack.glb": {
-    "sha256": "6048a0737556fc8d4a58fd00cbbe89282da678a23eeeca575777a7809a7802e0",
-    "triangles": 5336,
+    "sha256": "2ccfe6346e26d992b865af0d9c33849d81bef521f02e43669f264180db90c422",
+    "triangles": 2587,
     "texture_edge": 2048,
     "identities": [
       "janitor:metal_storage_rack"
@@ -7131,8 +7131,8 @@
     ]
   },
   "environments/janitor_closet/models/spray_cleaner_bottle.glb": {
-    "sha256": "233d82ddf655938afc4ff8c5a07f4da49a07bd3f427e16003c42ef51af728a71",
-    "triangles": 1286,
+    "sha256": "e3ea5c315790df1a10b1fefedc4c04883a5c10d9ea8df62a7417bf7bc514bacc",
+    "triangles": 638,
     "texture_edge": 1024,
     "identities": [
       "janitor:spray_cleaner_bottle"
@@ -7185,7 +7185,7 @@
     ]
   },
   "environments/janitor_closet/models/utility_sink.glb": {
-    "sha256": "20d75eee9277856e16de5524a60bc9d46290a1219f3597d4fc8932a546d12490",
+    "sha256": "b4a08277fff278e04e20cf07dfd32bc201fe72fd90416719a67f2db9cad30f87",
     "triangles": 3196,
     "texture_edge": 1024,
     "identities": [
