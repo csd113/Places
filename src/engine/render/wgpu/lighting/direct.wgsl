@@ -82,14 +82,16 @@ fn filter_cross(sample: ShadowReceiver, uv: vec2<f32>, axis: vec2<f32>, limit: v
         + textureSampleCompareLevel(shadow_maps,flashlight_sampler,(sample.tile+d)/atlas_edge,sample.layer,reference.w);
 }
 
-fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>) -> f32 {
-    if light.flags.x == 0u { return -1.0; }
-    if (light.flags.z & 255u)==2u {return sun_visibility(light,position,geometric);}
+// x is the filtered visibility. y is the part of that result contributed
+// by depth smoothing over a fully covered central footprint.
+fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>) -> vec2<f32> {
+    if light.flags.x == 0u { return vec2<f32>(-1.0,0.0); }
+    if (light.flags.z & 255u)==2u {return vec2<f32>(sun_visibility(light,position,geometric),0.0);}
     let edge = f32(light.flags.y);
     let atlas_edge = f32(live_lights.counts.z);
     let sample = local_shadow(light,position,geometric,live_lights.counts.z);
-    if sample.linear_z < SHADOW_NEAR { return 1.0; }
-    if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) { return -1.0; }
+    if sample.linear_z < SHADOW_NEAR { return vec2<f32>(1.0,0.0); }
+    if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) { return vec2<f32>(-1.0,0.0); }
     let lo = vec2<f32>(0.5);
     let hi = vec2<f32>(edge - 0.5);
     let uv = clamp(sample.uv*edge,lo,hi);
@@ -100,7 +102,8 @@ fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>)
     // Each pair of corners shares one receiver-plane offset. Issue the
     // independent depth reads together before reducing the blocker gaps.
     var separation = max(max(center.x,center.y),max(center.z,center.w));
-    var blocked = all(center>vec4<f32>(0.0));
+    let covered = all(center>vec4<f32>(0.0));
+    var blocked = covered;
     if footprint>=0.5 {
         let low = floor(clamp(uv-footprint,lo,hi));
         let high = floor(clamp(uv+footprint,lo,hi));
@@ -118,17 +121,18 @@ fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>)
         separation = max(separation,max(max(gaps.x,gaps.y),max(gaps.z,gaps.w)));
         blocked = blocked && all(gaps>vec4<f32>(0.0));
     }
-    if separation<=0.0 {return 1.0;}
+    if separation<=0.0 {return vec2<f32>(1.0,0.0);}
     // Resolve very small gaps continuously across the projected texel.
     // Limit the transition in world units to preserve thin occluders.
     let width = min(0.008,sample.pitch*sample.linear_z)*SHADOW_NEAR/(sample.linear_z*sample.linear_z);
     let midpoint = 1.0-quad_filter(smoothstep(vec4<f32>(0.0),vec4<f32>(width),center),uv);
-    if footprint<0.5 || blocked {return midpoint;}
+    let contact = vec2<f32>(midpoint,select(0.0,midpoint,covered));
+    if footprint<0.5 || blocked {return contact;}
     // Difference of inverse depths gives the penumbra in texels directly.
     let far = light.direction_far.w;
     let penumbra = extent*separation*(far-SHADOW_NEAR)/(far*SHADOW_NEAR);
     let radius = min(search,0.42*penumbra);
-    if radius<0.35 {return midpoint;}
+    if radius<0.35 {return contact;}
     let count = live_lights.counts.w;
     let limit = vec2<f32>(0.5,edge-0.5);
     var taps = midpoint+filter_cross(sample,uv,vec2<f32>(0.85,0.07)*radius,limit,atlas_edge);
@@ -138,7 +142,7 @@ fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>)
     if count>=12u {
         taps += filter_cross(sample,uv,vec2<f32>(0.55,0.65)*radius,limit,atlas_edge);
     }
-    return mix(midpoint,taps/f32(count+1u),smoothstep(0.35,1.0,radius));
+    return mix(contact,vec2<f32>(taps,contact.y)/f32(count+1u),smoothstep(0.35,1.0,radius));
 }
 
 fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, incident: vec3<f32>) -> f32 {
@@ -149,9 +153,17 @@ fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, inci
     let skip = excluded_root();
     // An atlas depth can belong to the receiver itself. With body shadows
     // disabled, recheck occluded points against the rest of the scene.
-    if shadow >= 0.0 && (skip == 0u || shadow >= 0.999) { return shadow; }
+    if skip == 0u {
+        if shadow.x >= 0.0 && shadow.y == 0.0 {return shadow.x;}
+    } else if shadow.x >= 0.999 {return shadow.x;}
     let origin = select(light.position_range.xyz, position + incident * 128.0, kind == 2u);
-    return segment_visibility(position + geometric * 0.003, origin - incident * 0.016, probe_view.counts.xyz, skip);
+    let live = segment_visibility(position + geometric * 0.003, origin - incident * 0.016, probe_view.counts.xyz, skip);
+    if shadow.x < 0.0 || skip != 0u {return live;}
+    // If all four centre taps see a blocker, smoothing a small depth
+    // difference can transmit light through a thin joint. Remove only
+    // that contribution on a confirmed hit. Keep the wider soft shadow
+    // and never brighten a filtered edge on a miss.
+    return max(0.0,shadow.x-shadow.y*(1.0-live));
 }
 
 fn light_at(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, water: u32) -> Direct {

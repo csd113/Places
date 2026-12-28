@@ -273,3 +273,113 @@ fn rounded_chord_corners_preserve_coverage_and_winding() {
         corners.reverse();
     }
 }
+
+#[test]
+fn clipped_room_surfaces_share_every_cut_along_internal_edges() -> Result<(), String> {
+    let level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"seam","name":"Seam",
+          "spawn":{"x":0.5,"z":0.5},"rooms":[{"width":4,"depth":3,"height":3}],
+          "walls":[{"x":1,"z":1,"width":2,"depth":0.25,"height":3}]}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let contacts = Contacts::new(&level, &LevelSurfaces::new(&level), &[]);
+    // The last floor leaves one square for another material. The longer
+    // rectangle next to it must also share the cut at the material corner.
+    let labels = [0_u32, 0, 0, 0, 1, 0];
+    for (ceiling, y, normal, region, expected) in [
+        (false, 0.0_f32, Vec3::Y, None, 11.5_f32),
+        (true, 3.0, Vec3::NEG_Y, None, 11.5),
+        (false, 0.0, Vec3::Y, Some((0, labels.as_slice())), 10.5),
+    ] {
+        let mut vertices = Vec::new();
+        super::super::emit_surface_grid(
+            &mut vertices,
+            &[0.0, 1.5, 2.5, 4.0],
+            &[0.0, 2.0, 3.0],
+            super::super::SurfaceGrid {
+                tint: [1.0; 3],
+                y_at: |_, _| y,
+                ceiling,
+                region,
+            },
+            |x, z| [x, z],
+            Some(&contacts),
+        );
+        let mut total = 0.0_f32;
+        for triangle in vertices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|v| Vec3::from_array(v.pos));
+            let signed = super::difference(b, a)
+                .cross(super::difference(c, a))
+                .dot(normal);
+            assert!(signed >= 0.0, "a contact triangle changed winding");
+            total = signed.mul_add(0.5, total);
+            if signed == 0.0 {
+                continue;
+            }
+            for (start, end) in [(a, b), (b, c), (c, a)] {
+                let edge = super::difference(end, start);
+                for vertex in &vertices {
+                    let delta = super::difference(Vec3::from_array(vertex.pos), start);
+                    let along = delta.dot(edge);
+                    assert!(
+                        along <= 0.0
+                            || along >= edge.length_squared()
+                            || delta.cross(edge).length_squared() > 1.0e-12,
+                        "a T-junction at {:?} can leave a raster gap",
+                        vertex.pos
+                    );
+                }
+            }
+        }
+        assert!(
+            (total - expected).abs() < 0.00001,
+            "incorrect exposed area {total}"
+        );
+        for x in [1.0_f32, 3.0] {
+            for z in [1.0_f32, 1.25] {
+                let corner = [x, y, z].map(f32::to_bits);
+                assert!(vertices.iter().any(|v| v.pos.map(f32::to_bits) == corner));
+            }
+        }
+        for v in vertices {
+            assert!((v.uv[0] - v.pos[0]).abs() < 0.00001 && (v.uv[1] - v.pos[2]).abs() < 0.00001);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn floor_and_round_column_share_the_same_rim() -> Result<(), String> {
+    let level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"rim","name":"Rim",
+          "spawn":{"x":0.5,"z":0.5},"rooms":[{"width":12,"depth":10,"height":3}],
+          "pillars":[{"x":7.5,"z":6,"radius":0.6,"height":3,"segments":32}]}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let contacts = Contacts::new(&level, &LevelSurfaces::new(&level), &[]);
+    let mut vertices = Vec::new();
+    super::super::emit_surface_grid(
+        &mut vertices,
+        &[0.0, 12.0],
+        &[0.0, 10.0],
+        super::super::SurfaceGrid {
+            tint: [1.0; 3],
+            y_at: |_, _| 0.0,
+            ceiling: false,
+            region: None,
+        },
+        |x, z| [x, z],
+        Some(&contacts),
+    );
+    // Even a few micrometres can round to opposite raster samples. The
+    // floor must reach every corner used by the vertical faces exactly.
+    let pillar = level.pillars.first().ok_or("missing pillar")?;
+    for (x, z) in pillar.polygon_points() {
+        let corner = [x, 0.0, z].map(f32::to_bits);
+        assert!(
+            vertices.iter().any(|v| v.pos.map(f32::to_bits) == corner),
+            "missing shared rim point {x}, {z}"
+        );
+    }
+    Ok(())
+}

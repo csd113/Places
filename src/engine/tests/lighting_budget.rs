@@ -19,17 +19,39 @@ fn receiver_targets_charge_one_queue_and_only_main_view_history() {
         shared
             .saturating_add(32 * 1024 * 1024 + 1040 + 1920 * 1080 * 16 + 8 * 65_536 + 131_072 * 8)
     );
-    assert_eq!(bytes(image, View::Capture), shared.saturating_add(128));
     assert_eq!(
         bytes(image, View::ExpandedMain),
         bytes(image, View::Main) + 32 * 1024 * 1024
     );
     let small = DrawableSize::new(1024, 1024);
     assert_eq!(bytes(small, View::ExpandedMain), bytes(small, View::Main));
-    // An oversize history can fall back to the queue alone.
+    // Falling back to the primary queue does not shrink the separate
+    // triangle index on an eligible main view.
+    let large = DrawableSize::new(3840, 2160);
     assert_eq!(
-        bytes(DrawableSize::new(3840, 2160), View::Main),
+        bytes(large, View::Main),
         3840_u64 * 2160 * 48 + 2 * 40 + 32 * 1024 * 1024 + 1040
+    );
+    assert_eq!(
+        bytes(large, View::ExpandedMain),
+        bytes(large, View::Main) + 32 * 1024 * 1024
+    );
+
+    // Capture support is bounded by both the pixel count and the queue
+    // limit. Only the dummy path slot is needed alongside that scratch.
+    assert_eq!(
+        bytes(image, View::Capture),
+        shared.saturating_add(128 + 131_072 * 8)
+    );
+    assert_eq!(
+        bytes(DrawableSize::new(64, 64), View::Capture),
+        64_u64 * 64 * (48 + 8) + 2 * 40 + 128
+    );
+    // The primary queue just fits the portable 128 MiB storage binding.
+    // Preserve it and use serial support when the extension cannot fit.
+    assert_eq!(
+        bytes(DrawableSize::new(4096, 4080), View::Capture),
+        4096_u64 * 4080 * 48 + 2 * 40 + 128
     );
     assert_eq!(bytes(DrawableSize::new(8192, 8192), View::Main), 0);
     assert_eq!(

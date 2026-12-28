@@ -174,7 +174,8 @@ struct WorldVertex {
 };
 
 struct VsOut {
-    @builtin(position) clip: vec4<f32>,
+    // The colour pass tests against the receiver pass's projected depth.
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) world_normal: vec3<f32>,

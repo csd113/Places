@@ -54,15 +54,20 @@ wall volumes and arch facets before batching. A later overlapping finish
 wins on a shared face. At a crossing, the first group of collinear
 sections owns the cap. Reveals between roofs follow both planes across
 the full wall thickness. Floors and ceilings are clipped against the same
-solids after merging coplanar cells. Flat ceilings keep the 1 mm wall
-cap fit tolerance. A sloping roof keeps its true plane. If rounding at
-a cut would reverse a triangle, the renderer tries another corner of
-the clipped polygon as the fan origin. The boundary and its UVs stay
-fixed.
+solids after merging coplanar cells. Within each material grid, adjoining
+pieces share the same cuts along their common edges. Cuts at prism
+corners use the original footprint coordinates, including those of
+round columns. This keeps raster rounding from exposing pinholes where
+a short edge meets a longer one or a floor meets a post.
+Flat ceilings keep the 1 mm wall cap fit tolerance. A sloping roof keeps
+its true plane. If rounding at a cut would reverse a triangle, the renderer
+tries another corner of the clipped polygon as the fan origin. The boundary
+and its UVs stay fixed.
 
 The geometry estimate counts each wall's profile spans, including lintel
-facets, and the new floor and ceiling strips a partition can create. It
-also budgets face splits where solid spans overlap in three dimensions.
+facets, and the floor and ceiling strips a partition can create. It
+allows for extra triangles at shared edge cuts and budgets face splits
+where solid spans overlap in three dimensions.
 A partition that fits through a doorway or clears the wall on another
 storey adds no crossing cost. The estimate counts a shared cut once and
 keeps each section's own face allowance. It can stop counting crossings
@@ -431,6 +436,10 @@ The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads the
 current sources, selects cached shadow faces and builds a local-light
 bitset for each frustum cell. Global sources apply across cells. Raster
 depth uses the current geometry, including posed actors and door leaves.
+The [interior door](../src/engine/render/common/doors.rs) extends each
+recessed panel into the rails and stiles. If two panels cannot fit, a
+solid centre fills the leaf. The same closed joints block camera rays,
+shadow rays and indirect light.
 The [shadow cache](../src/engine/lighting/shadows.rs) assigns six depth
 layers to a full set. A light's reach and the available space determine
 its sampling pitch. When full sets exceed capacity, local lights with
@@ -450,8 +459,13 @@ Pending and nonresident lights test geometry directly.
 the receiver plane into the light's depth map. The four central taps
 compare the plane at each texel centre. The wider direct-light filter
 uses source extent and blocker separation to soften distant silhouettes
-while keeping contacts sharp. Ambient contact occlusion modulates only
-the indirect share of an opaque pixel.
+while keeping contacts sharp. If all four central taps see a blocker
+but depth smoothing would transmit light at a contact, the
+[direct pass](../src/engine/render/wgpu/lighting/direct.wgsl) checks the
+segment against live geometry. A confirmed blocker removes only the
+smoothed centre contribution. The wider filter still resolves the
+penumbra. Ambient contact occlusion modulates only the indirect share
+of an opaque pixel.
 
 [Diffuse transport](../src/engine/lighting/indirect.rs) places two grids at
 fixed world-space pitches. Each grid can grow to cover the room bounds
@@ -492,9 +506,16 @@ the segment along its own direction to keep the endpoint on the correct
 side of an adjoining wall.
 
 The [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs)
-record the actual surface position and normals before shading. A compute
-pass evaluates fine-grid support. It queues incomplete paths and weakly
-supported pixels for a second pass. The main view fills newly requested
+record the actual surface position and normals before shading. The
+[opaque colour pass](../src/engine/render/wgpu/renderer.rs) loads the
+depth from that prepass in the game and reflection captures. Both passes
+use invariant projected positions, matching cutout gradients and the
+same less-than-or-equal depth test, so hidden surfaces can skip shading.
+The colour pass clears depth if the prepass is absent or the editor
+scissors the workspace. Transparent passes only read opaque depth.
+
+A compute pass evaluates fine-grid support. It queues incomplete paths
+and weakly supported pixels for a second pass. The main view fills newly requested
 triangle lists between the passes, so many pixels can share a single
 search. The main target can reserve 1 MiB for a list of newly claimed
 slots. If the list fills, the refresh pass scans the entire table.
@@ -504,6 +525,19 @@ Each pixel still checks its own paths. Reflections have their own
 receiver targets. Translucent fragments only reuse a result at the same
 position and surface orientation. When a target exceeds device limits,
 the fragment shader evaluates diffuse lighting directly.
+
+After the refresh, structural pixels that still need a wider search
+reuse the main view's request list. The
+[support pass](../src/engine/render/wgpu/lighting/receiver_support.wgsl)
+assigns eight threads to each pixel, four pixels per workgroup. It tests
+eight neighbours together and adds their contributions in the same order
+as the serial sampler before choosing the next set. Every thread reaches
+the barriers, including those for already resolved pixels. Planar and
+cube captures append a support list to their primary queue, with at most
+one entry per pixel up to the same 131,072-entry limit. A single placeholder
+slot replaces the triangle index. Captures retain no pixel or triangle
+history. Translucent layers, diagnostics that need per-probe counters,
+overflow and targets without room for the list use the serial search.
 
 On Apple silicon with Metal, the first visibility pass uses 8 × 8
 workgroups. Other devices use 16 × 16. The pipeline constant and dispatch
@@ -519,23 +553,13 @@ a 64 MiB triangle index when the device permits that storage binding.
 This gives recent and newly visible surfaces more room to coexist during
 motion. Smaller targets, devices with lower limits and other backends
 keep the 32 MiB index. The [post targets](../src/engine/render/wgpu/postprocess.rs)
-use the same allocation plan for admission and creation. Captures keep
-a single placeholder entry.
+use the same allocation plan for admission and creation.
 
 Set `PLACES_METAL_LIGHTING_TUNING=0` before launching to use the portable
 workgroup size, opaque program and index budget on Apple silicon. Leaving
 it unset or setting it to `1` enables the Metal choices. Other values
 select the portable settings. Both configurations use the same visibility
 tests, probe samples and shadow settings.
-
-After the refresh, structural pixels that still need the wider search
-can reuse that same scratch space. The
-[support pass](../src/engine/render/wgpu/lighting/receiver_support.wgsl)
-assigns eight threads to each pixel, four pixels per workgroup. It tests
-eight neighbours together and adds their contributions in the same order
-as the serial sampler before choosing the next set. Every thread reaches
-the barriers, including those for already resolved pixels. Overflow,
-smaller allocations and other views retain the serial search.
 
 Characters and small props sample at most the eight neighbouring probes
 on each grid. They use the same visibility checks and interpolate the

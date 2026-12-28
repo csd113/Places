@@ -1942,6 +1942,7 @@ fn emit_surface_grid(
         return;
     }
     let mut merger = GridMerger::new(xs, zs, region, &y_at);
+    let first = vertices.len();
 
     for iz in 0..cells_z {
         for ix in 0..cells_x {
@@ -1959,20 +1960,19 @@ fn emit_surface_grid(
             } else {
                 [[ax, bz], [bx, bz], [bx, az], [ax, az]]
             };
-            let first = vertices.len();
             add_quad(
                 vertices,
                 xz.map(|[x, z]| ([x, y_at(x, z), z], tint, uv(x, z))),
             );
-            if let Some(index) = contacts {
-                let kind = if ceiling {
-                    PatchKind::Ceiling
-                } else {
-                    PatchKind::Floor
-                };
-                contact::clip_quad(index, vertices, first, kind, None);
-            }
         }
+    }
+    if let Some(index) = contacts {
+        let kind = if ceiling {
+            PatchKind::Ceiling
+        } else {
+            PatchKind::Floor
+        };
+        contact::clip_surface_grid(index, vertices, first, kind);
     }
 }
 

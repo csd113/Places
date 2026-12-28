@@ -170,30 +170,29 @@ impl Allocation {
         {
             return None;
         }
-        // Where the same binding has room, append the previous exact
-        // endpoints, a shared scratch list for requests and extended
-        // support, and a path mask per fine cell for the main pass.
-        let extended = prefix
-            .saturating_add(area.saturating_mul(16))
-            .saturating_add(CELL_BYTES)
-            .saturating_add(SUPPORT_BYTES);
-        let main = view != View::Capture;
-        let queue = if main && extended <= limit {
-            extended
-        } else {
-            prefix
+        let extended = match view {
+            // Both main indices use the same exact endpoints, shared
+            // request/support list and per-cell path masks.
+            View::Main | View::ExpandedMain => prefix
+                .saturating_add(area.saturating_mul(16))
+                .saturating_add(CELL_BYTES)
+                .saturating_add(SUPPORT_BYTES),
+            // Captures have no endpoint history or cell masks. Each
+            // primary job can emit at most one structural support job.
+            View::Capture => prefix.saturating_add(area.saturating_mul(8).min(SUPPORT_BYTES)),
         };
+        let queue = if extended <= limit { extended } else { prefix };
         // During traversal old and newly exposed patches coexist. Grow
         // the power-of-two index only above four pixels per normal slot.
-        let slots = match view {
-            View::Capture => 1,
-            View::ExpandedMain if area > 4 * u64::from(SLOTS) => EXPANDED_SLOTS,
-            View::Main | View::ExpandedMain => SLOTS,
+        let (slots, motion) = match view {
+            View::Capture => (1, 0),
+            View::ExpandedMain if area > 4 * u64::from(SLOTS) => (EXPANDED_SLOTS, MOTION_BYTES),
+            View::Main | View::ExpandedMain => (SLOTS, MOTION_BYTES),
         };
         Some(Self {
             slots,
             queue,
-            motion: if main { MOTION_BYTES } else { 0 },
+            motion,
         })
     }
 }

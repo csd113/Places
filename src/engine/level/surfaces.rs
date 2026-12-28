@@ -435,11 +435,12 @@ fn wall_contact_quads(spans: &mut Vec<Aabb>, mut quads: u64) -> u64 {
     // Repeated paint over a single footprint with different heights
     // also presents one vertical cutter to the horizontal receivers.
     merge_wall_cutters(spans);
-    // A wall wholly inside a room can turn one horizontal rectangle
-    // into four. Reserve three extra strips on each receiver, even
-    // without another wall to cross. Crossing cuts are charged below.
+    // On each of the floor and ceiling, a partition can add three
+    // strips and four junctions on their shared edges. A junction adds
+    // one fan triangle. Two or more splits can require a centre and two
+    // more triangles, so allow two triangles (one quad) per junction.
     let cutters = u64::try_from(spans.len()).unwrap_or(u64::MAX);
-    quads = quads.saturating_add(cutters.saturating_mul(6));
+    quads = quads.saturating_add(cutters.saturating_mul(2 * (3 + 4)));
     if spans.len() < 2 || quads > super::MAX_LEVEL_VERTICES / 6 {
         return quads;
     }
