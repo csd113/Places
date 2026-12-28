@@ -2074,22 +2074,22 @@
   },
   "mall:escalator": {
     "path": "editor/previews/1396501580d7369baa7cd7bc.webp",
-    "sha256": "4e53e386845ec9793bd6bc1eecafe5536e6dbf8d62e8bde013941c3a9ead3eb2",
+    "sha256": "a48d540d2e2aea9cd0ab95c9960f8f7662d40d08ff192ff8dcae3b9dcfab6d29",
     "source": "environments/mall/props/escalator.glb"
   },
   "mall:advertising_lightbox": {
     "path": "editor/previews/2bdc57ebd6fb7e9d14e5fd18.webp",
-    "sha256": "5e19cdf48f9bcf3c20bd55a0119295204ad4962057c759bb17854cab603a2ff1",
+    "sha256": "c2ec8e821e424bd65363cd79447ccbfd38d2dfd390499aa230595b3cb4f679c5",
     "source": "environments/mall/props/advertising_lightbox.glb"
   },
   "mall:bench": {
     "path": "editor/previews/9d100076fbdd47d8627182a9.webp",
-    "sha256": "436b3d69ba4cec119f94a6c97685f6e06757d3c05802541870bae32798914930",
+    "sha256": "37d3a940682416603254d835b31b4ecd30b5ccb32b6f26cd2cb4e001648c5a59",
     "source": "environments/mall/props/bench.glb"
   },
   "mall:clothing_rack": {
     "path": "editor/previews/dd0e4c5018a648408e15d9fd.webp",
-    "sha256": "b8f060d39b7185da4e59fefee77f1a95981fac710b3ec44f8768e5cd19446b26",
+    "sha256": "454e520e46d21619d2b1008ddf98dd59f32b74118d18268012f2dbff3b6cb11c",
     "source": "environments/mall/props/clothing_rack.glb"
   },
   "mall:crumpled_paper_ball": {
@@ -2109,7 +2109,7 @@
   },
   "mall:metal_ashtray": {
     "path": "editor/previews/7a18af4e38e16e86a9df2a0e.webp",
-    "sha256": "4d9a7fbb326dd5e68c750196a4afcc665f89aba336a14a2d1ffa7b849a0b966a",
+    "sha256": "24493340268a33d7a546e94a41f696f62b6e23a97271cf958ab0a6dc1a70751a",
     "source": "environments/mall/props/metal_ashtray.glb"
   },
   "mall:moulded_clothes_hanger": {
@@ -2119,42 +2119,42 @@
   },
   "mall:print_directory_kiosk": {
     "path": "editor/previews/72cf8bf53ad25f4ea4b7b7c3.webp",
-    "sha256": "30b08e5b57101500b3e0fdf0508628e59400fa2330e0533d8c143946fcd1163f",
+    "sha256": "e64d1507a7fd908ac833c17a9aeae20c81a01e6c04e4da55f432e3f8f1c8df5d",
     "source": "environments/mall/props/print_directory_kiosk.glb"
   },
   "mall:retail_island_kiosk": {
     "path": "editor/previews/4c93661f2740acbafde6bdc5.webp",
-    "sha256": "8c1fda395d9de445eebc2b8396dabe338bf206defed5ae06af0c7f76398a7352",
+    "sha256": "e3b1dc31d95bfaad43acbc35c487e43e761446bc46475758a77bf7afc0fce10d",
     "source": "environments/mall/props/retail_island_kiosk.glb"
   },
   "mall:sale_sign_blowout": {
     "path": "editor/previews/04966a926d3f9c5fab5a4b0d.webp",
-    "sha256": "71b0b31bb57a2068e5f4db33bb2da24ba236952cfe5857014a8cfa8625a38d59",
+    "sha256": "f247f0accc4b6012b572f12ef76bf346e9031359097e5248c35fa705e2b8f92a",
     "source": "environments/mall/props/sale_sign_blowout.glb"
   },
   "mall:sale_sign_final_markdown": {
     "path": "editor/previews/bbe42c6adab41a67d36f91a9.webp",
-    "sha256": "d013be4896bfa37c7f50194f3b60ab305ca55c4c3848caa6c4a696c4b9926d8b",
+    "sha256": "4180dd721da4cad7444a924a177373ab29d501413432aaa80ef352e29d930d2a",
     "source": "environments/mall/props/sale_sign_final_markdown.glb"
   },
   "mall:sale_sign_weekend": {
     "path": "editor/previews/538b665c6c5971f26dd7c232.webp",
-    "sha256": "09cfdfc5b272a46dee4be13f269cab9542a69f9aaf724ac8d762b7dc2cf3a8d5",
+    "sha256": "cb7b85ff6cd05dfb398c23ff265204ea72493d56fdfb2d105a228be66d66c73a",
     "source": "environments/mall/props/sale_sign_weekend.glb"
   },
   "mall:takeaway_coffee_cup": {
     "path": "editor/previews/313330db8076d4140ac26ed9.webp",
-    "sha256": "8171a5eb14ba28933603821d850f4a353c0419b963b832bd42435c2e773bcbcc",
+    "sha256": "8fe287737732ca1744b23afad07ffba2a3fd3142b1c83bf7163c5571cdcf44e7",
     "source": "environments/mall/props/takeaway_coffee_cup.glb"
   },
   "mall:trash_can": {
     "path": "editor/previews/6d52b3f60c5581b150e20c1d.webp",
-    "sha256": "131e3ee8237ce6081cbe86aefbc925338b92e12fa32316eb46263599990a02ad",
+    "sha256": "5b9d146685a4bbc958505464e22f8c0f0a6764d34eb0cbe65380afaaca9008ca",
     "source": "environments/mall/props/trash_can.glb"
   },
   "mall:security_shutter": {
     "path": "editor/previews/7854cb52f96e6d9c62685774.webp",
-    "sha256": "6515d196c017e31dd90fe49636467fcb61fc7d924edf97661734a960afe69626",
+    "sha256": "4a09b5177da83b65e2b026a40547f5baffdfc9bbb75054921c87a00492e543d5",
     "source": "environments/mall/props/security_shutter.glb"
   },
   "maintenance:concrete_ceiling_01": {
@@ -3148,28 +3148,28 @@
     "geometry_revision": 4,
     "method": "Original fixture Blender render, cropped and letterboxed",
     "path": "editor/previews/mall_atrium_flush_tray.webp",
-    "sha256": "311e254c431197619d05fb485e01710358d1a7e442aa33f3bc06eb87261edcaa",
+    "sha256": "fae3585c5c7ffcf5acea637864f4b4bdaef77f40959dd26c141b7df7e9ef7c6b",
     "source": "environments/mall/textures/lights/atrium_tray_optic_01.webp"
   },
   "mall:atrium_tray_housing": {
     "geometry_revision": 4,
     "method": "Original fixture Blender render, cropped and letterboxed",
     "path": "editor/previews/mall_atrium_flush_tray.webp",
-    "sha256": "311e254c431197619d05fb485e01710358d1a7e442aa33f3bc06eb87261edcaa",
+    "sha256": "214ff2f58e1b0d3eae8c942ed2e346e3a0da2f28d9ee03f43a38adb0113c08c8",
     "source": "environments/mall/props/atrium_tray_housing.glb"
   },
   "mall:shop_recessed_downlight": {
     "geometry_revision": 4,
     "method": "Original fixture Blender render, cropped and letterboxed",
     "path": "editor/previews/mall_shop_recessed_downlight.webp",
-    "sha256": "baa8d528582e7d3a2b36c4428ce7bb5aee2e590c48d425d936aa501affb7375c",
+    "sha256": "5698109b663b11053319a477ce288e6e5d5f9749c9ef6c16dd5673b9b9d8003b",
     "source": "environments/mall/textures/lights/shop_downlight_optic_01.webp"
   },
   "mall:shop_downlight_housing": {
     "geometry_revision": 4,
     "method": "Original fixture Blender render, cropped and letterboxed",
     "path": "editor/previews/mall_shop_recessed_downlight.webp",
-    "sha256": "baa8d528582e7d3a2b36c4428ce7bb5aee2e590c48d425d936aa501affb7375c",
+    "sha256": "5fe136491d734e89390141ab42b576bfd6b2645b0ecd2ce9b91102e7cb035177",
     "source": "environments/mall/props/shop_downlight_housing.glb"
   },
   "backrooms:wall_clock_institutional": {
@@ -3184,7 +3184,7 @@
   },
   "mall:terrazzo_warm_01": {
     "path": "editor/previews/cf2afe9b33f625e053ca2e2.webp",
-    "sha256": "d2984f21b1104c55eeec859eb4dae77751c9ea41cb0f41ba2203384dc68460ed",
+    "sha256": "0c4111a4f2807b0620f513128d683100adedd1eacf9625e02b256848bb0c1d36",
     "source": "environments/mall/textures/floors/terrazzo_warm_01.webp"
   },
   "laboratory:arrow": {
@@ -3381,5 +3381,35 @@
     "path": "editor/previews/5d3b40697c027f0a4a80cc7c.webp",
     "sha256": "710eb9e945f4753ad70562edd99a70549c2c580ced57321a780093082bc58ecf",
     "source": "environments/laboratory/props/workbench.glb"
+  },
+  "mall:storefront_mullion_2600": {
+    "path": "editor/previews/c8dda158724e2524863843f0.webp",
+    "sha256": "0f089bf6859ad9a6deb74009874ecd88b4545c7f8593bf5df95d469c37909e0d",
+    "source": "environments/mall/props/storefront_mullion_2600.glb"
+  },
+  "mall:storefront_transom_1200": {
+    "path": "editor/previews/8716aaa408ff941b234e3fe7.webp",
+    "sha256": "9dd7eea40b838b827748a65b184d797225c07b451db3542caf9a0cc2cf14ab39",
+    "source": "environments/mall/props/storefront_transom_1200.glb"
+  },
+  "mall:ivory_panel_01": {
+    "path": "editor/previews/64f691f4b56246547bc678de.webp",
+    "sha256": "a90662e27d5d1c2d8a4c8a911fa6ac92a15c5372f1c746ead4f8a499ee9430ab",
+    "source": "environments/mall/textures/walls/ivory_panel_01.webp"
+  },
+  "mall:acoustic_tgrid_01": {
+    "path": "editor/previews/e16a73df0e8e5696181f31b4.webp",
+    "sha256": "02ef03a5ab9096ec1e5e92398c81e7a17dfe51cac6d957702fee0d47d05d711b",
+    "source": "environments/mall/textures/ceilings/acoustic_tgrid_01.webp"
+  },
+  "mall:brushed_stainless_01": {
+    "path": "editor/previews/7b4be8f1af3ae8529b9ffaf2.webp",
+    "sha256": "0a65c71aa7b2de362c48e9a90ed9ce2639330583bd443b18b1e1b3eee488bc39",
+    "source": "environments/mall/textures/walls/brushed_stainless_01.webp"
+  },
+  "mall:railing_glass_clear_01": {
+    "path": "editor/previews/2181fcbd5dbc73febfff0fea.webp",
+    "sha256": "de7d531f51781342607a8bca39f41dda09dc14f751d0d6d86abccad636d42987",
+    "source": "environments/mall/textures/walls/railing_glass_clear_01.webp"
   }
 }

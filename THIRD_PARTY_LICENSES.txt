@@ -8247,7 +8247,7 @@ The original shared normal map is unchanged.
 
 Terrazzo005 by ambientCG
 https://ambientcg.com/a/Terrazzo005
-Adapted WebP:
+Adapted 2048 x 2048 color WebP (from the 8K source, existing tiles and grout):
   assets/environments/mall/textures/floors/terrazzo_warm_01.webp
 
 Asphalt031 by ambientCG
@@ -8749,6 +8749,41 @@ layouts. Leather037 is used only on the bench upholstery.
   assets/environments/arcade/props/{ball_rack,ball_return,bowling_pin}.glb
   assets/environments/arcade/props/bowling_ball_{black,burgundy,cobalt,green,marbled,purple,red}.glb
   assets/environments/arcade/props/{soda_bottle,litter_bottle_fallen,litter_can}.glb
+
+========================================================================
+Places Mall - source textures
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/PaintedPlaster017
+Fine relief fitted to the existing panel colour and reveals.
+  assets/environments/mall/textures/walls/ivory_panel_01.webp
+
+OfficeCeiling001 by ambientCG
+https://ambientcg.com/a/OfficeCeiling001
+Pinhole detail fitted to the existing 0.60 m grid and painted rails.
+  assets/environments/mall/textures/ceilings/acoustic_tgrid_01.webp
+
+Metal009 by ambientCG
+https://ambientcg.com/a/Metal009
+Brushed grain fitted to the existing metal palettes.
+  assets/environments/mall/textures/walls/brushed_stainless_01.webp
+  assets/environments/mall/props/{storefront_mullion_2600,storefront_transom_1200}.glb
+  assets/environments/mall/props/{escalator,security_shutter,clothing_rack,metal_ashtray}.glb
+
+White Maple Veneer by Jenelle van Heerden (Poly Haven)
+https://polyhaven.com/a/white_maple_veneer
+Grain fitted to the existing wood colours.
+  assets/environments/mall/props/sale_sign_{blowout,final_markdown,weekend}.glb
+  assets/environments/mall/props/{advertising_lightbox,print_directory_kiosk,retail_island_kiosk}.glb
+
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+Fine surface grain fitted to the existing palettes and UV layouts.
+  assets/environments/mall/props/sale_sign_{blowout,final_markdown,weekend}.glb
+  assets/environments/mall/props/{advertising_lightbox,print_directory_kiosk,retail_island_kiosk}.glb
+  assets/environments/mall/props/{bench,trash_can,takeaway_coffee_cup}.glb
 
 ========================================================================
 Places Laboratory - chamber surfaces and service panel

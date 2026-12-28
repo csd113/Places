@@ -4011,9 +4011,9 @@
     ]
   },
   "environments/mall/props/bench.glb": {
-    "sha256": "436b3d69ba4cec119f94a6c97685f6e06757d3c05802541870bae32798914930",
+    "sha256": "37d3a940682416603254d835b31b4ecd30b5ccb32b6f26cd2cb4e001648c5a59",
     "triangles": 240,
-    "texture_edge": 128,
+    "texture_edge": 1024,
     "identities": [
       "mall:bench"
     ],
@@ -4029,9 +4029,9 @@
     ]
   },
   "environments/mall/props/trash_can.glb": {
-    "sha256": "131e3ee8237ce6081cbe86aefbc925338b92e12fa32316eb46263599990a02ad",
+    "sha256": "5b9d146685a4bbc958505464e22f8c0f0a6764d34eb0cbe65380afaaca9008ca",
     "triangles": 1512,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "mall:trash_can"
     ],
@@ -8326,9 +8326,9 @@
     ]
   },
   "environments/mall/props/takeaway_coffee_cup.glb": {
-    "sha256": "8171a5eb14ba28933603821d850f4a353c0419b963b832bd42435c2e773bcbcc",
-    "triangles": 472,
-    "texture_edge": 256,
+    "sha256": "8fe287737732ca1744b23afad07ffba2a3fd3142b1c83bf7163c5571cdcf44e7",
+    "triangles": 1336,
+    "texture_edge": 1024,
     "identities": [
       "mall:takeaway_coffee_cup"
     ],
@@ -8357,6 +8357,222 @@
     "texture_edge": 2048,
     "identities": [
       "core:office_photocopier"
+    ]
+  },
+  "environments/mall/props/advertising_lightbox.glb": {
+    "sha256": "c2ec8e821e424bd65363cd79447ccbfd38d2dfd390499aa230595b3cb4f679c5",
+    "triangles": 84,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:advertising_lightbox"
+    ],
+    "bounds_min": [
+      -0.4449999928474426,
+      0.0,
+      -0.06149999797344208
+    ],
+    "bounds_max": [
+      0.4449999928474426,
+      1.190000057220459,
+      0.06149999797344208
+    ]
+  },
+  "environments/mall/props/clothing_rack.glb": {
+    "sha256": "454e520e46d21619d2b1008ddf98dd59f32b74118d18268012f2dbff3b6cb11c",
+    "triangles": 424,
+    "texture_edge": 1024,
+    "identities": [
+      "mall:clothing_rack"
+    ],
+    "bounds_min": [
+      -0.7149999737739563,
+      0.0,
+      -0.3109999895095825
+    ],
+    "bounds_max": [
+      0.7149999737739563,
+      1.5019999742507935,
+      0.3109999895095825
+    ]
+  },
+  "environments/mall/props/escalator.glb": {
+    "sha256": "a48d540d2e2aea9cd0ab95c9960f8f7662d40d08ff192ff8dcae3b9dcfab6d29",
+    "triangles": 812,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:escalator"
+    ],
+    "bounds_min": [
+      -0.7179999947547913,
+      -0.2930000126361847,
+      0.0
+    ],
+    "bounds_max": [
+      0.7179999947547913,
+      3.996999979019165,
+      7.199999809265137
+    ]
+  },
+  "environments/mall/props/metal_ashtray.glb": {
+    "sha256": "24493340268a33d7a546e94a41f696f62b6e23a97271cf958ab0a6dc1a70751a",
+    "triangles": 1076,
+    "texture_edge": 1024,
+    "identities": [
+      "mall:metal_ashtray"
+    ],
+    "bounds_min": [
+      -0.06300000101327896,
+      0.0,
+      -0.06300000101327896
+    ],
+    "bounds_max": [
+      0.06300000101327896,
+      0.02800000086426735,
+      0.06300000101327896
+    ]
+  },
+  "environments/mall/props/print_directory_kiosk.glb": {
+    "sha256": "e64d1507a7fd908ac833c17a9aeae20c81a01e6c04e4da55f432e3f8f1c8df5d",
+    "triangles": 228,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:print_directory_kiosk"
+    ],
+    "bounds_min": [
+      -0.45100000500679016,
+      0.0,
+      -0.2549999952316284
+    ],
+    "bounds_max": [
+      0.45100000500679016,
+      1.7610000371932983,
+      0.2549999952316284
+    ]
+  },
+  "environments/mall/props/retail_island_kiosk.glb": {
+    "sha256": "e3b1dc31d95bfaad43acbc35c487e43e761446bc46475758a77bf7afc0fce10d",
+    "triangles": 288,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:retail_island_kiosk"
+    ],
+    "bounds_min": [
+      -0.9160000085830688,
+      0.0,
+      -0.48399999737739563
+    ],
+    "bounds_max": [
+      0.9160000085830688,
+      1.1430000066757202,
+      0.48399999737739563
+    ]
+  },
+  "environments/mall/props/sale_sign_blowout.glb": {
+    "sha256": "f247f0accc4b6012b572f12ef76bf346e9031359097e5248c35fa705e2b8f92a",
+    "triangles": 164,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:sale_sign_blowout"
+    ],
+    "bounds_min": [
+      -0.6069999933242798,
+      -1.0,
+      -0.026629583910107613
+    ],
+    "bounds_max": [
+      0.6069999933242798,
+      0.0,
+      0.026629583910107613
+    ]
+  },
+  "environments/mall/props/sale_sign_final_markdown.glb": {
+    "sha256": "4180dd721da4cad7444a924a177373ab29d501413432aaa80ef352e29d930d2a",
+    "triangles": 164,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:sale_sign_final_markdown"
+    ],
+    "bounds_min": [
+      -0.6069999933242798,
+      -1.0,
+      -0.026629583910107613
+    ],
+    "bounds_max": [
+      0.6069999933242798,
+      0.0,
+      0.026629583910107613
+    ]
+  },
+  "environments/mall/props/sale_sign_weekend.glb": {
+    "sha256": "cb7b85ff6cd05dfb398c23ff265204ea72493d56fdfb2d105a228be66d66c73a",
+    "triangles": 164,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:sale_sign_weekend"
+    ],
+    "bounds_min": [
+      -0.6069999933242798,
+      -1.0,
+      -0.026629583910107613
+    ],
+    "bounds_max": [
+      0.6069999933242798,
+      0.0,
+      0.026629583910107613
+    ]
+  },
+  "environments/mall/props/security_shutter.glb": {
+    "sha256": "4a09b5177da83b65e2b026a40547f5baffdfc9bbb75054921c87a00492e543d5",
+    "triangles": 276,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:security_shutter"
+    ],
+    "bounds_min": [
+      -1.2999999523162842,
+      0.0,
+      -0.1599999964237213
+    ],
+    "bounds_max": [
+      1.2999999523162842,
+      3.240000009536743,
+      0.1599999964237213
+    ]
+  },
+  "environments/mall/props/storefront_mullion_2600.glb": {
+    "sha256": "0f089bf6859ad9a6deb74009874ecd88b4545c7f8593bf5df95d469c37909e0d",
+    "triangles": 60,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:storefront_mullion_2600"
+    ],
+    "bounds_min": [
+      -0.020999999716877937,
+      0.0,
+      -0.03400000184774399
+    ],
+    "bounds_max": [
+      0.020999999716877937,
+      2.5999999046325684,
+      0.03400000184774399
+    ]
+  },
+  "environments/mall/props/storefront_transom_1200.glb": {
+    "sha256": "9dd7eea40b838b827748a65b184d797225c07b451db3542caf9a0cc2cf14ab39",
+    "triangles": 60,
+    "texture_edge": 2048,
+    "identities": [
+      "mall:storefront_transom_1200"
+    ],
+    "bounds_min": [
+      -0.6000000238418579,
+      0.0,
+      -0.03195999935269356
+    ],
+    "bounds_max": [
+      0.6000000238418579,
+      0.049559999257326126,
+      0.03195999935269356
     ]
   }
 }
