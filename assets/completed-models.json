@@ -7617,9 +7617,9 @@
     ]
   },
   "environments/backrooms/props/ladder_chair.glb": {
-    "sha256": "bd47da58ae7521f8d5f5147fa9b4e6a2cff144f7398a7aee1af1d0b354359061",
-    "triangles": 120,
-    "texture_edge": 64,
+    "sha256": "b98082fe4938b46829b5757affa915b3da12ee256a8ff7027421c453808ae3f3",
+    "triangles": 1246,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:ladder_chair"
     ],
@@ -7635,9 +7635,9 @@
     ]
   },
   "environments/backrooms/props/round_stool.glb": {
-    "sha256": "c18b10b44522f4c6ea6aabc38636cfbc7fd8ca6e163024309d15ef9b14aa55d4",
-    "triangles": 96,
-    "texture_edge": 64,
+    "sha256": "0c04fe9e6df3f1ee7dada6698873eca80b1b7a3f6d7f04f89109502e667c4a42",
+    "triangles": 3980,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:round_stool"
     ],
@@ -7671,9 +7671,9 @@
     ]
   },
   "environments/backrooms/props/breaker_panel_closed.glb": {
-    "sha256": "33db5513afd4a1d35fb78f94ee21efc80af316ad8b202fd963c58ae398dcecb1",
-    "triangles": 512,
-    "texture_edge": 256,
+    "sha256": "05fd96c6c3545026b9a688c71b79c6220bc1458ed30eb5ec26927f07caf1f93b",
+    "triangles": 656,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:breaker_panel_closed"
     ],
@@ -7689,9 +7689,9 @@
     ]
   },
   "environments/backrooms/props/breaker_panel_open.glb": {
-    "sha256": "23e1516b7c70703c9ed87586364ca871b7afb0013266acf4ef9f02a29aac7bba",
-    "triangles": 816,
-    "texture_edge": 256,
+    "sha256": "bf406ca1ce6157e29bd95f6bf10b0f5565726b22bc368880654d1b56a81b2f84",
+    "triangles": 2294,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:breaker_panel_open"
     ],
@@ -7707,9 +7707,9 @@
     ]
   },
   "environments/backrooms/props/electrical_cabinet_closed.glb": {
-    "sha256": "f5dc42147500a787c6fb4ad646f0ace949b7598443bc822d78acefbbc273cd31",
-    "triangles": 608,
-    "texture_edge": 256,
+    "sha256": "ba11612e2c1465fae8fe4b7527da1b17bb9000fa2c5ef50e587fc65c0bfef7b6",
+    "triangles": 680,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:electrical_cabinet_closed"
     ],
@@ -7725,9 +7725,9 @@
     ]
   },
   "environments/backrooms/props/electrical_cabinet_open.glb": {
-    "sha256": "ca4a192156c9550666c2ad85b4b77c6e805e04b9f9249870e28f0c5f66b1ec6e",
-    "triangles": 1032,
-    "texture_edge": 256,
+    "sha256": "d3575f69e05e1bc274f3d6e77ad511da9a56f92efb7f03fa6a89577110b65f98",
+    "triangles": 2874,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:electrical_cabinet_open"
     ],
@@ -7761,9 +7761,9 @@
     ]
   },
   "environments/backrooms/props/fluorescent_hanging.glb": {
-    "sha256": "136f5d2de92843f3136174a62dc5ac27187b67764be518eafa6dc1c57299113f",
-    "triangles": 492,
-    "texture_edge": 256,
+    "sha256": "1030ff4f5438d0be41c1a9a759c3ce23e799dc319899f641376f61ca91157ef6",
+    "triangles": 618,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:fluorescent_hanging"
     ],
@@ -7797,9 +7797,9 @@
     ]
   },
   "environments/backrooms/props/fluorescent_recessed.glb": {
-    "sha256": "e60359ae1c82bf4c9a3ed8ec7302c31648de1dbb8b1aaaa62ca2b687e6380300",
-    "triangles": 344,
-    "texture_edge": 256,
+    "sha256": "40787ae01149547d6b2fff5d4e1e4800374c417919c0e6a2eb37676f6079772f",
+    "triangles": 262,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:fluorescent_recessed"
     ],
@@ -7815,9 +7815,9 @@
     ]
   },
   "environments/backrooms/props/fluorescent_surface.glb": {
-    "sha256": "2ebfebf491bdcce31472b7edc4ebf4f715a03388df008fa2383e3735971d9681",
-    "triangles": 344,
-    "texture_edge": 256,
+    "sha256": "0f88f4e29a90438c034a313dda157847bcd1b7a0767d71692be01e304cfa9652",
+    "triangles": 262,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:fluorescent_surface_active_housing"
     ],
@@ -7869,9 +7869,9 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_short.glb": {
-    "sha256": "3aae4130f5293312a2aeea25d96401bf9b4922ca875b3e5b7a985628f2ac1278",
-    "triangles": 228,
-    "texture_edge": 256,
+    "sha256": "c7d9429574d5a28839f4e63d8ac4a15fbaeb6ead9f3f5ef592a920b3e89dbd20",
+    "triangles": 608,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_duct_short"
     ],
@@ -7887,9 +7887,9 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_straight.glb": {
-    "sha256": "74b72a52ad41f76c1e561e614fe3dccc81664aad59cc436ebb5e3789b66847a7",
-    "triangles": 228,
-    "texture_edge": 256,
+    "sha256": "e4db4094d5740b3f6cbd3c1eba0ca6d47fe0b9823ba7b04f42bd5136b94bc776",
+    "triangles": 648,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_duct_straight"
     ],
@@ -7905,9 +7905,9 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_vertical.glb": {
-    "sha256": "3fefb8e283feaab83c360ddf8a147842dcdc1babf0b01b5b16af03dea2c79a1b",
-    "triangles": 156,
-    "texture_edge": 256,
+    "sha256": "268f59a01f7df5f88215cc7413efe953c655c5742424ff815f6fc23df49f0f10",
+    "triangles": 600,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_duct_vertical"
     ],
@@ -7923,9 +7923,9 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_down.glb": {
-    "sha256": "6234c0be4eeb514a295c9b00b3a6e548c3efc89ea586f9022fd3157d8fa8d85f",
-    "triangles": 296,
-    "texture_edge": 256,
+    "sha256": "a5f9eb91d6b416215b6839c624969cdc9e2e5ca4577e1eec7428055cee3edbdb",
+    "triangles": 816,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_elbow_down"
     ],
@@ -7941,9 +7941,9 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_horizontal.glb": {
-    "sha256": "33eabc6372fce3019a8af663d6a065800e3e8ae14f2335d2ecec96bea868ead4",
-    "triangles": 296,
-    "texture_edge": 256,
+    "sha256": "a2e85e97b2d5660cb77f0f3f865ee0043aed907d15f92b9898cf1b647a6e6e18",
+    "triangles": 816,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_elbow_horizontal"
     ],
@@ -7959,9 +7959,9 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_up.glb": {
-    "sha256": "bb7f11c66a5049d0c590e4d09de1859b7f9c1a8cd3fa02a79d7270bdcd5df53e",
-    "triangles": 296,
-    "texture_edge": 256,
+    "sha256": "0f5cd318a1d4cc5ea822689ba89c618ebaa77c9dfc4afb78b3d1203eb71f7381",
+    "triangles": 816,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:hvac_elbow_up"
     ],
@@ -7977,9 +7977,9 @@
     ]
   },
   "environments/backrooms/props/stackable_chair_institutional.glb": {
-    "sha256": "2e12c851893e8d679726316d80cb578617d027bb5e9d950cb259b356402775c3",
-    "triangles": 580,
-    "texture_edge": 256,
+    "sha256": "94a92d2b736f89db024ff84cb5c09023dfc4d9c4448b38677b6c1ae53713c60b",
+    "triangles": 2110,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:stackable_chair_institutional"
     ],
@@ -8013,9 +8013,9 @@
     ]
   },
   "environments/backrooms/props/suspended_ceiling_exposed_grid.glb": {
-    "sha256": "365e955e9ea5d66bfafbd57b92dfa9af0a85ed5101977de5441e483f965456a5",
-    "triangles": 192,
-    "texture_edge": 256,
+    "sha256": "51b0689f43a6dd939a95a8771ca035d7fbbf898367ad5bfd3d69f5225be6bf53",
+    "triangles": 356,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:suspended_ceiling_exposed_grid"
     ],
@@ -8067,9 +8067,9 @@
     ]
   },
   "environments/backrooms/props/utility_door.glb": {
-    "sha256": "3c6a34ef2d1ca4257563ce6bbfe066ca9f2e156c1be668eaa2bd4cd11faac4c7",
-    "triangles": 828,
-    "texture_edge": 256,
+    "sha256": "87806a179056430ef1d2c3e236b1cf78d4299d743e580562624b0181fad30a67",
+    "triangles": 1798,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:utility_door"
     ],
@@ -8085,9 +8085,9 @@
     ]
   },
   "environments/backrooms/props/utility_double_door_wired.glb": {
-    "sha256": "855609e7473168de5abca4077abd7c468dd19e2232b2a8d59f9b9465afd2afa9",
-    "triangles": 1464,
-    "texture_edge": 256,
+    "sha256": "a0c344d0f4220cc6ec330dff71596567ac68c56a4656e350546539840d6ed5fb",
+    "triangles": 3120,
+    "texture_edge": 2048,
     "identities": [
       "backrooms:utility_double_door_wired"
     ],
