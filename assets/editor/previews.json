@@ -2691,7 +2691,7 @@
   },
   "outdoor:tree_03": {
     "path": "editor/previews/f5570fde637f6921c4bd24bc.webp",
-    "sha256": "2620786ef571914b305b596d3f288f7006d094303707c03a92379046d290ad7d",
+    "sha256": "53ae363a9c649be735a33d3d407d74c1f2c2b093fd533bdf545280feffd778a6",
     "source": "environments/outdoor/props/tree_03.glb"
   },
   "pool:band_01": {

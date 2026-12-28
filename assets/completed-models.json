@@ -5814,8 +5814,8 @@
     "engine_triangle_limit": 8036
   },
   "environments/outdoor/props/tree_03.glb": {
-    "sha256": "2620786ef571914b305b596d3f288f7006d094303707c03a92379046d290ad7d",
-    "triangles": 2790,
+    "sha256": "53ae363a9c649be735a33d3d407d74c1f2c2b093fd533bdf545280feffd778a6",
+    "triangles": 1204,
     "texture_edge": 1024,
     "identities": [
       "outdoor:tree_03"
