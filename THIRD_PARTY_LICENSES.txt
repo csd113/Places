@@ -103,6 +103,34 @@ https://polyhaven.com/a/rusty_metal_03
 All three textures are CC0 1.0. https://polyhaven.com/license
 
 ========================================================================
+Places environment surface wear
+
+Poly Haven textures (CC0 1.0, https://polyhaven.com/license)
+  Cracked Concrete by Dimitrios Savva
+  https://polyhaven.com/a/cracked_concrete
+  Peeling Painted Wall by Dimitrios Savva
+  https://polyhaven.com/a/peeling_painted_wall
+  Rough Plaster Broken by Rob Tuytel
+  https://polyhaven.com/a/rough_plaster_broken
+  Rusty Metal 03 by Amal Kumar
+  https://polyhaven.com/a/rusty_metal_03
+  Scuffed Cement by Dimitrios Savva (photography) and Dario Barresi (processing)
+  https://polyhaven.com/a/scuffed_cement
+  Wood Peeling Paint Weathered by Dimitrios Savva (photography) and
+  Rob Tuytel (processing)
+  https://polyhaven.com/a/wood_peeling_paint_weathered
+  Worn Asphalt by Amal Kumar
+  https://polyhaven.com/a/worn_asphalt
+
+Isolated and remapped channels from these scans form the fracture, paint,
+plaster, corrosion, abrasion, wood and aggregate masks in
+assets/references/environments/damage/wear.xcf. GIMP layers combine
+those masks with original damage shapes and the corresponding Places
+surface sheets credited in this file. Each -damaged-1.webp variant retains its
+base UV registration. Relief and fluorescent wear follow the damage
+where the surface calls for them.
+
+========================================================================
 Text ID: 861399f8c21c042b
 Sources:
 adler2 2.0.1/LICENSE-0BSD

@@ -4139,6 +4139,14 @@ impl WallDef {
 /// Installed material for the horizontally ribbed wall-window preset.
 pub const RIBBED_WINDOW_GLASS: &str = "core:glass_window_ribbed_01";
 
+/// The rib profile belongs to the pane, independent of wear on its surface.
+pub(crate) fn is_ribbed_window_glass(id: &str) -> bool {
+    matches!(
+        id,
+        RIBBED_WINDOW_GLASS | "core:glass_window_ribbed_01_damaged_1"
+    )
+}
+
 /// Per-pane diffusion in whole percent, independent of the glazing material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u8")]

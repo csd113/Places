@@ -283,13 +283,12 @@ fn draw_form_fields(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<
         } else {
             field.label.to_owned()
         };
-        let display_value = if draft.tool == Tool::Glazing
+        let display_value = if (draft.tool == Tool::Glazing
             && draft.active != Some(index)
             && field.path == "/glass"
-            && value == crate::engine::level::RIBBED_WINDOW_GLASS
+            && crate::engine::level::is_ribbed_window_glass(value))
+            || (field.path == "/trim/material" && app.view.simple && !app.dock.advanced)
         {
-            std::borrow::Cow::Borrowed(super::generators::RIBBED_GLAZING_NAME)
-        } else if field.path == "/trim/material" && app.view.simple && !app.dock.advanced {
             app.catalog.get(value).map_or_else(
                 || std::borrow::Cow::Owned(format!("Unavailable: {value}")),
                 |entry| std::borrow::Cow::Borrowed(entry.display_name.as_str()),

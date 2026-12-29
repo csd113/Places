@@ -1389,8 +1389,6 @@ impl WorldUpload {
             &self.water,
             &mut self.world.water_surfaces,
         );
-        let ribbed_material =
-            water_source.and_then(|(_, table)| super::refraction::glass_material(table));
         self.world
             .glass_surfaces
             .extend(super::refraction::glass_surfaces(
@@ -1398,7 +1396,7 @@ impl WorldUpload {
                 &chunk.indices,
                 &self.world.draws,
                 self.cursor,
-                ribbed_material,
+                water_source.map(|(_, table)| table),
             ));
         if !self.world.water_surfaces.is_empty() || !self.world.glass_surfaces.is_empty() {
             self.world.occluders.enable_refraction_quads();

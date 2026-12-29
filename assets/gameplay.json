@@ -19,6 +19,24 @@
     "home:tile_home_01": {
       "ground_friction": 0.7
     },
+    "core:carpet_beige_01_damaged_1": {
+      "ground_friction": 1.0
+    },
+    "core:pool_tile_deck_01_damaged_1": {
+      "ground_friction": 0.7
+    },
+    "home:hardwood_oak_01_damaged_1": {
+      "ground_friction": 0.6
+    },
+    "home:hardwood_walnut_02_damaged_1": {
+      "ground_friction": 0.6
+    },
+    "home:carpet_cream_01_damaged_1": {
+      "ground_friction": 1.0
+    },
+    "home:tile_home_01_damaged_1": {
+      "ground_friction": 0.7
+    },
     "core:rubber_duck": {
       "pickup_shape": {
         "previous": {

@@ -15,6 +15,8 @@ and editor use the same [real-time lighting](ENGINE.md#real-time-lighting)
 on this geometry. The **asset catalog** is
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
+[Worn finishes](ENGINE.md#worn-surface-materials) are separate materials
+with their own previews, relief and UV response where applicable.
 Level loading shares the runtime CPU workers across independent image decodes.
 Graphics changes also prepare textures for players and other characters that
 will stay in the world when the renderer switches quality.

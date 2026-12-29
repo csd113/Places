@@ -31,10 +31,14 @@ pub fn routing_for_world(
         .iter()
         .map(|entry| entry.reflection)
         .collect();
-    let pool = materials.index_of(DEFAULT_WATER_MATERIAL);
     route_mesh(mesh, &reflections, reflections.len(), |index, range| {
         range.key.kind == SurfaceKind::Floor
-            && Some(range.key.material) == pool
+            && materials.entry(range.key.material).is_some_and(|entry| {
+                matches!(
+                    entry.id.as_str(),
+                    DEFAULT_WATER_MATERIAL | "core:water_pool_01_damaged_1"
+                )
+            })
             && pool_range(range, sheets.range(index).len())
     })
 }

@@ -662,7 +662,6 @@ impl WorldMaterials {
         let mut entries: Vec<GpuMaterial> = Vec::with_capacity(keys.len());
         let mut reflection_slots = Vec::new();
         let mut animations = Vec::new();
-        let ribbed_glass = super::refraction::glass_material(inputs.table);
         for (key, kind, plane) in &keys {
             let resolved = resolve_surface_material(*key, inputs.materials, inputs.table, true);
             let normal = resolved.normal.and_then(|index| {
@@ -704,7 +703,7 @@ impl WorldMaterials {
             if inputs.editor_cutaway && *kind == SurfaceKind::Ceiling {
                 uniform.flags |= MATERIAL_FLAG_EDITOR_CEILING;
             }
-            let optics = super::refraction::GlassOptics::for_surface(ribbed_glass, *key);
+            let optics = super::refraction::GlassOptics::for_surface(Some(inputs.table), *key);
             if optics.ribbed {
                 uniform.flags |= MATERIAL_FLAG_RIBBED_GLASS;
             }

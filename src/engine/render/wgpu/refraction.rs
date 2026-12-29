@@ -23,8 +23,11 @@ pub(super) struct GlassOptics {
 }
 
 impl GlassOptics {
-    pub(super) fn for_surface(ribbed_material: Option<u32>, key: SurfaceKey) -> Self {
-        let ribbed = key.kind == SurfaceKind::Wall && ribbed_material == Some(key.material);
+    pub(super) fn for_surface(table: Option<&MaterialTable>, key: SurfaceKey) -> Self {
+        let ribbed = key.kind == SurfaceKind::Wall
+            && table
+                .and_then(|materials| materials.entry(key.material))
+                .is_some_and(|entry| crate::engine::level::is_ribbed_window_glass(&entry.id));
         Self {
             ribbed,
             frosting: key.frosting.map_or(
@@ -200,16 +203,12 @@ pub fn scene_copy_region(
     }
 }
 
-pub fn glass_material(table: &MaterialTable) -> Option<u32> {
-    table.index_of(crate::engine::level::RIBBED_WINDOW_GLASS)
-}
-
 pub fn glass_surfaces<'a>(
     vertices: &'a [WorldVertex],
     indices: &'a [u16],
     draws: &'a [WorldDraw],
     chunk: usize,
-    ribbed_material: Option<u32>,
+    table: Option<&'a MaterialTable>,
 ) -> impl Iterator<Item = GlassSurface> + 'a {
     // World packing appends placements in chunk order.
     let first_draw = draws.partition_point(|draw| draw.chunk < chunk);
@@ -220,8 +219,7 @@ pub fn glass_surfaces<'a>(
         .iter()
         .filter(|draw| draw.kind == SurfaceKind::Wall && draw.pass == BatchPass::Translucent)
         .filter_map(move |draw| {
-            let radius =
-                GlassOptics::for_surface(ribbed_material, draw.surface_key()).sample_radius();
+            let radius = GlassOptics::for_surface(table, draw.surface_key()).sample_radius();
             (radius > 0.0).then_some((draw, radius))
         })
         .flat_map(move |(draw, radius)| {

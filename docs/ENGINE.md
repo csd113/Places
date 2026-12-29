@@ -201,6 +201,30 @@ named parts and the common embedded atlas. The parts' references recover the
 same individual model inputs used in source, so existing motion, placement,
 selection, collision and dependency identities are unchanged by storage.
 
+### Worn surface materials
+
+Each worn finish has its own catalog ID ending in `_damaged_1`. Its
+colour sheet ends in `-damaged-1.webp`. The level stores the chosen
+material ID, so a clean surface and a worn one can share the same room.
+A coloured material can reuse another finish's sheet with its own tint.
+For example, `backrooms:carpet_olive_clean_01` uses dry carpet while
+`backrooms:carpet_olive_01` keeps the damp pile.
+
+Keep the repeat, tile alignment, opacity, reflection settings and
+[ground friction](../assets/gameplay.json) of the base finish. Where
+damage changes the relief, the normal map follows the same cut lines.
+In tangent space, increasing V runs down the image. For relief from a
+height map, use the negative height slope in each texture direction.
+A worn arcade carpet also has a matching UV response mask so exposed
+backing stays dark under ultraviolet light. The [layered GIMP sources](../assets/references/environments/damage/)
+group the wear masks by surface type.
+
+The [ribbed glass check](../src/engine/level/mod.rs) recognizes both
+forms of the window pane. The editor's frosting control and the
+[refraction pass](../src/engine/render/wgpu/refraction.rs) use it for
+the same optical profile. [Reflection routing](../src/engine/render/common/reflections.rs)
+recognizes either pool water finish on an actual water range.
+
 ### Laboratory assets
 
 The [Laboratory catalog](../assets/catalog.json) resolves `laboratory:` IDs
