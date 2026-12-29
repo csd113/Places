@@ -77,7 +77,7 @@ impl SettingsPage {
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {
             Self::Root => SETTINGS_SECTIONS.len().saturating_add(3),
-            Self::Audio => 7,
+            Self::Audio => 8,
             Self::Display | Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
@@ -519,6 +519,7 @@ fn ui_signature(
     settings.effects_volume.to_bits().hash(&mut hasher);
     settings.ambient_volume.to_bits().hash(&mut hasher);
     settings.prop_sound_volume.to_bits().hash(&mut hasher);
+    settings.music_volume.to_bits().hash(&mut hasher);
     settings.muted.hash(&mut hasher);
     settings.spatial_audio.hash(&mut hasher);
     settings.walk_speed.to_bits().hash(&mut hasher);
@@ -1215,6 +1216,7 @@ fn audio_rows(settings: &Settings) -> Vec<SettingsRow> {
         AudioVolume::Ambient,
         AudioVolume::PropSound,
         AudioVolume::Effects,
+        AudioVolume::Music,
     ] {
         push_row(
             &mut rows,

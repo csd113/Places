@@ -14,9 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIO = ROOT / "assets/audio"
 
 RATE = 44_100
-# Keep the shipped-bank check aligned with the native loader's MAX_CUES.
-MAX_CUES = 72
-MAX_DECODED_BYTES = (64 * 1024 + 256) * 1024
+# Match the shared catalogue and retained sample formats in engine/audio.
+MAX_CUES = 256
+MAX_FILES = 512
+MAX_CLIP_SECONDS = 120
+MAX_WAV_BYTES = 32 * 1024 * 1024
+MAX_DECODED_BYTES = 128 * 1024 * 1024
+SCORE = "pool_spa_01"
+ROLES = {"quiet_pool", "quiet_air", "quiet_wade", "quiet_transition", SCORE}
 
 
 def digest(data):
@@ -31,14 +36,15 @@ def clip_rate(clip):
 
 
 def wav_record(data, clip, original):
-    if len(data) > 16 * 1024 * 1024:
-        raise ValueError(f"WAV exceeds 16 MiB: {clip['file']}")
+    if len(data) > MAX_WAV_BYTES:
+        raise ValueError(f"WAV exceeds 32 MiB: {clip['file']}")
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE" or int.from_bytes(data[4:8], "little") + 8 != len(data):
         raise ValueError(f"WAV RIFF size mismatch: {clip['file']}")
     with wave.open(io.BytesIO(data), "rb") as wav:
         channels, bits, rate, frames = (wav.getnchannels(), wav.getsampwidth() * 8,
                                       wav.getframerate(), wav.getnframes())
-        if (channels, bits, rate) != (1, 16, clip_rate(clip)) or not 0 < frames <= 30 * rate:
+        expected = (2, 16, 48000) if clip["file"] == f"{SCORE}/01.wav" else (1, 16, clip_rate(clip))
+        if (channels, bits, rate) != expected or not 0 < frames <= MAX_CLIP_SECONDS * rate:
             raise ValueError(f"WAV explicit format/duration mismatch: {clip['file']}")
         if len(wav.readframes(frames)) != frames * channels * 2:
             raise ValueError(f"WAV truncated sample data: {clip['file']}")
@@ -50,10 +56,13 @@ def wav_record(data, clip, original):
 
 
 def preflight_bank(records):
-    if len({r["file"] for r in records}) != len(records) or len(records) > 128:
+    if len({r["file"] for r in records}) != len(records) or len(records) > MAX_FILES:
         raise ValueError("duplicate or over-budget audio bank WAV records")
-    if sum(r["frames"] * 8 for r in records) > MAX_DECODED_BYTES:
+    # Kira holds stereo f32. The score transport retains interleaved PCM16.
+    decoded = sum(r["frames"] * (4 if r["file"] == f"{SCORE}/01.wav" else 8) for r in records)
+    if decoded > MAX_DECODED_BYTES:
         raise ValueError("runtime audio catalog decoded budget exceeded")
+    return decoded
 
 
 def relative_path(value):
@@ -73,6 +82,9 @@ def waveform_rms(name, audio_root=AUDIO, *, full_scale=32768):
 
 
 def audit(authoring, *, root=ROOT, audio_root=AUDIO):
+    if ((audio_root / "catalog.json").stat().st_size > 256 * 1024
+            or (audio_root / "provenance.json").stat().st_size > 1024 * 1024):
+        raise ValueError("audio metadata exceeds runtime size limits")
     catalog = json.loads((audio_root / "catalog.json").read_text())
     provenance = json.loads((audio_root / "provenance.json").read_text())
     if catalog["format_version"] != 1 or provenance["format_version"] != 1:
@@ -87,17 +99,33 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
     sources = {source["id"]: source for source in provenance["sources"]}
     cues = set()
     used = set()
+    reserved = {f"{role}/{i:02d}.wav" for role in ROLES
+                for i in range(1, 4 if role == "quiet_wade" else 2)}
+    if sum(len(cue["files"]) for cue in catalog["cues"]) > MAX_FILES:
+        raise ValueError("runtime audio catalog file reference budget exceeded")
     for cue in catalog["cues"]:
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", cue["id"]) or cue["id"] in cues:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", cue["id"]) or cue["id"] in cues:
             raise ValueError(f"invalid or duplicate cue: {cue['id']}")
         cues.add(cue["id"])
+        role = cue.get("role")
+        if role is not None:
+            if (role not in ROLES or role != cue["id"]
+                    or cue["files"] != sorted(name for name in reserved if name.startswith(role + "/"))
+                    or cue["gain"] <= 0 or cue["spatial"] != (role not in {"quiet_air", SCORE})
+                    or cue["looping"] != (role in {"quiet_pool", "quiet_air", SCORE})):
+                raise ValueError(f"invalid dedicated audio role: {role}")
+        elif cue["id"] in ROLES or any(name.lower() in reserved for name in cue["files"]):
+            raise ValueError(f"reserved audio in ordinary cue: {cue['id']}")
         if not math.isfinite(cue["gain"]) or not 0 <= cue["gain"] <= 1:
             raise ValueError(f"invalid cue gain: {cue['id']}")
         if not cue["files"] or len(cue["files"]) > 8:
             raise ValueError(f"cue needs 1..8 variants: {cue['id']}")
         rms_values = []
         for name in cue["files"]:
-            relative_path(name)
+            path = audio_root / relative_path(name)
+            if (not path.resolve().is_relative_to(audio_root.resolve()) or not path.is_file()
+                    or not 0 < path.stat().st_size <= MAX_WAV_BYTES):
+                raise ValueError(f"invalid installed audio file: {name}")
             if name not in records:
                 raise ValueError(f"untracked cue file: {name}")
             used.add(name)
@@ -109,11 +137,14 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
                 raise ValueError(f"invalid PCM16 RMS reference: {name}")
             rms_values.append(waveform_rms(name, audio_root, full_scale=full_scale))
         measured = max(rms_values)
-        if abs(cue.get("rms_amplitude", -1) - measured) > 1e-6:
+        level = cue.get("rms_amplitude", -1)
+        if not math.isfinite(level) or abs(level - measured) > 1e-6:
             raise ValueError(f"cue hearing RMS differs from WAVs: {cue['id']}")
+    if not ROLES.issubset(cues):
+        raise ValueError("missing room or water sound")
     if used != set(records) or used != {p.relative_to(audio_root).as_posix() for p in audio_root.rglob("*.wav")}:
         raise ValueError("unreferenced WAV asset or provenance record")
-    encoded_bytes = frames_total = 0
+    encoded_bytes = 0
     for name, record in records.items():
         data = (audio_root / name).read_bytes()
         if digest(data) != record["sha256"] or record["source"] not in sources:
@@ -134,32 +165,32 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
             raise ValueError(f"WAV declared format/provenance mismatch: {name}")
         with wave.open(io.BytesIO(data), "rb") as wav:
             if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()) != (
-                    1, 2, clip_rate(recipe), record["frames"]):
+                    record["channels"], 2, clip_rate(recipe), record["frames"]):
                 raise ValueError(f"WAV format mismatch: {name}")
             values = array("h", wav.readframes(wav.getnframes()))
             if sys.byteorder != "little":
                 values.byteswap()
-        if not values or record["frames"] > 30 * clip_rate(recipe) or max(map(abs, values)) > 30_000:
-            raise ValueError(f"WAV duration/signal budget exceeded: {name}")
-        if max(map(abs, values)) < 100:
-            raise ValueError(f"WAV contains no useful signal: {name}")
-        if recipe.get("crossfade_seconds") or recipe.get("loop_seam_check"):
+        for channel in range(record["channels"]):
+            samples = values[channel::record["channels"]]
+            if not samples or not 100 <= max(map(abs, samples)) <= 30_000:
+                raise ValueError(f"WAV signal outside limits: {name}, channel {channel}")
+            if not (recipe.get("crossfade_seconds") or recipe.get("loop_seam_check")):
+                continue
             # A noise recording has natural adjacent-sample changes too. Compare
             # the boundary to the recording's derivative, not an arbitrary zero.
-            step_rms = math.sqrt(sum((b - a) ** 2 for a, b in zip(values, values[1:]))
-                                 / max(1, len(values) - 1))
-            if abs(values[-1] - values[0]) > max(512, step_rms * 8):
+            step_rms = math.sqrt(sum((b - a) ** 2 for a, b in zip(samples, samples[1:]))
+                                 / max(1, len(samples) - 1))
+            if abs(samples[-1] - samples[0]) > max(512, step_rms * 8):
                 raise ValueError(f"loop seam discontinuity: {name}")
         encoded_bytes += len(data)
-        frames_total += record["frames"]
     if len(cues) > MAX_CUES:
         raise ValueError("runtime audio catalog cue budget exceeded")
-    preflight_bank(records.values())
+    decoded = preflight_bank(records.values())
     # Catch map typos without requiring any map bake or a decoder dependency.
     def inspect(value, source):
         if isinstance(value, dict):
             if (value.get("component") == "audio" or value.get("action") == "play_sound" or ("sound" in value and "spatial" in value)) and "sound" in value:
-                if value["sound"] not in cues:
+                if value["sound"] not in cues or value["sound"] in ROLES:
                     raise ValueError(f"{source}: unknown sound {value['sound']}")
             for child in value.values():
                 inspect(child, source)
@@ -172,7 +203,7 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
     for path in paths:
         inspect(json.loads(path.read_text()), path.relative_to(root))
     print(f"Audio audit: {len(cues)} cues, {len(records)} WAVs, {encoded_bytes:,} bytes; "
-          f"{frames_total * 8 / 1048576:.2f} MiB decoded stereo float budget; provenance and map cues valid")
+          f"{decoded / 1048576:.2f} MiB retained samples; provenance and map cues valid")
 
 
 def main():

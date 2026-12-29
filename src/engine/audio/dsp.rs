@@ -223,14 +223,115 @@ impl Sound for SpatialSound {
 pub(super) struct OutputParameters {
     pub room: RoomResponse,
     pub gain: f32,
+    pub music: Option<super::MusicId>,
+    pub music_gain: f32,
+    pub paused: bool,
     pub epoch: u64,
 }
+
+/// Stereo PCM remains packed. Loading, validation and retirement all happen
+/// off the audio thread, with just a frame read needed during rendering.
+pub(super) struct Score {
+    samples: Box<[[u8; 4]]>,
+    scale: f32,
+}
+
+impl Score {
+    pub fn new(bytes: &[u8], pcm: std::ops::Range<usize>, gain: f32) -> Result<Self, String> {
+        let data = bytes.get(pcm).ok_or("Missing music data")?;
+        let (frames, rest) = data.as_chunks::<4>();
+        if frames.is_empty() || !rest.is_empty() {
+            return Err("Expected complete stereo music frames".into());
+        }
+        Ok(Self {
+            samples: Box::from(frames),
+            scale: gain / 32_768.0,
+        })
+    }
+}
+
+/// One sample clock for explicitly scored rooms. Returning during the hold or
+/// fade reverses the envelope without seeking. Volume zero leaves time intact.
+#[derive(Default)]
+struct Transport {
+    cursor: usize,
+    dwell: u32,
+    envelope: f32,
+    selected: bool,
+    last: Frame,
+}
+
+impl Transport {
+    fn sample(&mut self, score: &Score, selected: bool, paused: bool) -> Frame {
+        if paused {
+            return self.last;
+        }
+        if selected != self.selected {
+            self.dwell = 0;
+            self.selected = selected;
+        }
+        self.dwell = self.dwell.saturating_add(1);
+        if selected {
+            if self.envelope <= 0.0 && self.dwell < 72_000 {
+                return Frame::ZERO;
+            }
+            self.envelope = (self.envelope + 1.0 / (6.0 * 48_000.0)).min(1.0);
+        } else if self.dwell >= 48_000 {
+            self.envelope = (self.envelope - 1.0 / (4.0 * 48_000.0)).max(0.0);
+        }
+        if self.envelope <= 0.0 {
+            self.last = Frame::ZERO;
+            return Frame::ZERO;
+        }
+        let Some(&[a, b, c, d]) = score.samples.get(self.cursor) else {
+            return Frame::ZERO;
+        };
+        self.cursor = self.cursor.saturating_add(1);
+        if self.cursor == score.samples.len() {
+            self.cursor = 0;
+        }
+        let gain = score.scale * smooth(self.envelope);
+        self.last = Frame::new(
+            f32::from(i16::from_le_bytes([a, b])) * gain,
+            f32::from(i16::from_le_bytes([c, d])) * gain,
+        );
+        self.last
+    }
+}
+
+fn smooth(x: f32) -> f32 {
+    x * x * (-2.0_f32).mul_add(x, 3.0)
+}
+
+#[derive(Default)]
+struct Gain {
+    value: f32,
+    remaining: u16,
+}
+impl Gain {
+    const fn target(&mut self, old: f32, next: f32) {
+        if old.to_bits() != next.to_bits() {
+            self.remaining = 576;
+        }
+    }
+
+    fn sample(&mut self, target: f32) -> f32 {
+        if self.remaining > 0 {
+            self.value += (target - self.value) / f32::from(self.remaining);
+            self.remaining = self.remaining.saturating_sub(1);
+            if self.remaining == 0 {
+                self.value = target;
+            }
+        }
+        self.value
+    }
+}
+
 const DELAY_SAMPLES: usize = 8192;
 struct Comb {
     data: Box<[Frame]>,
     cursor: usize,
     filtered: Frame,
-    delay: f32,
 }
 impl Comb {
     fn new() -> Self {
@@ -238,7 +339,6 @@ impl Comb {
             data: vec![Frame::ZERO; DELAY_SAMPLES].into_boxed_slice(),
             cursor: 0,
             filtered: Frame::ZERO,
-            delay: 1601.0,
         }
     }
     fn clear(&mut self) {
@@ -273,9 +373,21 @@ impl Comb {
             (b.right - a.right).mul_add(fraction, a.right),
         )
     }
-    fn process(&mut self, input: Frame, delay: f32, feedback: f32, damping: f32) -> Frame {
-        self.delay = (delay - self.delay).mul_add(0.000_06, self.delay);
-        let delayed = self.sample(self.delay);
+    fn read_pair(&self, a: Tap, b: Tap, blend: f32) -> Frame {
+        let first = self.sample(a.delay);
+        if blend <= 0.0 || a.delay.to_bits() == b.delay.to_bits() {
+            return first;
+        }
+        let second = self.sample(b.delay);
+        Frame::new(
+            (second.left - first.left).mul_add(blend, first.left),
+            (second.right - first.right).mul_add(blend, first.right),
+        )
+    }
+
+    fn process(&mut self, input: Frame, a: Tap, b: Tap, blend: f32, damping: f32) -> Frame {
+        let delayed = self.read_pair(a, b, blend);
+        let feedback = (b.gain - a.gain).mul_add(blend, a.gain);
         self.filtered.left =
             (delayed.left - self.filtered.left).mul_add(damping, self.filtered.left);
         self.filtered.right =
@@ -292,25 +404,76 @@ impl Comb {
         delayed
     }
 }
-/// One fixed four-comb stereo room plus shape-dependent early taps for the mix.
-/// The master gain follows *after* the effect, so mute and pause silence tails.
+#[derive(Clone, Copy, PartialEq)]
+struct Tap {
+    delay: f32,
+    gain: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Field {
+    tail: [Tap; 4],
+    early: [Tap; 3],
+}
+
+impl From<RoomResponse> for Field {
+    fn from(room: RoomResponse) -> Self {
+        const SAMPLES_PER_METRE: f32 = 48_000.0 / 343.0;
+        let [w, h, d] = room.size;
+        let duration = room.decay_seconds.clamp(0.12, 3.0);
+        // Slightly different round trips keep square-room modes from aligning.
+        let tail = [w * 2.03, h * 1.87, d * 1.97, (w + h + d) * 0.75].map(|path| {
+            let delay = (path * SAMPLES_PER_METRE).clamp(600.0, 8_000.0);
+            Tap {
+                delay,
+                gain: 10.0_f32
+                    .powf(-3.0 * delay / (48_000.0 * duration))
+                    .min(0.97),
+            }
+        });
+        let early = room.early_paths.map(|path| Tap {
+            delay: (path * SAMPLES_PER_METRE).clamp(72.0, 8_000.0),
+            gain: 0.21 * (1.0 - room.damping) / path.mul_add(0.055, 1.0),
+        });
+        Self { tail, early }
+    }
+}
+
+/// One fixed four-comb stereo room. Crossfade between fixed read positions
+/// instead of sweeping a delay through the existing tail and bending its pitch.
 pub(super) struct RoomEffect {
     lines: [Comb; 4],
     early: Comb,
     receiver: CommandReader<OutputParameters>,
-    current: OutputParameters,
     target: OutputParameters,
-    gain_ramp: u16,
+    master: Gain,
+    music_gain: Gain,
+    transport: Transport,
+    wet: f32,
+    damping: f32,
+    field: Field,
+    next: Field,
+    pending: bool,
+    blend: u16,
 }
+
 impl RoomEffect {
     pub fn new(receiver: CommandReader<OutputParameters>) -> Self {
+        let field = Field::from(RoomResponse::default());
         Self {
             lines: std::array::from_fn(|_| Comb::new()),
             early: Comb::new(),
             receiver,
-            current: OutputParameters::default(),
             target: OutputParameters::default(),
-            gain_ramp: 0,
+            master: Gain::default(),
+            music_gain: Gain::default(),
+            transport: Transport::default(),
+            wet: 0.0,
+            damping: 0.0,
+            field,
+            next: field,
+            pending: false,
+            blend: 0,
         }
     }
     pub const fn epoch(&self) -> u64 {
@@ -324,60 +487,81 @@ impl RoomEffect {
                     line.clear();
                 }
                 self.early.clear();
+                self.transport = Transport::default();
+                self.field = Field::from(value.room);
+                self.next = self.field;
+                self.pending = false;
+                self.blend = 0;
+                self.wet = value.room.wet;
+                self.damping = value.room.damping;
+            } else if value.room != self.target.room {
+                self.pending = true;
             }
-            if self.target.gain.to_bits() != value.gain.to_bits() {
-                self.gain_ramp = 576;
-            }
+            self.master.target(self.target.gain, value.gain);
+            self.music_gain
+                .target(self.target.music_gain, value.music_gain);
             self.target = value;
         }
     }
 
-    pub fn process(&mut self, samples: &mut [f32]) {
-        let shape = self.target.room.size;
-        let delays = [
-            shape.first().copied().unwrap_or(1.0),
-            shape.get(1).copied().unwrap_or(1.0),
-            shape.get(2).copied().unwrap_or(1.0),
-            shape.iter().sum::<f32>() * 0.41,
-        ]
-        .map(|v| f32::mul_add(v, 180.0, 700.0).clamp(700.0, 7500.0));
-        let decay = self.target.room.decay_seconds.max(0.12);
-        let feedback = delays.map(|v| 10.0_f32.powf(-3.0 * v / (48_000.0 * decay)).min(0.97));
+    fn reflection(&mut self, input: Frame) -> Frame {
+        const TRANSITION: u16 = 3_072;
+        let blend = smooth(f32::from(self.blend) / f32::from(TRANSITION));
+        self.wet += (self.target.room.wet - self.wet) / 8_640.0;
+        self.damping += (self.target.room.damping - self.damping) / 8_640.0;
+        let damping = (1.0 - self.damping).clamp(0.05, 0.95);
+        let mut wet = Frame::ZERO;
+        for ((line, a), b) in self
+            .lines
+            .iter_mut()
+            .zip(self.field.tail)
+            .zip(self.next.tail)
+        {
+            let reflected = line.process(input, a, b, blend, damping);
+            wet.left = f32::mul_add(reflected.left, 0.25, wet.left);
+            wet.right = f32::mul_add(reflected.right, 0.25, wet.right);
+        }
+        if let Some(slot) = self.early.data.get_mut(self.early.cursor) {
+            *slot = input;
+        }
+        for (a, b) in self.field.early.into_iter().zip(self.next.early) {
+            let early = self.early.read_pair(a, b, blend);
+            let gain = (b.gain - a.gain).mul_add(blend, a.gain);
+            wet.left = early.left.mul_add(gain, wet.left);
+            wet.right = early.right.mul_add(gain, wet.right);
+        }
+        self.early.cursor = self.early.cursor.saturating_add(1) % DELAY_SAMPLES;
+        if self.blend > 0 {
+            self.blend = self.blend.saturating_add(1);
+            if self.blend >= TRANSITION {
+                self.field = self.next;
+                self.blend = 0;
+            }
+        }
+        Frame::new(
+            wet.left.mul_add(self.wet, input.left),
+            wet.right.mul_add(self.wet, input.right),
+        )
+    }
+
+    pub fn process(&mut self, samples: &mut [f32], score: Option<&Score>) {
+        // Finish a 64 ms crossfade before accepting the latest moving target.
+        // Neither the old nor new read head moves while it is audible.
+        if self.pending && self.blend == 0 {
+            self.next = Field::from(self.target.room);
+            self.blend = u16::from(self.next != self.field);
+            self.pending = false;
+        }
         for pair in samples.as_chunks_mut::<2>().0 {
-            if self.gain_ramp > 0 {
-                self.current.gain +=
-                    (self.target.gain - self.current.gain) / f32::from(self.gain_ramp);
-                self.gain_ramp = self.gain_ramp.saturating_sub(1);
-                if self.gain_ramp == 0 {
-                    self.current.gain = self.target.gain;
-                }
-            }
-            self.current.room.wet += (self.target.room.wet - self.current.room.wet) / 16_800.0;
-            self.current.room.damping +=
-                (self.target.room.damping - self.current.room.damping) / 16_800.0;
-            let input = Frame::new(pair[0], pair[1]);
-            let mut wet = Frame::ZERO;
-            for ((line, delay), gain) in self.lines.iter_mut().zip(delays).zip(feedback) {
-                let reflected = line.process(
-                    input,
-                    delay,
-                    gain,
-                    (1.0 - self.current.room.damping).clamp(0.05, 0.95),
-                );
-                wet.left = f32::mul_add(reflected.left, 0.25, wet.left);
-                wet.right = f32::mul_add(reflected.right, 0.25, wet.right);
-            }
-            if let Some(slot) = self.early.data.get_mut(self.early.cursor) {
-                *slot = input;
-            }
-            for delay in delays.into_iter().take(3) {
-                let early = self.early.sample(delay * 0.45);
-                wet.left = early.left.mul_add(0.16, wet.left);
-                wet.right = early.right.mul_add(0.16, wet.right);
-            }
-            self.early.cursor = self.early.cursor.saturating_add(1) % DELAY_SAMPLES;
-            pair[0] = wet.left.mul_add(self.current.room.wet, input.left) * self.current.gain;
-            pair[1] = wet.right.mul_add(self.current.room.wet, input.right) * self.current.gain;
+            let world = self.reflection(Frame::new(pair[0], pair[1]));
+            let music = score.map_or(Frame::ZERO, |clip| {
+                self.transport
+                    .sample(clip, self.target.music.is_some(), self.target.paused)
+            });
+            let music_gain = self.music_gain.sample(self.target.music_gain);
+            let master = self.master.sample(self.target.gain);
+            pair[0] = music.left.mul_add(music_gain, world.left) * master;
+            pair[1] = music.right.mul_add(music_gain, world.right) * master;
         }
     }
 }

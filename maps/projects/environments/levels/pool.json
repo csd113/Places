@@ -9,8 +9,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_1",
+      "rotation_degrees": 0.0,
       "x": 4.0,
-      "z": 2.8
+      "y": 3.996999979019165,
+      "z": 2.799999952316284
     },
     {
       "brightness": 0.9,
@@ -20,8 +23,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_2",
+      "rotation_degrees": 0.0,
       "x": 8.0,
-      "z": 2.8
+      "y": 3.996999979019165,
+      "z": 2.799999952316284
     },
     {
       "brightness": 0.9,
@@ -31,8 +37,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_3",
+      "rotation_degrees": 0.0,
       "x": 12.0,
-      "z": 2.8
+      "y": 3.996999979019165,
+      "z": 2.799999952316284
     },
     {
       "brightness": 0.9,
@@ -42,8 +51,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_4",
+      "rotation_degrees": 0.0,
       "x": 4.0,
-      "z": 8.4
+      "y": 3.996999979019165,
+      "z": 8.399999618530273
     },
     {
       "brightness": 0.9,
@@ -53,8 +65,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_5",
+      "rotation_degrees": 0.0,
       "x": 8.0,
-      "z": 8.4
+      "y": 3.996999979019165,
+      "z": 8.399999618530273
     },
     {
       "brightness": 0.6,
@@ -64,8 +79,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_6",
+      "rotation_degrees": 0.0,
       "x": 12.0,
-      "z": 8.4
+      "y": 3.996999979019165,
+      "z": 8.399999618530273
     },
     {
       "brightness": 0.7,
@@ -75,8 +93,11 @@
         1.0
       ],
       "fixture": "core:pool_light_round",
+      "id": "pool_light_round_7",
+      "rotation_degrees": 0.0,
       "x": 17.75,
-      "z": 5.2
+      "y": 2.996999979019165,
+      "z": 5.199999809265137
     },
     {
       "brightness": 0.7,
@@ -87,11 +108,13 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_changing_light_a",
+      "rotation_degrees": 0.0,
       "static_switch": "prepared",
       "switch_group": "pool_service",
       "switchable": true,
-      "x": 20.9,
-      "z": 3.6
+      "x": 20.899999618530273,
+      "y": 3.197000026702881,
+      "z": 3.5999999046325684
     },
     {
       "brightness": 0.7,
@@ -102,11 +125,13 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_changing_light_b",
+      "rotation_degrees": 0.0,
       "static_switch": "prepared",
       "switch_group": "pool_service",
       "switchable": true,
-      "x": 23.6,
-      "z": 5.8
+      "x": 23.600000381469727,
+      "y": 3.197000026702881,
+      "z": 5.800000190734863
     },
     {
       "brightness": 0.8,
@@ -116,6 +141,7 @@
         1.0
       ],
       "fixture": "core:pool_light_wall",
+      "id": "pool_light_wall_1",
       "mount": "wall",
       "rotation_degrees": 0.0,
       "x": 4.0,
@@ -130,6 +156,7 @@
         1.0
       ],
       "fixture": "core:pool_light_wall",
+      "id": "pool_light_wall_2",
       "mount": "wall",
       "rotation_degrees": 180.0,
       "x": 9.0,
@@ -144,6 +171,7 @@
         1.0
       ],
       "fixture": "core:pool_light_wall",
+      "id": "pool_light_wall_3",
       "mount": "wall",
       "rotation_degrees": 270.0,
       "x": 15.85,
@@ -158,6 +186,7 @@
         1.0
       ],
       "fixture": "core:pool_light_wall",
+      "id": "pool_light_wall_4",
       "mount": "wall",
       "rotation_degrees": 270.0,
       "x": 15.85,
@@ -174,7 +203,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_0",
-      "x": 3,
+      "rotation_degrees": 0.0,
+      "x": 3.0,
+      "y": 3.996999979019165,
       "z": 12.5
     },
     {
@@ -187,7 +218,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_1",
-      "x": 8,
+      "rotation_degrees": 0.0,
+      "x": 8.0,
+      "y": 3.996999979019165,
       "z": 12.5
     },
     {
@@ -200,7 +233,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_2",
-      "x": 13,
+      "rotation_degrees": 0.0,
+      "x": 13.0,
+      "y": 3.996999979019165,
       "z": 12.5
     },
     {
@@ -213,7 +248,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_3",
-      "x": 3,
+      "rotation_degrees": 0.0,
+      "x": 3.0,
+      "y": 3.996999979019165,
       "z": 20.5
     },
     {
@@ -226,7 +263,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_4",
-      "x": 8,
+      "rotation_degrees": 0.0,
+      "x": 8.0,
+      "y": 3.996999979019165,
       "z": 20.5
     },
     {
@@ -239,7 +278,9 @@
       ],
       "fixture": "core:pool_light_round",
       "id": "pool_second_light_5",
-      "x": 13,
+      "rotation_degrees": 0.0,
+      "x": 13.0,
+      "y": 3.996999979019165,
       "z": 20.5
     },
     {
@@ -249,11 +290,12 @@
       "fixture": "core:fluorescent_panel_01",
       "id": "pool_closet_light",
       "range": 5,
+      "rotation_degrees": 0.0,
       "static_switch": "prepared",
       "switch_group": "pool_service",
       "switchable": true,
       "x": 18.5,
-      "y": 2.998,
+      "y": 3.0,
       "z": 13.5
     }
   ],
@@ -422,13 +464,13 @@
       "z": 9.165
     },
     {
-      "depth": 1.2103,
+      "depth": 1.2102999687194824,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 6.4062,
-      "z": 8.9948
+      "width": 0.07819999754428864,
+      "x": 6.406199932098389,
+      "z": 8.994799613952637
     },
     {
       "depth": 1.4574,
@@ -449,13 +491,13 @@
       "z": 8.7732
     },
     {
-      "depth": 1.8155,
+      "depth": 1.815500020980835,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 6.6406,
-      "z": 8.6923
+      "width": 0.07819999754428864,
+      "x": 6.640600204467773,
+      "z": 8.692299842834473
     },
     {
       "depth": 1.9516,
@@ -494,13 +536,13 @@
       "z": 8.476
     },
     {
-      "depth": 2.3176,
+      "depth": 2.3176000118255615,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 7.0312,
-      "z": 8.4412
+      "width": 0.07819999754428864,
+      "x": 7.031199932098389,
+      "z": 8.441200256347656
     },
     {
       "depth": 2.3748,
@@ -521,13 +563,13 @@
       "z": 8.3897
     },
     {
-      "depth": 2.4557,
+      "depth": 2.455699920654297,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 7.2656,
-      "z": 8.3722
+      "width": 0.07819999754428864,
+      "x": 7.265600204467773,
+      "z": 8.372200012207031
     },
     {
       "depth": 2.4804,
@@ -566,13 +608,13 @@
       "z": 8.3598
     },
     {
-      "depth": 2.4557,
+      "depth": 2.455699920654297,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 7.6562,
-      "z": 8.3722
+      "width": 0.07819999754428864,
+      "x": 7.656199932098389,
+      "z": 8.372200012207031
     },
     {
       "depth": 2.4206,
@@ -593,13 +635,13 @@
       "z": 8.4126
     },
     {
-      "depth": 2.3176,
+      "depth": 2.3176000118255615,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 7.8906,
-      "z": 8.4412
+      "width": 0.07819999754428864,
+      "x": 7.890600204467773,
+      "z": 8.441200256347656
     },
     {
       "depth": 2.248,
@@ -638,13 +680,13 @@
       "z": 8.6242
     },
     {
-      "depth": 1.8155,
+      "depth": 1.815500020980835,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 8.2812,
-      "z": 8.6923
+      "width": 0.07819940149784088,
+      "x": 8.281200408935547,
+      "z": 8.692299842834473
     },
     {
       "depth": 1.6536,
@@ -665,13 +707,13 @@
       "z": 8.8713
     },
     {
-      "depth": 1.2103,
+      "depth": 1.2102999687194824,
       "edge_material": "core:pool_tile_wall_01",
       "material": "core:pool_tile_basin_01",
       "offset_y": -1.5,
-      "width": 0.0781,
-      "x": 8.5156,
-      "z": 8.9948
+      "width": 0.07819940149784088,
+      "x": 8.515600204467773,
+      "z": 8.994799613952637
     },
     {
       "depth": 0.87,
@@ -694,13 +736,13 @@
     },
     {
       "comment": "[pool-water-demo] Hidden player support under the six 20 cm ceramic treads.",
-      "depth": 0.333333,
+      "depth": 0.3333339989185333,
       "edge_material": "core:pool_tile_basin_01",
       "material": "core:pool_tile_basin_01",
-      "offset_y": -1.105,
-      "width": 1.19,
-      "x": 9.105,
-      "z": 5.833333
+      "offset_y": -1.1050000190734863,
+      "width": 1.190000057220459,
+      "x": 9.104999542236328,
+      "z": 5.8333330154418945
     },
     {
       "comment": "[pool-water-demo] Hidden player support under the six 20 cm ceramic treads.",
@@ -724,13 +766,13 @@
     },
     {
       "comment": "[pool-water-demo] Hidden player support under the six 20 cm ceramic treads.",
-      "depth": 0.333333,
+      "depth": 0.3333339989185333,
       "edge_material": "core:pool_tile_basin_01",
       "material": "core:pool_tile_basin_01",
-      "offset_y": -0.505,
-      "width": 1.19,
-      "x": 9.105,
-      "z": 6.833333
+      "offset_y": -0.5049999952316284,
+      "width": 1.190000057220459,
+      "x": 9.104999542236328,
+      "z": 6.8333330154418945
     },
     {
       "comment": "[pool-water-demo] Hidden player support under the six 20 cm ceramic treads.",
@@ -750,6 +792,14 @@
       "width": 8,
       "x": 4,
       "z": 14
+    },
+    {
+      "depth": 0.15000000596046448,
+      "material": "pool:coping_01",
+      "offset_y": 0.03500000014901161,
+      "width": 0.15000000596046448,
+      "x": 12.484999656677246,
+      "z": 2.2899999618530273
     }
   ],
   "format_version": 1,
@@ -887,14 +937,18 @@
           ]
         }
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
       "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
         0.55,
         2.2,
         0.45
       ],
       "solid": false,
-      "x": 12.805,
+      "x": 12.899999618530273,
+      "y": 0.0,
       "z": 5.25
     },
     {
@@ -920,15 +974,6 @@
           "component": "interactable",
           "prompt": "Restore pool objects",
           "reach": 2.5
-        },
-        {
-          "component": "audio",
-          "enabled": true,
-          "gain": 0.65,
-          "looped": true,
-          "playing": true,
-          "sound": "ambience_water",
-          "time_domain": "world"
         }
       ],
       "display_name": "Water physics demo",
@@ -981,38 +1026,52 @@
     {
       "id": "pool_imported_4",
       "model": "core:pool_curtain_corner",
-      "rotation_degrees": 90.0,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
       "size": [
         0.6,
         2.6,
         0.6
       ],
-      "x": 24.4875,
-      "z": 3.0125
+      "x": 24.469999313354492,
+      "y": 0.0,
+      "z": 3.012500047683716
     },
     {
       "id": "pool_imported_5",
       "model": "core:pool_curtain_straight",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
       "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
-        0.22,
-        2.6,
-        1.2
+        1.2000000476837158,
+        2.5999999046325684,
+        0.2199999988079071
       ],
-      "x": 24.2,
-      "z": 3.94
+      "solid": false,
+      "x": 24.200000762939453,
+      "y": 0.0,
+      "z": 3.9124999046325684
     },
     {
       "id": "pool_imported_6",
       "model": "core:pool_curtain_end",
-      "rotation_degrees": 90.0,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 270.0,
+      "scale": 1.0,
       "size": [
-        0.22,
-        2.6,
-        0.6
+        0.6000000238418579,
+        2.5999999046325684,
+        0.2199999988079071
       ],
-      "x": 24.2,
-      "z": 4.855
+      "solid": false,
+      "x": 24.200000762939453,
+      "y": 0.0,
+      "z": 4.8125
     },
     {
       "id": "pool_imported_7",
@@ -1020,14 +1079,19 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
       "size": [
         0.6,
         1.05,
         0.08
       ],
       "solid": true,
-      "x": 5.7,
-      "z": 2.9
+      "x": 5.699999809265137,
+      "y": 0.03500000014901161,
+      "z": 2.9000000953674316
     },
     {
       "id": "pool_imported_8",
@@ -1035,6 +1099,10 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
       "size": [
         2.0,
         1.05,
@@ -1042,7 +1110,8 @@
       ],
       "solid": true,
       "x": 7.0,
-      "z": 2.9
+      "y": 0.03500000014901161,
+      "z": 2.9000000953674316
     },
     {
       "id": "pool_imported_9",
@@ -1050,6 +1119,10 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
       "size": [
         2.0,
         1.05,
@@ -1057,7 +1130,8 @@
       ],
       "solid": true,
       "x": 9.0,
-      "z": 2.9
+      "y": 0.03500000014901161,
+      "z": 2.9000000953674316
     },
     {
       "id": "pool_imported_10",
@@ -1065,6 +1139,10 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
       "size": [
         2.0,
         1.05,
@@ -1072,7 +1150,8 @@
       ],
       "solid": true,
       "x": 11.0,
-      "z": 2.9
+      "y": 0.03500000014901161,
+      "z": 2.9000000953674316
     },
     {
       "id": "pool_imported_11",
@@ -1080,15 +1159,19 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
       "rotation_degrees": 180.0,
+      "scale": 1.0,
       "size": [
         0.6,
         1.05,
         0.6
       ],
       "solid": true,
-      "x": 12.29,
-      "z": 2.6125
+      "x": 12.300000190734863,
+      "y": 0.03500000014901161,
+      "z": 2.640000104904175
     },
     {
       "id": "pool_imported_12",
@@ -1096,14 +1179,18 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
       "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
         2.0,
         1.05,
         0.08
       ],
       "solid": true,
-      "x": 3.9,
+      "x": 3.9000000953674316,
+      "y": 0.03500000014901161,
       "z": 5.5
     },
     {
@@ -1112,15 +1199,19 @@
       "physics": {
         "motion": "fixed"
       },
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
       "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
         0.6,
         1.05,
         0.08
       ],
       "solid": true,
-      "x": 3.9,
-      "z": 6.8
+      "x": 3.9000000953674316,
+      "y": 0.03500000014901161,
+      "z": 6.800000190734863
     },
     {
       "id": "pool_imported_14",
@@ -1690,16 +1781,19 @@
     {
       "id": "pool_second_notice",
       "model": "pool:pool_safety_sign",
-      "rotation_degrees": 180,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 180.0,
+      "scale": 1.0,
       "size": [
         0.3,
         0.4,
         0.0125
       ],
       "solid": false,
-      "x": 8,
-      "y": 1.35,
-      "z": 21.835
+      "x": 8.0,
+      "y": 1.350000023841858,
+      "z": 21.843000411987305
     },
     {
       "id": "pool_changing_bench",
@@ -1782,16 +1876,19 @@
       ],
       "id": "pool_changing_switch",
       "model": "home:wall_switch",
-      "rotation_degrees": 90,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
         0.086,
         0.12,
         0.033
       ],
       "solid": false,
-      "x": 19.67,
-      "y": 1.2,
-      "z": 6.7
+      "x": 19.649999618530273,
+      "y": 1.2000000476837158,
+      "z": 6.699999809265137
     },
     {
       "id": "pool_closet_metal_storage_rack",
@@ -2896,16 +2993,19 @@
       ],
       "id": "pool_supply_restore",
       "model": "home:wall_switch",
-      "rotation_degrees": 180,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 180.0,
+      "scale": 1.0,
       "size": [
         0.086,
         0.12,
         0.033
       ],
       "solid": false,
-      "x": 17,
-      "y": 1.2,
-      "z": 15.83
+      "x": 17.0,
+      "y": 1.2000000476837158,
+      "z": 15.850000381469727
     },
     {
       "bindings": [
@@ -2939,15 +3039,18 @@
       ],
       "id": "pool_closet_light_switch",
       "model": "home:wall_switch",
-      "rotation_degrees": 90,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 90.0,
+      "scale": 1.0,
       "size": [
         0.086,
         0.12,
         0.033
       ],
       "solid": false,
-      "x": 16.17,
-      "y": 1.2,
+      "x": 16.149999618530273,
+      "y": 1.2000000476837158,
       "z": 12.0
     },
     {
@@ -3023,7 +3126,9 @@
       "display_name": "Restore the regatta duck",
       "id": "pool_regatta_restore",
       "model": "home:wall_switch",
-      "rotation_degrees": 270,
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 270.0,
       "scale": 1.5,
       "size": [
         0.086,
@@ -3031,9 +3136,9 @@
         0.033
       ],
       "solid": false,
-      "x": 15.825,
-      "y": 1.18,
-      "z": 17.6
+      "x": 15.850000381469727,
+      "y": 1.1799999475479126,
+      "z": 17.600000381469727
     }
   ],
   "ramps": [
@@ -3050,12 +3155,15 @@
   ],
   "rooms": [
     {
+      "ambience": "quiet_air",
       "depth": 11.0,
+      "music": "pool_spa_01",
       "width": 16.0,
       "x": 0.0,
       "z": 0.0
     },
     {
+      "ambience": "quiet_air",
       "depth": 2.4,
       "height": 3.0,
       "width": 3.5,
@@ -3063,6 +3171,7 @@
       "z": 4.0
     },
     {
+      "ambience": "quiet_air",
       "depth": 5.0,
       "height": 3.2,
       "material": "core:pool_tile_basin_01",
@@ -3071,15 +3180,18 @@
       "z": 2.4
     },
     {
+      "ambience": "quiet_air",
       "ceiling_material": "core:pool_ceiling_01",
       "depth": 11,
       "height": 4,
       "material": "core:pool_tile_deck_01",
+      "music": "pool_spa_01",
       "width": 16,
       "x": 0,
       "z": 11
     },
     {
+      "ambience": "quiet_air",
       "ceiling_material": "home:ceiling_plaster_01",
       "depth": 5,
       "height": 3,
@@ -3220,42 +3332,7 @@
   "transitions": [
     "hub"
   ],
-  "volumes": [
-    {
-      "bindings": [
-        {
-          "actions": [
-            {
-              "action": "play_sound",
-              "loop": true,
-              "target": "pool_water_demo_control"
-            }
-          ],
-          "on": "enter_volume"
-        },
-        {
-          "actions": [
-            {
-              "action": "stop_sound",
-              "target": "pool_water_demo_control"
-            }
-          ],
-          "on": "exit_volume"
-        }
-      ],
-      "bottom_y": -1.6,
-      "depth": 11,
-      "filter": {
-        "kind": "player"
-      },
-      "id": "audio_pool_hall",
-      "occupancy": "aggregate",
-      "top_y": 4.5,
-      "width": 16,
-      "x": 0,
-      "z": 0
-    }
-  ],
+  "volumes": [],
   "walls": [
     {
       "depth": 0.2,
@@ -3346,19 +3423,21 @@
       "z": 2.25
     },
     {
-      "depth": 0.3,
-      "height": 3.2,
+      "depth": 0.30000001192092896,
+      "height": 3.200000047683716,
       "material": "pool:glazed_wall_01",
-      "width": 5.8,
-      "x": 19.35,
+      "width": 5.799999237060547,
+      "x": 19.350000381469727,
+      "y": 0.0,
       "z": 2.25
     },
     {
-      "depth": 0.3,
-      "height": 3.2,
+      "depth": 0.30000001192092896,
+      "height": 3.200000047683716,
       "material": "pool:glazed_wall_01",
-      "width": 5.8,
-      "x": 19.35,
+      "width": 5.799999237060547,
+      "x": 19.350000381469727,
+      "y": 0.0,
       "z": 7.25
     },
     {
@@ -3476,6 +3555,7 @@
       "opacity": 0.62,
       "radius": 1.25,
       "shape": "circle",
+      "sound_profile": "quiet_pool",
       "surface_y": -0.15,
       "swimming": true,
       "x": 6.25,
@@ -3495,6 +3575,7 @@
       },
       "opacity": 0.42,
       "shape": "rect",
+      "sound_profile": "quiet_pool",
       "surface_y": -0.15,
       "swimming": true,
       "width": 9.0,
@@ -3515,6 +3596,7 @@
       },
       "opacity": 0.42,
       "shape": "rect",
+      "sound_profile": "quiet_pool",
       "surface_y": -0.15,
       "swimming": true,
       "width": 4.0,
@@ -3534,6 +3616,7 @@
       },
       "opacity": 0.42,
       "shape": "rect",
+      "sound_profile": "quiet_pool",
       "surface_y": -0.15,
       "swimming": true,
       "width": 8,
@@ -3553,6 +3636,7 @@
       },
       "opacity": 0.42,
       "shape": "rect",
+      "sound_profile": "quiet_pool",
       "surface_y": -0.15,
       "swimming": true,
       "width": 1.4,

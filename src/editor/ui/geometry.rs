@@ -4,11 +4,11 @@ use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
 use crate::editor::document::{ObjectId, ObjectKind};
 
-pub(in crate::editor) fn arches_popup(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn arches_popup(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     use crate::editor::construction::Tool;
     use crate::engine::level::OpeningShape;
 
-    text(v, "ARCHES", 140.0, 74.0, ACCENT, 16);
+    text(v, "ARCHES AND OPENINGS", 140.0, 74.0, ACCENT, 32);
     for (y, label, tool) in [
         (
             92.0,
@@ -40,10 +40,48 @@ pub(in crate::editor) fn arches_popup(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             true,
         );
     }
+    let wall = app
+        .selected
+        .is_some_and(|id| matches!(id, ObjectId::Wall(_)) && app.editable(id));
+    text(
+        v,
+        if wall {
+            "ON SELECTED WALL / ENTER WORLD COORDINATE"
+        } else {
+            "SELECT A WALL FOR NUMERIC PLACEMENT"
+        },
+        140.0,
+        187.0,
+        MUTED,
+        58,
+    );
+    for (x, (field, label, _)) in [140.0, 201.0, 262.0, 323.0]
+        .into_iter()
+        .zip(crate::editor::actions::OPENING_CONTROLS)
+    {
+        button(
+            v,
+            hits,
+            [x, 198.0, 57.0, 14.0],
+            label,
+            Action::Field(field),
+            wall,
+        );
+    }
     button(
         v,
         hits,
-        [330.0, 188.0, 50.0, 14.0],
+        [140.0, 224.0, 170.0, 14.0],
+        "Curved wall >",
+        Action::Author(crate::editor::authoring::Command::Create(
+            crate::editor::authoring::Tool::ArcWall,
+        )),
+        true,
+    );
+    button(
+        v,
+        hits,
+        [330.0, 224.0, 50.0, 14.0],
         "Close",
         Action::ClosePopup,
         true,

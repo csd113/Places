@@ -92,7 +92,13 @@ pub(super) const fn scaled(value: Vec3, scale: f32) -> Vec3 {
 
 /// Derive shape inertia at a stable numerical magnitude, then restore the
 /// requested physical mass. No collision geometry or contact behavior changes.
-pub(super) fn mass_properties(shape: &SharedShape, mass_kg: f32) -> Result<MassProperties, String> {
+pub(super) fn mass_properties(
+    shape: &SharedShape,
+    def: &PhysicsDef,
+    center: Vec3,
+    scale: f32,
+) -> Result<MassProperties, String> {
+    let mass_kg = def.mass_kg;
     if !mass_kg.is_finite() || !(0.001..=1000.0).contains(&mass_kg) {
         return Err("physics mass must be finite and within 0.001..=1000 kilograms".into());
     }
@@ -118,6 +124,26 @@ pub(super) fn mass_properties(shape: &SharedShape, mass_kg: f32) -> Result<MassP
     let mut properties = shape.mass_properties(density);
     if !valid_mass_properties(&properties) {
         return Err("shape must have finite positive mass and inertia".into());
+    }
+    if let Some(ballast) = def.ballast {
+        let position = vector(subtract(
+            scaled(Vec3::from_array(ballast.position), scale),
+            center,
+        ));
+        if !position.is_finite() || !shape.contains_local_point(position) {
+            return Err("pickup ballast must lie inside its fitted collider".into());
+        }
+        // Combine the shell and internal weight at normalized density so
+        // Parry can account for both lever arms before scaling to kilograms.
+        let total = properties.mass();
+        properties.set_mass(total * (1.0 - ballast.fraction), true);
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "Parry combines floating-point inertia tensors and we verify the result below."
+        )]
+        {
+            properties += MassProperties::new(position, total * ballast.fraction, Vector::ZERO);
+        }
     }
     properties.set_mass(mass_kg, true);
     if !valid_mass_properties(&properties) {

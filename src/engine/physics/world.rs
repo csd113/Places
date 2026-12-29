@@ -791,7 +791,7 @@ impl ItemWorld {
             runtime.validate_item_admission(key, admission)?;
         }
         let (shape, center, radius) = model_shape(def, bounds, scale)?;
-        let physical_mass = mass_properties(&shape, def.mass_kg)?;
+        let physical_mass = mass_properties(&shape, def, center, scale)?;
         let npc_only = def.npc_only_movement;
         let mounted = admission == ItemAdmission::Mounted;
         let water = (def.motion == BodyMotion::Dynamic && !npc_only && !self.water.is_empty())

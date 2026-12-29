@@ -9,6 +9,7 @@ pub(super) struct PreparedTest {
     pub world: CollisionWorld,
     pub physics: super::test_session::PreparedPhysics,
     pub audio: crate::game::audio::WorldAudio,
+    pub acoustics: crate::engine::audio::acoustics::AcousticScene,
     pub warning: String,
 }
 
@@ -74,10 +75,15 @@ impl PreparedTest {
         crate::engine::progress::stage("Gameplay ready / uploading scene");
         let mut audio = crate::game::audio::WorldAudio::default();
         audio.prepare(&loaded.level, &loaded.catalog, &[]);
+        let acoustics = crate::engine::audio::acoustics::AcousticScene::for_playback(
+            &loaded.level,
+            loaded.catalog.assets(),
+        );
         Ok(Self {
             world,
             physics,
             audio,
+            acoustics,
             warning,
         })
     }

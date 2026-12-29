@@ -110,11 +110,27 @@ keeps the original section's frame on slopes and arches and checks
 triangle winding against the source face.
 Admission accounts for wall crossings and cuts in floors and ceilings.
 The editor and geometry checker share the level's opening fit query.
+Pointer and [numeric opening placement](EDITOR.md#basic-authoring) use
+the same wall edit and history entry. The [passage form](EDITOR.md#construction-generators-0131)
+uses the same room-local shell profiles as interactive construction.
+The [editor's Safety review](../src/editor/safety.rs) bounds its grid size
+and estimated collision work separately before running the shared checker.
+The [model review](../src/editor/safety/models.rs) also bounds triangle
+storage and spatial comparisons independently and reports incomplete scans.
 Guest staging and sound paths take absolute clearances from the same
 wall cuts, with live collision and hearing policy in the entity system.
 Arc walls supply the same chord endpoints to contacts, trim, mesh and
 collision. [Compiler checks](MAP_COMPILER.md) measure box coverage along
 those chords. Archway faces and collision share the block's absolute base.
+
+The [editor's room and water controls](EDITOR.md#room-and-water-audio)
+store optional installed IDs. The [compiler](MAP_COMPILER.md#installed-audio)
+and package reader check the same selections and file identities.
+[WorldAudio](../src/game/audio.rs) shares contact, ambience and
+[music selection](GAME.md#listening-in-a-place) between the player and Test Map.
+The [audio engine](ENGINE.md#room-acoustics-and-playback) owns enclosure and
+opening queries, playback resources and the native output mix. Gameplay
+hearing keeps its own stimuli, independent of the player's volume controls.
 
 [Level geometry](ENGINE.md#what-the-engine-owns) resolves the top finish
 and exposed parts of ramps and stairs. The [surface queries](../src/engine/level/surfaces.rs)
@@ -164,6 +180,8 @@ index, shared content-addressed records, a member map for each level, and exact
 editable sources. The game can select one member. The compiler can recover the
 sources and [check their exact paths and bytes](MAP_COMPILER.md#project-verification)
 independently of each member's prepared geometry.
+On Unix the [Final Build lookup](../src/map_compiler/project_cache/sibling.rs)
+can skip a missing sibling. Reuse requires a verified snapshot.
 
 The current format constants are:
 
@@ -299,6 +317,9 @@ and validates destinations before publishing sources and project membership.
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
 bounds, [swept carry motion](../src/engine/physics/hold.rs), pose recovery
 and [character joint behavior](../src/engine/physics/ragdoll.rs).
+The installed pickup profile can specify internal ballast. The
+[item solver](../src/engine/physics/collision.rs) combines its mass and
+inertia independently of the displaced water volume.
 Game and editor consumers receive live
 physical observations and trigger occupancy through the normal frame flow.
 

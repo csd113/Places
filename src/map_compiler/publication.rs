@@ -63,6 +63,7 @@ pub(super) struct ProjectInputs {
     pub folder: ProjectFolder,
     pub files: SourceFiles,
     audio: std::collections::BTreeSet<String>,
+    selected_audio: crate::engine::audio::LevelAudio,
 }
 
 impl ProjectInputs {
@@ -83,6 +84,7 @@ impl ProjectInputs {
                 folder,
                 files: captured.files,
                 audio: captured.audio,
+                selected_audio: captured.selected_audio,
             },
             captured.members,
         ))
@@ -106,6 +108,10 @@ impl ProjectInputs {
 
     pub(super) fn check(&self) -> Result<(), String> {
         crate::engine::loader::validate_installed_audio(self.audio.iter().map(String::as_str))?;
+        if !self.selected_audio.is_empty() {
+            self.selected_audio
+                .validate(crate::engine::paths::assets()?)?;
+        }
         if !CapturedSources::unchanged(
             &self.input,
             &self.folder,

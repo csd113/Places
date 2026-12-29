@@ -283,7 +283,18 @@ fn draw_form_fields(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<
         } else {
             field.label.to_owned()
         };
-        let display_value = if draft.tool == Tool::Glazing
+        let display_value = if let super::Kind::Choice {
+            fallback,
+            options: _,
+        } = field.kind
+        {
+            let current = if value.is_empty() {
+                fallback
+            } else {
+                value.as_str()
+            };
+            std::borrow::Cow::Owned(format!("{current} >"))
+        } else if draft.tool == Tool::Glazing
             && draft.active != Some(index)
             && field.path == "/glass"
             && value == crate::engine::level::RIBBED_WINDOW_GLASS

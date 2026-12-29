@@ -219,6 +219,46 @@
       "commit": "850f9b3ebc7b7919d0693cc2ce4eec9527645cab",
       "rms_full_scale": 32767,
       "notice": "The frozen source is the WAV first committed with breakable glass bottles. Mall integration ae9559590cd91fc6fcf7725191674c1eae3a2af6 retains the same blob."
+    },
+    {
+      "id": "places_original_baths",
+      "title": "Places bathhouse ambiences, water contacts and instrumental score",
+      "author": "Places contributors",
+      "license": "MIT",
+      "archive": "original",
+      "recipe": "Original OpenAI Sound recordings made for Places. Offline editing with FFmpeg 9.1, float processing and PCM16 export. Stereo sources at 48 kHz, equal left and right weights for mono. Loop overlaps use quarter-sine curves at both ends. The wading layers also use the corresponding rubberduck CC0 wet contacts credited in this library.",
+      "takes": [
+        {
+          "file": "lap.wav",
+          "seed": 381902,
+          "seconds": 34,
+          "description": "Small laps at a tiled edge with faint circulation"
+        },
+        {
+          "file": "ripple.wav",
+          "seed": 385219,
+          "seconds": 42,
+          "description": "Fine water swishes against ceramic"
+        },
+        {
+          "file": "air.wav",
+          "seed": 381903,
+          "seconds": 28,
+          "description": "Diffuse ventilation in an empty changing room"
+        },
+        {
+          "file": "splash.wav",
+          "seed": 381904,
+          "seconds": 7,
+          "description": "Soft displacement and settling water"
+        },
+        {
+          "file": "vesper.wav",
+          "seed": 381901,
+          "seconds": 82,
+          "description": "Sparse felt piano and warm suspended pads, instrumental"
+        }
+      ]
     }
   ],
   "files": [
@@ -1443,6 +1483,83 @@
       "frames": 4480,
       "sample_rate": 16000,
       "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_pool/01.wav",
+      "source": "places_original_baths",
+      "source_file": "lap.wav",
+      "source_file_sha256": "a572e89fa5fe7455ad369f76edd9447424184ca03b388829da7ff438b59d2dad",
+      "sha256": "327f9dfc938c8d3ea07bfa656908fbd7a386bfbf9078d2b24f7f87281674b6d2",
+      "frames": 864000,
+      "sample_rate": 32000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_air/01.wav",
+      "source": "places_original_baths",
+      "source_file": "air.wav",
+      "source_file_sha256": "10ab3d413e3434926311c7b2c2a35fe98e182fe32eeaae6c0ceac5e5120e2fc8",
+      "sha256": "2525c60d450a4e54fd7a9e8e68a553bdd438223267c235b446d2c58ac5e42f0d",
+      "frames": 321891,
+      "sample_rate": 16000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_transition/01.wav",
+      "source": "places_original_baths",
+      "source_file": "splash.wav",
+      "source_file_sha256": "17fdbc78d547c350053530860304ba2cbe553529bcf4c9c660437067c48543cb",
+      "sha256": "092a6fc05c9dd1b3b340b2b946f0f34b198094f3fc43534530db00abdd3554db",
+      "frames": 31040,
+      "sample_rate": 32000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_wade/01.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "source_file_sha256": "fc6e1d82c98a3f58e8f01f4dd8b7037dceff3e9befbccd39c6e721b3b5180545",
+      "sha256": "c3637c6f93bb0adc371083a08853ef94f0fc392c309ba66bde2eb27a955cddc9",
+      "frames": 16000,
+      "sample_rate": 32000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_wade/02.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "source_file_sha256": "fc6e1d82c98a3f58e8f01f4dd8b7037dceff3e9befbccd39c6e721b3b5180545",
+      "sha256": "0ac4ea9e0124c5b0f01ecb51dbd582e3b21bc917856a996a6c8716ed49e6afe0",
+      "frames": 16000,
+      "sample_rate": 32000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "quiet_wade/03.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "source_file_sha256": "fc6e1d82c98a3f58e8f01f4dd8b7037dceff3e9befbccd39c6e721b3b5180545",
+      "sha256": "9f7cd98ce0e239a9096b167615a14ae3e932e8cbea037fee3f01fae25133b624",
+      "frames": 16000,
+      "sample_rate": 32000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pool_spa_01/01.wav",
+      "source": "places_original_baths",
+      "source_file": "vesper.wav",
+      "source_file_sha256": "ea49a870c916cfb089e42cc6468985ce6ae0ea790f2db3fd5c7ed54577cc3807",
+      "sha256": "765901277dcddcc8e421e5c2fba978560cc8350bc491d3551c36a8f3c87ddec2",
+      "frames": 3539280,
+      "sample_rate": 48000,
+      "channels": 2,
       "sample_bits": 16
     }
   ]

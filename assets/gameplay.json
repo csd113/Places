@@ -21,6 +21,7 @@
     },
     "core:rubber_duck": {
       "pickup_shape": {
+        "ballast": { "fraction": 0.60, "position": [0.0, 0.010, -0.020] },
         "previous": {
           "kind": "cuboid",
           "half_extents": [0.05, 0.06, 0.0725]

@@ -187,25 +187,20 @@ impl PreparedPhysics {
                 "[quick-test bottle] prop_glass_shatter accepted={played}"
             ));
         });
-        // Quick Test has no generic contact playback. Only the newly added
-        // bottle cues opt into this narrow, shared route.
-        self.world.drain_impact_audio(|impact, route| match route {
-            ImpactAudio::BottleGlass => {
-                let played = crate::game::audio::play_impact_cue(audio, "impact_glass", impact);
-                witness.glass = witness.glass.saturating_add(u64::from(played));
-                crate::engine::logging::info(format_args!(
-                    "[quick-test bottle] impact_glass release={:?} accepted={played}",
-                    impact.release
-                ));
-            }
-            ImpactAudio::ReplacedByShatter => witness.replaced = witness.replaced.saturating_add(1),
-            ImpactAudio::Surface => {}
-            ImpactAudio::PistolCasing => {
-                let _played = world_audio.play_pistol(
-                    audio,
-                    crate::game::pistol::Cue::Casing,
-                    Some(impact.position),
-                );
+        self.world.drain_impact_audio(|impact, route| {
+            let played = world_audio.play_prop_impact(audio, game, impact, route);
+            match route {
+                ImpactAudio::BottleGlass => {
+                    witness.glass = witness.glass.saturating_add(u64::from(played));
+                    crate::engine::logging::info(format_args!(
+                        "[quick-test bottle] impact_glass release={:?} accepted={played}",
+                        impact.release
+                    ));
+                }
+                ImpactAudio::ReplacedByShatter => {
+                    witness.replaced = witness.replaced.saturating_add(1);
+                }
+                ImpactAudio::Surface | ImpactAudio::PistolCasing => {}
             }
         });
         for recovery in self.world.take_recoveries() {

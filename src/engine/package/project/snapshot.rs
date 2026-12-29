@@ -54,6 +54,7 @@ pub struct CapturedSources {
     pub files: SourceFiles,
     pub members: CapturedMembers,
     pub audio: BTreeSet<String>,
+    pub selected_audio: crate::engine::audio::LevelAudio,
 }
 
 /// Validates and snapshots the complete declared editable file set without compiling.
@@ -85,6 +86,7 @@ impl CapturedSources {
         let mut members = BTreeMap::new();
         let mut links = ProjectLinks::default();
         let mut audio = BTreeSet::new();
+        let mut selected_audio = crate::engine::audio::LevelAudio::default();
         let mut retained = 0_usize;
         for record in &manifest.levels {
             check()?;
@@ -112,6 +114,7 @@ impl CapturedSources {
             })?;
             crate::engine::scripting::check_level(&level)?;
             links.record(&record.id, &level);
+            selected_audio.include(&level);
             audio.extend(
                 crate::engine::loader::authored_audio_references(&level)
                     .into_iter()
@@ -151,6 +154,7 @@ impl CapturedSources {
             files: inputs.files,
             members,
             audio,
+            selected_audio,
         })
     }
 

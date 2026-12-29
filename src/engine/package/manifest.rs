@@ -13,7 +13,7 @@ use super::{FORMAT_VERSION, MAX_DEPENDENCIES};
 ///
 /// A package that requires a capability outside this list is rejected by name:
 /// the player must never guess at a payload it does not understand.
-pub const KNOWN_CAPABILITIES: [&str; 46] = [
+pub const KNOWN_CAPABILITIES: [&str; 47] = [
     crate::engine::rules::pistol::CAPABILITY,
     "player-tools-v1",
     "entity-health-rules-v1",
@@ -39,6 +39,7 @@ pub const KNOWN_CAPABILITIES: [&str; 46] = [
     "elevators-v1",
     "water-motion-v1",
     "material-acoustics-v1",
+    "level-audio-v1",
     "luau-v1",
     "scene-actions-v1",
     "live-cinematics-v1",
@@ -99,6 +100,8 @@ pub enum DependencyKind {
     /// A surface/decal/fixture texture (PNG or WebP) read from the installed asset
     /// root.
     Texture,
+    /// An installed recording or the catalogue and identities used to admit it.
+    Audio,
     /// A texture embedded in the package itself.
     Embedded,
 }
@@ -108,7 +111,7 @@ pub enum DependencyKind {
 pub struct PackageDependency {
     /// What kind of resource this is.
     pub kind: DependencyKind,
-    /// Asset-root-relative path for model/texture dependencies, or the
+    /// Asset-root-relative path for installed dependencies, or the
     /// archive entry name for embedded dependencies.
     pub path: String,
     /// Lowercase hex SHA-256 of the resource bytes.

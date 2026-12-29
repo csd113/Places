@@ -219,6 +219,20 @@ pub fn ceiling_y_for_volume(
     f32::mul_add(rise, tent, eave)
 }
 
+/// Optional replacement for the automatic room bed. Fixture sounds are separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomAmbience {
+    QuietAir,
+}
+
+/// Installed stereo programme. The absence of a selection means silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MusicId {
+    #[serde(rename = "pool_spa_01")]
+    PoolSpa01,
+}
+
 /// Rectangular room section defining floor and ceiling boundaries.
 ///
 /// `floor_y` is the world Y of the room's normal floor plane: the room's floor,
@@ -242,6 +256,10 @@ pub struct RoomDef {
         skip_serializing_if = "crate::engine::audio::acoustics::RoomAcoustics::is_default"
     )]
     pub acoustics: crate::engine::audio::acoustics::RoomAcoustics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambience: Option<RoomAmbience>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<MusicId>,
     #[serde(default)]
     pub x: f32,
     #[serde(default)]
@@ -519,6 +537,13 @@ pub enum WaterShape {
     Circle,
 }
 
+/// Installed lapping and contact sounds, independent of the visible material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterSoundProfile {
+    QuietPool,
+}
+
 /// One body of water: a footprint, a horizontal surface and the vertical
 /// extent below it. The footprint is a rectangle (`shape: "rect"`, the
 /// default) or a disc (`shape: "circle"`).
@@ -551,6 +576,9 @@ pub enum WaterShape {
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaterVolumeDef {
+    /// Omit to keep the ordinary water sounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_profile: Option<WaterSoundProfile>,
     /// Footprint shape; defaults to the historical `rect`.
     #[serde(default)]
     pub shape: WaterShape,

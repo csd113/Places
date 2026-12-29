@@ -5249,7 +5249,7 @@ impl FrameLoop<'_> {
                 serde_json::json!(self.audio.system.voice_snapshot()),
             ));
             drop(fields.insert("audio".into(), serde_json::json!(self.audio.system.stats())));
-            drop(fields.insert("audio_settings".into(), serde_json::json!({"master":self.settings.master_volume,"effects":self.settings.effects_volume,"ambience":self.settings.ambient_volume,"prop":self.settings.prop_sound_volume,"muted":self.settings.muted,"spatial_audio":self.settings.spatial_audio})));
+            drop(fields.insert("audio_settings".into(), serde_json::json!({"master":self.settings.master_volume,"effects":self.settings.effects_volume,"ambience":self.settings.ambient_volume,"prop":self.settings.prop_sound_volume,"music":self.settings.music_volume,"muted":self.settings.muted,"spatial_audio":self.settings.spatial_audio})));
             drop(fields.insert("console_session".into(), self.console_runtime.snapshot()));
             let fixed_instances = self.current_level.as_ref().map_or_default(|loaded| {
                 let ids=loaded.level.prop_instance_ids();

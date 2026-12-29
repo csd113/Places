@@ -59,16 +59,7 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
                 "",
             ),
         ],
-        Tool::Tunnel => vec![
-            number("/start/0", "Start X / relative to room", "1.5"),
-            number("/start/1", "Start Z / relative to room", "2"),
-            number("/end/0", "End X / relative to room", "4.5"),
-            number("/end/1", "End Z / relative to room", "2"),
-            number("/width", "Clear width m", "1.1"),
-            number("/clearance", "Crown or flat clearance m", "1.05"),
-            number("/thickness", "Shell thickness m", "0.1"),
-            text("/material", "Shell material / blank = wall", ""),
-        ],
+        Tool::Tunnel => passage_fields(),
         Tool::RailPath => rail_path_fields(),
         Tool::Wall
         | Tool::Arrival
@@ -99,6 +90,25 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
         | Tool::GlobalRegion
         | Tool::Route => Vec::new(),
     }
+}
+
+fn passage_fields() -> Vec<Field> {
+    vec![
+        number("/start/0", "Start X / relative to room", "1.5"),
+        number("/start/1", "Start Z / relative to room", "2"),
+        number("/end/0", "End X / relative to room", "4.5"),
+        number("/end/1", "End Z / relative to room", "2"),
+        number("/width", "Clear width m", "1.1"),
+        number("/clearance", "Crown or flat clearance m", "1.05"),
+        number("/thickness", "Shell thickness m", "0.1"),
+        text("/material", "Shell material / blank = wall", ""),
+        super::choice(
+            "/shape",
+            "Passage shape",
+            &["arch", "floor_arch"],
+            "Rectangle",
+        ),
+    ]
 }
 
 fn rail_path_fields() -> Vec<Field> {

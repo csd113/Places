@@ -143,6 +143,39 @@ fullscreen resolution, the game previews the change for ten seconds. Click
 or press Enter to keep it. Press Escape or wait for the countdown to end
 to restore the previous mode.
 
+### Listening in a place
+
+**Settings → Audio** stores Master, Ambient, Prop Sound, Effects and Music
+as levels from 0 to 1. Music defaults to 0.50 and the other four to 1. Mute
+preserves all five. Music zero leaves room sound and movement audible.
+The [engine mix](ENGINE.md#room-acoustics-and-playback) keeps the score in
+stereo, independent of world speed, spatial output mode and room reflections.
+Pausing silences the local output and freezes the score cursor even when a
+network match keeps running. Mute and Music zero let its clock continue.
+
+The [shared player and Test Map audio](../src/game/audio.rs) listens at the
+active camera for room air. Music follows the player's room even during
+camera cuts. After 1.5 seconds in a scored room the track fades in over
+6 seconds. Adjoining rooms with the same selection keep one cursor.
+Leaving holds it for 1 second, then fades it out over 4 seconds. Returning
+during the fade reverses it. Travel, world reset and Test exit clear playback.
+
+One Ambient voice follows the nearest enabled rectangular or circular water
+surface, measured in three dimensions. Ties favour the current region.
+The source stays on water when two disconnected basins exchange priority.
+A change of recording fades through silence. The quiet profile uses a
+0.20 request trim and squared distance falloff between 1.25 and 7 metres.
+Quiet air replaces the automatic room bed. Powered fluorescent fixtures
+and fixed ducts retain their own positional sounds.
+
+Effects covers walking, wading, swimming transitions, switches and doors.
+A step samples the water column 5 cm above the feet. The body midpoint
+governs swim transitions, with a 750 ms retrigger guard. The last wet
+contact supplies the exit recording and position. Playback uses the foot
+or surface contact while gameplay hearing uses a body position. Changing
+a volume slider cannot change what a character hears. Pickups and physical
+impacts use Prop Sound. A rendered ripple alone makes no contact sound.
+
 ## Map locks and player settings
 
 First launch uses High. Saved quality choices persist. Ultra fits loose and

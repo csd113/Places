@@ -12,8 +12,10 @@ mod catalog;
 mod dsp;
 #[cfg(not(target_arch = "wasm32"))]
 mod hrtf;
+mod installed;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod wav;
 
 use std::path::Path;
 
@@ -21,6 +23,9 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub use catalog::AudioCatalog;
+pub(crate) const MAX_AUDIO_FILE_BYTES: u64 = 32 * 1024 * 1024;
+use crate::engine::level::{MusicId, RoomAmbience};
+pub use installed::LevelAudio;
 
 std::thread_local! { static REALTIME_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// True only inside Places' native audio callback, for explicit allocator diagnostics.
@@ -46,8 +51,8 @@ impl Drop for RealtimeGuard {
 
 /// Maximum simultaneously live mixer voices, including loops.
 pub const MAX_VOICES: usize = 64;
-/// Maximum decoded sample memory retained across every cue and variant.
-pub const MAX_DECODED_BYTES: usize = (64 * 1024 + 256) * 1024;
+/// Combined retained sample budget, including level-selected cues and PCM music.
+pub const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 
 /// Which simulation clock controls a sound's speed and pitch.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -195,6 +200,8 @@ pub struct AudioSettings {
     pub ambient_volume: f32,
     /// Prop sound category linear amplitude in `0..=1`.
     pub prop_sound_volume: f32,
+    /// Dry room music level in `0..=1`, independent of environmental beds.
+    pub music_volume: f32,
     /// Silences output while preserving voice positions and loop ownership.
     pub muted: bool,
 }
@@ -207,6 +214,7 @@ impl Default for AudioSettings {
             effects_volume: 1.0,
             ambient_volume: 0.6,
             prop_sound_volume: 1.0,
+            music_volume: 0.5,
             muted: false,
         }
     }
@@ -234,7 +242,7 @@ pub struct AudioStats {
     pub enabled: bool,
     /// Number of decoded files shared by every voice.
     pub loaded_clips: usize,
-    /// Retained stereo float sample bytes.
+    /// Retained stereo float cues and packed PCM16 score bytes.
     pub decoded_bytes: usize,
     /// Active controls, including paused voices.
     pub active_voices: usize,
@@ -462,14 +470,47 @@ impl AudioSystem {
         #[cfg(target_arch = "wasm32")]
         let _ = &mut consume;
     }
-    /// Install a new immutable acoustic scene on the game thread.
-    pub fn set_acoustic_scene(&mut self, scene: acoustics::AcousticScene) {
+    /// Install scene geometry and only its selected recordings on the game thread.
+    ///
+    /// # Errors
+    /// Rejects invalid installed content before making the new resources audible.
+    pub fn install_scene(&mut self, scene: acoustics::AcousticScene) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(audio) = &mut self.native {
-            audio.set_scene(scene);
+        {
+            if let Some(audio) = &mut self.native {
+                return audio.install_scene(scene);
+            }
+            // An unavailable output may silence playback, but must not hide a
+            // missing or corrupted recording during Test.
+            if !scene.audio.is_empty() {
+                scene.audio.validate(crate::engine::paths::assets()?)?;
+            }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = scene;
+        Ok(())
+    }
+
+    /// Resolve explicit selections at the body, independently of a cutaway camera.
+    #[must_use]
+    pub fn room_audio_at(&self, position: Vec3) -> (Option<RoomAmbience>, Option<MusicId>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(audio) = &self.native {
+            return audio.room_audio_at(position);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = position;
+        (None, None)
+    }
+
+    /// Request a stable selection. The transport owns fades and the sample clock.
+    pub fn set_music(&mut self, music: Option<MusicId>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(audio) = &mut self.native {
+            audio.set_music(music);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = music;
     }
     /// Synchronize actual oriented door leaves without allocating.
     pub fn update_acoustic_doors(&mut self, doors: &crate::engine::door::Doors) {

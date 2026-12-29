@@ -1,13 +1,13 @@
 use std::fs;
-use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
-const MAX_CATALOG_BYTES: u64 = 262_144;
-pub(super) const MAX_CUES: usize = 72;
-pub(super) const MAX_FILES: usize = 128;
-pub(super) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+use super::{MAX_AUDIO_FILE_BYTES, installed::Role};
+
+const MAX_CATALOG_BYTES: usize = 262_144;
+const MAX_CUES: usize = 256;
+pub(super) const MAX_FILES: usize = 512;
 
 /// Validated authored cue metadata. Loading it performs no audio-device work.
 #[derive(Debug, Deserialize)]
@@ -21,6 +21,9 @@ pub struct AudioCatalog {
 #[serde(deny_unknown_fields)]
 pub(super) struct Cue {
     pub id: String,
+    /// Dedicated profile and music recordings are never generic emitter choices.
+    #[serde(default)]
+    pub role: Option<Role>,
     pub files: Vec<String>,
     #[serde(default = "unit_gain")]
     pub gain: f32,
@@ -48,14 +51,18 @@ const fn max_distance_default() -> f32 {
 }
 
 impl AudioCatalog {
+    fn ordinary(&self) -> impl Iterator<Item = &Cue> {
+        self.cues.iter().filter(|cue| cue.role.is_none())
+    }
+
     /// Installed cue identities for authoring pickers; no audio device needed.
     pub fn cue_ids(&self) -> impl Iterator<Item = &str> {
-        self.cues.iter().map(|cue| cue.id.as_str())
+        self.ordinary().map(|cue| cue.id.as_str())
     }
     /// Device-independent authored gain, attenuation and spatial metadata.
     #[must_use]
     pub fn hearing_profile(&self, id: &str) -> Option<(f32, [f32; 2], bool)> {
-        self.cues.iter().find(|cue| cue.id == id).map(|cue| {
+        self.ordinary().find(|cue| cue.id == id).map(|cue| {
             (
                 cue.gain.mul_add(cue.rms_amplitude.unwrap_or(0.1), 0.0),
                 [cue.min_distance, cue.max_distance],
@@ -69,18 +76,10 @@ impl AudioCatalog {
     /// # Errors
     /// Returns malformed metadata, unsafe paths, duplicate IDs or exceeded bounds.
     pub fn load(asset_root: &Path) -> Result<Self, String> {
-        let path = asset_root.join("audio/catalog.json");
-        let file = fs::File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let mut bytes = Vec::new();
-        let _read = file
-            .take(MAX_CATALOG_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CATALOG_BYTES {
-            return Err("audio catalog exceeds 256 KiB".to_owned());
-        }
+        let root = audio_root(asset_root)?;
+        let bytes = read(&root, "catalog.json", MAX_CATALOG_BYTES)?;
         let catalog = Self::from_json(&bytes)?;
-        catalog.validate_files(asset_root)?;
+        catalog.check_files(&root)?;
         Ok(catalog)
     }
 
@@ -90,19 +89,30 @@ impl AudioCatalog {
     /// # Errors
     /// Returns a missing/nonregular file, escaped path or file-size violation.
     pub fn validate_files(&self, asset_root: &Path) -> Result<(), String> {
-        let root = fs::canonicalize(asset_root.join("audio")).map_err(|error| error.to_string())?;
+        self.check_files(&audio_root(asset_root)?)
+    }
+
+    fn check_files(&self, root: &Path) -> Result<(), String> {
+        let mut roles = std::collections::BTreeMap::new();
         for cue in &self.cues {
             for file in &cue.files {
-                let path = fs::canonicalize(root.join(file))
-                    .map_err(|error| format!("{file}: {error}"))?;
-                if !path.starts_with(&root) {
-                    return Err(format!("audio file escapes asset root: {file}"));
-                }
+                let path = confined(root, file)?;
                 let metadata = fs::metadata(&path).map_err(|error| format!("{file}: {error}"))?;
-                if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_FILE_BYTES {
+                if !metadata.is_file()
+                    || metadata.len() == 0
+                    || metadata.len() > MAX_AUDIO_FILE_BYTES
+                {
                     return Err(format!(
-                        "audio file must be a nonempty regular WAV of at most 16 MiB: {file}"
+                        "audio file must be a nonempty regular WAV of at most 32 MiB: {file}"
                     ));
+                }
+                // The existing ordinary aliases are intentional. A symbolic
+                // link must never turn a reserved recording into an emitter.
+                if roles
+                    .insert(path, cue.role)
+                    .is_some_and(|old| old != cue.role)
+                {
+                    return Err(format!("audio file has conflicting playback roles: {file}"));
                 }
             }
         }
@@ -114,7 +124,7 @@ impl AudioCatalog {
     /// # Errors
     /// Returns invalid JSON, fields, IDs, paths or catalog resource bounds.
     pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CATALOG_BYTES {
+        if bytes.len() > MAX_CATALOG_BYTES {
             return Err("audio catalog exceeds 256 KiB".to_owned());
         }
         let catalog: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -125,6 +135,7 @@ impl AudioCatalog {
         }
         let mut files = 0_usize;
         for (index, cue) in catalog.cues.iter().enumerate() {
+            Role::validate_cue(cue)?;
             if cue.id.is_empty()
                 || cue.id.len() > 96
                 || !cue
@@ -158,6 +169,7 @@ impl AudioCatalog {
                 let path = Path::new(file);
                 if file.len() > 192
                     || file.contains('\\')
+                    || file.split('/').any(|part| matches!(part, "" | "." | ".."))
                     || !path
                         .components()
                         .all(|part| matches!(part, Component::Normal(_)))
@@ -170,7 +182,7 @@ impl AudioCatalog {
             }
             files = files.saturating_add(cue.files.len());
             if files > MAX_FILES {
-                return Err("audio catalog exceeds 128 file references".to_owned());
+                return Err(format!("audio catalog exceeds {MAX_FILES} file references"));
             }
         }
         Ok(catalog)
@@ -179,8 +191,38 @@ impl AudioCatalog {
     /// True when the manifest declares this exact logical cue ID.
     #[must_use]
     pub fn contains(&self, id: &str) -> bool {
-        self.cues.iter().any(|cue| cue.id == id)
+        self.ordinary().any(|cue| cue.id == id)
     }
+}
+
+pub(super) fn audio_root(asset_root: &Path) -> Result<PathBuf, String> {
+    let assets = asset_root.canonicalize().map_err(|e| e.to_string())?;
+    let root = assets
+        .join("audio")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !root.starts_with(assets) {
+        return Err("audio directory escapes asset root".into());
+    }
+    Ok(root)
+}
+
+pub(super) fn confined(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = root
+        .join(name)
+        .canonicalize()
+        .map_err(|e| format!("{name}: {e}"))?;
+    if !path.starts_with(root) {
+        return Err(format!("audio file escapes asset root: {name}"));
+    }
+    Ok(path)
+}
+
+pub(super) fn read(root: &Path, name: &str, limit: usize) -> Result<Vec<u8>, String> {
+    // Source validation also runs before the compiler enumerates dependencies.
+    // Recheck these live bytes on publication, independently of the snapshot.
+    crate::engine::assets::read_live_asset_bytes(&confined(root, name)?, limit)
+        .map_err(|error| format!("{name}: {error}"))
 }
 
 pub(super) fn valid_gain(gain: f32) -> bool {

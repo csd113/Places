@@ -1,6 +1,5 @@
 use std::ffi::{c_int, c_void};
-use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -18,11 +17,14 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use sdl3::sys::audio::{self, SDL_AudioStream};
 
 use super::acoustics::{AcousticPath, AcousticScene};
-use super::catalog::{MAX_FILE_BYTES, valid_gain};
-use super::dsp::{self, OutputParameters, Parameters, RoomEffect};
+use super::catalog::{self, Cue, valid_gain};
+use super::dsp::{self, OutputParameters, Parameters, RoomEffect, Score};
+use super::installed::Role;
+use super::wav::{WavInfo, wav_info};
 use super::{
     AudioBus, AudioCatalog, AudioSettings, AudioStats, AudioVoiceSnapshot, Listener,
-    MAX_DECODED_BYTES, MAX_VOICES, PlayRequest, SourceId, TimeDomain,
+    MAX_AUDIO_FILE_BYTES, MAX_DECODED_BYTES, MAX_VOICES, MusicId, PlayRequest, RoomAmbience,
+    SourceId, TimeDomain,
 };
 use super::{SpatialMode, hrtf};
 
@@ -30,7 +32,6 @@ const OUTPUT_RATE: u32 = 48_000;
 const OUTPUT_RATE_I32: i32 = 48_000;
 const CALLBACK_SAMPLES: usize = 2048;
 const MAX_CALLBACK_SAMPLES: usize = 16_384;
-const MAX_CLIP_SECONDS: u32 = 30;
 const CAPTURE_FRAMES: usize = 96_000;
 // Six nominal query opportunities fit within 120 ms. Under a longer dirty
 // interval, fade a stale cached path rather than keep an old open doorway audible.
@@ -93,6 +94,7 @@ struct OutputCallback {
     capture: Option<Producer<[f32; 2]>>,
     measure_mix: bool,
     room: RoomEffect,
+    score: Option<Score>,
 }
 
 struct SdlSettings {
@@ -150,6 +152,7 @@ impl Backend for SdlBackend {
             .ok_or("missing output controls")?;
         let callback = Box::new(OutputCallback {
             room: RoomEffect::new(receiver),
+            score: None,
             renderer,
             scratch: vec![0.0; CALLBACK_SAMPLES].into_boxed_slice(),
             counters: Arc::clone(&self.counters),
@@ -162,7 +165,7 @@ impl Backend for SdlBackend {
             freq: OUTPUT_RATE_I32,
         };
         // Hand stable ownership to the raw-pointer owner before SDL can call
-        // it. No subsequent Box moves or application references alias callback.
+        // it. Scene publication is serialized by SDL's stream lock.
         let callback_raw = Box::into_raw(callback);
         let userdata = callback_raw.cast::<c_void>();
         // SAFETY: SDL is initialized by the retained AudioSubsystem. spec lives
@@ -217,6 +220,33 @@ impl Backend for SdlBackend {
     }
 }
 
+impl SdlBackend {
+    /// The game thread only exchanges a prepared buffer during scene changes.
+    /// SDL already holds the stream lock when calling `render_callback`. No
+    /// waiting, allocation or retirement is added to that callback.
+    fn replace_score(&self, score: Option<Score>) -> Result<(), String> {
+        let stream = self.stream.ok_or("Music requires the live audio stream")?;
+        let mut callback = self.callback.ok_or("Missing audio callback")?;
+        // SAFETY: this backend owns the live stream. SDL serializes this lock
+        // with its callback, so no callback can access the slot during the swap.
+        if !unsafe { audio::SDL_LockAudioStream(stream.as_ptr()) } {
+            return Err(sdl3::get_error().to_string());
+        }
+        // SAFETY: the callback allocation stays pinned until stream destruction.
+        // The exclusive borrow ends here, before the stream can resume rendering.
+        let old = std::mem::replace(&mut unsafe { callback.as_mut() }.score, score);
+        // SAFETY: same stream and thread as the successful lock above. The swap
+        // is infallible, with no other SDL calls or deallocations under the lock.
+        let unlocked = unsafe { audio::SDL_UnlockAudioStream(stream.as_ptr()) };
+        drop(old);
+        if unlocked {
+            Ok(())
+        } else {
+            Err(sdl3::get_error().to_string())
+        }
+    }
+}
+
 impl Drop for SdlBackend {
     fn drop(&mut self) {
         if let Some(stream) = self.stream.take() {
@@ -248,7 +278,7 @@ unsafe extern "C" fn render_callback(
     }
     // SAFETY: SDL passes the stable boxed OutputCallback pointer supplied at
     // open. Its per-stream lock serializes callbacks; the owner destroys the
-    // stream before freeing this Box and never otherwise accesses its fields.
+    // stream before freeing this Box. Only a locked score exchange shares it.
     let _realtime = super::RealtimeGuard::enter();
     // SAFETY: userdata is the uniquely owned stable callback Box described above.
     let output = unsafe { &mut *userdata.cast::<OutputCallback>() };
@@ -281,7 +311,7 @@ unsafe extern "C" fn render_callback(
             add_elapsed(&output.counters.renderer_wall_nanos, start);
         }
         let room_start = output.measure_mix.then(std::time::Instant::now);
-        output.room.process(samples);
+        output.room.process(samples, output.score.as_ref());
         if let Some(start) = room_start {
             add_elapsed(&output.counters.room_wall_nanos, start);
         }
@@ -386,6 +416,21 @@ struct LoadedCue {
     max_distance: f32,
 }
 
+impl LoadedCue {
+    fn new(cue: &Cue, variants: Vec<StaticSoundData>) -> Self {
+        Self {
+            id: cue.id.clone(),
+            variants,
+            next_variant: 0,
+            gain: cue.gain,
+            looping: cue.looping,
+            spatial: cue.spatial,
+            min_distance: cue.min_distance,
+            max_distance: cue.max_distance,
+        }
+    }
+}
+
 struct Voice {
     parameters: CommandWriter<Parameters>,
     path: AcousticPath,
@@ -440,13 +485,19 @@ impl Default for Mix {
 pub(super) struct NativeAudio {
     manager: AudioManager<SdlBackend>,
     cues: Vec<LoadedCue>,
+    asset_root: PathBuf,
+    shared_cues: usize,
+    level_bytes: usize,
+    music: Option<MusicId>,
     voices: Vec<Option<Voice>>,
     pending: Vec<Option<PendingPlay>>,
     mix: Mix,
     stats: AudioStats,
     counters: Arc<OutputCounters>,
     scene: AcousticScene,
+    scene_active: bool,
     room: super::acoustics::RoomResponse,
+    room_sample: Option<(Vec3, u64)>,
     output_parameters: CommandWriter<OutputParameters>,
     last_output: Option<OutputParameters>,
     acoustic_cursor: usize,
@@ -457,6 +508,7 @@ pub(super) struct NativeAudio {
 }
 
 pub(super) struct PreparedLibrary {
+    asset_root: PathBuf,
     cues: Vec<LoadedCue>,
     loaded_clips: usize,
     decoded_bytes: usize,
@@ -467,9 +519,10 @@ impl PreparedLibrary {
         let mut timing = crate::engine::perf::loading::StageTimer::new("audio-init");
         let catalog = AudioCatalog::load(asset_root)?;
         timing.step("catalog");
-        let (cues, loaded_clips, decoded_bytes) = load_clips(asset_root, catalog, cancelled)?;
+        let (cues, loaded_clips, decoded_bytes) = load_clips(asset_root, &catalog, cancelled)?;
         timing.step("clips");
         Ok(Self {
+            asset_root: asset_root.to_path_buf(),
             cues,
             loaded_clips,
             decoded_bytes,
@@ -480,6 +533,7 @@ impl PreparedLibrary {
 impl NativeAudio {
     pub fn from_prepared(prepared: PreparedLibrary, sdl: &sdl3::Sdl) -> Result<Self, String> {
         let PreparedLibrary {
+            asset_root,
             cues,
             loaded_clips,
             decoded_bytes,
@@ -507,6 +561,10 @@ impl NativeAudio {
         let counters = Arc::clone(&manager.backend_mut().counters);
         Ok(Self {
             manager,
+            asset_root,
+            shared_cues: cues.len(),
+            level_bytes: 0,
+            music: None,
             cues,
             voices: std::iter::repeat_with(|| None).take(MAX_VOICES).collect(),
             pending: vec![None; MAX_VOICES],
@@ -519,7 +577,9 @@ impl NativeAudio {
             },
             counters,
             scene: AcousticScene::default(),
+            scene_active: false,
             room: super::acoustics::RoomResponse::default(),
+            room_sample: None,
             output_parameters,
             last_output: None,
             acoustic_cursor: 0,
@@ -620,7 +680,7 @@ impl NativeAudio {
         let sound = prepare_sound(data, looping, self.mix, amplitude, pan, request.time_domain)
             .start_position(cursor);
         let spatial = request.spatial.unwrap_or(cue.spatial);
-        let direction = kernel_direction(self.mix, request.position);
+        let direction = kernel_direction(self.mix, request.position, spatial);
         let kernel = select_kernel(direction);
         self.stats.hrtf_kernel_queries = self
             .stats
@@ -746,6 +806,7 @@ impl NativeAudio {
             effects_volume: sanitize_gain(settings.effects_volume),
             ambient_volume: sanitize_gain(settings.ambient_volume),
             prop_sound_volume: sanitize_gain(settings.prop_sound_volume),
+            music_volume: sanitize_gain(settings.music_volume),
             muted: settings.muted,
         };
         self.reap();
@@ -761,15 +822,60 @@ impl NativeAudio {
             consume(event);
         }
     }
-    pub fn set_scene(&mut self, scene: AcousticScene) {
+    pub fn install_scene(&mut self, scene: AcousticScene) -> Result<(), String> {
+        // Retire the old world before opening any replacement files. A failed
+        // install cannot keep its transport, stale tail or queued cue indices.
+        // Initial admission may already have ordinary game cues in flight.
+        if self.scene_active {
+            self.clear_world();
+        }
+        let mut cues: Vec<LoadedCue> = Vec::new();
+        let mut score = None;
+        let mut bytes = self.stats.decoded_bytes;
+        scene.audio.read(&self.asset_root, |cue, data, info| {
+            let music = cue.role == Some(Role::PoolSpa01);
+            bytes = checked_memory(bytes, &info, music)?;
+            if music {
+                score = Some(Score::new(&data, info.pcm, cue.gain)?);
+            } else {
+                let sound = decode(data, &info, &cue.id)?;
+                if let Some(entry) = cues.last_mut().filter(|entry| entry.id == cue.id) {
+                    entry.variants.push(sound);
+                } else {
+                    cues.push(LoadedCue::new(cue, vec![sound]));
+                }
+            }
+            Ok(())
+        })?;
+        if score.is_some() {
+            self.manager.backend_mut().replace_score(score)?;
+        }
+        self.cues.extend(cues);
+        self.level_bytes = bytes.saturating_sub(self.stats.decoded_bytes);
         self.room = scene.room_at(self.mix.listener.position);
+        self.room_sample = Some((self.mix.listener.position, scene.revision));
         self.scene = scene;
+        self.scene_active = true;
         for voice in self.voices.iter_mut().flatten() {
             voice.revision = 0;
             self.stats.parameter_updates = self
                 .stats
                 .parameter_updates
                 .saturating_add(u64::from(mark_path_dirty(voice, std::time::Instant::now())));
+        }
+        self.publish_output();
+        Ok(())
+    }
+
+    pub fn room_audio_at(&self, position: Vec3) -> (Option<RoomAmbience>, Option<MusicId>) {
+        self.scene.room_audio_at(position)
+    }
+
+    pub fn set_music(&mut self, music: Option<MusicId>) {
+        let selected = music.filter(|_| self.scene.audio.has_music());
+        if selected != self.music {
+            self.music = selected;
+            self.publish_output();
         }
     }
     pub fn update_doors(&mut self, doors: &crate::engine::door::Doors) {
@@ -852,7 +958,7 @@ impl NativeAudio {
                 self.acoustic_cursor = index.saturating_add(1) % MAX_VOICES;
             }
             for voice in self.voices.iter_mut().flatten() {
-                let direction = kernel_direction(self.mix, voice.position);
+                let direction = kernel_direction(self.mix, voice.position, voice.spatial);
                 let kernel = if direction == voice.last_direction {
                     voice.last_parameters.kernel
                 } else {
@@ -878,7 +984,13 @@ impl NativeAudio {
                 }
                 voice.last_direction = direction;
             }
-            self.room = self.scene.room_at(self.mix.listener.position);
+            let position = self.mix.listener.position;
+            if self.room_sample.is_none_or(|(previous, revision)| {
+                revision != self.scene.revision || previous.distance_squared(position) > 0.0025
+            }) {
+                self.room = self.scene.room_at(position);
+                self.room_sample = Some((position, self.scene.revision));
+            }
         }
         self.publish_output();
         self.stats.acoustic_update_nanos = self
@@ -889,14 +1001,12 @@ impl NativeAudio {
     }
 
     fn publish_output(&mut self) {
-        let gain = if self.mix.settings.muted || self.mix.paused {
-            0.0
-        } else {
-            self.mix.settings.master_volume
-        };
         let output = OutputParameters {
             room: self.room,
-            gain,
+            gain: output_gain(self.mix),
+            music: self.music,
+            music_gain: self.mix.settings.music_volume,
+            paused: self.mix.paused,
             epoch: self.epoch,
         };
         if self.last_output != Some(output) {
@@ -1083,14 +1193,24 @@ impl NativeAudio {
     }
 
     pub fn clear_world(&mut self) {
+        let score = self.scene.audio.has_music();
         self.scene = AcousticScene::default();
+        self.scene_active = false;
         self.restart_world_playback();
+        self.cues.truncate(self.shared_cues);
+        self.level_bytes = 0;
+        if score && let Err(error) = self.manager.backend_mut().replace_score(None) {
+            self.stats.errors = self.stats.errors.saturating_add(1);
+            crate::engine::logging::warn_once("audio-retire", format!("[audio] {error}"));
+        }
     }
 
     pub(super) fn restart_world_playback(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.world_epoch.store(self.epoch, Ordering::Release);
+        self.music = None;
         self.room = super::acoustics::RoomResponse::default();
+        self.room_sample = None;
         self.events.clear();
         self.pending.fill(None);
         for slot in &mut self.voices {
@@ -1117,6 +1237,18 @@ impl NativeAudio {
 
     pub fn stats(&self) -> AudioStats {
         AudioStats {
+            loaded_clips: self
+                .stats
+                .loaded_clips
+                .saturating_add(
+                    self.cues
+                        .iter()
+                        .skip(self.shared_cues)
+                        .map(|cue| cue.variants.len())
+                        .sum(),
+                )
+                .saturating_add(usize::from(self.scene.audio.has_music())),
+            decoded_bytes: self.stats.decoded_bytes.saturating_add(self.level_bytes),
             stale_paths: self
                 .voices
                 .iter()
@@ -1197,7 +1329,7 @@ impl NativeAudio {
                     gain: if world_paused(self.mix, voice.time_domain) {
                         0.0
                     } else {
-                        gain
+                        gain * output_gain(self.mix)
                     },
                     pan,
                     playback_rate: playback_rate(self.mix, voice.time_domain),
@@ -1234,7 +1366,7 @@ impl NativeAudio {
                     gain: if world_paused(self.mix, request.time_domain) {
                         0.0
                     } else {
-                        gain
+                        gain * output_gain(self.mix)
                     },
                     pan,
                     playback_rate: playback_rate(self.mix, request.time_domain),
@@ -1295,7 +1427,7 @@ fn prepare_sound(
     sound = sound
         .panning(pan)
         .playback_rate(playback_rate(mix, domain))
-        .volume(decibels(unmastered(amplitude, mix.settings)));
+        .volume(decibels(amplitude));
     if mix.settings.spatial_mode == SpatialMode::Headphones {
         sound = sound.panning(0.0);
     }
@@ -1343,11 +1475,7 @@ fn update_voice(voice: &mut Voice, mix: Mix) {
         voice.bus,
     );
     voice.handle.set_volume(
-        decibels(if paused {
-            0.0
-        } else {
-            unmastered(amplitude, mix.settings)
-        }),
+        decibels(if paused { 0.0 } else { amplitude }),
         short_tween(),
     );
     voice.handle.set_panning(
@@ -1377,15 +1505,15 @@ fn update_voice(voice: &mut Voice, mix: Mix) {
     voice.paused = paused;
 }
 
-fn unmastered(amplitude: f32, settings: AudioSettings) -> f32 {
-    if settings.muted || settings.master_volume <= 0.0 {
+const fn output_gain(mix: Mix) -> f32 {
+    if mix.settings.muted || mix.paused {
         0.0
     } else {
-        amplitude / settings.master_volume
+        mix.settings.master_volume
     }
 }
-fn kernel_direction(mix: Mix, position: Option<Vec3>) -> Option<Vec3> {
-    if mix.settings.spatial_mode == SpatialMode::Speakers {
+fn kernel_direction(mix: Mix, position: Option<Vec3>, spatial: bool) -> Option<Vec3> {
+    if !spatial || mix.settings.spatial_mode == SpatialMode::Speakers {
         return None;
     }
     let direction = position
@@ -1517,11 +1645,8 @@ fn spatial_mix(
         AudioBus::Ambient => mix.settings.ambient_volume,
         AudioBus::Prop => mix.settings.prop_sound_volume,
     };
-    let mut amplitude = if mix.settings.muted {
-        0.0
-    } else {
-        gain * mix.settings.master_volume * bus_gain
-    };
+    // Master and mute are applied once, after the world return and dry score.
+    let mut amplitude = gain * bus_gain;
     let mut pan = 0.0_f32;
     if spatial && let Some(emitter_position) = position {
         // glam component subtraction is finite bounded floating point math.
@@ -1544,24 +1669,20 @@ fn spatial_mix(
 
 fn load_clips(
     asset_root: &Path,
-    catalog: AudioCatalog,
+    catalog: &AudioCatalog,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(Vec<LoadedCue>, usize, usize), String> {
-    let root = fs::canonicalize(asset_root.join("audio")).map_err(|error| error.to_string())?;
+    let root = catalog::audio_root(asset_root)?;
     let mut cache: Vec<(PathBuf, StaticSoundData, u16)> = Vec::new();
     let mut decoded_bytes = 0_usize;
     let mut cues = Vec::with_capacity(catalog.cues.len());
-    for cue in catalog.cues {
+    for cue in catalog.cues.iter().filter(|cue| cue.role.is_none()) {
         let mut variants = Vec::with_capacity(cue.files.len());
         for file in &cue.files {
             if cancelled() {
                 return Err("Audio preparation cancelled".into());
             }
-            let path =
-                fs::canonicalize(root.join(file)).map_err(|error| format!("{file}: {error}"))?;
-            if !path.starts_with(&root) {
-                return Err(format!("audio file escapes asset root: {file}"));
-            }
+            let path = catalog::confined(&root, file)?;
             if let Some((_, data, channels)) = cache.iter().find(|(cached, _, _)| *cached == path) {
                 if cue.spatial && *channels != 1 {
                     return Err(format!("spatial audio requires a mono WAV: {file}"));
@@ -1569,41 +1690,16 @@ fn load_clips(
                 variants.push(data.clone());
                 continue;
             }
-            let bytes = read_bounded(&path)?;
-            let info = wav_info(&bytes, cue.spatial)?;
-            let predicted = info.frames.saturating_mul(size_of::<kira::Frame>());
-            if decoded_bytes.saturating_add(predicted) > MAX_DECODED_BYTES {
-                return Err(format!(
-                    "audio library exceeds the {MAX_DECODED_BYTES}-byte decoded budget"
-                ));
-            }
-            let data = StaticSoundData::from_cursor(Cursor::new(bytes))
+            let limit = usize::try_from(MAX_AUDIO_FILE_BYTES).unwrap_or(usize::MAX);
+            let bytes = crate::engine::assets::read_live_asset_bytes(&path, limit)
                 .map_err(|error| format!("{file}: {error}"))?;
-            if data.frames.len() != info.frames
-                || data.sample_rate != info.sample_rate
-                || data
-                    .frames
-                    .iter()
-                    .any(|frame| !frame.left.is_finite() || !frame.right.is_finite())
-            {
-                return Err(format!(
-                    "decoded WAV does not match validated header: {file}"
-                ));
-            }
-            decoded_bytes = decoded_bytes.saturating_add(predicted);
+            let info = wav_info(&bytes, cue.spatial)?;
+            decoded_bytes = checked_memory(decoded_bytes, &info, false)?;
+            let data = decode(bytes, &info, file)?;
             variants.push(data.clone());
             cache.push((path, data, info.channels));
         }
-        cues.push(LoadedCue {
-            id: cue.id,
-            variants,
-            next_variant: 0,
-            gain: cue.gain,
-            looping: cue.looping,
-            spatial: cue.spatial,
-            min_distance: cue.min_distance,
-            max_distance: cue.max_distance,
-        });
+        cues.push(LoadedCue::new(cue, variants));
     }
     if cancelled() {
         return Err("Audio preparation cancelled".into());
@@ -1611,104 +1707,36 @@ fn load_clips(
     Ok((cues, cache.len(), decoded_bytes))
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    let _read = file
-        .take(MAX_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
-        return Err("WAV exceeds 16 MiB file limit".to_owned());
+fn checked_memory(previous: usize, info: &WavInfo, music: bool) -> Result<usize, String> {
+    let stride = if music {
+        size_of::<[i16; 2]>()
+    } else {
+        size_of::<kira::Frame>()
+    };
+    let total = previous.saturating_add(info.frames.saturating_mul(stride));
+    if total > MAX_DECODED_BYTES {
+        return Err(format!(
+            "audio library exceeds the {MAX_DECODED_BYTES}-byte decoded budget"
+        ));
     }
-    Ok(bytes)
+    Ok(total)
 }
 
-struct WavInfo {
-    frames: usize,
-    sample_rate: u32,
-    channels: u16,
-}
-
-/// Validate PCM16 headers and exact decoded size before invoking the decoder.
-fn wav_info(bytes: &[u8], spatial: bool) -> Result<WavInfo, String> {
-    if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
-        return Err("audio files must be RIFF WAV".to_owned());
-    }
-    let declared_bytes = usize::try_from(little_u32(bytes.get(4..8))?)
-        .unwrap_or(usize::MAX)
-        .saturating_add(8);
-    if declared_bytes != bytes.len() {
-        return Err("WAV RIFF length does not match file".to_owned());
-    }
-    let mut offset = 12_usize;
-    let mut format = None;
-    let mut data_bytes = None;
-    while let Some(chunk) = bytes.get(offset..offset.saturating_add(8)) {
-        let size = little_u32(chunk.get(4..8))?;
-        let start = offset.saturating_add(8);
-        let end = start.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
-        let payload = bytes
-            .get(start..end)
-            .ok_or_else(|| "truncated WAV chunk".to_owned())?;
-        match chunk.get(..4) {
-            Some(b"fmt ") => {
-                if format.is_some() {
-                    return Err("duplicate WAV format".to_owned());
-                }
-                format = Some((
-                    little_u16(payload.get(..2))?,
-                    little_u16(payload.get(2..4))?,
-                    little_u32(payload.get(4..8))?,
-                    little_u16(payload.get(12..14))?,
-                    little_u16(payload.get(14..16))?,
-                ));
-            }
-            Some(b"data") if data_bytes.replace(size).is_some() => {
-                return Err("duplicate WAV data".to_owned());
-            }
-            _ => {}
-        }
-        offset = end.saturating_add(usize::try_from(size % 2).unwrap_or_default());
-    }
-    let (encoding, channels, sample_rate, block, bits) =
-        format.ok_or_else(|| "WAV lacks format".to_owned())?;
-    let size = data_bytes.ok_or_else(|| "WAV lacks sample data".to_owned())?;
-    if encoding != 1
-        || bits != 16
-        || !(1..=2).contains(&channels)
-        || (spatial && channels != 1)
-        || !(8_000..=48_000).contains(&sample_rate)
-        || block != channels.saturating_mul(2)
-        || size == 0
-        || size.checked_rem(u32::from(block)) != Some(0)
+fn decode(bytes: Vec<u8>, info: &WavInfo, file: &str) -> Result<StaticSoundData, String> {
+    let data = StaticSoundData::from_cursor(Cursor::new(bytes))
+        .map_err(|error| format!("{file}: {error}"))?;
+    if data.frames.len() != info.frames
+        || data.sample_rate != info.sample_rate
+        || data
+            .frames
+            .iter()
+            .any(|frame| !frame.left.is_finite() || !frame.right.is_finite())
     {
-        return Err(
-            "WAV requires PCM16, spatial mono/ambient mono or stereo, and 8–48 kHz".to_owned(),
-        );
+        return Err(format!(
+            "decoded WAV does not match validated header: {file}"
+        ));
     }
-    let frames = size.checked_div(u32::from(block)).unwrap_or_default();
-    if frames > sample_rate.saturating_mul(MAX_CLIP_SECONDS) {
-        return Err("WAV exceeds 30 second clip limit".to_owned());
-    }
-    Ok(WavInfo {
-        frames: usize::try_from(frames).map_err(|error| error.to_string())?,
-        sample_rate,
-        channels,
-    })
-}
-
-fn little_u16(bytes: Option<&[u8]>) -> Result<u16, String> {
-    let array = bytes
-        .and_then(|value| <[u8; 2]>::try_from(value).ok())
-        .ok_or_else(|| "truncated WAV integer".to_owned())?;
-    Ok(u16::from_le_bytes(array))
-}
-fn little_u32(bytes: Option<&[u8]>) -> Result<u32, String> {
-    let array = bytes
-        .and_then(|value| <[u8; 4]>::try_from(value).ok())
-        .ok_or_else(|| "truncated WAV integer".to_owned())?;
-    Ok(u32::from_le_bytes(array))
+    Ok(data)
 }
 
 // Explicit process-only diagnostic selection leaves the system default and the

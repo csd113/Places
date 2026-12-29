@@ -76,7 +76,7 @@ impl Layout {
         let catalog = crate::engine::assets::resolve_asset_root()
             .and_then(|root| AudioCatalog::load(&root).ok());
         Self {
-            geometry: AcousticScene::build(level),
+            geometry: AcousticScene::for_visibility(level),
             portals,
             transmissions,
             catalog,

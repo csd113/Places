@@ -2866,6 +2866,10 @@ pub fn authored_audio_references(level: &LevelDef) -> Vec<&str> {
 }
 
 pub(super) fn validate_audio_references(level: &LevelDef) -> Result<(), String> {
+    let selected = crate::engine::audio::LevelAudio::from(level);
+    if !selected.is_empty() {
+        selected.validate_metadata(crate::engine::paths::assets()?)?;
+    }
     validate_installed_audio(authored_audio_references(level))
 }
 

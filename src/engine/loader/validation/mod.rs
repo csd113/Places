@@ -121,7 +121,12 @@ fn validate_using(level: &LevelDef, geometry: &motion::Geometry<'_>) -> Result<(
 pub fn validate_live_level_assets(level: &LevelDef) -> Result<(), String> {
     props::validate_installed_rigs(level)?;
     entities::validate_installed_item_filters(level)?;
-    entities::validate_audio_references(level)
+    validate_installed_audio(authored_audio_references(level))?;
+    let selected = crate::engine::audio::LevelAudio::from(level);
+    if !selected.is_empty() {
+        selected.validate(crate::engine::paths::assets()?)?;
+    }
+    Ok(())
 }
 
 fn validate_general(level: &LevelDef) -> Result<(), String> {

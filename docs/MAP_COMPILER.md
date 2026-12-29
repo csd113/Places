@@ -108,6 +108,35 @@ current package format is `3`. See
 the same records the engine reader validates, so there is no second package
 writer to drift.
 
+### Installed audio
+
+The [editor](EDITOR.md#room-and-water-audio) stores optional
+`rooms[].ambience` (`quiet_air`), `rooms[].music` (`pool_spa_01`) and
+`water[].sound_profile` (`quiet_pool`) in the semantic level. Omitted fields
+keep automatic ambience, no score and ordinary water. The runtime binds each
+water profile to its matching compiled volume alongside the motion controls.
+The collision byte layout is unchanged.
+
+Any selection requires `level-audio-v1`. Nondefault acoustic overrides
+independently require `material-acoustics-v1`. The compiler and reader
+share [capability selection](../src/engine/package/world.rs). For a selected
+member, [installed roles](../src/engine/audio/installed.rs) determine the
+exact `audio` dependencies under the asset root, including
+`audio/catalog.json`, `audio/provenance.json` and the required WAVs.
+Water selects the surface, transition and wading variants together.
+The package records paths, sizes and SHA-256 identities. Music and profile
+files stay in the installed library. A level cannot supply a file path or
+bind these roles to an ordinary emitter.
+
+Preparation checks format, sample counts, hashes, levels, loop seams and
+the library memory budget. Complete-project publication rechecks all
+selected recordings against the live installation. Admission rejects a
+missing or extra audio dependency. Use `verify-project` with
+`--require-current` after export to check the source and installed assets
+together.
+
+### Gameplay capabilities
+
 Maps with `doors[].horde_price`, alternating Horde waves or a configured
 `game_mode.zombie_horde.round_delay_seconds` require
 `zombie-horde-progression-v1`. The compiler and loader resolve the
@@ -154,6 +183,12 @@ in `places.project.json`. Each member declares its outgoing `transitions`.
 The compiler validates the project membership, records each member's
 prepared world and preserves the exact source bytes for recovery.
 The player follows a link by switching members within the same package.
+
+On Unix, a complete export can reuse a verified Final Build beside a
+member's source. If that optional file is absent, the compiler builds the
+member without opening each ancestor directory for the missing file.
+Any candidate still goes through the same link-safe snapshot, input and
+record checks before reuse.
 
 Members with logic nodes, named arrivals or exits, carryable or NPC filters,
 dwell events or floor buttons require `event-logic-v1`. The compiler and

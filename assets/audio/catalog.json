@@ -836,6 +836,73 @@
       "min_distance": 1.0,
       "max_distance": 24.0,
       "rms_amplitude": 0.02422957112524489
+    },
+    {
+      "id": "quiet_pool",
+      "role": "quiet_pool",
+      "files": [
+        "quiet_pool/01.wav"
+      ],
+      "gain": 0.16,
+      "looping": true,
+      "spatial": true,
+      "min_distance": 1.25,
+      "max_distance": 7,
+      "rms_amplitude": 0.03423037051214793
+    },
+    {
+      "id": "quiet_air",
+      "role": "quiet_air",
+      "files": [
+        "quiet_air/01.wav"
+      ],
+      "gain": 0.065,
+      "looping": true,
+      "spatial": false,
+      "min_distance": 1,
+      "max_distance": 24,
+      "rms_amplitude": 0.01616497547314112
+    },
+    {
+      "id": "quiet_transition",
+      "role": "quiet_transition",
+      "files": [
+        "quiet_transition/01.wav"
+      ],
+      "gain": 0.38,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1,
+      "max_distance": 24,
+      "rms_amplitude": 0.058060029211436
+    },
+    {
+      "id": "quiet_wade",
+      "role": "quiet_wade",
+      "files": [
+        "quiet_wade/01.wav",
+        "quiet_wade/02.wav",
+        "quiet_wade/03.wav"
+      ],
+      "gain": 0.31,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1,
+      "max_distance": 24,
+      "rms_amplitude": 0.058610057844013116
+    },
+    {
+      "id": "pool_spa_01",
+      "role": "pool_spa_01",
+      "files": [
+        "pool_spa_01/01.wav"
+      ],
+      "gain": 0.065,
+      "looping": true,
+      "spatial": false,
+      "min_distance": 1,
+      "max_distance": 24,
+      "rms_amplitude": 0.07233165463706043
     }
   ]
 }

@@ -65,7 +65,7 @@ impl Session {
         }
     }
 
-    pub(super) fn interact(&mut self) -> Result<(), String> {
+    pub(super) fn interact(&mut self, audio: &mut AudioSystem) -> Result<(), String> {
         self.interactions = self.interactions.saturating_add(1);
         match self.target() {
             Some(Target::Pickup(key)) => {
@@ -76,6 +76,23 @@ impl Session {
                     self.game.player_yaw,
                 );
                 self.status = if picked {
+                    let model = self
+                        .physics
+                        .authored
+                        .iter()
+                        .find_map(|(body, _, model)| (*body == key).then_some(model.as_str()));
+                    if let Some(cue) = model.and_then(crate::game::audio::prop_cue) {
+                        let _played = audio.play(
+                            cue,
+                            PlayRequest {
+                                position: self.physics.world.body_center(key),
+                                gain: 0.7,
+                                time_domain: TimeDomain::Real,
+                                bus: crate::engine::audio::AudioBus::Prop,
+                                ..PlayRequest::default()
+                            },
+                        );
+                    }
                     format!(
                         "Picked up item. {} drops. Left click throws.",
                         self.settings.bindings.interact

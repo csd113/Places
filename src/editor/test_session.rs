@@ -123,7 +123,7 @@ impl Session {
         prepared.physics.install(level, renderer)?;
         game.barricades = std::mem::take(&mut prepared.physics.barricades);
         audio.clear_world();
-        audio.set_acoustic_scene(crate::engine::audio::acoustics::AcousticScene::build(level));
+        audio.install_scene(prepared.acoustics)?;
         game.set_app_state(AppState::Playing);
         game.reset_timing();
         // Read appearance and controls without repairing the player's profile.
@@ -131,6 +131,7 @@ impl Session {
         let spawn_pitch = game.player_pitch;
         let settings = Settings {
             player_colour: profile.player_colour,
+            music_volume: profile.music_volume,
             bindings: profile.bindings,
             quality: profile.quality,
             visual_style: profile.visual_style,
@@ -329,7 +330,7 @@ impl Session {
             self.game.door_colliders(),
         );
         if self.game.take_interact_press() && !self.gameplay_controls_blocked() {
-            self.interact()?;
+            self.interact(audio)?;
         }
         self.apply_commands(renderer, audio)?;
         self.reconcile_cinematic_input();
@@ -370,7 +371,19 @@ impl Session {
         self.advance_presentation(seconds, renderer);
         self.publish_camera();
         self.publish_tool_view(renderer)?;
-        if let Some(step) = self.audio.footstep(&mut self.game, &self.physics.world) {
+        self.update_world_audio(seconds, audio);
+        self.update_script_status()?;
+        if !self.game.is_running() {
+            return Err("The test runtime stopped; all temporary state was discarded.".into());
+        }
+        Ok(())
+    }
+
+    fn update_world_audio(&mut self, seconds: f32, audio: &mut AudioSystem) {
+        if let Some(step) = self
+            .audio
+            .footstep(&mut self.game, &self.physics.world, audio)
+        {
             let _played = audio.play(step.cue, step.request());
         }
         self.audio.update_doors(
@@ -381,15 +394,10 @@ impl Session {
         );
         let (listener_position, _) = self.listener_pose();
         self.audio
-            .update_environment(listener_position, seconds, audio);
+            .update_environment(&self.game, listener_position, seconds, audio);
         self.audio
             .update_christmas(&self.game, &self.physics.world, audio);
         self.update_audio(audio, false);
-        self.update_script_status()?;
-        if !self.game.is_running() {
-            return Err("The test runtime stopped; all temporary state was discarded.".into());
-        }
-        Ok(())
     }
 
     fn reconcile_horde_retry(
@@ -572,7 +580,10 @@ impl Session {
             },
             paused,
             self.physics.world.simulation_state().time_scale,
-            AudioSettings::default(),
+            AudioSettings {
+                music_volume: self.settings.music_volume,
+                ..AudioSettings::default()
+            },
         );
         audio.update_source_positions(|source| {
             self.audio

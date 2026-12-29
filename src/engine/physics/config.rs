@@ -352,6 +352,15 @@ impl ShapeDef {
     }
 }
 
+/// Part of a fitted pickup's existing mass, concentrated at a point in its
+/// model-origin frame. This is installed stock data, never a map override.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PickupBallast {
+    pub fraction: f32,
+    pub position: [f32; 3],
+}
+
 /// A reusable physics profile. An absent placement profile keeps static behavior.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -363,6 +372,8 @@ pub struct PhysicsDef {
     pub shape: Option<ShapeDef>,
     /// Total body mass in kilograms; finite `0.001..=1000`.
     pub mass_kg: f32,
+    #[serde(skip)]
+    pub(crate) ballast: Option<PickupBallast>,
     /// Contact friction coefficient; finite `0..=2`.
     pub friction: f32,
     /// Contact bounce coefficient; finite `0..=1`.
@@ -391,6 +402,7 @@ impl Default for PhysicsDef {
             motion: BodyMotion::Fixed,
             shape: None,
             mass_kg: 1.0,
+            ballast: None,
             friction: 0.6,
             restitution: 0.05,
             linear_damping: 0.1,
@@ -437,6 +449,15 @@ impl PhysicsDef {
         }
         if self.pickup && self.motion != BodyMotion::Dynamic {
             return Err("physics pickup requires dynamic motion".to_string());
+        }
+        if let Some(ballast) = self.ballast
+            && (!(self.pickup && ballast.fraction > 0.0 && ballast.fraction < 1.0)
+                || ballast
+                    .position
+                    .iter()
+                    .any(|v| !v.is_finite() || v.abs() > MAX_SHAPE_LENGTH_M))
+        {
+            return Err("pickup ballast requires a mass fraction strictly between 0 and 1 and a finite model position within 100 metres".into());
         }
         if self.npc_only_movement && self.motion != BodyMotion::Dynamic {
             return Err("NPC-only movement requires an unlocked dynamic physics profile".into());
