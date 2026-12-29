@@ -1775,8 +1775,8 @@
     ]
   },
   "environments/beach/props/dock.glb": {
-    "sha256": "b4562eeccc43dfed45ebb8ee67d095517f9b28adfe43dd28617f723f77df744d",
-    "triangles": 1230,
+    "sha256": "3726301829880a9c36ed0eb2e7122eeb1565939bc9427e426a6ded94694ded91",
+    "triangles": 1022,
     "texture_edge": 1024,
     "identities": [
       "beach:dock"

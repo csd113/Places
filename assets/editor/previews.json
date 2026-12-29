@@ -610,7 +610,7 @@
   },
   "beach:dock": {
     "path": "editor/previews/118456360178b8fa92072512.webp",
-    "sha256": "b4562eeccc43dfed45ebb8ee67d095517f9b28adfe43dd28617f723f77df744d",
+    "sha256": "3726301829880a9c36ed0eb2e7122eeb1565939bc9427e426a6ded94694ded91",
     "source": "environments/beach/props/dock.glb"
   },
   "beach:fish": {
