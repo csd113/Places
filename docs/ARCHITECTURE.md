@@ -15,6 +15,11 @@ and editor use the same [real-time lighting](ENGINE.md#real-time-lighting)
 on this geometry. The **asset catalog** is
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
+[Worn finishes](ENGINE.md#worn-surface-materials) are separate materials
+with their own previews, relief and UV response where applicable.
+The [Beach guide](ENGINE.md#beach-assets) covers coastal surfaces and rigs.
+The [Frutiger Aero guide](ENGINE.md#frutiger-aero-assets) covers the panel
+grid, fitted artwork and paired door placements.
 Level loading shares the runtime CPU workers across independent image decodes.
 Graphics changes also prepare textures for players and other characters that
 will stay in the world when the renderer switches quality.
@@ -243,6 +248,8 @@ The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
+The [game](GAME.md#the-play-loop) separates overlapping interaction
+names in the HUD after testing visibility in the world.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
 surface across mesh boundaries during geometry preparation.
 [Real-time lighting](ENGINE.md#real-time-lighting) owns placement, visibility,
@@ -277,9 +284,8 @@ a larger main-view index, smaller workgroups for the first pass and a
 specialized [opaque shader](../src/engine/render/wgpu/world_fragment.wgsl)
 when the receiver answers are available.
 
-Shared geometry code matches
-[floor and ceiling edges](../src/engine/render/common/contact.rs)
-and closes [door panel joints](../src/engine/render/common/doors.rs)
+Shared geometry code matches [clipped grid edges](../src/engine/render/common/contact.rs),
+splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)
 for drawing and lighting. The [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl)
 checks live geometry when smoothing conflicts with full shadow coverage
 at a contact.

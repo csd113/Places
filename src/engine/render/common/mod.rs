@@ -1811,8 +1811,8 @@ struct SurfaceGrid<'a, Y: Fn(f32, f32) -> f32> {
     /// constant; a ceiling built on a gable profile returns the profile height,
     /// so the mesh conforms to the same function lighting and collision use.
     y_at: Y,
-    /// Ceilings run the opposite winding to floors so they face down.
-    ceiling: bool,
+    /// Downward-facing grids join the tops of the walls below them.
+    ceiling: Option<&'a contact::WallTops>,
     /// `Some((label, cell_labels))` emits only the cells carrying that label and
     /// never merges across a label boundary, which is what gives a floor patch
     /// or floor region its exact rectangular edge. `None` emits every cell.
@@ -1955,7 +1955,7 @@ fn emit_surface_grid(
             let (Some(&az), Some(&bz)) = (zs.get(iz), zs.get(iz1.saturating_add(1))) else {
                 continue;
             };
-            let xz = if ceiling {
+            let xz = if ceiling.is_some() {
                 [[ax, az], [bx, az], [bx, bz], [ax, bz]]
             } else {
                 [[ax, bz], [bx, bz], [bx, az], [ax, az]]
@@ -1967,12 +1967,7 @@ fn emit_surface_grid(
         }
     }
     if let Some(index) = contacts {
-        let kind = if ceiling {
-            PatchKind::Ceiling
-        } else {
-            PatchKind::Floor
-        };
-        contact::clip_surface_grid(index, vertices, first, kind);
+        contact::clip_surface_grid(index, vertices, first, ceiling);
     }
 }
 

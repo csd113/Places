@@ -8,6 +8,7 @@ use crate::engine::{
     spatial::Aabb,
 };
 use glam::Vec3;
+use std::collections::HashMap;
 
 /// Horizontal room surfaces have different clipping rules from vertical trim.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -767,6 +768,112 @@ pub(super) fn clip_quad(
     }
 }
 
+// A plane through the origin has a single key even when a cut produces −0.
+fn coordinate(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
+/// Index the upper edges of vertical faces after openings, finish runs and
+/// contacts have split them. Only a ceiling edge in that wall plane can join.
+#[derive(Default)]
+pub(super) struct WallTops {
+    along_x: HashMap<u32, Vec<(Vec3, Vec3)>>,
+    along_z: HashMap<u32, Vec<(Vec3, Vec3)>>,
+}
+
+impl WallTops {
+    pub(super) fn add(&mut self, vertices: &[Vertex]) {
+        for &[a, b, c, _, _, d] in vertices.as_chunks::<6>().0 {
+            let normal = Vec3::from_array(quad_normal([a.pos, b.pos, c.pos, d.pos]));
+            if normal.y != 0.0 {
+                continue;
+            }
+            for (start, end) in perimeter(&[a, b, c, d]) {
+                let from = Vec3::from_array(start.pos);
+                let to = Vec3::from_array(end.pos);
+                // The inside of the face is below its upper boundary.
+                if normal.cross(difference(to, from)).y >= 0.0 {
+                    continue;
+                }
+                let ends = if coordinate(from.z) == coordinate(to.z) {
+                    self.along_x.entry(coordinate(from.z)).or_default()
+                } else if coordinate(from.x) == coordinate(to.x) {
+                    self.along_z.entry(coordinate(from.x)).or_default()
+                } else {
+                    continue;
+                };
+                ends.extend([(from, to), (to, from)]);
+            }
+        }
+    }
+
+    fn candidates(&self, start: Vec3, end: Vec3) -> &[(Vec3, Vec3)] {
+        let matches = if coordinate(start.z) == coordinate(end.z) {
+            self.along_x.get(&coordinate(start.z))
+        } else if coordinate(start.x) == coordinate(end.x) {
+            self.along_z.get(&coordinate(start.x))
+        } else {
+            None
+        };
+        matches.map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Independent cuts of one boundary can round to different positions. The
+/// opposite end might itself be split, so require overlapping edge directions,
+/// not identical lengths. Only the position is shared between incident faces.
+fn match_clipped_corners(pieces: &mut [(Vec<Vertex>, Vec3)], cuts: &mut [(Vec3, Vec3)]) {
+    cuts.sort_unstable_by(|(a, _), (b, _)| {
+        a.x.total_cmp(&b.x)
+            .then_with(|| a.z.total_cmp(&b.z))
+            .then_with(|| a.y.total_cmp(&b.y))
+    });
+    let key = |point: Vec3| point.to_array().map(coordinate);
+    let mut matches = HashMap::new();
+    let margin = CONTACT_POINT_SQUARED.sqrt();
+    for (index, &(start, end)) in cuts.iter().enumerate() {
+        let edge = difference(end, start);
+        let representative = matches.get(&key(start)).copied().unwrap_or(start);
+        // Long runs of grid cells share one X. Within that run the Z
+        // order bounds the search, but the next X may also be in range.
+        let later = cuts.get(index.saturating_add(1)..).unwrap_or_default();
+        let (aligned, other_x) = later
+            .split_at(later.partition_point(|(point, _)| point.x.to_bits() == start.x.to_bits()));
+        let same = aligned.iter().take_while(|(p, _)| p.z - start.z <= margin);
+        let near = other_x.iter().take_while(|(p, _)| p.x - start.x <= margin);
+        for &(point, adjacent) in same.chain(near) {
+            if point == start
+                || difference(point, representative).length_squared() > CONTACT_POINT_SQUARED
+            {
+                continue;
+            }
+            let other = difference(adjacent, point);
+            if edge.dot(other) > 0.0
+                && edge.cross(other).length_squared()
+                    <= CONTACT_POINT_SQUARED * edge.length_squared().max(other.length_squared())
+            {
+                // Sorted order selects a single endpoint independently of
+                // which polygon the clipper visited first.
+                let _entry = matches.entry(key(point)).or_insert(representative);
+            }
+        }
+    }
+    if matches.is_empty() {
+        return;
+    }
+    let joined = |point| matches.get(&key(point)).copied().unwrap_or(point);
+    for (piece, _) in pieces {
+        for corner in piece {
+            corner.pos = joined(Vec3::from_array(corner.pos)).to_array();
+        }
+    }
+    for (point, adjacent) in cuts.iter_mut() {
+        *point = joined(*point);
+        *adjacent = joined(*adjacent);
+    }
+    cuts.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x));
+}
+
 /// Merge boundaries and contact cuts can both split just one side of a
 /// shared edge. After projection a long edge and a row of shorter ones
 /// can round to different pixels. Match the cuts within one material grid
@@ -775,8 +882,13 @@ pub(super) fn clip_surface_grid(
     contacts: &Contacts,
     vertices: &mut Vec<Vertex>,
     first: usize,
-    kind: PatchKind,
+    ceiling: Option<&WallTops>,
 ) {
+    let kind = if ceiling.is_some() {
+        PatchKind::Ceiling
+    } else {
+        PatchKind::Floor
+    };
     let Some(grid) = vertices.get(first..) else {
         return;
     };
@@ -792,14 +904,17 @@ pub(super) fn clip_surface_grid(
     if pieces.len() > 1 {
         for (piece, _) in &pieces {
             for (a, b) in perimeter(piece) {
-                cuts.push((a, Vec3::from_array(b.pos)));
-                cuts.push((b, Vec3::from_array(a.pos)));
+                let start = Vec3::from_array(a.pos);
+                let end = Vec3::from_array(b.pos);
+                cuts.extend([(start, end), (end, start)]);
             }
         }
-        cuts.sort_unstable_by(|a, b| a.0.pos[0].total_cmp(&b.0.pos[0]));
+        match_clipped_corners(&mut pieces, &mut cuts);
     }
     for (mut piece, normal) in pieces {
-        if !cuts.is_empty() && emit_joined_piece(vertices, &piece, &cuts, normal) {
+        if (!cuts.is_empty() || ceiling.is_some())
+            && emit_joined_piece(vertices, &piece, &cuts, ceiling, normal)
+        {
             continue;
         }
         emit_clipped_piece(vertices, &mut piece, normal);
@@ -820,7 +935,8 @@ const CONTACT_POINT_SQUARED: f32 = 4.0e-10;
 fn emit_joined_piece(
     vertices: &mut Vec<Vertex>,
     piece: &[Vertex],
-    cuts: &[(Vertex, Vec3)],
+    cuts: &[(Vec3, Vec3)],
+    ceiling: Option<&WallTops>,
     normal: Vec3,
 ) -> bool {
     let mut ring = Vec::with_capacity(piece.len());
@@ -837,11 +953,12 @@ fn emit_joined_piece(
         let on_line = |delta: Vec3| {
             delta.cross(edge).length_squared() <= CONTACT_POINT_SQUARED * length_squared
         };
-        let left = cuts.partition_point(|(v, _)| v.pos[0] < origin.x.min(end.x) - margin);
-        let right = cuts.partition_point(|(v, _)| v.pos[0] <= origin.x.max(end.x) + margin);
+        let left = cuts.partition_point(|(v, _)| v.x < origin.x.min(end.x) - margin);
+        let right = cuts.partition_point(|(v, _)| v.x <= origin.x.max(end.x) + margin);
         splits.clear();
-        for &(vertex, adjacent) in cuts.get(left..right).unwrap_or_default() {
-            let point = Vec3::from_array(vertex.pos);
+        let local = cuts.get(left..right).unwrap_or_default();
+        let walls = ceiling.map_or(&[][..], |tops| tops.candidates(origin, end));
+        for &(point, adjacent) in local.iter().chain(walls) {
             let delta = difference(point, origin);
             let t = delta.dot(edge);
             if t > 0.0
@@ -850,8 +967,12 @@ fn emit_joined_piece(
                 && difference(point, end).length_squared() > CONTACT_POINT_SQUARED
                 && on_line(delta)
                 && on_line(difference(adjacent, origin))
-                && !piece.contains(&vertex)
+                && !piece.iter().any(|v| Vec3::from_array(v.pos) == point)
             {
+                // Share only the endpoint. A wall has a different tile frame
+                // and vertex tint from the ceiling that meets it.
+                let mut vertex = interpolate(start_vertex, end_vertex, t / length_squared);
+                vertex.pos = point.to_array();
                 splits.push((t, vertex));
             }
         }

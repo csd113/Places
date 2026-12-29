@@ -633,10 +633,17 @@ To repair a barricade in Quick Test or in game, pick up a loose board with
 the board in your hands. Aim away from the slot to drop it, or left-click to
 throw it.
 
-The material picker defaults to **24 small tiles in four rows**; Tiles: Medium
-shows 15 in three rows. Search, theme filtering, paging, keyboard focus and the
-current assignment remain visible. The missing Backrooms swatches use the same
-committed 160x120 texture-and-tint previews as the rest of the catalog. Focus a tile to read its complete name/ID.
+The material picker shows **24 small tiles in four rows** by default.
+Medium tiles show 15 in three rows. Each 160 × 120 preview includes
+the material tint. Focus a tile to read its full name and ID.
+
+To choose a [worn finish](ENGINE.md#worn-surface-materials), select a
+surface and search Materials for `damaged`. Filter by theme or search
+for a finish such as `Chipped`. Choose the tile and use **Apply**.
+Save the project to keep that selection when you reopen it. Other
+surfaces keep their existing finishes. For dry olive carpet, search
+for **Clean Olive Carpet**.
+
 The desktop layout anchors panels to the actual window edges, uses spare space
 for the viewport and derives control density from logical window size. Pointer
 conversion uses the drawable separately, including doubled-density Retina math.

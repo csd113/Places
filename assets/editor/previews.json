@@ -580,217 +580,217 @@
   },
   "beach:bunting": {
     "path": "editor/previews/985883521b056c8c5b1da09f.webp",
-    "sha256": "2781cb30840f409f565f2b8d7571f98a1fba59e6ed2fbdf616c84d72cb64a3ab",
+    "sha256": "7ecbcf7b3d3ea8d07149927a375aef94fb94d22e0fdeb71e760b7092257c693e",
     "source": "environments/beach/props/bunting.glb"
   },
   "beach:coastal_rock": {
     "path": "editor/previews/972f83bc82259e111c6564e7.webp",
-    "sha256": "cdb0e0a7bac804f318ddef1a236ff5de742ba1a2ae1c73f0a936a105d1abfda2",
+    "sha256": "825f25bcb84d8f6e08a46fa53a02c98c0a5bdcd3e35c78ee05d16f1050b84479",
     "source": "environments/beach/props/coastal_rock.glb"
   },
   "beach:coastal_rock_wide": {
     "path": "editor/previews/f02c02ecaf397ce310328e0d.webp",
-    "sha256": "cbb3aa060e87fd18404b0d7a931e1b0d6f23d487b6344bab1d402ed9bff2e340",
+    "sha256": "94fbe3ab710e4c312a5504175dbc6ed4d0fd0c2e53fd2c4af22bf46aadb1fe03",
     "source": "environments/beach/props/coastal_rock_wide.glb"
   },
   "beach:cove_foam": {
     "path": "editor/previews/4f04cdffb296da7c5b5a2f0f.webp",
-    "sha256": "3a7eb28b1d97b83bd0d5ac2e535ea8e797559f4bc790142cd6c799a02c44e8d9",
+    "sha256": "41b0aee4f11f2f72aa14183da91a9934a7e7ae01e282763f6025022037b926f5",
     "source": "environments/beach/props/cove_foam.glb"
   },
   "beach:crab": {
     "path": "editor/previews/1264de8ddea94aae5d7a8f46.webp",
-    "sha256": "2dc131e291844b28dd0fdd68dfe2a8eba85e6a8bfe9f0039211ba3acdd6dd9c3",
+    "sha256": "c9e31def8037fc52a30ebcf12a98a48c792f15b4fa68f61a06ef14096e9b68af",
     "source": "entities/beach_crab/model/beach_crab.glb"
   },
   "beach:crate": {
     "path": "editor/previews/fef849255544f6600f3fccbe.webp",
-    "sha256": "27cd3ebf6144ee8d1e055da3b162cff99b0ac1494c9efe0bc8340728f5c1d60b",
+    "sha256": "b42b3c1d52a8e78e6d4164efddee13fcd86c114a7352b66ceb869530fcff5c4e",
     "source": "environments/beach/props/crate.glb"
   },
   "beach:dock": {
     "path": "editor/previews/118456360178b8fa92072512.webp",
-    "sha256": "83ec6ba1cd117a27d6e445c137056459c0dc5d5a7e27eccfdbdae1e8df1a589b",
+    "sha256": "3726301829880a9c36ed0eb2e7122eeb1565939bc9427e426a6ded94694ded91",
     "source": "environments/beach/props/dock.glb"
   },
   "beach:fish": {
     "path": "editor/previews/3f5b304866240d60fdcbbf4e.webp",
-    "sha256": "9ca6cab085d6502e7349a9db02a21af36c65f339baaf29893003f4413278eff2",
+    "sha256": "33100f07b1809dff28d544365310b7cf0aaf5380cc92f97243839b552df81e75",
     "source": "entities/beach_fish/model/beach_fish.glb"
   },
   "beach:foam_01": {
     "path": "editor/previews/4a121bddaf87afb94584a7f5.webp",
-    "sha256": "3f956cfd05d943b5048792bf7e589feb296cdf7a2b81c6bcef9b856ce46d6395",
+    "sha256": "da7ae094583491bdb818ea6d4bb9547fba3835a35da58e45d1b7b7e6e0479975",
     "source": "environments/beach/textures/water/foam_01.webp"
   },
   "beach:grass_01": {
     "path": "editor/previews/3e401b0aa5b6293ed6e62d5b.webp",
-    "sha256": "e4870b1e47ebfcbf35659fbf836c45f3f43a4b33f22fb1e49ed7aa406ec1f403",
+    "sha256": "438efa1c9ffe3400217bb0991464b2f3abd94a8d688058676cd193971023b13c",
     "source": "environments/beach/textures/floors/grass_01.webp"
   },
   "beach:grassy_bank": {
     "path": "editor/previews/bfef0804f30b6f31c82b4278.webp",
-    "sha256": "4af109df9bf5813e0106abe3efaa30ef199ca0d4f42187487cdfe48e7801053c",
+    "sha256": "2c7ed6d26eafa75220f8ad9e74fac6039ccc1f4a20af17b533947bcfe062ad04",
     "source": "environments/beach/props/grassy_bank.glb"
   },
   "beach:hut_brown": {
     "path": "editor/previews/cdabab4f1a646df1e9cabe9a.webp",
-    "sha256": "0d06713338fbd4a2e82edab9dc2e806b68c7054a289a9c188dffb14f42913d90",
+    "sha256": "80962e84940ceaa195dac5df87c494c00a4e8b3121161dca9a5211919af924ea",
     "source": "environments/beach/props/hut_brown.glb"
   },
   "beach:island": {
     "path": "editor/previews/774befacc50cebb736e01cfd.webp",
-    "sha256": "6e511a3f252f6975dcbaa0f327366b4e897da9115d0dd2d5acb158fa2edd4e09",
+    "sha256": "270855449ac4788ee2e5a0d52387cf53723e505fe777655e09b137dcddd82f2d",
     "source": "environments/beach/props/island.glb"
   },
   "beach:kiosk": {
     "path": "editor/previews/e9cdd511476c0f6f151ced0a.webp",
-    "sha256": "266967188756a7825cae7cd96fd6436cb24874b111d394d08b667c44f19c0c87",
+    "sha256": "41deab704971840e15feff0d14e0460ec88a851679328a6885bcc57e623247f7",
     "source": "environments/beach/props/kiosk.glb"
   },
   "beach:lighthouse": {
     "path": "editor/previews/9ea6626d037158c226ef1853.webp",
-    "sha256": "ec18f2eeecf27484a0a6c96cea2a40b92cf7e53278b15738a26543c67048b63c",
+    "sha256": "9112de236f2a0519fe37dbb0e884048f5170b6fbfe3f2d20a7495868eec806be",
     "source": "environments/beach/props/lighthouse.glb"
   },
   "beach:lounge_chair": {
     "path": "editor/previews/fe9e75c9c30c25ad456751ea.webp",
-    "sha256": "62fd45b35ff3822d88300803bd2cf0bffa722a35045e61f5c168b680543db28e",
+    "sha256": "6ddd405c3e71a28de5d9a6f8951096c85922c63bd7d53b2d809c609ec0f57534",
     "source": "environments/beach/props/lounge_chair.glb"
   },
   "beach:palm": {
     "path": "editor/previews/242d6e2e6f8c9327799a0471.webp",
-    "sha256": "4c9e4dd52cbf9b4f6c9cb961ebabd4742d0b736572662b994042138ef0fe8408",
+    "sha256": "fb7f5d03ee1c0ebc428b34a1c61a521041713d7c9b21c4dc2d3faea54c4c4375",
     "source": "environments/beach/props/palm.glb"
   },
   "beach:palm_leaf_01": {
     "path": "editor/previews/18b4e6c191dd85b56cc21e8b.webp",
-    "sha256": "78b351c245e0d603228d001b30652e44ccc42d08e18dc759e137ee3e82540d50",
+    "sha256": "0df212af1b95738585b15ae360b5137c99199090a5ac182a85a450dc28e5d7d6",
     "source": "environments/beach/textures/walls/palm_leaf_01.webp"
   },
   "beach:palm_small": {
     "path": "editor/previews/53518b60977700077cafbe5e.webp",
-    "sha256": "ed3d268f8d477612cbb2e1feee1f6fa7add3df009e4145ef674b9ac06a74066b",
+    "sha256": "175659b7f3a5454d084594fba8e9a6441b2904ce94d04443265e13a8c28d47ad",
     "source": "environments/beach/props/palm_small.glb"
   },
   "beach:palm_trunk_01": {
     "path": "editor/previews/7dd6903ec4d9d95538dd5f95.webp",
-    "sha256": "a4c0fb5016da53f16376a3a03a02acdc04d95182d3a16fb9dab823f9d3ca2794",
+    "sha256": "856cdcbd168d170e260299d7ab1b507b7364735669f4109cf2ed9f408a3ea683",
     "source": "environments/beach/textures/walls/palm_trunk_01.webp"
   },
   "beach:rock_01": {
     "path": "editor/previews/0b4ded24f7252d96bf926017.webp",
-    "sha256": "594163eb683ac706eba4e19a911b81b336c45b43ea9ec1380202d20aaf2f7321",
+    "sha256": "c205b7a6b1a5a5ff25992adc90d47cf19361ddd8e132b75395151d0e3d801817",
     "source": "environments/beach/textures/walls/rock_01.webp"
   },
   "beach:roof_yellow_01": {
     "path": "editor/previews/784d18631ce814d2f825ef42.webp",
-    "sha256": "dd27b87fe58285b7ce570680c453187d582e116dc99aaceef61393961fe7ffae",
+    "sha256": "2b9dabce2c335cdc906d3872797e32fb346d1217b0bf11012fdcde0f96538785",
     "source": "environments/beach/textures/ceilings/roof_yellow_01.webp"
   },
   "beach:sand_01": {
     "path": "editor/previews/82f7d1051ab0152a175856e9.webp",
-    "sha256": "f3ab291e6919ff4d44e8969f69c6122612639e53c98114ad62cc30bb6cadeef4",
+    "sha256": "a6d0029299bded7aefdafd9c9f49af51f94d7418e40434fa2d287012353d9ac7",
     "source": "environments/beach/textures/floors/sand_01.webp"
   },
   "beach:sand_patch": {
     "path": "editor/previews/323a93a8fbf28b345db3f4e3.webp",
-    "sha256": "4a1bac344e7933fe69853903f99a10aa0e86b5542d56984c7a7b286903bbc113",
+    "sha256": "093c4d38c44f3f20b00e1a6bee470a12b9cb95730fee96883aa570dcff0dc89f",
     "source": "environments/beach/props/sand_patch.glb"
   },
   "beach:sea_arch": {
     "path": "editor/previews/3fb0d890600e3388c3418a67.webp",
-    "sha256": "6bbe54f5d06067febba891814689917924ca796a94a588a8cee0b38da32862db",
+    "sha256": "3649bef1a839455d3637af76a541348a59102bb722bab536f70ee250b5db99b9",
     "source": "environments/beach/props/sea_arch.glb"
   },
   "beach:seagull": {
     "path": "editor/previews/58f364a9981e2b03de4a2fdf.webp",
-    "sha256": "81d1c2e5726cf66132b8dbec6fc332c33bda508320d719bbb604b8245723605a",
+    "sha256": "b6953509ff949d9710306bce1b138789dc06d8d5ffb166c08dd95a4a46357a30",
     "source": "entities/beach_seagull/model/beach_seagull.glb"
   },
   "beach:shoreline_foam": {
     "path": "editor/previews/c89a88ef04eebc0d89d579ea.webp",
-    "sha256": "665847327a97027206edea1e193fc5f64d31ec263759fca364a2412a5f53ff55",
+    "sha256": "85b5696e15cae879177f7c4f5e038d599cd64d4943f742b1d80166d80bd45829",
     "source": "environments/beach/props/shoreline_foam.glb"
   },
   "beach:signpost": {
     "path": "editor/previews/910fdadef50897d0d13730ad.webp",
-    "sha256": "41289de50ac294af8ad07f2bc2352c707f504d000524978778ae56fb8b19cd0c",
+    "sha256": "606d4c9f3a152132400685f654e6e023e58b948bd22e66471636792ce3febcdf",
     "source": "environments/beach/props/signpost.glb"
   },
   "beach:stilt_house_blue": {
     "path": "editor/previews/87d2e731bf1e2c073d860c46.webp",
-    "sha256": "3768bf9c2d8cd2f24695eeaaa3517d4da3ef82e3f02a7576e7d813b4e381048d",
+    "sha256": "71134f8ef36f9e1f8f3f69596dab33febb21abe25ae4942312e3e9c710b32ffc",
     "source": "environments/beach/props/stilt_house_blue.glb"
   },
   "beach:stucco_01": {
     "path": "editor/previews/f882a857a12aadc609e855bc.webp",
-    "sha256": "5d0150e93a38eee1ef1bbbecbbaf78efb979f03687142513b2a01a3edf5a485f",
+    "sha256": "f375af2fea5788bce451ba905454448d9c1e1611b6ec4e54c546757f7793924d",
     "source": "environments/beach/textures/walls/stucco_01.webp"
   },
   "beach:town_arch": {
     "path": "editor/previews/2a5e4aa2735c5001bbb641d4.webp",
-    "sha256": "c3d06479c3fc0fa53ea7c74ae1efe8338f3284290735f2a023df38e5693b2195",
+    "sha256": "788e971869deb44eb09c3bf56f39c2e0ad1e726f1ba100a1bd69f689522f4843",
     "source": "environments/beach/props/town_arch.glb"
   },
   "beach:town_house_blue": {
     "path": "editor/previews/8bce20572fdc75395dd1c279.webp",
-    "sha256": "8e21752aeadb5e5e82150d0e529895729b77cf2321d32126990f706309799051",
+    "sha256": "18f2d124107d84eda8fe5de49360f890a93407809e852d44499be89252898f21",
     "source": "environments/beach/props/town_house_blue.glb"
   },
   "beach:town_house_coral": {
     "path": "editor/previews/ebfd652bad1325dbe4adea0e.webp",
-    "sha256": "785a09fbd490fd210dc8f5716e58510443411cf471a6c67cc6dbc6df9a39e4fd",
+    "sha256": "5f39b1a837f134f041fefa45dd2c1126a131a64c50e63401d8ed71806fac8bc9",
     "source": "environments/beach/props/town_house_coral.glb"
   },
   "beach:town_house_cream": {
     "path": "editor/previews/dfbd6c6ba45772c496818df3.webp",
-    "sha256": "56f18bdc36fd32ffc336c75b101ac6e182c4cfb4dc825105fff8fdfb9bb5be51",
+    "sha256": "dd2e768d728ab0a3978f404d598a299e9f866ef2f5d704d71d63c424668de93a",
     "source": "environments/beach/props/town_house_cream.glb"
   },
   "beach:town_parapet": {
     "path": "editor/previews/321bfcdc7f64c3faba0f3995.webp",
-    "sha256": "9b11447a1cee4801b8b8a98d622745e6a5425ba16191794046b1f3775a6687c7",
+    "sha256": "cac8667e668b7457098a11ede96517e6bad055cb616ebeeff751a1617ec60492",
     "source": "environments/beach/props/town_parapet.glb"
   },
   "beach:town_shrub": {
     "path": "editor/previews/62a87d1d20d58619ed65ccd2.webp",
-    "sha256": "6c249df15c399006075d86b7cdc46d33705e6a03ab14d37e764f0a301c521f56",
+    "sha256": "85932530a7cf736485769d938fb5b918e978cb88dbc7f214bd6cf519b889a2fe",
     "source": "environments/beach/props/town_shrub.glb"
   },
   "beach:town_stairs": {
     "path": "editor/previews/bd57f02454c8efd15e347789.webp",
-    "sha256": "a7e17b235cdbd959aa45d2c062f247753893f09b923a228696074214aa140313",
+    "sha256": "218ffa9d3c60007e006af8a598adc0121f9dfcd17125634939f576ba20920e3d",
     "source": "environments/beach/props/town_stairs.glb"
   },
   "beach:town_terrace": {
     "path": "editor/previews/17af7d418ffc385d37a14c46.webp",
-    "sha256": "31a215a58001468b4c3bc16d77f294e7ba7f0eaf613d097e2857d66dc345f2f6",
+    "sha256": "573922b27c8724482a55227dafb50912bc8a1f4c16eade85a2abf324440f47b3",
     "source": "environments/beach/props/town_terrace.glb"
   },
   "beach:town_terrace_base": {
     "path": "editor/previews/0606c1f02fc7344be2c1972b.webp",
-    "sha256": "28b7d3201f7851440157c12100d5a093e8c32f61e7b61863a53da627eb6d4e55",
+    "sha256": "da28a39b9236070c7de978bdc5de88e1a3b8aaf3fb89b79209f5530267840747",
     "source": "environments/beach/props/town_terrace_base.glb"
   },
   "beach:umbrella": {
     "path": "editor/previews/d71f523d59ee5de4893a6b48.webp",
-    "sha256": "c35eb6f1aee0d4869852907e2aa41af8d847b3214dc1e383e68c502d3b1116d2",
+    "sha256": "274db11b59474eff65c0103883a472d3ceaf944b729d1d94553e08a5b017325a",
     "source": "environments/beach/props/umbrella.glb"
   },
   "beach:water_deep_01": {
     "path": "editor/previews/fc0b80f5d8d3c1caca5d8e59.webp",
-    "sha256": "deaacf2d3ddaf1a30ffd6a59f04cdf55e417fd45efc69d32724b6dc2174c96c1",
+    "sha256": "586b3469b534851699feca67d6513cde2a3c15859a88938e788f9e7dbc706278",
     "source": "environments/beach/textures/water/water_01.webp"
   },
   "beach:water_shallow_01": {
     "path": "editor/previews/943bd241747dacb10c952d42.webp",
-    "sha256": "deaacf2d3ddaf1a30ffd6a59f04cdf55e417fd45efc69d32724b6dc2174c96c1",
+    "sha256": "586b3469b534851699feca67d6513cde2a3c15859a88938e788f9e7dbc706278",
     "source": "environments/beach/textures/water/water_01.webp"
   },
   "beach:wood_plank_01": {
     "path": "editor/previews/f98c42947fddbec5cb0ddb50.webp",
-    "sha256": "2a595c8849c59c7c72867c16f2f89071d800cbf8de7148c8d43259b5bdf276a1",
+    "sha256": "5f74da32c1edff49b6ce8ecd373ed98b9e1e93b83caacc30f9e98be33299ef94",
     "source": "environments/beach/textures/floors/wood_plank_01.webp"
   },
   "carved-pumpkin": {
@@ -1045,7 +1045,7 @@
   },
   "core:cardboard_box": {
     "path": "editor/previews/ec94c865a5e8a8531ad1f728.webp",
-    "sha256": "e9a34e0016a85f58166caf42e8c7505466ea856899235b8c691ecd7733479002",
+    "sha256": "6db29d89b2dba2bf38b77345e4e43b9474d00639287e3000fcbed8dca6ed742f",
     "source": "shared/props/cardboard_box.glb"
   },
   "core:carpet_beige_01": {
@@ -1532,177 +1532,177 @@
   },
   "frutiger_aero:accent_panel": {
     "path": "editor/previews/465bdc0c7cf211e7e1a620c8.webp",
-    "sha256": "5c5a594a6bbd6abf840dd6986e34126c0b9edc6c32f9d23f5f41899de0704835",
+    "sha256": "a479ef37f10f0bd8ff2ff7ef00c9aa8e69e2d8b7d0c0f84faab8713617b55aea",
     "source": "environments/frutiger_aero/props/accent_panel.glb"
   },
   "frutiger_aero:aqua_tile_01": {
     "path": "editor/previews/06c72625f18fd02c1a955094.webp",
-    "sha256": "7e8e224064ba8649d189aa78f45b109261ccb3e872735e546f197732f7ba745b",
+    "sha256": "db9b1e89b036abd77cb0d9332f8cc77185577ef166ce94b9230934d25d64fe55",
     "source": "environments/frutiger_aero/textures/floors/aqua_tile_01.webp"
   },
   "frutiger_aero:atrium_dome": {
     "path": "editor/previews/46bd719e110207d28329499f.webp",
-    "sha256": "d8b7cbcb296b8a300380ac2f9838295afeb10f236f5d3418aba9c7cf003e8fa6",
+    "sha256": "9a82d0e2c6074647ff5d5b57f2fb30258c7ff83bd19d8c76f52e7d4bcb645600",
     "source": "environments/frutiger_aero/props/atrium_dome.glb"
   },
   "frutiger_aero:banner_atrium": {
     "path": "editor/previews/8cf0d8f758645c1b5c2274d6.webp",
-    "sha256": "41e87caf72e8b6fb4186b804836c4d2ffc7370f21b5a040687fef1987194d355",
+    "sha256": "4c35bd69aebaa533bf70ca6766401c6813c3756bb22d56aa2f760cff6eca754f",
     "source": "environments/frutiger_aero/props/banner_atrium.glb"
   },
   "frutiger_aero:banner_corridor": {
     "path": "editor/previews/382680e70eec93fbce2ccc99.webp",
-    "sha256": "6cb0467e5a5da77b8d67e8dd9a12d2f01c0315811b986a2507e67dba93508d02",
+    "sha256": "7da3aae8b10d66b1270c33871508f93891d468b44970c54e9a0e5dad3a1b4511",
     "source": "environments/frutiger_aero/props/banner_corridor.glb"
   },
   "frutiger_aero:banner_reception": {
     "path": "editor/previews/2ab07f40f43c9aa41e2f76d4.webp",
-    "sha256": "4a0dd8031486e61509c784e31b210fac90161f89b2fe2c55960213f9b95d9aed",
+    "sha256": "151be2904b744ba908472d258e6f42c7095fc9f28f761f0f47346965c6b2d9e3",
     "source": "environments/frutiger_aero/props/banner_reception.glb"
   },
   "frutiger_aero:bubble_sculpture": {
     "path": "editor/previews/06f57b3ebef34de4230e4bbc.webp",
-    "sha256": "bf8281965b092718dd3e70203cb8939fff13e7d3ef9b5341a2a8bdde468e7c2c",
+    "sha256": "e586cf3fac852fd3cb04b0d3044511f8616eacbe72034c4ce01e7af0948fdd10",
     "source": "environments/frutiger_aero/props/bubble_sculpture.glb"
   },
   "frutiger_aero:ceiling_ring": {
     "path": "editor/previews/4bfc55f77fa9972df45f7603.webp",
-    "sha256": "7879e2fb155422c2f85d1894cc47a13fecfcf23a155c0090b3042d99b3234425",
+    "sha256": "c12dec500144ccca5eb398f0aaeb55b8285359a4f805d631b56b91099d563110",
     "source": "environments/frutiger_aero/props/ceiling_ring.glb"
   },
   "frutiger_aero:city_backdrop": {
     "path": "editor/previews/96ad18950f23c331cf5687ad.webp",
-    "sha256": "4c6ff93a60f3519c3d7f6edefeb45010aadae5423617e2a3285d15d57b1f205e",
+    "sha256": "ffd779e1fce043b742c31632148f67c8b5756732d7a4c1ac580463a517fbdbba",
     "source": "environments/frutiger_aero/props/city_backdrop.glb"
   },
   "frutiger_aero:cyan_glass_01": {
     "path": "editor/previews/041632ec791eb841c270a63b.webp",
-    "sha256": "58cce90026bf6571e229598e7265048039ed492f35e28e1897b48a815ac1a745",
+    "sha256": "472bae026402c84545975d2aa0d05ae7d9e9d82eb047b199a582c320c0601a2c",
     "source": "environments/frutiger_aero/textures/walls/cyan_glass_01.webp"
   },
   "frutiger_aero:cyan_water_01": {
     "path": "editor/previews/8ce04e313d641e156382b777.webp",
-    "sha256": "59bf11cddcfc3f55a89ffecd9158a9ea8d9dded112b71d390da0c821827f51c6",
+    "sha256": "af784c7bcefba2036cc348de6b5b983c03e81abd0284dcde9b1e8394955bc3c8",
     "source": "environments/frutiger_aero/textures/water/cyan_water_01.webp"
   },
   "frutiger_aero:decal_atrium_banner_01": {
     "path": "editor/previews/618595508112b7d5ce96b246.webp",
-    "sha256": "4e315ae6eadaa44b7dae7c26e77f51e27e98ed01a76c949bb1db9a70f7eecb84",
+    "sha256": "9c44190cbe8883856c0ecbb469faf6a66871ca69aefcbcc2d27b3d1c6d3d5ea6",
     "source": "environments/frutiger_aero/decals/atrium_banner_01.webp"
   },
   "frutiger_aero:decal_corridor_typography_01": {
     "path": "editor/previews/e77e23ee1e281c40415e165c.webp",
-    "sha256": "ecc39d7931910fbf2a3ff5aac313cda18a147b635b888ea952cd41df3ec71fd0",
+    "sha256": "5f3f586d899b8d26b6739cf51c9a2d29ce13f9f82e085288bce44e8c23b7033c",
     "source": "environments/frutiger_aero/decals/corridor_typography_01.webp"
   },
   "frutiger_aero:decal_kiosk_typography_01": {
     "path": "editor/previews/161585be4c044059b52151cf.webp",
-    "sha256": "4101892b251dfaf3b7804e77d0cc74174a3e7dffff500f051fb750ee711b605d",
+    "sha256": "26cec087293d256e88022ca0364bf72f1b43b030ad285169faf168e5f4143d43",
     "source": "environments/frutiger_aero/decals/kiosk_typography_01.webp"
   },
   "frutiger_aero:decal_leaf_brand_01": {
     "path": "editor/previews/c64ddd246b39f9d26c8f4711.webp",
-    "sha256": "ab280a5397294ae6b5b86e4fd77a21aea67996ed1663b33605750e3068962eaa",
+    "sha256": "100bc1af03e8ea0c6207e4cfaf6ae083ae8aac2adeb7f763ac5ba07e21dff50b",
     "source": "environments/frutiger_aero/decals/leaf_brand_01.webp"
   },
   "frutiger_aero:decal_reception_banner_01": {
     "path": "editor/previews/f46f50df58657edd86e02971.webp",
-    "sha256": "ebd4f2d7ce0116539c3b292a5ebf0c4535712ecbd0f6e2c868852070e3c9830a",
+    "sha256": "a9f7a253a2b3bae5eb848e8fb2d1260f14793ff9f5a63ca1fadd02c08957148d",
     "source": "environments/frutiger_aero/decals/reception_banner_01.webp"
   },
   "frutiger_aero:display_kiosk": {
     "path": "editor/previews/db4f2ba27e1dc7592f45e5d0.webp",
-    "sha256": "fbb879c81a367bfe5c9d072cc90704facd8ea7be4dcc309b71adeb6ca103baf5",
+    "sha256": "d47edf80f3bea062501d842d4365d537d0d2d3a5b07138554e3aa0d0445d5895",
     "source": "environments/frutiger_aero/props/display_kiosk.glb"
   },
   "frutiger_aero:double_doors": {
     "path": "editor/previews/8d71e3b45e616cb1a3a67e04.webp",
-    "sha256": "53162bfa726631a0bc9d6f63a6c374e5b8d42afa298b43812733d0fbc9ceaf27",
+    "sha256": "c0f47ca9b38d6b8e6eec355b5c61908ffc9e18f7d47e960771673f9c60bcad8a",
     "source": "environments/frutiger_aero/props/double_doors.glb"
   },
   "frutiger_aero:double_doors_open": {
     "path": "editor/previews/681c75acbc14bcb9efba2575.webp",
-    "sha256": "aa3a95215a24b018ed3438f23485f875e1860dbaa8f84d4fda7fc1a7652bc54b",
+    "sha256": "a49daeafd7bf9cbce89fcfcffdcc1f15158cbac371fd7f53a40783e84c03ac3f",
     "source": "environments/frutiger_aero/props/double_doors_open.glb"
   },
   "frutiger_aero:fountain_basin": {
     "path": "editor/previews/3369a2137a9eb911bc5d94ce.webp",
-    "sha256": "52fe1bce28033d8ce5dbadb4552904c1b01835900dbb7800258254fc8214aba0",
+    "sha256": "6f29f9ef4ea9095dd100e89e1ec962808f09246ddfcb0ff48ec9383e21b3237a",
     "source": "environments/frutiger_aero/props/fountain_basin.glb"
   },
   "frutiger_aero:glass_canopy": {
     "path": "editor/previews/4c72ead7119d00e5dae4a3d1.webp",
-    "sha256": "d5ccf80259469662aaaca8992a084b87913c0b13ab3cdc38977792267124c0a7",
+    "sha256": "bab2d8923c0f2b54f41cb5fbb4fe01a638e13fa28fe128b35f797adc2f9dfee0",
     "source": "environments/frutiger_aero/props/glass_canopy.glb"
   },
   "frutiger_aero:glass_partition": {
     "path": "editor/previews/ce4e1ff801d9fb7479d3e21d.webp",
-    "sha256": "edc1e088cfea4fa940d9a32bf6279678d0ab27e30c80d55daaf57638dd1823bd",
+    "sha256": "2b015c7577f2b407cb204ef20d593bdcc2172538bb25745075a5d3ad85beb30f",
     "source": "environments/frutiger_aero/props/glass_partition.glb"
   },
   "frutiger_aero:green_backdrop": {
     "path": "editor/previews/6100f4f5c8895dc21206d7d9.webp",
-    "sha256": "73798bd42fd3806899c9475b775f53c24075cb20e8f660875ad2e30aec59e4af",
+    "sha256": "a337412320af6243c4997d1c256d267eff802e721cc32418d6a2e68b61c1b8ab",
     "source": "environments/frutiger_aero/props/green_backdrop.glb"
   },
   "frutiger_aero:light_pod": {
     "path": "editor/previews/7d708e7c09681c5a553d09a4.webp",
-    "sha256": "05443c217ad5912a17779c1e7df224b39ea7ce6db6fbf49c4fb9b759419a2207",
+    "sha256": "39bf8c602a32cd0e7a2c86b6ab66a46d694219a32b68ad2ae79d467d076c7977",
     "source": "environments/frutiger_aero/props/light_pod.glb"
   },
   "frutiger_aero:lime_arch": {
     "path": "editor/previews/4d6f64e7c0b660a78990f77a.webp",
-    "sha256": "90ee2765ff08f093d64aaa2400b9358844205907823b1f1584bc80666582b036",
+    "sha256": "3d0eafc31c86760ad16df858aca16884baabff725e0239c276764c8ce2135ce0",
     "source": "environments/frutiger_aero/props/lime_arch.glb"
   },
   "frutiger_aero:portal_spandrel": {
     "path": "editor/previews/d42f366b1ab5109aa5c72177.webp",
-    "sha256": "250929ca94120126f293f80116ce94a440d72f0ed65f0da64fe8b7022831d451",
+    "sha256": "9525d831f27ae90c1ddd9ecd5f0e391ece663189620b3cdc200c118f989de57f",
     "source": "environments/frutiger_aero/props/portal_spandrel.glb"
   },
   "frutiger_aero:reception_counter": {
     "path": "editor/previews/f5abda1142c91fa1ffd3ad96.webp",
-    "sha256": "e3eb59042e0fbaea4ac7b45e0c9eb432c91c57b526d7d6cf3105e0775939c1b1",
+    "sha256": "afd7774c094e7591e924e1a5d78a51b565cde998c04b8ddb3b909d1b51b322db",
     "source": "environments/frutiger_aero/props/reception_counter.glb"
   },
   "frutiger_aero:reception_soffit": {
     "path": "editor/previews/d5b7afb4ca17df5392f95fbb.webp",
-    "sha256": "ec69cfb93c2dadddd914b20e61764a6009876f5051c53a1cb1ba7f408f687e6c",
+    "sha256": "90eef4001119e323eb14aae57e3c063cecf6fb5bbbc1af01f6aee34bfe08d239",
     "source": "environments/frutiger_aero/props/reception_soffit.glb"
   },
   "frutiger_aero:seating_pod": {
     "path": "editor/previews/48d720ad1e8686a90aafbdf6.webp",
-    "sha256": "63988c015ae486c2697c2d2026c6f2b29f80b2bdddb6e2a211c870d5e9c730e1",
+    "sha256": "47f1e1933ab7e98f141f96cfd26817f8172292fbe7bf9a0915337500d3741abf",
     "source": "environments/frutiger_aero/props/seating_pod.glb"
   },
   "frutiger_aero:tree_planter": {
     "path": "editor/previews/003ef53fa56c1bd39ba5b487.webp",
-    "sha256": "cfde1d5df5a7648bb45b169d3452869d05b7e19e07ff8eb2c05d0130438f1cae",
+    "sha256": "97f2230c8625a9ef0f48ebf3b1bc83cca3949a25df6a91cea08b3093cb634f4c",
     "source": "environments/frutiger_aero/props/tree_planter.glb"
   },
   "frutiger_aero:wall_bay": {
     "path": "editor/previews/3eb4791774eceb8067b448f5.webp",
-    "sha256": "0ea137e6e699eda98ea480cd93a12a4c422f95fe96b6bc74e573548edee73661",
+    "sha256": "a55068064d8ef14ca81ee795cd5486aab6075399b302c307194cd76cca49a56f",
     "source": "environments/frutiger_aero/props/wall_bay.glb"
   },
   "frutiger_aero:wall_bay_tall": {
     "path": "editor/previews/8570756d4736e54fc7e121a7.webp",
-    "sha256": "fe01ae9c5f8cb210748229e76bac5d57b761a7078e723408c636fd6e33471f39",
+    "sha256": "660d681e8b09b54ff325a76b9f2f445c9038b569132972e5e09f4e0dab9547e6",
     "source": "environments/frutiger_aero/props/wall_bay_tall.glb"
   },
   "frutiger_aero:white_ceiling_01": {
     "path": "editor/previews/564cfd82a27bd2278d1b9891.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "frutiger_aero:white_floor_01": {
     "path": "editor/previews/c924c2f90c191a0398731ba6.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "frutiger_aero:white_panel_01": {
     "path": "editor/previews/5a0cd9742bbe4fb1e6e31ba8.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "home:armchair": {
@@ -1994,7 +1994,7 @@
   },
   "janitor:cardboard_supply_box": {
     "path": "editor/previews/2ff5b6b0278f8bd8eb728c47.webp",
-    "sha256": "030b3fb1431b69cb330fb91009f5a875616c3864ff6e40150fb7fb801cd88901",
+    "sha256": "ef70434e92fa4f55dcc046dfe8ea242e16d7b48634429df18cf18b27217e3217",
     "source": "environments/janitor_closet/models/cardboard_supply_box.glb"
   },
   "janitor:cleaner_jug": {
@@ -2069,7 +2069,7 @@
   },
   "janitor:wet_floor_sign": {
     "path": "editor/previews/f12a7b1b402846503a470b9a.webp",
-    "sha256": "c6e833494f013972224e5d5c6b5fddf940124d320c7f8435375c2d75db491459",
+    "sha256": "10753ccafe00112d2bc02674b376eb64bd1c4f5ff9f244c5254a9f733f06b8fb",
     "source": "environments/janitor_closet/models/wet_floor_sign.glb"
   },
   "mall:escalator": {
@@ -3189,7 +3189,7 @@
   },
   "laboratory:arrow": {
     "path": "editor/previews/0cc2d60a3b782fb686bdb7bb.webp",
-    "sha256": "bc57a4d699e79504f4b2ada1aa752578185ecb4ca9cedb8b0e50eb1d95ca3b5c",
+    "sha256": "ceec666b254969ad9a4f034142c42a0aca7079b6f92ba2e66edbc44f257c56c9",
     "source": "environments/laboratory/decals/arrow.webp"
   },
   "laboratory:beaker": {
@@ -3249,7 +3249,7 @@
   },
   "laboratory:chamber": {
     "path": "editor/previews/25eb27235b66a0fa9953ee1d.webp",
-    "sha256": "575eb348080c595dc067eef9a3f7aede34c90a3430d149896ff4bd8449660d5b",
+    "sha256": "76033e1c411d5ca21309f320078a53f9ee0e80517bfb665a8cad6307c0738e1a",
     "source": "environments/laboratory/decals/chamber.webp"
   },
   "laboratory:chamber_door": {
@@ -3416,5 +3416,740 @@
     "path": "editor/previews/9029e9456a7d5cfd3fc9cb88.webp",
     "sha256": "fa3cf404e261696ca669113107fc148084235a384c218d70f5afd0892383c2e9",
     "source": "environments/maintenance/props/electrical_panel_body.glb"
+  },
+  "core:starter_pistol_magazine": {
+    "path": "editor/previews/77c45e8f8e9470e3cf622e26.webp",
+    "sha256": "0a602de865c374c50bd0f8e4192ce9c0dca9e1a2d1c4bfe61d46bb99f69b5841",
+    "source": "shared/tools/starter_pistol_magazine.glb"
+  },
+  "core:horde_barricade_plank": {
+    "path": "editor/previews/9aa9c5fff81f9cc4a081aafd.webp",
+    "sha256": "8b1f78fa80ddf732fd128bf54f5cd688615b9634b72098e2c8bad78e5c1eeff3",
+    "source": "shared/props/horde_barricade_plank.glb"
+  },
+  "core:detail_floor_grime_01": {
+    "path": "editor/previews/29121f1482762a01b6b861ca.webp",
+    "sha256": "d9b69292137b5695e6431049cfa58bc5f99b18f5533151bffe5bacde31d4b704",
+    "source": "shared/decals/detail_floor_grime_01.webp"
+  },
+  "core:detail_vent_stain_01": {
+    "path": "editor/previews/3c5db92c7d2719525e542252.webp",
+    "sha256": "ec8347eebffa8090d858cf120f3749137bb52b635cf14cabafd00582c8cb280e",
+    "source": "shared/decals/detail_vent_stain_01.webp"
+  },
+  "core:detail_door_wear_01": {
+    "path": "editor/previews/e4f37f9498fd8dab49c47293.webp",
+    "sha256": "6f2efa95906755714378341b8d7a69828058ed91687bf341d8b1ff81f1676ac7",
+    "source": "shared/decals/detail_door_wear_01.webp"
+  },
+  "core:glass_window_ribbed_01": {
+    "path": "editor/previews/7df4a4c34d599984c1f5fa75.webp",
+    "sha256": "038506a5449149998fe40b3db37d652ac040028812a24108c97a3f9fb42b845c",
+    "source": "shared/textures/glass/glass_tinted_01.webp"
+  },
+  "home:display_shelving_empty": {
+    "path": "editor/previews/085ffcdacb7a709a1ed435fe.webp",
+    "sha256": "5d0a3899619edd6b3b61bd5bb9c70f55ff62ab7d2d3448bcf938ae3c78ca6224",
+    "source": "environments/home/props/display_shelving_empty.glb"
+  },
+  "home:extractor_hood": {
+    "path": "editor/previews/ed5f88f17a73150a6eb5f164.webp",
+    "sha256": "173fca3eb3292613df384f03e061222eac7ebc61b56228055e7942eed3356929",
+    "source": "environments/home/props/extractor_hood.glb"
+  },
+  "backrooms:ladder_chair": {
+    "path": "editor/previews/9419351fcbf98411ab6af076.webp",
+    "sha256": "b98082fe4938b46829b5757affa915b3da12ee256a8ff7027421c453808ae3f3",
+    "source": "environments/backrooms/props/ladder_chair.glb"
+  },
+  "backrooms:round_stool": {
+    "path": "editor/previews/23e49b082ef31d66ee043ad8.webp",
+    "sha256": "0c04fe9e6df3f1ee7dada6698873eca80b1b7a3f6d7f04f89109502e667c4a42",
+    "source": "environments/backrooms/props/round_stool.glb"
+  },
+  "backrooms:ceiling_vent": {
+    "path": "editor/previews/e3078a2d00ae3fb92be5f374.webp",
+    "sha256": "260b16788bca6a8d9bdd13bf430e195c2a5a1002deaf0cb4be423fa00eb07cbf",
+    "source": "environments/backrooms/props/ceiling_vent.glb"
+  },
+  "backrooms:breaker_panel_closed": {
+    "path": "editor/previews/ae9aa5778b8bd18d57635e3a.webp",
+    "sha256": "05fd96c6c3545026b9a688c71b79c6220bc1458ed30eb5ec26927f07caf1f93b",
+    "source": "environments/backrooms/props/breaker_panel_closed.glb"
+  },
+  "backrooms:breaker_panel_open": {
+    "path": "editor/previews/853c962056d159964d2af465.webp",
+    "sha256": "bf406ca1ce6157e29bd95f6bf10b0f5565726b22bc368880654d1b56a81b2f84",
+    "source": "environments/backrooms/props/breaker_panel_open.glb"
+  },
+  "backrooms:electrical_cabinet_closed": {
+    "path": "editor/previews/6807e07a41372260d23502d2.webp",
+    "sha256": "ba11612e2c1465fae8fe4b7527da1b17bb9000fa2c5ef50e587fc65c0bfef7b6",
+    "source": "environments/backrooms/props/electrical_cabinet_closed.glb"
+  },
+  "backrooms:electrical_cabinet_open": {
+    "path": "editor/previews/3f06d919e64d84e6d14ae403.webp",
+    "sha256": "d3575f69e05e1bc274f3d6e77ad511da9a56f92efb7f03fa6a89577110b65f98",
+    "source": "environments/backrooms/props/electrical_cabinet_open.glb"
+  },
+  "backrooms:fluorescent_damaged": {
+    "path": "editor/previews/e041eee2820c95d3434ff468.webp",
+    "sha256": "be863331aa16ed9be1e5c1c6d75bb1916b769975236839bb2157c00973534c6b",
+    "source": "environments/backrooms/props/fluorescent_damaged.glb"
+  },
+  "backrooms:fluorescent_hanging": {
+    "path": "editor/previews/75fc59d1202a68611207704c.webp",
+    "sha256": "1030ff4f5438d0be41c1a9a759c3ce23e799dc319899f641376f61ca91157ef6",
+    "source": "environments/backrooms/props/fluorescent_hanging.glb"
+  },
+  "backrooms:fluorescent_missing_diffuser": {
+    "path": "editor/previews/78d397b13286c46239b69124.webp",
+    "sha256": "4cb903c7df4b61528564eb2fd7bf915e653d158a82d472d2f34c00418a77c5aa",
+    "source": "environments/backrooms/props/fluorescent_missing_diffuser.glb"
+  },
+  "backrooms:fluorescent_recessed": {
+    "path": "editor/previews/a946f0b995784755af16f315.webp",
+    "sha256": "40787ae01149547d6b2fff5d4e1e4800374c417919c0e6a2eb37676f6079772f",
+    "source": "environments/backrooms/props/fluorescent_recessed.glb"
+  },
+  "backrooms:fluorescent_surface": {
+    "path": "editor/previews/2d304642f7077effb6db4a8e.webp",
+    "sha256": "b76ad814aa9ab8e67a5bb260793d085fc54ad60f109851e537b5ead576f9d2ce",
+    "source": "environments/backrooms/props/fluorescent_surface_passive.glb"
+  },
+  "backrooms:fluorescent_surface_active_housing": {
+    "path": "editor/previews/e6db8233499a76afd29e6782.webp",
+    "sha256": "0f88f4e29a90438c034a313dda157847bcd1b7a0767d71692be01e304cfa9652",
+    "source": "environments/backrooms/props/fluorescent_surface.glb"
+  },
+  "backrooms:folding_table_institutional": {
+    "path": "editor/previews/13589f0a3befe76fb1e8b739.webp",
+    "sha256": "b88140fec4ed96103a8c0b25d38d16956365d9c3fdb247ea39f66f0e304cc7dd",
+    "source": "environments/backrooms/props/folding_table_institutional.glb"
+  },
+  "backrooms:hvac_duct_short": {
+    "path": "editor/previews/c870675d3a5f8b3e853d30db.webp",
+    "sha256": "c7d9429574d5a28839f4e63d8ac4a15fbaeb6ead9f3f5ef592a920b3e89dbd20",
+    "source": "environments/backrooms/props/hvac_duct_short.glb"
+  },
+  "backrooms:hvac_duct_straight": {
+    "path": "editor/previews/d5716d76bf18809e6c91d310.webp",
+    "sha256": "e4db4094d5740b3f6cbd3c1eba0ca6d47fe0b9823ba7b04f42bd5136b94bc776",
+    "source": "environments/backrooms/props/hvac_duct_straight.glb"
+  },
+  "backrooms:hvac_duct_vertical": {
+    "path": "editor/previews/e16da4cca5f58968b0d4e09c.webp",
+    "sha256": "268f59a01f7df5f88215cc7413efe953c655c5742424ff815f6fc23df49f0f10",
+    "source": "environments/backrooms/props/hvac_duct_vertical.glb"
+  },
+  "backrooms:hvac_elbow_down": {
+    "path": "editor/previews/f4fc04913351867fdaf3c631.webp",
+    "sha256": "a5f9eb91d6b416215b6839c624969cdc9e2e5ca4577e1eec7428055cee3edbdb",
+    "source": "environments/backrooms/props/hvac_elbow_down.glb"
+  },
+  "backrooms:hvac_elbow_horizontal": {
+    "path": "editor/previews/12f81af6fdb50e9dcb0eba77.webp",
+    "sha256": "a2e85e97b2d5660cb77f0f3f865ee0043aed907d15f92b9898cf1b647a6e6e18",
+    "source": "environments/backrooms/props/hvac_elbow_horizontal.glb"
+  },
+  "backrooms:hvac_elbow_up": {
+    "path": "editor/previews/705524d586481b60aa956c5e.webp",
+    "sha256": "0f5cd318a1d4cc5ea822689ba89c618ebaa77c9dfc4afb78b3d1203eb71f7381",
+    "source": "environments/backrooms/props/hvac_elbow_up.glb"
+  },
+  "backrooms:stackable_chair_institutional": {
+    "path": "editor/previews/a3b6895013268deab6214b81.webp",
+    "sha256": "261da354baee3fb3bed79af3a293d5edd78c9e3d56d46aebbc114dea037abe6b",
+    "source": "environments/backrooms/props/stackable_chair_institutional.glb"
+  },
+  "backrooms:utility_door": {
+    "path": "editor/previews/24d1f890ad7349e634d7a526.webp",
+    "sha256": "87806a179056430ef1d2c3e236b1cf78d4299d743e580562624b0181fad30a67",
+    "source": "environments/backrooms/props/utility_door.glb"
+  },
+  "backrooms:utility_double_door_wired": {
+    "path": "editor/previews/97b24ff5187757c5867d0985.webp",
+    "sha256": "a0c344d0f4220cc6ec330dff71596567ac68c56a4656e350546539840d6ed5fb",
+    "source": "environments/backrooms/props/utility_double_door_wired.glb"
+  },
+  "backrooms:wall_speaker_institutional": {
+    "path": "editor/previews/3b91a9efd901ebb61dbde535.webp",
+    "sha256": "8a983a789e2473777ec15ca9b526249ca3addfe1e3135298668e94d7f450a318",
+    "source": "environments/backrooms/props/wall_speaker_institutional.glb"
+  },
+  "backrooms:light_fluorescent_recessed": {
+    "path": "editor/previews/789903fce611d40376caba6d.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_recessed.webp"
+  },
+  "backrooms:light_fluorescent_surface": {
+    "path": "editor/previews/3c9eb6c2475f21014c1c8d75.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_surface.webp"
+  },
+  "backrooms:light_fluorescent_hanging": {
+    "path": "editor/previews/c09f7471fdf5199c601f3b02.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_hanging.webp"
+  },
+  "backrooms:light_fluorescent_damaged": {
+    "path": "editor/previews/e089eb7eb5e7b4cebf05bce7.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_damaged.webp"
+  },
+  "backrooms:light_fluorescent_missing_diffuser": {
+    "path": "editor/previews/a3f5d38f06f4de09f9466bc7.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_missing_diffuser.webp"
+  },
+  "collection:fountain_switch_blue": {
+    "path": "editor/previews/aaba5746f3fa81a7d82e6f5d.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "collection:fountain_switch_white": {
+    "path": "editor/previews/16f004876c830a7526e588f6.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "collection:fountain_switch_lime": {
+    "path": "editor/previews/69279088939a7577f8f5eba8.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "tall-guest": {
+    "path": "editor/previews/23c0dfccbe203a70f74912cb.webp",
+    "sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
+    "source": "entities/tall_guest/model/tall_guest.glb"
+  },
+  "feltling": {
+    "path": "editor/previews/9047c696b5013fef036cb293.webp",
+    "sha256": "29899d966c8fa1b1d793ecd342964300fd5a6cb483b65a22f301ea56404b7042",
+    "source": "entities/feltling/model/feltling.glb"
+  },
+  "core:pocketchip_upright": {
+    "path": "editor/previews/c8c18804c069282940731c18.webp",
+    "sha256": "058b8bbc83ca7675c5a2c609dd33e610dbaf0bc875a3c62f774e1666eff4616d",
+    "source": "shared/props/pocketchip/pocketchip_upright.glb"
+  },
+  "core:pocketchip": {
+    "path": "editor/previews/37e850b9169d95050167afc7.webp",
+    "sha256": "132440eb2780371df17f772ab160a44efa36d3bdc36195466acb91aa973f45fc",
+    "source": "shared/props/pocketchip/pocketchip.glb"
+  },
+  "backrooms:carpet_olive_clean_01": {
+    "path": "editor/previews/46e7e20ad7d345e89ed95fca.webp",
+    "sha256": "d0db59796a125fdde4e0caba3f0bf4886d707e0413608f374ab4242e1f15ce04",
+    "source": "environments/office/textures/floors/carpet_beige_01.webp"
+  },
+  "core:wallpaper_yellow_01_damaged_1": {
+    "path": "editor/previews/cc563a7c59fe59779d8f994a.webp",
+    "sha256": "dbe8f7394509fba84fe3b15661eda6dacbcef6513f6014d9306ffc51a2d4ceb6",
+    "source": "environments/office/textures/walls/wallpaper_yellow_01-damaged-1.webp"
+  },
+  "core:carpet_beige_01_damaged_1": {
+    "path": "editor/previews/3ec1b73e12f5c44c54b82e4b.webp",
+    "sha256": "d412012dff5bd2b8da49b9f253ba19bd2284ffe762a336426c434bfb78eed63b",
+    "source": "environments/office/textures/floors/carpet_beige_01-damaged-1.webp"
+  },
+  "core:ceiling_panel_01_damaged_1": {
+    "path": "editor/previews/7cf955d09b190201201a3bee.webp",
+    "sha256": "ecfa794cd51ad5ac57cec6e2b486b346d8b04ab9a281c1bf9aa784048053f6f3",
+    "source": "environments/office/textures/ceilings/ceiling_panel_01-damaged-1.webp"
+  },
+  "core:wallpaper_stained_01_damaged_1": {
+    "path": "editor/previews/6e0258f494cd4c7e182c9543.webp",
+    "sha256": "e43964946f4718527197f1d3beb72642d35693968e9527981dc9dd963146798e",
+    "source": "environments/office/textures/walls/wallpaper_stained_01-damaged-1.webp"
+  },
+  "core:baseboard_office_01_damaged_1": {
+    "path": "editor/previews/5d4759ff0679bf75e0a3e85c.webp",
+    "sha256": "382c169bb05e8db4f7c1290187c22b023a5b34cd922bf3d7c3e8c26f650e1a98",
+    "source": "environments/office/textures/walls/baseboard_office_01-damaged-1.webp"
+  },
+  "core:carpet_damp_01_damaged_1": {
+    "path": "editor/previews/3aeeab9a18b18d1509ea78f4.webp",
+    "sha256": "dcb4bdd4b0f881b92e97ec9817ba5a1ef25caa37192968ea69af8c59cb31834a",
+    "source": "environments/office/textures/floors/carpet_damp_01-damaged-1.webp"
+  },
+  "core:ceiling_stained_01_damaged_1": {
+    "path": "editor/previews/c9bb510eb6186f5d3e0ed41c.webp",
+    "sha256": "d9e874d6458ed593e9c47d1805920e935d966d7f2eaa379dc0e10d32e8e28d6f",
+    "source": "environments/office/textures/ceilings/ceiling_stained_01-damaged-1.webp"
+  },
+  "core:pool_tile_deck_01_damaged_1": {
+    "path": "editor/previews/4d6bfd7b8a61dfb3568968f2.webp",
+    "sha256": "05e420965c29da675871b5a2c23c71fd5895023cae6b09b40e0188bb8fcf2f55",
+    "source": "environments/pool/textures/floors/pool_tile_deck_01-damaged-1.webp"
+  },
+  "core:pool_tile_basin_01_damaged_1": {
+    "path": "editor/previews/85a90c2f0275226d90c979c3.webp",
+    "sha256": "3e9b6b2b390a9753310b35049245dfc4851eff49c31087c864b1032946b3eb31",
+    "source": "environments/pool/textures/floors/pool_tile_basin_01-damaged-1.webp"
+  },
+  "core:pool_tile_wall_01_damaged_1": {
+    "path": "editor/previews/736ccca707974ea0c4de5fdf.webp",
+    "sha256": "3aa9184aad014c3990b4487dc3ab8cbc417f5a512fd64d9da8e1a47bdc0464a8",
+    "source": "environments/pool/textures/walls/pool_tile_wall_01-damaged-1.webp"
+  },
+  "pool:glazed_wall_01_damaged_1": {
+    "path": "editor/previews/8099873da845b7f0d1fc0f58.webp",
+    "sha256": "3aa9184aad014c3990b4487dc3ab8cbc417f5a512fd64d9da8e1a47bdc0464a8",
+    "source": "environments/pool/textures/walls/pool_tile_wall_01-damaged-1.webp"
+  },
+  "core:pool_ceiling_01_damaged_1": {
+    "path": "editor/previews/ff2d5c9254018ac9eed5b24f.webp",
+    "sha256": "60ee2e9bceef0b4867914ab6d88208f18a712eba256e15d26db418468b8397be",
+    "source": "environments/pool/textures/ceilings/pool_ceiling_01-damaged-1.webp"
+  },
+  "core:glass_window_clear_01_damaged_1": {
+    "path": "editor/previews/e62beb17c11afbfe8a188dc4.webp",
+    "sha256": "84a10edce190e3aea0ecbc0840c391596fe0b7de248fd9a263c7db428a5eb59d",
+    "source": "shared/textures/glass/glass_clear_01-damaged-1.webp"
+  },
+  "core:glass_window_dirty_01_damaged_1": {
+    "path": "editor/previews/67076649e30dd55b1ab07e89.webp",
+    "sha256": "0893524084f9d7cb682539129f591909164dad0f20621dd6f19a719440731961",
+    "source": "shared/textures/glass/glass_dirty_01-damaged-1.webp"
+  },
+  "core:glass_window_ribbed_01_damaged_1": {
+    "path": "editor/previews/22b7f63979c2d86da3ed5800.webp",
+    "sha256": "9be262ac77e7401ac9d854dcc67540771563834593f2df458109fa33ab47f5ec",
+    "source": "shared/textures/glass/glass_tinted_01-damaged-1.webp"
+  },
+  "core:glass_tinted_01_damaged_1": {
+    "path": "editor/previews/665782fe8d4430b875fc7cf2.webp",
+    "sha256": "9be262ac77e7401ac9d854dcc67540771563834593f2df458109fa33ab47f5ec",
+    "source": "shared/textures/glass/glass_tinted_01-damaged-1.webp"
+  },
+  "core:glass_sign_lit_01_damaged_1": {
+    "path": "editor/previews/d72fba1799b9dd7a0dff6e91.webp",
+    "sha256": "9be262ac77e7401ac9d854dcc67540771563834593f2df458109fa33ab47f5ec",
+    "source": "shared/textures/glass/glass_tinted_01-damaged-1.webp"
+  },
+  "core:glass_sign_flicker_01_damaged_1": {
+    "path": "editor/previews/70d60eeb7d56e8114d08c504.webp",
+    "sha256": "9be262ac77e7401ac9d854dcc67540771563834593f2df458109fa33ab47f5ec",
+    "source": "shared/textures/glass/glass_tinted_01-damaged-1.webp"
+  },
+  "core:linoleum_polished_01_damaged_1": {
+    "path": "editor/previews/2ac4eaa0a96b150549c4f773.webp",
+    "sha256": "00be2626fb9ab1c416d55da8bc3c7e4deb906ae9bd0e8ac2d60a962a0ea814b7",
+    "source": "shared/textures/floors/linoleum_01-damaged-1.webp"
+  },
+  "core:metal_brushed_01_damaged_1": {
+    "path": "editor/previews/97c4abccc1f9b206cc06521e.webp",
+    "sha256": "c25ce001875746f564394239294e8b8ebb6dd506fe5788bb6f559e5d232cb671",
+    "source": "shared/textures/walls/metal_panel_01-damaged-1.webp"
+  },
+  "core:fluorescent_panel_housing_damaged_1": {
+    "path": "editor/previews/ea04b2d0928a8567b8d22486.webp",
+    "sha256": "c25ce001875746f564394239294e8b8ebb6dd506fe5788bb6f559e5d232cb671",
+    "source": "shared/textures/walls/metal_panel_01-damaged-1.webp"
+  },
+  "core:metal_brass_01_damaged_1": {
+    "path": "editor/previews/2e3507620b151b56fec6f93e.webp",
+    "sha256": "b493da6261ebb3b93e1296c61e344a538911ecf8633d91640970d12740ec1855",
+    "source": "shared/textures/metal/brass_01-damaged-1.webp"
+  },
+  "core:plastic_panel_01_damaged_1": {
+    "path": "editor/previews/5aa8b5ac119b81b196de4fb7.webp",
+    "sha256": "1246f3e3ae0efcf24da7b552dcfd93373e0b45e4b9029bd02c70c26cfa560c44",
+    "source": "shared/textures/walls/plastic_panel_01-damaged-1.webp"
+  },
+  "core:pool_deck_wet_01_damaged_1": {
+    "path": "editor/previews/d7974440c23e5f04d4d15f69.webp",
+    "sha256": "05e420965c29da675871b5a2c23c71fd5895023cae6b09b40e0188bb8fcf2f55",
+    "source": "environments/pool/textures/floors/pool_tile_deck_01-damaged-1.webp"
+  },
+  "core:water_pool_01_damaged_1": {
+    "path": "editor/previews/e6b3846e7f995f34afe4b339.webp",
+    "sha256": "5bd81c321ac24322cca37bafd102d4b05022fb684ef9f411b7315026f423d1e8",
+    "source": "environments/pool/textures/water/pool_water_01-damaged-1.webp"
+  },
+  "core:painting_dull_01_damaged_1": {
+    "path": "editor/previews/cc5bf21ec72d081dce77986f.webp",
+    "sha256": "dbe8f7394509fba84fe3b15661eda6dacbcef6513f6014d9306ffc51a2d4ceb6",
+    "source": "environments/office/textures/walls/wallpaper_yellow_01-damaged-1.webp"
+  },
+  "core:grille_vent_01_damaged_1": {
+    "path": "editor/previews/a2a68b66f44b6445fa1a7bf8.webp",
+    "sha256": "187f986de4fba70de1bb94e7e8ec1c6e5b8a596fba634eccc93957ce25e107c1",
+    "source": "shared/textures/walls/grille_01-damaged-1.webp"
+  },
+  "home:wallpaper_offwhite_01_damaged_1": {
+    "path": "editor/previews/d82f1077cbc6310e9ebbc1c3.webp",
+    "sha256": "ea8e96effc81a3b5213cc63506e5b1e95235f9532a2435ed9e41fb04d66a832d",
+    "source": "environments/home/textures/walls/wallpaper_offwhite_01-damaged-1.webp"
+  },
+  "home:wallpaper_pattern_01_damaged_1": {
+    "path": "editor/previews/afdc2562608db44cf4c45d43.webp",
+    "sha256": "d901d2b25006c57cd36d5ed8e516fbf9717670206ba63a489cf6c3726c66253d",
+    "source": "environments/home/textures/walls/wallpaper_pattern_01-damaged-1.webp"
+  },
+  "home:wall_paint_blue_01_damaged_1": {
+    "path": "editor/previews/3a37c721c7dfdd9cb137dbcd.webp",
+    "sha256": "a11a11ce799f7947b58ba90662de50aed17cf5ca650b078670b84caa84f3e8c1",
+    "source": "environments/home/textures/walls/wall_paint_blue_01-damaged-1.webp"
+  },
+  "home:wall_paint_offwhite_01_damaged_1": {
+    "path": "editor/previews/234a63b91cc94ce986703b70.webp",
+    "sha256": "ece631da68951dae7e0a44a8cc80ac442e0d0f7fde07e608135af540afdcbe1d",
+    "source": "environments/home/textures/walls/wall_paint_offwhite_01-damaged-1.webp"
+  },
+  "home:baseboard_wood_01_damaged_1": {
+    "path": "editor/previews/5abcbb82a843cd7aabea2d2a.webp",
+    "sha256": "a745d1a39c4a513e31c2ddb7b55cc211cec928134766d9fa406243898cc9fca8",
+    "source": "environments/home/textures/walls/baseboard_wood_01-damaged-1.webp"
+  },
+  "home:baseboard_white_01_damaged_1": {
+    "path": "editor/previews/fa88cf5f8ede1f0f3bd84c29.webp",
+    "sha256": "710950c63a9c227be1417cd789ff0b9c287d355941beda81e1b06720802b770c",
+    "source": "environments/home/textures/walls/baseboard_white_01-damaged-1.webp"
+  },
+  "home:handrail_wood_01_damaged_1": {
+    "path": "editor/previews/a89b5fa66732d00fe6560003.webp",
+    "sha256": "0ea55f4f425e444f1df9fc87a6aca9c2547353a065c8ffaef6c58a62d21ab762",
+    "source": "environments/home/textures/walls/handrail_wood_01-damaged-1.webp"
+  },
+  "home:threshold_wood_01_damaged_1": {
+    "path": "editor/previews/57898c80642af9925f9d4cdc.webp",
+    "sha256": "e248dc45801204dcc9b4991023d45d05b88abd9c5449c6b1f137cda75bc86cbb",
+    "source": "environments/home/textures/floors/threshold_wood_01-damaged-1.webp"
+  },
+  "home:hardwood_oak_01_damaged_1": {
+    "path": "editor/previews/0efb3035249ccce56b7d05d0.webp",
+    "sha256": "c5ce460e53917aadf8aa3884c0f1220d3b6ff087e87438e2874a86c227cfa6ce",
+    "source": "environments/home/textures/floors/hardwood_oak_01-damaged-1.webp"
+  },
+  "home:hardwood_walnut_02_damaged_1": {
+    "path": "editor/previews/51c4b6a1bcdc1a77f3e17511.webp",
+    "sha256": "87f065af31d78d3b5c7cec1655939a66aeab40bfda3bac028d4f977f525150ed",
+    "source": "environments/home/textures/floors/hardwood_walnut_02-damaged-1.webp"
+  },
+  "home:carpet_cream_01_damaged_1": {
+    "path": "editor/previews/b8e83b9fae8d076a224900ab.webp",
+    "sha256": "6f612b49ed3358132e7c1b7ebcc22b96330cb6d086dcaeb3a17076942c1cc2a0",
+    "source": "environments/home/textures/floors/carpet_cream_01-damaged-1.webp"
+  },
+  "home:tile_home_01_damaged_1": {
+    "path": "editor/previews/5471987d6e7dc36107633a78.webp",
+    "sha256": "cf431b7b7c638546a46749647e617863b6d35dbb215f620451a1dbf50d476c81",
+    "source": "environments/home/textures/floors/tile_home_01-damaged-1.webp"
+  },
+  "home:ceiling_white_01_damaged_1": {
+    "path": "editor/previews/c8c2f69436a4e50477805fd9.webp",
+    "sha256": "a0c652c678a0d99c0f29cd81162e1b54e9608dee65f0a554d8975b5de721b9dd",
+    "source": "environments/home/textures/ceilings/ceiling_white_01-damaged-1.webp"
+  },
+  "home:ceiling_plaster_01_damaged_1": {
+    "path": "editor/previews/80f18162b5c2f2c8c779a609.webp",
+    "sha256": "08ecba1138bbe1ce724a7ebbc07c619794cf47500f8192ab93634e4d40b7c5c0",
+    "source": "environments/home/textures/ceilings/ceiling_plaster_01-damaged-1.webp"
+  },
+  "home:sauna_wood_01_damaged_1": {
+    "path": "editor/previews/4b51593c5d87a4d11d198c07.webp",
+    "sha256": "c7fa5da87c345ab440bc22729a33a66b7b485e792ee1dcf1d31ea7aff20d387d",
+    "source": "environments/home/textures/doors/sauna_wood_01-damaged-1.webp"
+  },
+  "home:door_white_01_damaged_1": {
+    "path": "editor/previews/f4d7a76efa3d5fc7127bff4f.webp",
+    "sha256": "a4b331d803ee81291bb61132d6a1b2a2e8d23fc251c438a25e143123cbe2cafd",
+    "source": "environments/home/textures/doors/door_white_01-damaged-1.webp"
+  },
+  "outdoor:grass_ground_01_damaged_1": {
+    "path": "editor/previews/9f873b48adbb24d12b4b55fc.webp",
+    "sha256": "75216bf491270efee3907ab66230ef94e3d1cf590c7f17793bb121ce3dff928e",
+    "source": "environments/outdoor/textures/floors/grass_ground_01-damaged-1.webp"
+  },
+  "outdoor:dirt_gravel_01_damaged_1": {
+    "path": "editor/previews/6ee5d050071678709e4928b9.webp",
+    "sha256": "8767151f7bb9a4d8a8ef35dc7c849796fe295cd719d47a71f033d2ba9fd441ed",
+    "source": "environments/outdoor/textures/floors/dirt_gravel_01-damaged-1.webp"
+  },
+  "outdoor:concrete_pavement_01_damaged_1": {
+    "path": "editor/previews/3153452942b3ee3091a328d1.webp",
+    "sha256": "66c01ee7c9e4c7e26a18badf94d71777be815eda831b42e310ff8f548d53a6cc",
+    "source": "environments/outdoor/textures/floors/concrete_pavement_01-damaged-1.webp"
+  },
+  "outdoor:house_siding_01_damaged_1": {
+    "path": "editor/previews/449f6aff49d37f73e8f0b84d.webp",
+    "sha256": "47e07f2db765032353d628d78aa79ceee6a49dea9b4496c58d7ec47425715301",
+    "source": "environments/outdoor/textures/walls/siding_01-damaged-1.webp"
+  },
+  "outdoor:house_roof_shingle_01_damaged_1": {
+    "path": "editor/previews/be2d5ed0a1c5f165d77ffafb.webp",
+    "sha256": "a5bed4652e2bc357972cc6c8d4f3773d33c709fd133d05aeb286ac41f5400ecb",
+    "source": "environments/outdoor/textures/ceilings/roof_shingle_01-damaged-1.webp"
+  },
+  "outdoor:showcase_asphalt_damaged_1": {
+    "path": "editor/previews/bb852507e46b01fa39468a3e.webp",
+    "sha256": "2339b60d4ced2cd5d577ec0aec36b323c07e51951b509909e53d27b7a8392c26",
+    "source": "environments/outdoor/textures/floors/showcase_asphalt_01-damaged-1.webp"
+  },
+  "outdoor:showcase_road_marking_damaged_1": {
+    "path": "editor/previews/ae35025154b4937cacef5945.webp",
+    "sha256": "6927fc34815c12ad64d500d4e1096a5744bff8aeae08fb7886e2af3b2a945771",
+    "source": "environments/outdoor/textures/floors/showcase_road_marking-damaged-1.webp"
+  },
+  "winter:snow_01_damaged_1": {
+    "path": "editor/previews/355170fd0428666397b4958b.webp",
+    "sha256": "42b0ef73c362291f75fbe363fd5cccaeab6c5d9a6359bd2078772baf6115349f",
+    "source": "environments/winter/textures/floors/snow_01-damaged-1.webp"
+  },
+  "winter:snow_packed_01_damaged_1": {
+    "path": "editor/previews/9961d19833381f191de88cf4.webp",
+    "sha256": "42b0ef73c362291f75fbe363fd5cccaeab6c5d9a6359bd2078772baf6115349f",
+    "source": "environments/winter/textures/floors/snow_01-damaged-1.webp"
+  },
+  "winter:ice_01_damaged_1": {
+    "path": "editor/previews/a041d44db4fb24b76aa3b327.webp",
+    "sha256": "4f59bb2f4b8ac0b9839ae1f2ab799f60d48f3537de39df23957378c844189ef1",
+    "source": "environments/winter/textures/floors/ice_01-damaged-1.webp"
+  },
+  "winter:ice_depth_01_damaged_1": {
+    "path": "editor/previews/1ef55b3e257b9bad2ede65de.webp",
+    "sha256": "4f59bb2f4b8ac0b9839ae1f2ab799f60d48f3537de39df23957378c844189ef1",
+    "source": "environments/winter/textures/floors/ice_01-damaged-1.webp"
+  },
+  "pool:coping_01_damaged_1": {
+    "path": "editor/previews/efb5a4d4279fca9dd63a292f.webp",
+    "sha256": "c8d9d329de47e18b2bf178ca7d24efc8e88b220c3bdfcebbab303c830bd7bcb1",
+    "source": "environments/pool/textures/floors/pool_coping_01-damaged-1.webp"
+  },
+  "pool:band_01_damaged_1": {
+    "path": "editor/previews/52f06d48cce7735a9318a4c7.webp",
+    "sha256": "3a3085e7df92654826bd1b224eb339e4702ac0c7dad938ce8da4f7b776ab52c2",
+    "source": "environments/pool/textures/walls/pool_band_01-damaged-1.webp"
+  },
+  "pool:metal_01_damaged_1": {
+    "path": "editor/previews/72ced53517afd567095708e5.webp",
+    "sha256": "71c4591b1f96b8d9a4476c86879645f1749a2eb3ddc1d02deb90cc061aa03ff2",
+    "source": "environments/pool/textures/walls/pool_metal_01-damaged-1.webp"
+  },
+  "home:backsplash_01_damaged_1": {
+    "path": "editor/previews/d3e1ec407017727e03ad625f.webp",
+    "sha256": "f28338c36f4d8a81673406dac3a845ecd7fd52d7d6596b5e07210d89d61df679",
+    "source": "environments/home/textures/walls/backsplash_01-damaged-1.webp"
+  },
+  "home:wall_paint_warm_01_damaged_1": {
+    "path": "editor/previews/0e1d735dd40d6168fe00c05b.webp",
+    "sha256": "62c123216f5f91003006591bbec2290b2413d629f04bd7faf704cf7958949e15",
+    "source": "environments/home/textures/walls/wall_paint_warm_01-damaged-1.webp"
+  },
+  "home:hardwood_oak_warm_01_damaged_1": {
+    "path": "editor/previews/6fd62a7e222716ea863f538a.webp",
+    "sha256": "6045b1f312cdf4560c82258134dc7d0ca4cd835329f3df46a3f8531bd03cc039",
+    "source": "environments/home/textures/floors/hardwood_oak_warm_01-damaged-1.webp"
+  },
+  "home:ceiling_warm_01_damaged_1": {
+    "path": "editor/previews/3c9774c4c06b7e307f92a9c0.webp",
+    "sha256": "ec377cf165b1b116bbf69a88c03784d1590e778b962d9457fd1641038bf99d11",
+    "source": "environments/home/textures/ceilings/ceiling_warm_01-damaged-1.webp"
+  },
+  "home:ceiling_plaster_warm_01_damaged_1": {
+    "path": "editor/previews/5fa4c5886ba9592cb9bff6a7.webp",
+    "sha256": "e9d7d813e4bf1f69c3292d528108aa60c078cf5437ad913ab21b3d25b4abe1c9",
+    "source": "environments/home/textures/ceilings/ceiling_plaster_warm_01-damaged-1.webp"
+  },
+  "winter:stone_masonry_01_damaged_1": {
+    "path": "editor/previews/acef1e0c41d1052244f1122a.webp",
+    "sha256": "59658e7ab7e6b47b3a06d061ee0e6e2135273f8bf31a53aaaff4fcf4e0c7986d",
+    "source": "environments/winter/textures/walls/stone_masonry_01-damaged-1.webp"
+  },
+  "winter:timber_01_damaged_1": {
+    "path": "editor/previews/fa37eaa70e99a646c4e3d584.webp",
+    "sha256": "b2c491b09c74e17b668c153c21a10211ffa745637f50b214f65bbc3bf8fb2c4e",
+    "source": "environments/winter/textures/walls/timber_01-damaged-1.webp"
+  },
+  "winter:window_amber_01_damaged_1": {
+    "path": "editor/previews/7f291008667e807fc268678a.webp",
+    "sha256": "84a10edce190e3aea0ecbc0840c391596fe0b7de248fd9a263c7db428a5eb59d",
+    "source": "shared/textures/glass/glass_clear_01-damaged-1.webp"
+  },
+  "arcade:carpet_cosmic_bowl_01_damaged_1": {
+    "path": "editor/previews/5e380a282b7ce1b09df07946.webp",
+    "sha256": "47fb0f04c292fb08b1e7d5c0c8e91d46bc31e859f873c5faaaaa8a5cfec06cd6",
+    "source": "environments/arcade/textures/floors/carpet_cosmic_bowl_01-damaged-1.webp"
+  },
+  "arcade:carpet_neon_confetti_01_damaged_1": {
+    "path": "editor/previews/858077f734874ad2699cdf75.webp",
+    "sha256": "dbb173701ce835bd76f29fa4f2484bc32941c3ccfdd4f57208082c6e8354e6d8",
+    "source": "environments/arcade/textures/floors/carpet_neon_confetti_01-damaged-1.webp"
+  },
+  "arcade:carpet_starburst_01_damaged_1": {
+    "path": "editor/previews/576188b970506030e0eabf7d.webp",
+    "sha256": "ef49e1c868ae07323f3606e6f10aacb65b1169ca47c34d693e2c04ab858025b6",
+    "source": "environments/arcade/textures/floors/carpet_starburst_01-damaged-1.webp"
+  },
+  "arcade:carpet_retro_swirl_01_damaged_1": {
+    "path": "editor/previews/d621f1c209df4361bf044666.webp",
+    "sha256": "da9bfade8d67445df31277d26d667227c8e2af7c305e405d29cc24cae759ce5b",
+    "source": "environments/arcade/textures/floors/carpet_retro_swirl_01-damaged-1.webp"
+  },
+  "arcade:carpet_geometric_01_damaged_1": {
+    "path": "editor/previews/479b1900c31475f395e0deaf.webp",
+    "sha256": "b23803c11b380f086b432a522df4e05e13a9d0664f7e6e9baf9b542d11786e68",
+    "source": "environments/arcade/textures/floors/carpet_geometric_01-damaged-1.webp"
+  },
+  "arcade:carpet_arcade_grid_01_damaged_1": {
+    "path": "editor/previews/3a533084b353be612ec5c668.webp",
+    "sha256": "0ba274be574689c1c951bd83b47ff7533f2db0eddb5f1f94880d8370325dd74a",
+    "source": "environments/arcade/textures/floors/carpet_arcade_grid_01-damaged-1.webp"
+  },
+  "arcade:wall_navy_01_damaged_1": {
+    "path": "editor/previews/13c6b26ae453886359d6cb5c.webp",
+    "sha256": "1534f5b63c630f7339cc6aafc7bd40656dc42cd6920efe03434d73e5b0927ebc",
+    "source": "environments/arcade/textures/walls/wall_navy_01-damaged-1.webp"
+  },
+  "arcade:ceiling_acoustic_01_damaged_1": {
+    "path": "editor/previews/1a38bd6b01a376f1c1a5cfcf.webp",
+    "sha256": "a3186498c14c0394c490400f858ad8951214cd4eea884674b9c1c254a9514afe",
+    "source": "environments/arcade/textures/ceilings/ceiling_acoustic_01-damaged-1.webp"
+  },
+  "arcade:lane_wood_01_damaged_1": {
+    "path": "editor/previews/90914c9071f5ee629bb2b9c8.webp",
+    "sha256": "9310e0287f35bcdda2a9ed2b8d31ef968bb2679f654e115a0c3501e5621eeba2",
+    "source": "environments/arcade/textures/floors/lane_wood_01-damaged-1.webp"
+  },
+  "arcade:gutter_dark_01_damaged_1": {
+    "path": "editor/previews/88d5b877d6e41f81e1ab8d0a.webp",
+    "sha256": "08580844ec4ac1e309647ab6d7b711dc9dce1efa29d4d61cdda2da794efdbc91",
+    "source": "environments/arcade/textures/floors/gutter_dark_01-damaged-1.webp"
+  },
+  "arcade:wall_party_purple_01_damaged_1": {
+    "path": "editor/previews/846678799f86027b15bd9c21.webp",
+    "sha256": "6de2f4c2df44ea3a964c8c18bf87540d8f0e04bb1e65d8e4efab4866fccfc661",
+    "source": "environments/arcade/textures/walls/wall_party_purple_01-damaged-1.webp"
+  },
+  "arcade:restroom_tile_01_damaged_1": {
+    "path": "editor/previews/6d4043cdafc969dcde523243.webp",
+    "sha256": "cf431b7b7c638546a46749647e617863b6d35dbb215f620451a1dbf50d476c81",
+    "source": "environments/home/textures/floors/tile_home_01-damaged-1.webp"
+  },
+  "arcade:restroom_mirror_01_damaged_1": {
+    "path": "editor/previews/47d0e2a4248bc04fefad78fc.webp",
+    "sha256": "9383d0a79d8cbd13d8a412ff71e5f9d99a06109c82459c03b55ffcc5510c90ab",
+    "source": "environments/arcade/textures/walls/restroom_mirror_01-damaged-1.webp"
+  },
+  "arcade:restroom_partition_01_damaged_1": {
+    "path": "editor/previews/3eb516052f91f6631e1d751a.webp",
+    "sha256": "0b2811e95764c7500e50f73de45b33e7ec77895b5ac19a0b8bb50f7ce95f1f6a",
+    "source": "environments/arcade/textures/walls/restroom_partition_01-damaged-1.webp"
+  },
+  "maintenance:concrete_floor_01_damaged_1": {
+    "path": "editor/previews/6255723f7a5933be3383e240.webp",
+    "sha256": "bc5aa59e091c0be29189d9f9e288b140d19485e8047f6b1d07f4ed7d8888d80e",
+    "source": "environments/maintenance/textures/floors/concrete_floor_01-damaged-1.webp"
+  },
+  "maintenance:concrete_wall_01_damaged_1": {
+    "path": "editor/previews/1417a2a1d67eec6d6fe30ebc.webp",
+    "sha256": "50dbada2d72d45d213385b7daa8910279b0fabffad497074605d1aa3f8411d89",
+    "source": "environments/janitor_closet/textures/concrete_formwork_01-damaged-1.webp"
+  },
+  "maintenance:concrete_ceiling_01_damaged_1": {
+    "path": "editor/previews/b8ff467f00070fc3ce8acc44.webp",
+    "sha256": "50dbada2d72d45d213385b7daa8910279b0fabffad497074605d1aa3f8411d89",
+    "source": "environments/janitor_closet/textures/concrete_formwork_01-damaged-1.webp"
+  },
+  "maintenance:concrete_wall_spalled_01_damaged_1": {
+    "path": "editor/previews/9be12b0ecececd4eb22183ab.webp",
+    "sha256": "8081bf50ec941ec4060a7f5abb4d473d7a991006bb847617fc1d07467ea0cc5f",
+    "source": "environments/janitor_closet/textures/concrete_formwork_spalled_01-damaged-1.webp"
+  },
+  "backrooms:chevron_01_damaged_1": {
+    "path": "editor/previews/62fab0e6e627f4ebdaf2ab92.webp",
+    "sha256": "a5d26de073ea78303f00a1e4d663f4bd8e2d2c9b6d38b56f3cede46be2fc8721",
+    "source": "environments/backrooms/textures/walls/chevron_01-damaged-1.webp"
+  },
+  "backrooms:fine_wall_01_damaged_1": {
+    "path": "editor/previews/26f9d52a0d83dc4ff1ffb939.webp",
+    "sha256": "dbe8f7394509fba84fe3b15661eda6dacbcef6513f6014d9306ffc51a2d4ceb6",
+    "source": "environments/office/textures/walls/wallpaper_yellow_01-damaged-1.webp"
+  },
+  "backrooms:plain_cream_01_damaged_1": {
+    "path": "editor/previews/7c1603ab1631e1e9b3326f02.webp",
+    "sha256": "ece631da68951dae7e0a44a8cc80ac442e0d0f7fde07e608135af540afdcbe1d",
+    "source": "environments/home/textures/walls/wall_paint_offwhite_01-damaged-1.webp"
+  },
+  "backrooms:ochre_01_damaged_1": {
+    "path": "editor/previews/d45661d0bfd5e981f228cfce.webp",
+    "sha256": "ece631da68951dae7e0a44a8cc80ac442e0d0f7fde07e608135af540afdcbe1d",
+    "source": "environments/home/textures/walls/wall_paint_offwhite_01-damaged-1.webp"
+  },
+  "backrooms:cool_cream_01_damaged_1": {
+    "path": "editor/previews/23296908adb2cddb3d42020e.webp",
+    "sha256": "ece631da68951dae7e0a44a8cc80ac442e0d0f7fde07e608135af540afdcbe1d",
+    "source": "environments/home/textures/walls/wall_paint_offwhite_01-damaged-1.webp"
+  },
+  "backrooms:acoustic_cream_01_damaged_1": {
+    "path": "editor/previews/e36f755842adb0cc6938069b.webp",
+    "sha256": "ecfa794cd51ad5ac57cec6e2b486b346d8b04ab9a281c1bf9aa784048053f6f3",
+    "source": "environments/office/textures/ceilings/ceiling_panel_01-damaged-1.webp"
+  },
+  "backrooms:carpet_olive_01_damaged_1": {
+    "path": "editor/previews/6b17a39c30282ac0f8608482.webp",
+    "sha256": "dcb4bdd4b0f881b92e97ec9817ba5a1ef25caa37192968ea69af8c59cb31834a",
+    "source": "environments/office/textures/floors/carpet_damp_01-damaged-1.webp"
+  },
+  "backrooms:carpet_tan_01_damaged_1": {
+    "path": "editor/previews/8b9d48a5715a11824cfb92f0.webp",
+    "sha256": "d412012dff5bd2b8da49b9f253ba19bd2284ffe762a336426c434bfb78eed63b",
+    "source": "environments/office/textures/floors/carpet_beige_01-damaged-1.webp"
+  },
+  "backrooms:carpet_cream_01_damaged_1": {
+    "path": "editor/previews/663796751d7ec57c79f5e88b.webp",
+    "sha256": "6f612b49ed3358132e7c1b7ebcc22b96330cb6d086dcaeb3a17076942c1cc2a0",
+    "source": "environments/home/textures/floors/carpet_cream_01-damaged-1.webp"
+  },
+  "backrooms:carpet_cool_01_damaged_1": {
+    "path": "editor/previews/a6c62a5555154792150139f7.webp",
+    "sha256": "6f612b49ed3358132e7c1b7ebcc22b96330cb6d086dcaeb3a17076942c1cc2a0",
+    "source": "environments/home/textures/floors/carpet_cream_01-damaged-1.webp"
+  },
+  "backrooms:wood_cap_01_damaged_1": {
+    "path": "editor/previews/08e59208220d6551102bec7e.webp",
+    "sha256": "0ea55f4f425e444f1df9fc87a6aca9c2547353a065c8ffaef6c58a62d21ab762",
+    "source": "environments/home/textures/walls/handrail_wood_01-damaged-1.webp"
+  },
+  "mall:terrazzo_warm_01_damaged_1": {
+    "path": "editor/previews/898559feb9edab37f4a386ff.webp",
+    "sha256": "4684545c1f8351eccc450a479760eb173df596ee5892990a55a0f27a840d957f",
+    "source": "environments/mall/textures/floors/terrazzo_warm_01-damaged-1.webp"
+  },
+  "mall:ivory_panel_01_damaged_1": {
+    "path": "editor/previews/d33ff487cf80e910500be4d6.webp",
+    "sha256": "93f82473ba1be4ec267f35c7f3a05c82e4ec6839fa4e21bfb83f50ddd1d2e4c1",
+    "source": "environments/mall/textures/walls/ivory_panel_01-damaged-1.webp"
+  },
+  "mall:acoustic_tgrid_01_damaged_1": {
+    "path": "editor/previews/e8e5aadcc3b6f06cbc8c4e47.webp",
+    "sha256": "4c048ea44f6f498a228cc6787b7b86356d921b078c4e05a3c39ef7d62b10b0ad",
+    "source": "environments/mall/textures/ceilings/acoustic_tgrid_01-damaged-1.webp"
+  },
+  "mall:brushed_stainless_01_damaged_1": {
+    "path": "editor/previews/42d1af8bd8d641012e196ada.webp",
+    "sha256": "828165b16e04fcc8bd0ad8f10d7006726c93f16a36c676c85af635947fdb1e9d",
+    "source": "environments/mall/textures/walls/brushed_stainless_01-damaged-1.webp"
+  },
+  "mall:railing_glass_clear_01_damaged_1": {
+    "path": "editor/previews/24646d70d7ae279ee5240c80.webp",
+    "sha256": "a85af5505cb769da3291ed93f4d8c5e8712322d42449c8b1ecf07fc09fffca95",
+    "source": "environments/mall/textures/walls/railing_glass_clear_01-damaged-1.webp"
+  },
+  "laboratory:panels_damaged_1": {
+    "path": "editor/previews/974b9e53e97c545b0052f7b6.webp",
+    "sha256": "888b6b96dd102c5a28e6dd5b2566c38619d43c46305c03b4b2062ccf3777b7c3",
+    "source": "environments/laboratory/textures/walls/ceramic-damaged-1.webp"
+  },
+  "laboratory:floor_damaged_1": {
+    "path": "editor/previews/c84a7a80b38f1221bdc1fde3.webp",
+    "sha256": "16d5da89f71bdd293505d64911c7c35b15987b3292e4b8d8715a6cf888eb71bd",
+    "source": "environments/laboratory/textures/floors/tile-damaged-1.webp"
+  },
+  "backrooms:carpet_olive_clean_01_damaged_1": {
+    "path": "editor/previews/27468dd91d42d652feb93113.webp",
+    "sha256": "d412012dff5bd2b8da49b9f253ba19bd2284ffe762a336426c434bfb78eed63b",
+    "source": "environments/office/textures/floors/carpet_beige_01-damaged-1.webp"
   }
 }

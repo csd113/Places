@@ -43,6 +43,7 @@ pub fn append_world_labels_with_hint(
     }
     let (view_projection, _) = camera.view_projection(drawable);
     let items = game.interactables().items();
+    let mut occupied: Vec<LabelPosition> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if !game.is_label_visible(index) {
             continue;
@@ -57,8 +58,11 @@ pub fn append_world_labels_with_hint(
         ) {
             continue;
         }
-        if let Some((x, y)) = project_to_reference(view_projection, drawable, item.anchor) {
-            draw_world_label(vertices, &item.display_name, x, y);
+        if let Some((x, y)) = project_to_reference(view_projection, drawable, item.anchor)
+            && let Some(plate) = place_world_label(vertices, &item.display_name, x, y, &occupied)
+        {
+            let row = occupied.partition_point(|other| other.top < plate.top);
+            occupied.insert(row, plate);
         }
     }
     if show_hint
@@ -221,6 +225,22 @@ fn pixel_f32(value: u32) -> f32 {
 /// Authored display names and model ids are arbitrary, so the label is measured,
 /// fitted to the viewport, and its plate clamped inside the reference screen.
 pub(super) fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y: f32) {
+    let _plate = place_world_label(vertices, text, x, y, &[]);
+}
+
+struct LabelPosition {
+    left: f32,
+    right: f32,
+    top: f32,
+}
+
+fn place_world_label(
+    vertices: &mut Vec<Vertex>,
+    text: &str,
+    x: f32,
+    y: f32,
+    occupied: &[LabelPosition],
+) -> Option<LabelPosition> {
     const EDGE: f32 = 2.0;
     const SIDE_PADDING: f32 = 3.0;
     const MAX_WIDTH: f32 = 470.0;
@@ -235,12 +255,37 @@ pub(super) fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y
     let plate_width = 2.0_f32.mul_add(SIDE_PADDING, width);
     let left = (width.mul_add(-0.5, x) - SIDE_PADDING)
         .clamp(EDGE, pixel_f32(UI_REFERENCE_WIDTH) - EDGE - plate_width);
-    let top = (y - 3.0).clamp(EDGE, pixel_f32(UI_REFERENCE_HEIGHT) - EDGE - PLATE_HEIGHT);
+    let right = left + plate_width;
+    let max_top = pixel_f32(UI_REFERENCE_HEIGHT) - EDGE - PLATE_HEIGHT;
+    let preferred = (y - 3.0).clamp(EDGE, max_top);
+    // Keep the horizontal anchor. Scan upwards in screen order so each
+    // overlapping name moves us just clear of its plate. Near the top
+    // of the viewport, try the space below the anchor instead.
+    let overlaps = |top: f32, other: &LabelPosition| {
+        left < other.right && right > other.left && (top - other.top).abs() < PLATE_HEIGHT
+    };
+    let mut top = preferred;
+    for other in occupied.iter().rev() {
+        if overlaps(top, other) {
+            top = other.top - (PLATE_HEIGHT + EDGE);
+        }
+    }
+    if top < EDGE {
+        top = preferred;
+        for other in occupied {
+            if overlaps(top, other) {
+                top = other.top + PLATE_HEIGHT + EDGE;
+            }
+        }
+        if top > max_top {
+            return None;
+        }
+    }
     crate::game::ui::add_rect_rgba(
         vertices,
         left,
         top - 2.0,
-        left + plate_width,
+        right,
         top + 11.0,
         [0.05, 0.05, 0.06, 0.62],
     );
@@ -252,6 +297,7 @@ pub(super) fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y
         scale,
         [0.96, 0.94, 0.78],
     );
+    Some(LabelPosition { left, right, top })
 }
 
 /// Explicit authoring overlay, sharing the normal projection and font assets.

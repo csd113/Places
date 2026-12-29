@@ -6,7 +6,7 @@ use sdl3::video::Window;
 
 use super::{Action, App, Command, Draft, Hit, Paint, Popup, Tool, Value, generators, ui};
 use crate::editor::document::Document;
-use crate::engine::level::{GlassFrosting, RIBBED_WINDOW_GLASS};
+use crate::engine::level::{GlassFrosting, is_ribbed_window_glass};
 
 const SLIDER: Action = Action::Author(Command::Frosting);
 pub(super) const PATH: &str = "/glass_frosting";
@@ -51,7 +51,7 @@ fn percent(draft: &Draft) -> u8 {
         || {
             // The preset's light frost is displayed as a starting point for
             // arrow-key changes. Its actual filter stays in the legacy path.
-            if glass_material(draft) == Some(RIBBED_WINDOW_GLASS) {
+            if glass_material(draft).is_some_and(is_ribbed_window_glass) {
                 4
             } else {
                 0

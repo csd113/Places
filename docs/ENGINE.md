@@ -55,10 +55,18 @@ wins on a shared face. At a crossing, the first group of collinear
 sections owns the cap. Reveals between roofs follow both planes across
 the full wall thickness. Floors and ceilings are clipped against the same
 solids after merging coplanar cells. Within each material grid, adjoining
-pieces share the same cuts along their common edges. Cuts at prism
-corners use the original footprint coordinates, including those of
-round columns. This keeps raster rounding from exposing pinholes where
-a short edge meets a longer one or a floor meets a post.
+pieces share the same cuts along their common edges. When two cuts
+round differently, the grid reuses one position only if the corners
+coincide within the contact tolerance and their edges overlap. Cuts at
+prism corners use the original footprint coordinates, including those of
+round columns.
+
+Wall emission records the upper edges of vertical faces after resolving
+openings, finish runs and contact cuts. A longer ceiling edge splits at
+the endpoints of those wall edges on the same line. Each new vertex
+takes the exact wall position and interpolates its UV and tint on the
+ceiling. This gives the opaque and receiver passes the same continuous
+boundary without covering openings or extending a wall into a gap.
 Flat ceilings keep the 1 mm wall cap fit tolerance. A sloping roof keeps
 its true plane. If rounding at a cut would reverse a triangle, the renderer
 tries another corner of the clipped polygon as the fan origin. The boundary
@@ -192,6 +200,71 @@ part by its own catalog path. One installed elevator GLB contains the four
 named parts and the common embedded atlas. The parts' references recover the
 same individual model inputs used in source, so existing motion, placement,
 selection, collision and dependency identities are unchanged by storage.
+
+### Worn surface materials
+
+Each worn finish has its own catalog ID ending in `_damaged_1`. Its
+colour sheet ends in `-damaged-1.webp`. The level stores the chosen
+material ID, so a clean surface and a worn one can share the same room.
+A coloured material can reuse another finish's sheet with its own tint.
+For example, `backrooms:carpet_olive_clean_01` uses dry carpet while
+`backrooms:carpet_olive_01` keeps the damp pile.
+
+Keep the repeat, tile alignment, opacity, reflection settings,
+[ground friction](../assets/gameplay.json) and acoustic tags of the base
+finish. Where damage changes the relief, the normal map follows the same
+cut lines. In tangent space, increasing V runs down the image. For relief from a
+height map, use the negative height slope in each texture direction.
+A worn arcade carpet also has a matching UV response mask so exposed
+backing stays dark under ultraviolet light. The [layered GIMP sources](../assets/references/environments/damage/)
+group the wear masks by surface type.
+
+The [ribbed glass check](../src/engine/level/mod.rs) recognizes both
+forms of the window pane. The editor's frosting control and the
+[refraction pass](../src/engine/render/wgpu/refraction.rs) use it for
+the same optical profile. [Reflection routing](../src/engine/render/common/reflections.rs)
+recognizes either pool water finish on an actual water range.
+
+### Beach assets
+
+[Beach](../assets/environments/beach/) keeps the sand, grass, rock,
+foam and both water colours on four-metre repeats. Both water finishes
+sample the same ripple sheet. The water volume supplies depth attenuation.
+Architecture and vegetation share fitted colour atlases. The
+[shared mesh upload](../src/engine/render/wgpu/props/staged.rs) keeps
+the vertex colours and alpha. The instance shader multiplies the RGB by
+the placement tint. Keep the paint bands and trim in the source colours.
+The town arches, terraces and shoreline pieces retain their placement
+bounds. Provide walking support and collision for decorative pieces in
+the editor.
+
+The crab, fish and gull live under `assets/entities/beach_*`. Their
+existing rigs play the authored clips in place. Keep the skinned mesh,
+bind transforms and clip targets together when editing [the source
+scenes](../assets/references/environments/beach/). The same folder holds
+the layered surface artwork and static prop sources.
+
+### Frutiger Aero assets
+
+[Frutiger Aero](../assets/environments/frutiger_aero/) uses a 2.4 m
+repeat for the opal panels and aqua tile. The joints are 1.2 m and
+0.6 m apart respectively. Keep the matching tangent normals registered
+to the colour sheets. The glass canopy and partition use blended panes.
+The planter uses cutout leaves. The banners, kiosk and five decals share
+upright botanical lettering and emblems. The light pod, ring and soffit
+carry their own emissive lens artwork.
+The distant office glazing uses a low emissive factor on the fitted
+cloud reflections. The turf follows the slopes of the green backdrop.
+
+The closed and open double doors are separate placements. At unit scale
+the open frame sits 0.503 m behind its pivot. To align the frames, move
+the open prop 0.503 m along local +Z from the closed prop's origin. Rotate
+and scale that offset with the prop and keep clearance for the open leaves.
+
+[Blender scenes and GIMP layers](../assets/references/environments/frutiger_aero/)
+preserve the fitted prints, lens sheets and material sources. The
+[desktop asset policy](../release/desktop-assets.json) stores repeated
+palettes and atlases once per installation.
 
 ### Laboratory assets
 
@@ -846,7 +919,7 @@ with the same specular and shine parameters across each sheet.
 With Full reflections and water optics enabled, the renderer can spend its
 single half-resolution planar capture on a visible pool below the camera.
 [Reflection routing](../src/engine/render/common/reflections.rs) matches
-upward-facing ranges of the default pool material to authored water volumes.
+upward-facing ranges of either pool water finish to authored water volumes.
 Only floor, wall and ceiling ranges index the level material table. Fixture
 and decal sheets have independent indices and cannot claim a reflection.
 When [validating the footprint](../src/engine/loader/validation/geometry.rs),

@@ -531,6 +531,7 @@ impl PropUpload {
                     pos: v.pos,
                     normal: v.normal.unwrap_or([0.0; 3]),
                     uv: v.uv,
+                    color: v.color,
                     ..crate::engine::render::Vertex::UNLIT
                 })
             })
