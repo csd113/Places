@@ -217,7 +217,7 @@ impl FrameLoop<'_> {
         if active {
             self.play_player_footstep();
             self.audio.world.update_doors(
-                self.game.doors(),
+                self.game.entities(),
                 self.game.delta_seconds(),
                 &mut self.audio.system,
                 |cue, id, played| {
@@ -379,6 +379,8 @@ impl FrameLoop<'_> {
             .find_map(|(body, _, model)| (*body == key).then_some(model.as_str()))
             .or_else(|| self.console_runtime.given_model(key));
         let Some(cue) = model.and_then(prop_cue) else {
+            crate::game::audio::Handling::Grip
+                .play(&mut self.audio.system, self.items.world.body_center(key));
             return;
         };
         self.play_game_sound(

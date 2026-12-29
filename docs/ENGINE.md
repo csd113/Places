@@ -342,9 +342,63 @@ transitions the visual pelvis can rise to keep the
 feet clear. This leaves the physical player position and gait clock intact.
 
 For a player wave, the [character animator](../src/engine/render/common/character.rs)
-samples locomotion first, then blends in just the right upper arm, forearm and
-hand rotations from `Waving_Both_Arms`. Ordinary one-shots still sample the
+samples locomotion first, then blends in `upper_arm.R`, `forearm.R` and
+`hand.R` rotations from `Waving_Both_Arms`. Ordinary one-shots still sample the
 whole clip. The player wave can advance independently of a stopped gait.
+
+The [R2 hand layer](../src/engine/render/common/character/hands.rs) samples
+the installed [finger masks](../assets/entities/mannequin/README.md#action-mapping)
+through the same clip tracks as the body. It builds a draw palette from
+the current pose. The body palette continues to drive socket queries,
+pickup distances, hit tests, pose history and ragdoll transfer. Each hand
+blends from its last displayed sample when an action changes or restarts.
+Physical ragdolls bypass the layer.
+
+A press keeps the original interaction point in world space. For a moving
+door, the [hit query](../src/engine/interact.rs) also identifies the leaf
+within the mechanism. The player stores the contact in that leaf’s frame
+and follows its live transform. A cabinet uses its [pull bar and lever](../src/engine/mechanisms/electrical_panel.rs)
+in their respective pivot frames. Looking away fades the reach. The hand
+does not rotate a door or provide a second interaction ray.
+
+A player reaches from the animated shoulder to a displayed prop, including
+an interpolated replica. The [mesh section](../src/engine/render/common/dynamic/grip.rs)
+is measured once per picked mesh. Width, depth and shape determine the
+grip and whether both hands are needed. For a physics pickup,
+[`ItemWorld::held_grip`](../src/engine/physics/hold.rs) exposes the solver’s
+target rotation relative to the view. The renderer chooses the faces in
+that settled frame, even for a box picked up upside down. While it turns,
+the palms approach from those sides and clear the moving corners. Once
+aligned, the hands follow the faces in prop space. Round handles follow the shaft,
+while a ball can roll under the palms. A two-link solve can extend the
+drawn segments for a hold beyond the rig’s reach. For an authored actor,
+the game or editor first resolves the real item or tool against the
+keyed socket. R2 hand sockets select the grip faces using the authored
+rotation in the settled carry frame. Joining during the lift or looking
+at a bevelled load from a different angle leaves that choice unchanged.
+The renderer finishes the hand fit at character publication, after those
+contacts are known.
+
+The hidden local mannequin can draw either or both
+[arm ranges](../src/engine/render/wgpu/character_arms.rs) from its existing
+skinned buffers. The ordinary first-person hands use scene depth. A held
+view tool uses the [tool pass](../src/engine/render/wgpu/tool_view.rs).
+When the skin is ready, the pass can upload the weapon on its own.
+Otherwise it uses the installed rigid arm until the skin is available.
+Visible bodies use the same skin in the world. Player tool parts and
+remote actor tool projections cast shadows but stay out of impact tests
+and gameplay flashlight visibility queries. An attached
+replica reuses the prop mesh and keeps a separate display transform
+only while carried. Local damage queries still read its physical pose.
+A retired assembly stays hidden until custody ends or the guest leaves.
+
+The [sound catalogue](../src/engine/audio/catalog.rs) checks file paths,
+cue references, sizes and gains. The mixer bounds decoded storage and
+active voices. `rms_amplitude` describes the actual loudest take by RMS.
+An optional `hearing_rms` retains a cue's gameplay reference when the
+recording changes. Presentation-only actions add no hearing stimulus.
+See the [interaction cue list](../assets/audio/README.md#player-interactions)
+and run `python3 assets/inspection/audio.py --check` after audio edits.
 
 [Item physics](../src/engine/physics/mod.rs) reuses exact shape bounds for
 unchanged poses and remembers the last safe recovery sample. It still validates
@@ -961,6 +1015,8 @@ Render admission commits the robot
 purchase and starts a 120-second simulation lifetime with 100 rounds.
 The [NPC targeting code](../src/engine/entities/npc_pistol.rs) restricts
 the companion to visible pursuing zombies. Only a shot spends a round.
+The draw pose uses the elapsed portion of the NPC's existing cooldown
+to release the trigger finger after a shot.
 Zero rounds, lethal damage or expiration requests physical ownership on
 that tick. The host keeps each robot ragdoll for 60 seconds of simulation from
 ownership transfer, independently of the next purchase.

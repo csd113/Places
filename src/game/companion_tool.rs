@@ -18,20 +18,30 @@ pub fn clear(renderer: &mut Renderer) {
 /// # Errors
 /// Reports an unavailable model, socket or dynamic-scene allocation.
 pub fn sync(world: &EntityWorld, renderer: &mut Renderer) -> Result<(), String> {
-    for index in 0..=MAX_COMPANIONS {
-        let key = KEY.saturating_sub(u64::from(index));
-        if let Some(id) = world.companion_tool_id(index) {
-            sync_tool(renderer, key, id)?;
-        } else {
-            let _removed = renderer.despawn_runtime_model(key);
-        }
-    }
-    Ok(())
+    sync_holders(renderer, false, |slot| world.companion_tool_id(slot))
 }
 
-fn sync_tool(renderer: &mut Renderer, key: u64, id: &str) -> Result<(), String> {
-    let Some(hand) = renderer.character_socket_transform(id, "hand.R") else {
+pub(in crate::game) fn sync_holders<'a>(
+    renderer: &mut Renderer,
+    replica: bool,
+    holder: impl Fn(u8) -> Option<&'a str>,
+) -> Result<(), String> {
+    let mut result = Ok(());
+    for index in 0..=MAX_COMPANIONS {
+        let key = KEY.saturating_sub(u64::from(index));
+        if let Some(id) = holder(index) {
+            match sync_tool(renderer, key, id, replica) {
+                Ok(()) => continue,
+                Err(problem) => result = result.and(Err(problem)),
+            }
+        }
         let _removed = renderer.despawn_runtime_model(key);
+    }
+    result
+}
+
+fn sync_tool(renderer: &mut Renderer, key: u64, id: &str, replica: bool) -> Result<(), String> {
+    let Some(hand) = renderer.character_socket_transform(id, "hand.R") else {
         return Err(format!("Companion {id} has no posed right-hand socket"));
     };
     let grip = hand
@@ -51,8 +61,14 @@ fn sync_tool(renderer: &mut Renderer, key: u64, id: &str) -> Result<(), String> 
     {
         return Err("Could not create the companion crowbar".into());
     }
-    if !renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array()) {
+    let posed = if replica {
+        renderer.pose_replica(key, crate::engine::scene::ReplicaPose::Tool(grip))
+    } else {
+        renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array())
+    };
+    if !posed {
         return Err("Could not update the companion crowbar".into());
     }
+    renderer.set_authored_grip(id, crate::engine::scene::AuthoredGrip::Crowbar(grip));
     Ok(())
 }

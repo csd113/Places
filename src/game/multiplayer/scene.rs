@@ -2,12 +2,12 @@
 
 use crate::engine::door::Checkpoint as DoorCheckpoint;
 use crate::engine::elevator::MotionSnapshot;
-use crate::engine::entities::EntityWorld;
 use crate::engine::entities::balloon::BalloonPose;
+use crate::engine::entities::{EntityWorld, encounter::MAX_COMPANIONS, npc_pistol::MAX_HOLDERS};
 use crate::engine::entity::{EntityFrame, GlowCue, JointPose, PoseCue};
 use crate::engine::render::{PhysicalCharacterPose, Renderer};
 use crate::game::Game;
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -362,6 +362,129 @@ impl Glow {
     }
 }
 
+/// A character retains custody after a hidden retirement. Only a release
+/// removes the entry and returns the model to its normal physics pose.
+pub(in crate::game) struct CarryDisplay<'a> {
+    pub(in crate::game) actor: &'a str,
+    pub(in crate::game) key: u64,
+    pub(in crate::game) grip: Option<SocketGrip<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::game) struct SocketGrip<'a> {
+    pub(in crate::game) socket: &'a str,
+    pub(in crate::game) local: Mat4,
+    /// Stable face selection while the live transform moves into place.
+    pub(in crate::game) seated_degrees: [f32; 3],
+}
+
+/// A visible attachment on a host actor. The guest samples its own model
+/// and socket. No inventory or fire command crosses here.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(in crate::game) enum ActorTool {
+    Crowbar(u8),
+    Retired(u64),
+    Pistol {
+        slot: u32,
+        elapsed_ms: u8,
+    },
+    Load {
+        key: u64,
+        socket: String,
+        offset: [f32; 3],
+        rotation: [f32; 4],
+        seated_degrees: [f32; 3],
+    },
+}
+
+fn authored_key(key: u64) -> bool {
+    let start = crate::engine::physics::prop_fracture::authored_item_key(0);
+    (start..start.saturating_add(crate::engine::level::MAX_LEVEL_PROPS)).contains(&key)
+}
+
+// A seated grip is within two metres on each axis. Allow room for the
+// loose object's centre to approach it during a pickup.
+fn valid_grip(
+    key: u64,
+    socket: &str,
+    offset: [f32; 3],
+    rotation: [f32; 4],
+    seated_degrees: [f32; 3],
+) -> bool {
+    authored_key(key)
+        && text(socket, 96)
+        && Vec3::from_array(offset).length_squared() <= 64.0
+        && Quat::from_array(rotation).is_normalized()
+        && seated_degrees
+            .iter()
+            .all(|angle| angle.is_finite() && angle.abs() <= 360.0)
+}
+
+fn equip_actors<'a>(
+    actors: &mut [SceneActor],
+    world: &EntityWorld,
+    grips: impl Iterator<Item = CarryDisplay<'a>>,
+) {
+    let mut equip = |id: &str, tool| {
+        if let Ok(slot) = actors.binary_search_by(|actor| actor.id.as_str().cmp(id))
+            && let Some(actor) = actors.get_mut(slot)
+            && actor.downed_fallback.is_none()
+        {
+            actor.tool = Some(tool);
+        }
+    };
+    for slot in 0..MAX_COMPANIONS {
+        if let Some(id) = world.companion_tool_id(slot) {
+            equip(id, ActorTool::Crowbar(slot));
+        }
+    }
+    for (handle, id, age) in world.npc_pistol_poses().take(MAX_HOLDERS) {
+        let elapsed_ms = std::time::Duration::try_from_secs_f32(age)
+            .ok()
+            .and_then(|duration| u8::try_from(duration.as_millis()).ok())
+            .unwrap_or(u8::MAX);
+        equip(
+            id,
+            ActorTool::Pistol {
+                slot: handle.index(),
+                elapsed_ms,
+            },
+        );
+    }
+    for CarryDisplay {
+        actor: id,
+        key,
+        grip,
+    } in grips
+    {
+        let Some(SocketGrip {
+            socket,
+            local,
+            seated_degrees,
+        }) = grip
+        else {
+            equip(id, ActorTool::Retired(key));
+            continue;
+        };
+        let (_, orientation, position) = local.to_scale_rotation_translation();
+        let offset = position.to_array();
+        let rotation = orientation.to_array();
+        if valid_grip(key, socket, offset, rotation, seated_degrees) {
+            equip(
+                id,
+                ActorTool::Load {
+                    key,
+                    socket: socket.to_owned(),
+                    offset,
+                    rotation,
+                    seated_degrees,
+                },
+            );
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SceneActor {
@@ -378,6 +501,8 @@ pub(super) struct SceneActor {
     shadow_only: bool,
     glow: Option<Glow>,
     balloon: Option<BalloonPose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<ActorTool>,
     #[serde(skip)]
     downed_fallback: Option<DownedFallback>,
 }
@@ -400,6 +525,7 @@ impl SceneActor {
         self.id == id
             && self.valid()
             && self.rigid_transform.is_some()
+            && self.tool.is_none()
             && self.glow.is_none()
             && self.balloon.is_none()
             && match &self.cue {
@@ -442,6 +568,7 @@ impl SceneActor {
             shadow_only: false,
             glow: None,
             balloon: None,
+            tool: None,
             downed_fallback: None,
         }
     }
@@ -578,7 +705,11 @@ impl SceneActor {
             }),
             cue: self.cue.as_ref().map(Cue::to_pose),
             head_target: self.head_target.map(Vec3::from_array),
-            opacity: self.opacity,
+            opacity: if matches!(self.tool, Some(ActorTool::Retired(_))) {
+                0.0
+            } else {
+                self.opacity
+            },
             shadow_only: self.shadow_only,
             glow: self.glow.as_ref().map(Glow::to_cue),
             balloon: self.balloon,
@@ -603,7 +734,11 @@ impl LevelScene {
     /// # Errors
     /// Refuses a map whose live character set exceeds the renderer's shared
     /// admission budget instead of producing an unusable replica.
-    pub(in crate::game) fn sample(game: &Game, renderer: &Renderer) -> Result<Self, String> {
+    pub(in crate::game) fn sample<'a>(
+        game: &Game,
+        renderer: &Renderer,
+        grips: impl Iterator<Item = CarryDisplay<'a>>,
+    ) -> Result<Self, String> {
         let doors = game.doors().checkpoint();
         let animated_doors = game.entities().animated_door_motion();
         if doors.len().saturating_add(animated_doors.len()) > MAX_SCENE_DOORS {
@@ -645,6 +780,7 @@ impl LevelScene {
         if actors.len() > MAX_SCENE_ACTORS {
             return Err("This map has too many live characters for LAN replication".into());
         }
+        equip_actors(&mut actors, game.entities(), grips);
         let scene = Self {
             doors,
             animated_doors,
@@ -664,11 +800,49 @@ impl LevelScene {
             && self.latches.len() <= crate::engine::entities::logic::MAX_LOGIC_NODES
             && self.actors.len() <= MAX_SCENE_ACTORS
             && self.actors.iter().all(SceneActor::valid)
+            && self.valid_tools()
             && self
                 .actors
                 .iter()
                 .zip(self.actors.iter().skip(1))
                 .all(|(a, b)| a.id < b.id)
+    }
+
+    fn valid_tools(&self) -> bool {
+        let mut bars = BTreeSet::new();
+        let mut pistols = BTreeSet::new();
+        let mut loads = BTreeSet::new();
+        self.actors
+            .iter()
+            .filter_map(|actor| actor.tool.as_ref())
+            .all(|tool| match tool {
+                ActorTool::Crowbar(slot) => *slot < MAX_COMPANIONS && bars.insert(slot),
+                ActorTool::Retired(key) => authored_key(*key) && loads.insert(key),
+                ActorTool::Load {
+                    key,
+                    offset,
+                    rotation,
+                    socket,
+                    seated_degrees,
+                } => {
+                    valid_grip(*key, socket, *offset, *rotation, *seated_degrees)
+                        && loads.insert(key)
+                }
+                // All u32 pistol slots live in the dedicated held-model key range.
+                ActorTool::Pistol {
+                    slot,
+                    elapsed_ms: _,
+                } => pistols.len() < MAX_HOLDERS && pistols.insert(slot),
+            })
+    }
+
+    // The actor frames retain their order when the guest appends hidden locals.
+    pub(in crate::game) fn tools(&self) -> Vec<(usize, ActorTool)> {
+        self.actors
+            .iter()
+            .enumerate()
+            .filter_map(|(i, actor)| Some((i, actor.tool.clone()?)))
+            .collect()
     }
 
     pub(in crate::game) fn latches(&self) -> &[bool] {
@@ -742,8 +916,71 @@ pub(in crate::game) struct RemoteScene {
     pub(in crate::game) epoch: u32,
     pub(in crate::game) host_epoch: u32,
     pub(in crate::game) frames: Vec<EntityFrame>,
+    pub(in crate::game) tools: Vec<(usize, ActorTool)>,
     pub(in crate::game) spawned: BTreeSet<String>,
     pub(in crate::game) descriptors: std::collections::BTreeMap<String, RemoteActor>,
+}
+
+impl RemoteScene {
+    pub(in crate::game) fn crowbar(&self, slot: u8) -> Option<&str> {
+        let (index, _) = self
+            .tools
+            .iter()
+            .find(|(_, tool)| *tool == ActorTool::Crowbar(slot))?;
+        Some(self.frames.get(*index)?.instance_id.as_str())
+    }
+
+    pub(in crate::game) fn carried(&self) -> impl Iterator<Item = CarryDisplay<'_>> {
+        self.tools.iter().filter_map(|(index, tool)| {
+            let actor = self.frames.get(*index)?.instance_id.as_str();
+            match tool {
+                ActorTool::Load {
+                    key,
+                    socket,
+                    offset,
+                    rotation,
+                    seated_degrees,
+                } => {
+                    let local = Mat4::from_rotation_translation(
+                        Quat::from_array(*rotation),
+                        Vec3::from_array(*offset),
+                    );
+                    Some(CarryDisplay {
+                        actor,
+                        key: *key,
+                        grip: Some(SocketGrip {
+                            socket,
+                            local,
+                            seated_degrees: *seated_degrees,
+                        }),
+                    })
+                }
+                ActorTool::Retired(key) => Some(CarryDisplay {
+                    actor,
+                    key: *key,
+                    grip: None,
+                }),
+                ActorTool::Pistol {
+                    slot: _,
+                    elapsed_ms: _,
+                }
+                | ActorTool::Crowbar(_) => None,
+            }
+        })
+    }
+
+    pub(in crate::game) fn pistols(&self) -> impl Iterator<Item = (u32, &str, f32)> {
+        self.tools.iter().filter_map(|(index, tool)| {
+            let ActorTool::Pistol { slot, elapsed_ms } = tool else {
+                return None;
+            };
+            Some((
+                *slot,
+                self.frames.get(*index)?.instance_id.as_str(),
+                f32::from(*elapsed_ms) * 0.001,
+            ))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

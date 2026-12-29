@@ -5,6 +5,7 @@ use crate::engine::loader::LoadedLevel;
 use crate::engine::physics::{ImpactAudio, ItemWorld, PlayerContext};
 use crate::engine::props::PropAssets;
 use crate::engine::render::Renderer;
+use crate::game::audio::Handling;
 use crate::game::{CollisionWorld, Game};
 use glam::Vec3;
 
@@ -179,6 +180,10 @@ impl PreparedPhysics {
             game.door_colliders(),
             game.airborne_velocity(),
         );
+        if self.world.stats().auto_dropped_held.is_some() {
+            game.release_gesture(crate::engine::scene::GestureKind::Drop);
+            Handling::Release.play(audio, None);
+        }
         let witness = &mut self.bottle_audio;
         renderer.sync_prop_fractures(&mut self.world, |position| {
             let played = crate::game::audio::play_bottle_shatter(audio, position);

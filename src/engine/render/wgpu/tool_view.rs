@@ -14,7 +14,7 @@ use gpu::{
 
 pub(super) struct ToolView {
     scene: DynamicScene,
-    arm: DynamicId,
+    arm: Option<DynamicId>,
     main: DynamicId,
     pistol_parts: Option<[DynamicId; 2]>,
     gpu: WgpuDynamic,
@@ -58,13 +58,23 @@ impl WgpuRenderer {
                 magazine_down: _
             }
         );
-        let mut view = if let Some(current) = self
-            .tool_view
-            .take_if(|view| view.quality == self.quality && view.pistol_parts.is_some() == pistol)
-        {
+        // Character synchronization runs first. A resident hand skin does
+        // not need a second arm mesh or texture in the tool scene.
+        let skinned = self
+            .world_characters
+            .as_ref()
+            .is_some_and(|characters| characters.view_arm_character(true).is_some());
+        let mut view = if let Some(current) = self.tool_view.take_if(|view| {
+            view.quality == self.quality
+                && view.pistol_parts.is_some() == pistol
+                && (skinned || view.arm.is_some())
+        }) {
             current
         } else {
-            let Some(new) = self.create_tool_view(pose.arm_tint, pistol)? else {
+            let Some(new) = self.create_tool_view(pose.arm_tint, pistol, skinned)? else {
+                if let Some(old) = &mut self.tool_view {
+                    old.visible = false;
+                }
                 return Ok(());
             };
             let bytes = self.tool_geometry_bytes();
@@ -72,37 +82,30 @@ impl WgpuRenderer {
             self.retire_dynamic_bytes(bytes);
             new
         };
-        set_piece_pose(&mut view.scene, view.arm, pose, glam::Vec3::ZERO);
-        set_piece_pose(&mut view.scene, view.main, pose, glam::Vec3::ZERO);
-        if let (
-            Some([slide, magazine]),
-            ToolViewKind::Pistol {
-                slide_back,
-                magazine_down,
-            },
-        ) = (view.pistol_parts, pose.kind)
-        {
-            set_piece_pose(
-                &mut view.scene,
-                slide,
-                pose,
-                glam::Vec3::new(0.0, 0.0, slide_back),
-            );
-            set_piece_pose(
-                &mut view.scene,
-                magazine,
-                pose,
-                glam::Vec3::new(0.0, -magazine_down, 0.0),
-            );
+        let rotation = pose.rotation.to_array();
+        if let Some(arm) = view.arm {
+            let _visibility = view.scene.set_visible(arm, !skinned);
+            if !skinned {
+                let _arm = view.scene.set_pose(arm, pose.grip.to_array(), rotation);
+                if view.tint != pose.arm_tint.map(f32::to_bits) {
+                    let _tinted = view.scene.set_albedo_tint(arm, pose.arm_tint);
+                    view.gpu = self.upload_tool_view(
+                        &view.scene,
+                        Some(view.gpu),
+                        std::collections::HashMap::new(),
+                    );
+                    view.tint = pose.arm_tint.map(f32::to_bits);
+                }
+            }
         }
-        if view.tint != pose.arm_tint.map(f32::to_bits) {
-            let _tinted = view.scene.set_albedo_tint(view.arm, pose.arm_tint);
-            view.gpu = self.upload_tool_view(
-                &view.scene,
-                Some(view.gpu),
-                std::collections::HashMap::new(),
-            );
-            view.tint = pose.arm_tint.map(f32::to_bits);
+        let _main = view
+            .scene
+            .set_pose(view.main, pose.grip.to_array(), rotation);
+        if let (Some([slide, magazine]), Some([back, down])) =
+            (view.pistol_parts, pose.pistol_parts())
+        {
+            let _slide = view.scene.set_pose(slide, back, rotation);
+            let _magazine = view.scene.set_pose(magazine, down, rotation);
         }
         view.gpu
             .sync_geometry(&self.queue, &view.scene, &self.level_environment());
@@ -121,6 +124,7 @@ impl WgpuRenderer {
         &mut self,
         tint: [f32; 3],
         pistol: bool,
+        skinned: bool,
     ) -> Result<Option<ToolView>, String> {
         // Do not interleave a synchronous tool publication with a pending
         // world or borrow a transfer window another uploader still owns.
@@ -134,18 +138,24 @@ impl WgpuRenderer {
                 .spawn(&asset, [0.0; 3], 0.0, 1.0, 0.0)
                 .ok_or_else(|| format!("First-person part {path} has no drawable mesh"))
         };
-        let arm = load(if pistol {
-            pistol::ARM_MODEL
-        } else {
-            TOOL_ARM_MODEL
-        })?;
         let main = load(if pistol { pistol::MODEL } else { CROWBAR_MODEL })?;
         let pistol_parts = if pistol {
             Some([load(pistol::SLIDE_MODEL)?, load(pistol::INSERT_MODEL)?])
         } else {
             None
         };
-        let _tinted = scene.set_albedo_tint(arm, tint);
+        // Keep the tool part slots stable with or without a fallback arm.
+        let arm = if skinned {
+            None
+        } else {
+            let id = load(if pistol {
+                pistol::ARM_MODEL
+            } else {
+                TOOL_ARM_MODEL
+            })?;
+            let _tinted = scene.set_albedo_tint(id, tint);
+            Some(id)
+        };
         let mut geometry =
             GeometryUpload::plan(&scene, None, self.device.limits().max_buffer_size)?;
         let destination = geometry.destination_bytes();
@@ -259,10 +269,14 @@ impl WgpuRenderer {
     pub(super) fn pistol_view_lighting_diagnostic(&self) -> Option<serde_json::Value> {
         let view = self.tool_view.as_ref().filter(|view| view.visible)?;
         let _moving_parts = view.pistol_parts?;
-        let arm = view.gpu.diagnostic_uniform(0)?;
-        let frame = view.gpu.diagnostic_uniform(1)?;
-        let slide = view.gpu.diagnostic_uniform(2)?;
-        let magazine = view.gpu.diagnostic_uniform(3)?;
+        let arm = self
+            .world_characters
+            .as_ref()
+            .and_then(gpu::character::WgpuCharacters::tool_arm_uniform)
+            .or_else(|| view.gpu.diagnostic_uniform(3))?;
+        let frame = view.gpu.diagnostic_uniform(0)?;
+        let slide = view.gpu.diagnostic_uniform(1)?;
+        let magazine = view.gpu.diagnostic_uniform(2)?;
         Some(serde_json::json!({
             "models": [arm.model, frame.model, slide.model, magazine.model],
             "runtime_sources": self.live.is_some(),
@@ -347,7 +361,7 @@ impl WgpuRenderer {
                 environment: environment.bind_group(),
                 props: None,
                 dynamic: Some(&view.gpu),
-                characters: None,
+                characters: self.world_characters.as_ref(),
                 capture_plane: None,
                 filtering: self.filtering,
                 frame: &tool_frame,
@@ -356,14 +370,4 @@ impl WgpuRenderer {
             &view.gpu,
         )
     }
-}
-
-fn set_piece_pose(scene: &mut DynamicScene, id: DynamicId, pose: ToolViewPose, offset: glam::Vec3) {
-    let offset_world = pose.rotation.mul_vec3(offset);
-    let position = glam::Vec3::new(
-        pose.grip.x + offset_world.x,
-        pose.grip.y + offset_world.y,
-        pose.grip.z + offset_world.z,
-    );
-    let _posed = scene.set_pose(id, position.to_array(), pose.rotation.to_array());
 }

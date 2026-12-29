@@ -90,6 +90,8 @@ pub enum PerceptionOwner {
     Playback,
     /// Gameplay has already published the semantic event, even if playback fails.
     Gameplay { event: u64 },
+    /// Pure presentation has no gameplay stimulus or event queue slot.
+    Presentation,
 }
 
 /// One preloaded cue playback request. No paths are accepted at playback time.

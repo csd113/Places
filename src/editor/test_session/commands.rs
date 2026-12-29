@@ -5,21 +5,23 @@ use crate::engine::entities::WorldCommand;
 use crate::engine::entities::horde::SpawnRejection;
 use crate::engine::physics::AimedItemAction;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
+use crate::engine::scene::GestureKind;
 use crate::game::CarriedItemTarget;
+use crate::game::audio::Handling;
 use crate::game::zombie_horde::RepairTarget;
 
 #[derive(Clone, Copy)]
 enum Target {
-    World(usize),
+    World(usize, f32),
     Pickup(u64),
-    Activate(u64),
+    Activate(u64, f32),
     RepairBoard(RepairTarget),
     Drop,
 }
 
 impl Session {
     pub(in crate::editor) fn reward_prompt(&self) -> Option<&str> {
-        let Some(Target::World(index)) = self.target() else {
+        let Some(Target::World(index, _)) = self.target() else {
             return None;
         };
         let _reward = self.game.entities().horde_reward_at(index)?;
@@ -31,7 +33,7 @@ impl Session {
         let reach = crate::engine::interact::MAX_INTERACTION_REACH_M;
         if let Some(target) = self.game.carried_item_target(&self.physics.world) {
             return Some(match target {
-                CarriedItemTarget::World { index, distance: _ } => Target::World(index),
+                CarriedItemTarget::World { index, distance } => Target::World(index, distance),
                 CarriedItemTarget::Repair(repair) => Target::RepairBoard(repair),
                 CarriedItemTarget::Drop { key: _ } => Target::Drop,
             });
@@ -46,19 +48,19 @@ impl Session {
                 .aimed_item_action(eye, direction, key)
                 .map(|action| match action {
                     AimedItemAction::Pickup => Target::Pickup(key),
-                    AimedItemAction::Activate => Target::Activate(key),
+                    AimedItemAction::Activate => Target::Activate(key, distance),
                 });
         }
-        world.map(|(index, _)| Target::World(index))
+        world.map(|(index, distance)| Target::World(index, distance))
     }
 
     pub(super) fn target_snapshot(&self) -> serde_json::Value {
         match self.target() {
-            Some(Target::World(index)) => {
+            Some(Target::World(index, _)) => {
                 serde_json::json!({"kind":"world", "index":index, "id":self.game.interactables().items().get(index).map(|item| &item.id)})
             }
             Some(Target::Pickup(key)) => serde_json::json!({"kind":"pickup", "key":key}),
-            Some(Target::Activate(key)) => serde_json::json!({"kind":"activate", "key":key}),
+            Some(Target::Activate(key, _)) => serde_json::json!({"kind":"activate", "key":key}),
             Some(Target::RepairBoard(target)) => target.snapshot(),
             Some(Target::Drop) => serde_json::json!({"kind":"drop"}),
             None => serde_json::Value::Null,
@@ -76,6 +78,7 @@ impl Session {
                     self.game.player_yaw,
                 );
                 self.status = if picked {
+                    self.game.cancel_hand_gesture();
                     let model = self
                         .physics
                         .authored
@@ -92,6 +95,8 @@ impl Session {
                                 ..PlayRequest::default()
                             },
                         );
+                    } else {
+                        Handling::Grip.play(audio, self.physics.world.body_center(key));
                     }
                     format!(
                         "Picked up item. {} drops. Left click throws.",
@@ -101,8 +106,10 @@ impl Session {
                     "Pickup blocked".into()
                 };
             }
-            Some(Target::Activate(key)) => {
+            Some(Target::Activate(key, distance)) => {
                 self.status = if self.physics.world.activate(key) {
+                    self.game.activate_gesture(distance);
+                    Handling::Touch.play(audio, self.physics.world.body_center(key));
                     "Activated physics item"
                 } else {
                     "Physics activation blocked"
@@ -114,6 +121,8 @@ impl Session {
                     .game
                     .repair_carried_board(&mut self.physics.world, target.key)
                 {
+                    self.game.repair_gesture(&target);
+                    Handling::Board.play(audio, self.physics.world.body_center(target.key));
                     "Reinstalled board"
                 } else {
                     "Board repair blocked"
@@ -122,17 +131,22 @@ impl Session {
             }
             Some(Target::Drop) => {
                 self.status = if self.game.drop_carried_item(&mut self.physics.world) {
+                    self.game.release_gesture(GestureKind::Drop);
+                    Handling::Release.play(audio, None);
                     "Dropped item"
                 } else {
                     "Drop blocked: move the item clear"
                 }
                 .into();
             }
-            Some(Target::World(index)) => {
+            Some(Target::World(index, distance)) => {
                 if self.game.try_horde_purchase(index) {
+                    self.game.reward_gesture(index, distance);
+                    Handling::reward_switch(audio, &self.game, index);
                     return Ok(());
                 }
                 if let Some(report) = self.game.dispatch_interaction_at(Some(index)) {
+                    Handling::authored_switch(audio, &self.game, index, &report);
                     self.status = format!(
                         "Used object: {} action(s), {} door(s), {} light(s)",
                         report.actions_run, report.doors_acted, report.lights_toggled

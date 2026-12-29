@@ -17,7 +17,7 @@ mod wave;
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use play::{ChatText, PeerPose, Pose};
-pub(super) use presence::{Presence, RegroupRequest, roster_key};
+pub(super) use presence::{Presence, RegroupRequest, WaveSource, roster_key};
 pub(super) use protocol::{Availability, LocalGame};
 pub(super) use session::{Command, EndReason, Role, Session, SessionEvent};
 pub(super) use sight::MemberSight;
@@ -168,6 +168,7 @@ pub(super) struct LocalMultiplayer {
     pub(super) horde_scene_visit: Option<(String, u32)>,
     pub(super) horde_intent_sequence: u64,
     pub(super) horde_pending_ammo: u64,
+    pub(super) horde_pending_door: Option<horde::PendingDoor>,
     pub(super) horde_actions: std::collections::VecDeque<(String, u32, horde::Intent)>,
 }
 
@@ -308,6 +309,7 @@ impl LocalMultiplayer {
             horde_scene_visit: None,
             horde_intent_sequence: 0,
             horde_pending_ammo: 0,
+            horde_pending_door: None,
             horde_actions: std::collections::VecDeque::new(),
         }
     }
@@ -330,6 +332,7 @@ impl LocalMultiplayer {
         self.join = Some(LocalJoin::new(JoinPhase::Connecting));
         self.horde_intent_sequence = 0;
         self.horde_pending_ammo = 0;
+        self.horde_pending_door = None;
         Ok(())
     }
 

@@ -81,6 +81,26 @@ def waveform_rms(name, audio_root=AUDIO, *, full_scale=32768):
     return math.sqrt(sum(value * value for value in values) / max(1, len(values))) / full_scale
 
 
+def check_layers(recipe, record, takes):
+    name = record["file"]
+    layers = recipe.get("layers")
+    if not isinstance(takes, dict) or not isinstance(layers, list) or not layers:
+        raise ValueError(f"missing WAV takes or layers: {name}")
+    for layer in layers:
+        if (not isinstance(layer, list) or len(layer) != 6 or not isinstance(layer[0], str)
+                or not all(type(x) in (float, int) and math.isfinite(x) for x in layer[1:])):
+            raise ValueError(f"invalid WAV layer: {name}")
+        stem, start, end, speed, _, offset = layer
+        identity = takes.get(f"{stem}.wav")
+        if (not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity)
+                or not 0 <= start < end or speed <= 0 or offset < 0):
+            raise ValueError(f"invalid source take or layer timing: {name}")
+    if (f"{layers[0][0]}.wav" != record["source_file"]
+            or takes.get(record["source_file"]) != record["source_file_sha256"]
+            or recipe.get("expected_sha256") != record["sha256"]):
+        raise ValueError(f"layered WAV take or output identity mismatch: {name}")
+
+
 def audit(authoring, *, root=ROOT, audio_root=AUDIO):
     if ((audio_root / "catalog.json").stat().st_size > 256 * 1024
             or (audio_root / "provenance.json").stat().st_size > 1024 * 1024):
@@ -118,6 +138,9 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
             raise ValueError(f"reserved audio in ordinary cue: {cue['id']}")
         if not math.isfinite(cue["gain"]) or not 0 <= cue["gain"] <= 1:
             raise ValueError(f"invalid cue gain: {cue['id']}")
+        reference = cue.get("hearing_rms", 0)
+        if type(reference) not in (int, float) or not math.isfinite(reference) or not 0 <= reference <= 1:
+            raise ValueError(f"invalid cue hearing reference: {cue['id']}")
         if not cue["files"] or len(cue["files"]) > 8:
             raise ValueError(f"cue needs 1..8 variants: {cue['id']}")
         rms_values = []
@@ -137,9 +160,9 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
                 raise ValueError(f"invalid PCM16 RMS reference: {name}")
             rms_values.append(waveform_rms(name, audio_root, full_scale=full_scale))
         measured = max(rms_values)
-        level = cue.get("rms_amplitude", -1)
-        if not math.isfinite(level) or abs(level - measured) > 1e-6:
-            raise ValueError(f"cue hearing RMS differs from WAVs: {cue['id']}")
+        rms = cue.get("rms_amplitude", -1)
+        if type(rms) not in (int, float) or not math.isfinite(rms) or abs(rms - measured) > 1e-6:
+            raise ValueError(f"cue RMS differs from WAVs: {cue['id']}")
     if not ROLES.issubset(cues):
         raise ValueError("missing room or water sound")
     if used != set(records) or used != {p.relative_to(audio_root).as_posix() for p in audio_root.rglob("*.wav")}:
@@ -153,6 +176,8 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
         if record["source"] != recipe["source"] or record["source_file"] != recipe["source_file"]:
             raise ValueError(f"WAV source recipe mismatch: {name}")
         source = sources[record["source"]]
+        if "layer_fields" in source or "layers" in recipe:
+            check_layers(recipe, record, source.get("takes"))
         if source.get("archive") == "git" and not (
                 re.fullmatch(r"[0-9a-f]{40}", source.get("commit", ""))
                 and recipe["source_file"] == f"assets/audio/{name}"

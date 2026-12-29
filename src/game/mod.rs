@@ -257,6 +257,7 @@ pub struct CollisionWorld {
     pub water: WaterVolumes,
     pub ceiling: WalkableCeiling,
     pub ladders: Ladders,
+    ladder_grips: Vec<crate::engine::scene::LadderGrip>,
     /// Every authored entity and the runtime that drives it.
     pub world: EntityWorld,
     /// The baked navigation mesh, when the source package carries one.
@@ -284,13 +285,15 @@ impl CollisionWorld {
     /// Resolves every collision sampler and the entity runtime against a level.
     #[must_use]
     pub fn from_level(level: &LevelDef) -> Self {
+        let ladders = Ladders::from_level(level);
         Self {
             ground_surfaces: GroundSurfaces::default(),
             walls: level.collision_aabbs(),
             floor: WalkableFloor::from_level(level),
             water: WaterVolumes::from_level(level),
             ceiling: WalkableCeiling::from_level(level),
-            ladders: Ladders::from_level(level),
+            ladder_grips: player_model::ladder::grips(level, &ladders),
+            ladders,
             world: EntityWorld::from_level(level),
             navigation: None,
             playable_space: PlayableSpace::from_level(level),
@@ -326,6 +329,7 @@ impl CollisionWorld {
             floor: statics.floor,
             water: statics.water,
             ceiling: statics.ceiling,
+            ladder_grips: player_model::ladder::grips(level, &statics.ladders),
             ladders: statics.ladders,
             world,
             navigation,
@@ -403,6 +407,7 @@ pub use crate::engine::entities::DispatchReport;
 )]
 pub struct Game {
     tools: tools::PlayerTools,
+    gesture: Option<player_model::gesture::Playback>,
     player_health: crate::engine::health::HealthState,
     playable_space: PlayableSpace,
     /// Time continuously outside every authored movement volume.
@@ -475,6 +480,7 @@ pub struct Game {
     pub water: WaterVolumes,
     /// The level's climbable ladder volumes.
     pub ladders: Ladders,
+    ladder_grips: Vec<crate::engine::scene::LadderGrip>,
     /// The level's whole entity runtime: authored ids, typed components,
     /// doors, routes, volumes, lights, events, timers, sequences and spawns.
     /// Private with [`Game::world`] so no caller can replace it without the
@@ -618,6 +624,7 @@ impl Game {
         let mut game = Self {
             player_health: health::initial_player_health(world.world.health_settings()),
             tools: tools::PlayerTools::default(),
+            gesture: None,
             playable_space: world.playable_space,
             outside_map_seconds: 0.0,
             recovery_spawn: None,
@@ -646,6 +653,7 @@ impl Game {
             ceiling: world.ceiling,
             water: world.water,
             ladders: world.ladders,
+            ladder_grips: world.ladder_grips,
             world: world.world,
             barricades: zombie_horde::Barricades::default(),
             local_horde_role: None,
@@ -790,6 +798,7 @@ impl Game {
         }
         if new_state != AppState::Playing {
             self.last_command_velocity = Vec3::ZERO;
+            self.gesture = None;
         }
         self.app_state = new_state;
     }
@@ -810,6 +819,7 @@ impl Game {
         self.water = world.water;
         self.ceiling = world.ceiling;
         self.ladders = world.ladders;
+        self.ladder_grips = world.ladder_grips;
         self.world = world.world;
         self.barricades = zombie_horde::Barricades::default();
         self.local_horde_role = None;
@@ -883,6 +893,7 @@ impl Game {
     /// `false` because the frame loop has already released gameplay inputs.
     fn clear_run_state(&mut self, spawn_pos: Vec3, spawn_yaw: f32, suppress_held: bool) {
         self.world.cancel_cinematic();
+        self.gesture = None;
         self.cinematic_control = None;
         self.local_elevator_trip = None;
         self.trigger_sweep_ready = false;
@@ -1507,6 +1518,7 @@ impl Game {
             return false;
         }
         self.cinematic_control = token;
+        self.gesture = None;
         self.movement_accumulator = 0.0_f64;
         self.movement_input = InputState::default();
         self.interact_pressed = false;
@@ -2202,11 +2214,15 @@ impl Game {
         let reachable = target.filter(|index| {
             !self.noclip_enabled() || self.world.is_light_switch_interaction(*index)
         });
+        // A successful dispatch can move or replace the control under the ray.
+        let contact = reachable.and_then(|index| self.interaction_gesture(index));
         let report = self
             .world
             .dispatch_interaction_from(reachable, Some(self.player_position))?;
         if report.player_reset {
             self.reset_to_spawn();
+        } else if let Some(gesture) = contact.filter(|gesture| gesture.accepted(&report)) {
+            self.gesture = Some(gesture);
         }
         Some(report)
     }

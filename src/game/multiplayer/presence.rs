@@ -10,8 +10,7 @@ use crate::engine::physics::ItemWorld;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
 use crate::engine::scene::PlayerWave;
 use crate::game::player_colour::PlayerColour;
-use crate::game::player_model::MannequinFit;
-use crate::game::tools::EquippedTool;
+use crate::game::player_model::{MannequinFit, world_tool::WorldTool};
 use crate::game::{Game, settings::KeyBindings, ui, world_labels};
 use glam::{Quat, Vec3};
 use sdl3::keyboard::Keycode;
@@ -27,8 +26,11 @@ const CHAT_STEP: f32 = 8.0;
 const CHAT_SCALE: f32 = 0.7;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const STALE_POSE: Duration = Duration::from_millis(750);
-const REMOTE_TOOL_KEY: u64 = u64::MAX - 3000;
-const CROWBAR_MODEL: &str = "shared/tools/crowbar.glb";
+
+pub(in crate::game) enum WaveSource {
+    Direct(Option<PeerWave>),
+    Relayed(Option<u32>),
+}
 
 #[derive(Default)]
 pub(in crate::game) struct Presence {
@@ -42,10 +44,11 @@ pub(in crate::game) struct Presence {
     last_message: Option<Instant>,
     messages: VecDeque<ChatLine>,
     avatar: Option<Avatar>,
-    tool_key: Option<u64>,
-    tool_model: Option<&'static str>,
+    tool: WorldTool,
     remote_flashlight: Option<crate::engine::render::Flashlight>,
     wave_view_reset: Option<u64>,
+    wave_serial: u32,
+    accepted_wave: Option<PeerWave>,
     avatar_frame_at: Option<Instant>,
     spawn_failed: bool,
     name_visible: bool,
@@ -71,7 +74,6 @@ struct Avatar {
     feet: Vec3,
     yaw: f32,
     actor: Actor,
-    tool: EquippedTool,
 }
 
 impl Presence {
@@ -104,7 +106,6 @@ impl Presence {
 
     pub(in crate::game) fn clear(&mut self, renderer: &mut Renderer) {
         self.remove_avatar(renderer);
-        self.remove_tool(renderer);
         *self = Self::with_index(self.index);
     }
 
@@ -115,64 +116,13 @@ impl Presence {
         self.remote_flashlight
     }
 
-    /// Attaches the peer's third-person inventory model to the live hand
-    /// socket. The model is a world attachment, never the local first-person
-    /// tool view and never a second physical prop.
+    /// The shared animator has published this frame's grip by this point.
     pub(in crate::game) fn sync_tool(&mut self, renderer: &mut Renderer) {
-        let Some(avatar) = &self.avatar else {
-            self.remove_tool(renderer);
+        if self.avatar.is_none() {
+            self.tool.clear(renderer);
             return;
-        };
-        let (model, grip) = match avatar.tool {
-            EquippedTool::Crowbar => (
-                CROWBAR_MODEL,
-                glam::Mat4::from_translation(Vec3::new(0.0, 0.055, 0.012)).mul_mat4(
-                    &glam::Mat4::from_quat(glam::Quat::from_rotation_z(
-                        -std::f32::consts::FRAC_PI_2,
-                    )),
-                ),
-            ),
-            EquippedTool::Pistol => (
-                crate::engine::rules::pistol::NPC_MODEL,
-                glam::Mat4::from_translation(Vec3::new(0.0, 0.061, 0.0)).mul_mat4(
-                    &glam::Mat4::from_quat(glam::Quat::from_rotation_z(
-                        -std::f32::consts::FRAC_PI_2,
-                    )),
-                ),
-            ),
-            EquippedTool::Holstered => {
-                self.remove_tool(renderer);
-                return;
-            }
-        };
-        let Some(hand) = renderer.character_socket_transform(self.model(), "hand.R") else {
-            self.remove_tool(renderer);
-            return;
-        };
-        let world_grip = hand.mul_mat4(&grip);
-        let (scale, rotation, position) = world_grip.to_scale_rotation_translation();
-        let key = self
-            .tool_key
-            .unwrap_or_else(|| REMOTE_TOOL_KEY.saturating_sub(u64::from(self.index)));
-        if self.tool_model != Some(model) {
-            if !renderer.spawn_runtime_model(key, model, position.to_array(), 0.0, scale.x) {
-                crate::engine::logging::warn_once(
-                    "multiplayer-remote-tool",
-                    "The remote third-person tool could not be created",
-                );
-                return;
-            }
-            self.tool_key = Some(key);
-            self.tool_model = Some(model);
         }
-        let _posed = renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array());
-    }
-
-    fn remove_tool(&mut self, renderer: &mut Renderer) {
-        if let Some(key) = self.tool_key.take() {
-            let _removed = renderer.despawn_runtime_model(key);
-        }
-        self.tool_model = None;
+        self.tool.sync(renderer, self.model(), Some(self.index));
     }
 
     pub(in crate::game) fn local_colour(&self, saved: PlayerColour) -> PlayerColour {
@@ -335,12 +285,21 @@ impl Presence {
         }
     }
 
+    // Only forward an already validated, still-fresh cue for this actor.
+    // Its echo ticket and visit numbers belong to the original link.
+    pub(super) fn wave_to_relay(&self, current: &PeerPose) -> Option<u32> {
+        self.accepted_wave
+            .as_ref()?
+            .matches(current)
+            .then_some(self.wave_serial)
+    }
+
     pub(in crate::game) fn sync_avatar(
         &mut self,
         renderer: &mut Renderer,
         pose: Option<PeerPose>,
-        wave: Option<PeerWave>,
-        reset: u64,
+        wave: WaveSource,
+        game: &Game,
         waves_active: bool,
         delta: f32,
     ) {
@@ -351,11 +310,33 @@ impl Presence {
             self.remote_flashlight = None;
             return;
         };
+        let reset = game.reset_count();
         // A pause or reset must retire the wave even while the peer pose is stale.
         let reset_changed = self
             .wave_view_reset
             .replace(reset)
             .is_some_and(|old| old != reset);
+        // Consume each relayed edge once, including while this view is
+        // paused. A repeated Horde snapshot must never restart a wave.
+        let start_wave = match wave {
+            WaveSource::Direct(cue) => {
+                if let Some(valid) = cue.filter(|w| w.matches(&current)) {
+                    self.wave_serial = self.wave_serial.saturating_add(1);
+                    self.accepted_wave = Some(valid);
+                    true
+                } else {
+                    false
+                }
+            }
+            WaveSource::Relayed(Some(serial)) if serial > self.wave_serial => {
+                self.wave_serial = serial;
+                !reset_changed
+            }
+            WaveSource::Relayed(_) => false,
+        };
+        if reset_changed {
+            self.accepted_wave = None;
+        }
         if self.avatar.is_some() && (reset_changed || !waves_active) {
             let _cancelled = renderer.set_player_wave(self.model(), PlayerWave::Cancel);
         }
@@ -380,7 +361,6 @@ impl Presence {
             .pose
             .flashlight()
             .then(|| remote_flashlight(current.pose));
-        let tool = current.pose.tool();
         let now = Instant::now();
         let frame_time = self
             .avatar_frame_at
@@ -403,10 +383,26 @@ impl Presence {
             }
         }
         if let Some(avatar) = &mut self.avatar {
-            avatar.tool = tool;
+            let hands = current.pose.hands;
+            let _posed =
+                renderer.set_runtime_character_locomotion(model, current.pose.locomotion());
+            let _frame_delta = renderer.set_runtime_character_frame_delta(model, delta);
+            let eye_height = current.pose.eye().y - current.pose.feet().y;
+            let eye = avatar.feet.with_y(avatar.feet.y + eye_height);
+            let mut targets = hands.presentation(
+                current.pose.tool(),
+                eye,
+                current.pose.view_direction(),
+                game,
+                false,
+            );
+            // Finish an observed gesture without advancing the paused body.
+            if delta <= 0.0 {
+                targets.background_step = frame_time.as_secs_f32().min(0.1);
+            }
+            let _applied = renderer.set_player_hands(model, &targets);
             if waves_active {
-                let started = wave.is_some_and(|cue| cue.matches(&current))
-                    && MannequinFit::wave(renderer, model);
+                let started = start_wave && MannequinFit::wave(renderer, model);
                 // A background Playing window still presents a live peer.
                 // Keep only the wave clock moving while its game clock is stopped.
                 if delta <= 0.0 && !started {
@@ -421,7 +417,8 @@ impl Presence {
         if self.avatar.take().is_some() {
             let _removed = renderer.despawn_runtime_character(self.model());
         }
-        self.remove_tool(renderer);
+        self.tool.clear(renderer);
+        self.accepted_wave = None;
         self.remote_flashlight = None;
         self.spawn_failed = false;
         self.name_visible = false;
@@ -519,7 +516,6 @@ impl Avatar {
             feet,
             yaw,
             actor: current.actor,
-            tool: current.pose.tool(),
         })
     }
 
@@ -544,8 +540,6 @@ impl Avatar {
         self.yaw = current.pose.yaw();
         let (position, facing) = self.fit.world_pose(self.feet, self.yaw);
         let rotation = Quat::from_rotation_y(facing);
-        let _posed = renderer.set_runtime_character_locomotion(model, current.pose.locomotion());
-        let _clock = renderer.set_runtime_character_frame_delta(model, delta);
         renderer.set_runtime_character_pose(model, position.to_array(), rotation.to_array())
     }
 }

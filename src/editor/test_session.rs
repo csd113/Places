@@ -216,8 +216,8 @@ impl Session {
         true
     }
 
-    pub fn event(&mut self, event: &Event) {
-        if self.observe_tool_event(event) {
+    pub fn event(&mut self, event: &Event, audio: &mut AudioSystem) {
+        if self.observe_tool_event(event, audio) {
             return;
         }
         self.reconcile_cinematic_input();
@@ -277,6 +277,14 @@ impl Session {
         }
     }
 
+    fn handle_flashlight(&mut self, audio: &mut AudioSystem) {
+        if !self.gameplay_controls_blocked() && self.input.state().was_pressed(Control::Flashlight)
+        {
+            self.flashlight = !self.flashlight;
+            crate::game::audio::Handling::Flashlight.play(audio, None);
+        }
+    }
+
     fn advance_presentation_time(&mut self, seconds: f32, renderer: &mut Renderer) {
         self.presentation_time += seconds;
         renderer.set_visual_style(
@@ -307,10 +315,7 @@ impl Session {
         self.game.update_timing();
         self.game.set_benchmark_simulation_delta(seconds);
         self.game.sync_horde_character_slot(renderer, 0);
-        if !self.gameplay_controls_blocked() && self.input.state().was_pressed(Control::Flashlight)
-        {
-            self.flashlight = !self.flashlight;
-        }
+        self.handle_flashlight(audio);
         self.game
             .entities_mut()
             .sync_item_obstacles(&self.physics.world);
@@ -358,6 +363,7 @@ impl Session {
         let toggles = self.game.take_light_toggles();
         renderer.apply_light_toggles(&toggles);
         self.audio.light_toggles(&toggles);
+        self.advance_tool_strike(renderer, audio);
         self.sync_player_model(seconds, renderer)?;
         self.physics
             .step(&mut self.game, seconds, renderer, audio, &mut self.audio);
@@ -370,7 +376,7 @@ impl Session {
         self.speech.tick(seconds);
         self.advance_presentation(seconds, renderer);
         self.publish_camera();
-        self.publish_tool_view(renderer)?;
+        self.player_model.publish_tool(renderer)?;
         self.update_world_audio(seconds, audio);
         self.update_script_status()?;
         if !self.game.is_running() {
@@ -387,7 +393,7 @@ impl Session {
             let _played = audio.play(step.cue, step.request());
         }
         self.audio.update_doors(
-            self.game.doors(),
+            self.game.entities(),
             self.game.delta_seconds(),
             audio,
             |_, _, _| {},
@@ -429,7 +435,6 @@ impl Session {
     }
 
     fn sync_player_model(&mut self, seconds: f32, renderer: &mut Renderer) -> Result<(), String> {
-        self.advance_tool_strike(renderer);
         self.player_model.sync(
             &self.game,
             self.settings.player_colour,
@@ -532,6 +537,26 @@ impl Session {
 
     fn advance_presentation(&mut self, seconds: f32, renderer: &mut Renderer) {
         let delta = self.game.scale_world_delta(seconds);
+        let held = self.physics.world.held_grip();
+        let tool = self.game.equipped_tool();
+        let action =
+            crate::game::player_model::HandAction::sample(&mut self.game, held, tool, seconds);
+        let local = !self.game.cinematic_owns_controls();
+        let hands = action.presentation(
+            tool,
+            self.game.view_position(),
+            self.game.view_direction(),
+            &self.game,
+            local,
+        );
+        let allowed = local && !self.gameplay_controls_blocked() && !action.hides_tool();
+        let view = self.game.tool_view_pose(
+            self.camera(),
+            self.settings.player_colour,
+            allowed,
+            renderer.drawable_size(),
+        );
+        self.player_model.pose_hands(renderer, hands, view);
         renderer.sync_ragdolls(&self.physics.world);
         let characters = renderer.advance_characters(delta, self.game.entity_frames());
         self.player_model.refresh(

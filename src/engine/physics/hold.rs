@@ -871,6 +871,13 @@ impl ItemWorld {
         self.runtime.as_ref()?.held.as_ref().map(|held| held.key)
     }
 
+    /// The solver aligns to this view-relative rotation, even when the
+    /// loose item was picked up on a different side or upside down.
+    pub(crate) fn held_grip(&self) -> Option<(u64, Quat)> {
+        let held = self.runtime.as_ref()?.held.as_ref()?;
+        Some((held.key, held.relative_rotation))
+    }
+
     /// Begins carrying an unobstructed ray target without changing its pose.
     /// Subsequent fixed steps sweep both translation and yaw rotation to the hand.
     pub fn pickup(&mut self, key: u64, eye: Vec3, direction: Vec3, yaw: f32) -> bool {

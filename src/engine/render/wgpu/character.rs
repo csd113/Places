@@ -26,6 +26,8 @@ use std::sync::Arc;
 
 use glam::Mat4;
 
+#[path = "character_arms.rs"]
+mod arms;
 #[path = "character_blend.rs"]
 pub(super) mod blend;
 
@@ -42,7 +44,18 @@ use crate::engine::render::common::character::{
     Character, CharacterAnimator, CharacterScene, SkinNormalCache, character_vertex,
 };
 use crate::engine::render::common::materials::BatchPass;
+use crate::engine::scene::ArmView;
 use crate::engine::spatial::Aabb;
+
+/// Only explicit camera draws can select a hidden character's arm geometry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CharacterPass {
+    Surface,
+    Emission,
+    Shadow,
+    FlashlightShadow,
+    FirstPerson,
+}
 
 /// One distinct model uploaded in model space.
 struct CharacterMeshGpu {
@@ -133,6 +146,8 @@ struct CharacterSubmeshGpu {
     texture: Option<usize>,
     first_index: u32,
     index_count: u32,
+    /// Contiguous left and right arm prefixes of the full draw.
+    arm_indices: [u32; 2],
     /// The pass the primitive's glTF material draws in.
     ///
     /// A `MASK` material selects the cut-out pass; a `BLEND` material (the
@@ -201,8 +216,29 @@ struct CharacterGpu {
     /// The frame's CPU-prepared environment; queue writes follow the join.
     pending_environment: EnvironmentUniform,
     visible: bool,
+    arms: Option<ArmView>,
     casts_flashlight_shadow: bool,
     occludes: bool,
+}
+
+impl CharacterGpu {
+    const fn present(&self) -> bool {
+        self.visible || self.casts_flashlight_shadow || self.arms.is_some()
+    }
+
+    fn sync_presence(&mut self, character: &Character) {
+        self.visible = character.draw_body();
+        self.arms = character.first_person_arms();
+        self.casts_flashlight_shadow = character.casts_flashlight_shadow();
+    }
+}
+
+const fn draw_opacity(character: &Character, arms: Option<ArmView>) -> f32 {
+    if arms.is_some() {
+        1.0
+    } else {
+        character.opacity()
+    }
 }
 
 /// One model's invariant vertex fields survive pose updates. This state belongs
@@ -343,6 +379,8 @@ pub struct WgpuCharacters {
     blend_batches: Vec<blend::BlendBatch>,
     meshes: Vec<CharacterMeshGpu>,
     characters: Vec<CharacterGpu>,
+    /// Resolved during pose sync, independent of runtime instance names.
+    viewer: Option<usize>,
     materials: Vec<GpuMaterial>,
     /// Shared sheet bound by a submesh whose material declares no texture, so
     /// an untextured primitive still draws instead of disappearing.
@@ -569,6 +607,7 @@ impl WgpuCharacters {
             }
         }
         value.upload_blend_batches(ctx, scene);
+        value.viewer = value.characters.iter().position(|gpu| gpu.arms.is_some());
         value.finish_stats();
         value
     }
@@ -592,10 +631,11 @@ impl WgpuCharacters {
                 | wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let arms = character.first_person_arms();
         let pending_environment = ctx
             .environment
             .with_model(character.transform())
-            .with_opacity(character.opacity());
+            .with_opacity(draw_opacity(character, arms));
         let environment = EnvironmentBindings::new(
             ctx.device,
             ctx.queue,
@@ -634,7 +674,8 @@ impl WgpuCharacters {
             uploaded_transform: character.transform(),
             world_bounds,
             pending_environment,
-            visible: character.is_visible(),
+            visible: character.draw_body(),
+            arms,
             casts_flashlight_shadow: character.casts_flashlight_shadow(),
             occludes: character.occludes(),
         })
@@ -738,6 +779,7 @@ impl WgpuCharacters {
                 texture,
                 first_index: source.first_index,
                 index_count: source.index_count,
+                arm_indices: [0; 2],
                 pass,
                 double_sided: source.double_sided,
             });
@@ -745,11 +787,9 @@ impl WgpuCharacters {
         if submeshes.is_empty() {
             return None;
         }
-        let index_buffer = super::world::upload_index_buffer(
-            ctx.device,
-            &model.indices,
-            "places-wgpu-character-indices",
-        );
+        let packed = arms::pack(model, &mut submeshes)?;
+        let index_buffer =
+            super::world::upload_index_buffer(ctx.device, &packed, "places-wgpu-character-indices");
         Some(CharacterMeshGpu {
             source: Arc::clone(asset),
             skin_source: SkinSource::new(ctx.device, ctx.queue, model),
@@ -963,7 +1003,9 @@ impl WgpuCharacters {
                 gpu.pose
                     .needs_pose(
                         character.animator().revision(),
-                        character.is_visible() || character.casts_flashlight_shadow(),
+                        character.draw_body()
+                            || character.casts_flashlight_shadow()
+                            || character.first_person_arms().is_some(),
                     )
                     .then_some(character.asset().model.vertices.len())
             })
@@ -978,9 +1020,8 @@ impl WgpuCharacters {
             let Some(character) = gpu.key.resolve(scene) else {
                 return;
             };
-            gpu.visible = character.is_visible();
-            gpu.casts_flashlight_shadow = character.casts_flashlight_shadow();
-            let present = gpu.visible || gpu.casts_flashlight_shadow;
+            gpu.sync_presence(character);
+            let present = gpu.present();
             let pose_changed = gpu.pose.prepare(
                 &character.asset().model,
                 character.animator(),
@@ -995,7 +1036,7 @@ impl WgpuCharacters {
                 .with_model(character.transform())
                 .with_posed_visibility_root(posed.root_for(character))
                 .with_posed_ambient_base(posed.ambient_for(character))
-                .with_opacity(character.opacity());
+                .with_opacity(draw_opacity(character, gpu.arms));
             if character.transform() != gpu.uploaded_transform || pose_changed {
                 gpu.world_bounds = posed_world_bounds(&gpu.pose.bounds, &character.transform());
             }
@@ -1008,7 +1049,7 @@ impl WgpuCharacters {
             let Some(scene_character) = gpu.key.resolve(scene) else {
                 continue;
             };
-            if !(gpu.visible || gpu.casts_flashlight_shadow) {
+            if !gpu.present() {
                 continue;
             }
             // A fade is a per-frame environment write, so the comparison also
@@ -1047,10 +1088,9 @@ impl WgpuCharacters {
             let Some(character) = gpu.key.resolve(scene) else {
                 continue;
             };
-            gpu.visible = character.is_visible();
-            gpu.casts_flashlight_shadow = character.casts_flashlight_shadow();
+            gpu.sync_presence(character);
             let transform_changed = character.transform() != gpu.uploaded_transform;
-            let present = gpu.visible || gpu.casts_flashlight_shadow;
+            let present = gpu.present();
             let pose_changed = gpu.pose.prepare(
                 &character.asset().model,
                 character.animator(),
@@ -1079,7 +1119,7 @@ impl WgpuCharacters {
                 .with_model(character.transform())
                 .with_posed_visibility_root(posed.root_for(character))
                 .with_posed_ambient_base(posed.ambient_for(character))
-                .with_opacity(character.opacity());
+                .with_opacity(draw_opacity(character, gpu.arms));
             let _update_stats = gpu.environment.update(queue, &uniform);
             gpu.uploaded_transform = character.transform();
             if transform_changed || pose_changed {
@@ -1094,6 +1134,7 @@ impl WgpuCharacters {
     /// lighting, opacity and appearance bindings remain owned by each instance.
     fn share_exact_poses(&mut self, scene: &CharacterScene) {
         self.pose_owners.clear();
+        self.viewer = None;
         for index in 0..self.characters.len() {
             let (earlier, tail) = self.characters.split_at_mut(index);
             let Some(entry) = tail.first_mut() else {
@@ -1106,7 +1147,10 @@ impl WgpuCharacters {
                 // even when its animator revision did not change this frame.
                 gpu.pending = gpu.active;
             }
-            if !(entry.visible || entry.casts_flashlight_shadow) {
+            if entry.arms.is_some() {
+                self.viewer = Some(index);
+            }
+            if !entry.present() {
                 continue;
             }
             let (Some(gpu), Some(character)) = (&entry.pose.gpu, entry.key.resolve(scene)) else {
@@ -1207,7 +1251,31 @@ impl WgpuCharacters {
         if let Some(entry) = self.characters.get_mut(character) {
             entry.visible = visible;
             entry.casts_flashlight_shadow = casts_shadow;
+            if visible {
+                entry.arms = None;
+            }
         }
+    }
+
+    /// Tool fallback and the draw must agree even on a missing or incompatible skin.
+    pub(super) fn view_arm_character(&self, tool: bool) -> Option<usize> {
+        let index = self.viewer?;
+        let entry = self.characters.get(index)?;
+        let arms = entry
+            .arms
+            .filter(|view| !entry.visible && view.tool == tool)?;
+        self.meshes
+            .get(entry.mesh)?
+            .submeshes
+            .iter()
+            .any(|part| part.arm_range(arms).is_some())
+            .then_some(index)
+    }
+
+    #[cfg(feature = "visual-diagnostics")]
+    pub(super) fn tool_arm_uniform(&self) -> Option<&EnvironmentUniform> {
+        let entry = self.characters.get(self.view_arm_character(true)?)?;
+        Some(entry.environment.uploaded_uniform())
     }
 
     /// Self-lighting is consumed only by a drawn receiving character. Use the
@@ -1246,32 +1314,37 @@ impl WgpuCharacters {
     /// One character's geometry: its own vertex buffer, the shared index
     /// buffer and one submesh's index range.
     #[must_use]
-    pub fn geometry(
+    pub(super) fn geometry(
         &self,
         character: usize,
         submesh: usize,
-        shadow: bool,
-        handheld: bool,
+        pass: CharacterPass,
     ) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32)> {
         let entry = self.characters.get(character)?;
-        let draw = if shadow && handheld {
-            entry.casts_flashlight_shadow
-        } else {
-            entry.visible && (!shadow || entry.occludes)
+        let draw = match pass {
+            CharacterPass::FlashlightShadow => entry.casts_flashlight_shadow,
+            CharacterPass::Shadow => entry.visible && entry.occludes,
+            CharacterPass::Surface | CharacterPass::Emission => entry.visible,
+            CharacterPass::FirstPerson => !entry.visible && entry.arms.is_some(),
         };
         if !draw {
             return None;
         }
         let mesh = self.meshes.get(entry.mesh)?;
         let mesh_part = mesh.submeshes.get(submesh)?;
+        let (first_index, index_count) = if pass == CharacterPass::FirstPerson {
+            mesh_part.arm_range(entry.arms?)?
+        } else {
+            (mesh_part.first_index, mesh_part.index_count)
+        };
         Some((
             &self
                 .characters
                 .get(entry.shared_pose.unwrap_or(character))?
                 .vertex_buffer,
             &mesh.index_buffer,
-            mesh_part.first_index,
-            mesh_part.index_count,
+            first_index,
+            index_count,
         ))
     }
 

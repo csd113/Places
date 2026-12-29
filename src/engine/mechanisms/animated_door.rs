@@ -60,6 +60,8 @@ pub struct AnimatedDoor {
     pub obstructed: bool,
     locked: bool,
     colliders: Vec<DoorCollider>,
+    // Largest moving face and whether it pivots, from the rig validation pass.
+    moving_leaf: Option<(usize, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -135,12 +137,15 @@ impl AnimatedDoor {
             ),
             obstructed: false,
             colliders: Vec::new(),
+            moving_leaf: None,
         };
+        let mut starts = Vec::with_capacity(door.def.boxes.len());
+        let mut largest = 0.0;
         for sample in 0_u16..=280 {
             let _changed = door
                 .animator
                 .sample_fraction(&door.def.clip, f32::from(sample) / 280.0);
-            for shape in &door.def.boxes {
+            for (index, shape) in door.def.boxes.iter().enumerate() {
                 let pose = door
                     .animator
                     .node_global(&shape.node)
@@ -155,6 +160,21 @@ impl AnimatedDoor {
                     || (z.length() - 1.0).abs() > 1.0e-4
                 {
                     return Err("animated door boxes require rigid upright node transforms".into());
+                }
+                // Stationary jambs and housings often precede the actual leaf.
+                if sample == 0 {
+                    starts.push((x, pose.w_axis));
+                } else if sample == 280
+                    && let Some((axis, origin)) = starts.get(index)
+                {
+                    let pivots = axis.distance_squared(x) > 1.0e-6;
+                    let [width, height, _] = shape.size;
+                    if width * height > largest
+                        && (pivots || origin.distance_squared(pose.w_axis) > 1.0e-8)
+                    {
+                        largest = width * height;
+                        door.moving_leaf = Some((index, pivots));
+                    }
                 }
             }
         }
@@ -299,6 +319,12 @@ impl AnimatedDoor {
     #[must_use]
     pub fn colliders(&self) -> &[DoorCollider] {
         &self.colliders
+    }
+
+    /// Accepted collider pose and whether the leaf pivots between endpoints.
+    pub(crate) fn moving_leaf(&self) -> Option<(&DoorCollider, bool)> {
+        let (index, pivots) = self.moving_leaf?;
+        self.colliders.get(index).map(|leaf| (leaf, pivots))
     }
 
     #[must_use]

@@ -1,10 +1,12 @@
 //! Native hooks for the LAN Horde projection and host simulation clock.
 
-use super::{AppState, FrameLoop, Instant};
+use super::{AppState, FrameLoop, Instant, item_runtime::InteractionTarget};
+use crate::engine::entities::horde::{Offer, PurchaseNotice};
 use crate::engine::{health::DamageTiming, rules::pistol};
+use crate::game::audio::Handling;
 use crate::game::multiplayer::{
     Command, PeerPose, Role,
-    horde::{Action, Intent, Scene},
+    horde::{Action, Intent, PendingDoor, Scene},
     shared_world::Aim,
 };
 use std::num::NonZeroU64;
@@ -197,7 +199,7 @@ impl FrameLoop<'_> {
         }
     }
 
-    fn apply_local_horde_scene(&mut self, scene: Scene) -> Result<(), String> {
+    fn apply_local_horde_scene(&mut self, mut scene: Scene) -> Result<(), String> {
         if self.game.entities().horde_wave_count(scene.state.round) != Some(scene.state.total) {
             return Err("The host sent Zombie Horde state for a different map".into());
         }
@@ -212,6 +214,7 @@ impl FrameLoop<'_> {
                 self.game.reset_to_spawn();
                 self.reconcile_gameplay_reset();
                 self.multiplayer.horde_pending_ammo = 0;
+                self.multiplayer.horde_pending_door = None;
             }
         }
         if let Err(error) = scene.apply(
@@ -224,6 +227,15 @@ impl FrameLoop<'_> {
             return Err(error);
         }
         self.game.set_local_horde_health(scene.peer.health);
+        if let Some(door) = self
+            .multiplayer
+            .horde_pending_door
+            .take_if(|door| scene.peer.request >= door.request.get())
+            && scene.peer.notice == Some(PurchaseNotice::DoorOpened)
+            && door.sent.elapsed() < std::time::Duration::from_secs(1)
+        {
+            self.game.purchased_door_gesture(door.slot, door.point);
+        }
         if scene.peer.request >= self.multiplayer.horde_pending_ammo {
             self.game.reconcile_horde_peer_ammo(scene.peer.ammo);
         }
@@ -239,6 +251,7 @@ impl FrameLoop<'_> {
 
     pub(super) fn clear_local_horde_replica(&mut self) {
         self.multiplayer.horde_pending_ammo = 0;
+        self.multiplayer.horde_pending_door = None;
         self.multiplayer.horde_scene_visit = None;
         if let Some(scene) = self.multiplayer.horde_scene.take() {
             scene.clear_visuals(self.renderer);
@@ -277,6 +290,22 @@ impl FrameLoop<'_> {
         } else {
             self.multiplayer.horde_intent_sequence = sequence.get();
             if action == Action::Purchase {
+                if let Some(InteractionTarget::World { index, distance }) = self.items.target {
+                    if let Some(Offer::Door(slot)) = self.game.entities().horde_reward_at(index) {
+                        self.multiplayer.horde_pending_door = Some(PendingDoor {
+                            request: sequence,
+                            sent: Instant::now(),
+                            slot,
+                            point: intent
+                                .aim
+                                .direction()
+                                .mul_add(glam::Vec3::splat(distance), intent.aim.eye()),
+                        });
+                    } else {
+                        self.game.reward_gesture(index, distance);
+                        Handling::reward_switch(&mut self.audio.system, self.game, index);
+                    }
+                }
                 self.multiplayer.world.show_request("Purchase requested");
             }
             if matches!(
@@ -373,17 +402,21 @@ impl FrameLoop<'_> {
                 });
                 (target, pistol::DAMAGE_HP, DamageTiming::Immediate)
             }
-            Action::Crowbar if self.game.entities_mut().horde_peer_strike() => (
-                crate::game::tools::horde_crowbar_target(
+            Action::Crowbar if self.game.entities_mut().horde_peer_strike() => {
+                Handling::Swing.play(&mut self.audio.system, Some(eye));
+                let target = crate::game::tools::horde_crowbar_target(
                     self.game,
                     &mut self.items.world,
                     self.renderer,
                     eye,
                     direction,
-                ),
-                tools.damage_hp,
-                DamageTiming::AuthoredCooldown,
-            ),
+                )
+                .map(|(handle, point)| {
+                    Handling::SoftStrike.play(&mut self.audio.system, Some(point));
+                    handle
+                });
+                (target, tools.damage_hp, DamageTiming::AuthoredCooldown)
+            }
             Action::Pistol
             | Action::Crowbar
             | Action::Reload
@@ -416,6 +449,11 @@ impl FrameLoop<'_> {
             .is_some_and(|(_, hit)| hit < distance)
         {
             return;
+        }
+        if matches!(switch, crate::engine::entities::horde::Offer::Switch(_))
+            && let Some(button) = self.game.interactables().get(index)
+        {
+            Handling::Switch.play(&mut self.audio.system, Some(button.anchor));
         }
         self.game
             .try_horde_peer_purchase(switch, pose.pose.feet(), pose.pose.yaw());

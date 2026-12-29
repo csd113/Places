@@ -18,32 +18,6 @@
       "archive": "zip"
     },
     {
-      "id": "kenney_interface",
-      "title": "Interface Sounds 1.0",
-      "author": "Kenney",
-      "license": "CC0-1.0",
-      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "page_url": "https://kenney.nl/assets/interface-sounds",
-      "download_url": "https://kenney.nl/media/pages/assets/interface-sounds/fa43c1dd4d-1677589452/kenney_interface-sounds.zip",
-      "cache_file": "kenney_interface-sounds.zip",
-      "sha256": "f2193d072726d6758a5f7871b2dcc54dcce0d5c35c6f0a62f92549b327c81232",
-      "verified_date": "2026-10-16",
-      "archive": "zip"
-    },
-    {
-      "id": "kenney_rpg",
-      "title": "RPG Audio 1.0",
-      "author": "Kenney",
-      "license": "CC0-1.0",
-      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "page_url": "https://kenney.nl/assets/rpg-audio",
-      "download_url": "https://kenney.nl/media/pages/assets/rpg-audio/8e99002d76-1677590336/kenney_rpg-audio.zip",
-      "cache_file": "kenney_rpg-audio.zip",
-      "sha256": "6dbeaf8544da958d8f2adcb4a4a4b76c1ade34a05f8ab9edccd327da7375f38b",
-      "verified_date": "2026-10-16",
-      "archive": "zip"
-    },
-    {
       "id": "rubberduck_sfx2",
       "title": "100 CC0 SFX #2",
       "author": "rubberduck",
@@ -53,19 +27,6 @@
       "download_url": "https://opengameart.org/sites/default/files/sfx_100_v2.zip",
       "cache_file": "rubberduck_sfx_v2.zip",
       "sha256": "0fc61b4494e2e893c0c015ced4877b3f689c7d84a48cb61daecd7ddb52db797b",
-      "verified_date": "2026-10-16",
-      "archive": "zip"
-    },
-    {
-      "id": "owlish_more",
-      "title": "202 More Sound Effects",
-      "author": "OwlishMedia",
-      "license": "CC0-1.0",
-      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "page_url": "https://opengameart.org/content/202-more-sound-effects",
-      "download_url": "https://opengameart.org/sites/default/files/MoreSounds.zip",
-      "cache_file": "owlish_more.zip",
-      "sha256": "9428c1437137d9ea06ba94e13da12488d4c57990a1c32d83db9e7707e69fb3af",
       "verified_date": "2026-10-16",
       "archive": "zip"
     },
@@ -198,14 +159,6 @@
       "masters": "assets/references/audio/tonal_ambient/"
     },
     {
-      "id": "places_original_pistol_0140",
-      "title": "Original Places sidearm foley",
-      "author": "Places contributors",
-      "license": "MIT",
-      "archive": "original",
-      "recipe": "assets/references/audio/authoring/pistol.py; deterministic offline filtered-noise and short contact-resonance score; no recordings or runtime synthesis"
-    },
-    {
       "id": "places_christmas_motion_exports",
       "title": "Places Christmas music box and sleigh bells WAV exports",
       "archive": "git",
@@ -214,13 +167,52 @@
       "notice": "The frozen source files are the WAVs first committed with Christmas shop motion audio."
     },
     {
-      "id": "places_glass_shatter_export",
-      "title": "Places glass shatter WAV export",
-      "archive": "git",
-      "repository": "https://github.com/csd113/Places",
-      "commit": "850f9b3ebc7b7919d0693cc2ce4eec9527645cab",
-      "rms_full_scale": 32767,
-      "notice": "The frozen source is the WAV first committed with breakable glass bottles. Mall integration ae9559590cd91fc6fcf7725191674c1eae3a2af6 retains the same blob."
+      "id": "places_interaction_foley_015",
+      "title": "Places hand, prop and mechanism foley",
+      "author": "Places contributors",
+      "license": "MIT",
+      "archive": "original",
+      "take_format": "Stereo PCM16, 48 kHz",
+      "takes": {
+        "arc.wav": "52b8005b18d096076c87bafe521867d08a6afbf05abaf15101fbc7c5da53da01",
+        "bell.wav": "fde2190d5fb65c2e22a3dbfd1b3051ad340a0ec0e20e8b9f7f550ad96704335d",
+        "bells.wav": "064cec8fb8ee60085100684e7f4fc3b0e42f230ef20ebcb81df6095236f71d45",
+        "bottle.wav": "45a128ca8121ed5ebf2c3843cdd2f9a0cdb6fb87d03038131b28219d061cba10",
+        "brass.wav": "44064e4f430b4aff5c4c4c1b81c3c9b49a4a1b6b0c836ac8346f0e74bb2e6fa5",
+        "button.wav": "0d5828217a8f7d3be3cf3ffdcf8551be08554807189d978b7d02be2f982a436b",
+        "casing.wav": "89be65d8a5e349ec97f8a8d902a21bb9b7365907c52758cbb285d45c187c55fd",
+        "closer.wav": "651840f90b27826b70de70220cc243a66329accdf5760a570e683a3f34db62ff",
+        "cloth.wav": "dcc733e5a6111157b9c60513c2cb9efd8c13a628587276246458b99c039443ae",
+        "glass.wav": "36e341c59b2d26fe71c41b67e0ca687f0f71864091ca41e4df30855fcc2d8835",
+        "grip.wav": "0a6fa93e4749023a92acb2299cc11f663d42809f78a7b9bfe499540f9d99b6fd",
+        "knit.wav": "0f6a386597d28c10f3c5ad3e9349a44dba235e63a28b1995859852eacda4b1ac",
+        "latch.wav": "38a3928c197f120a1911ac004978505ec74e13b96bd221ce2627820673f33635",
+        "leather.wav": "c5f02838625d112b5bdeb05b12b5016de311f008f843b54d8b48aba2ac04c47c",
+        "motor.wav": "d89acc803a33c9dcd83a2c3d2f0cb03b1d473dd833002ed3b095c19a9770ede2",
+        "panel.wav": "00cfbcf9f3fea70180beae11fc00a98c384a092a31c280d76f30289ee737ee0f",
+        "poly.wav": "31413834ebe62badcf8c8f7efefaf3114093d98031ffdf8ede2ca56750e68760",
+        "pottery.wav": "24fc757a0c97c84404d15dd5480b9ba19f79f2e6493c88daf76e7fba4ce2d6e3",
+        "reload.wav": "8d7070d79643519494f3a19e7e566a8a4b39eafde11f473183b668dd51883248",
+        "residential.wav": "bd488e4ec993a98b3f856ccdbae3fa3c4015ad8a30e2f947cb3430a35075bd8f",
+        "snap.wav": "cd171caa8a17fbe1128f4bc447b6b84bf45fdc340921f4e3ff3de040007e81b2",
+        "stone.wav": "84f032b640d71bf970b6e52266f51cad9eb55fe52173e7b7feea5feadbdc79ee",
+        "travel.wav": "117fe82c3dfde7778277ae37c7f7312a89acaee0d377b8d379e2d306ee6dc63b",
+        "wind.wav": "b171034a2c2cd12b7a3df549dc5d5e6a43ac61cad45be7b5d030f4a80c932076",
+        "wood.wav": "0aa7f37c8a5744bed0b02348d5aea6e7574fc3a7a8e0a94b47bea16000b49722"
+      },
+      "recipe": "Downmix, remove DC, trim, rate, raised-cosine fades, third-order high-pass and fifth-order low-pass, 3.65 kHz presence shaping, peak-relative layers, soft peak compression and resample to mono PCM16.",
+      "layer_fields": [
+        "take stem",
+        "start ms",
+        "end ms",
+        "speed",
+        "relative peak dB",
+        "offset ms"
+      ],
+      "level_dbfs_fields": [
+        "60 ms RMS at catalog gain",
+        "peak ceiling at catalog gain"
+      ]
     },
     {
       "id": "places_original_baths",
@@ -414,155 +406,405 @@
     },
     {
       "file": "impact_hard/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGeneric_light_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "layers": [
+        ["stone", 170, 345, 1, 0, 0],
+        ["poly", 5303, 5410, 0.73, -8, 8]
+      ],
+      "band_hz": [66, 8300],
+      "presence_db": -2,
+      "level_dbfs": [-31, -16],
+      "expected_sha256": "b117797ab4798242d5c55f3cc0ae5aaa7cd2309560b01a6f63e8226481a5dde2"
     },
     {
       "file": "impact_hard/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGeneric_light_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "layers": [
+        ["stone", 2335, 2510, 1, 0, 0],
+        ["wood", 4070, 4210, 1.5, -9, 2]
+      ],
+      "band_hz": [66, 8300],
+      "presence_db": -2,
+      "level_dbfs": [-31, -16],
+      "expected_sha256": "9add20f8d5f96e70d4c880b7be6d9b733d53c24e9e8be408abd82e20d92fb1a1"
     },
     {
       "file": "impact_hard/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGeneric_light_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "layers": [
+        ["stone", 4345, 4540, 1, 0, 0],
+        ["glass", 4480, 4560, 0.72, -14, 6]
+      ],
+      "band_hz": [66, 8300],
+      "presence_db": -2,
+      "level_dbfs": [-31, -16],
+      "expected_sha256": "c71c1a39b9772afcaf3479be324c46a82aaa4f51b48dcfd9b1861da853af2985"
     },
     {
       "file": "impact_wood/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactWood_light_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "wood.wav",
+      "layers": [
+        ["wood", 55, 240, 0.97, 0, 0],
+        ["stone", 6270, 6490, 0.83, -11, 3]
+      ],
+      "band_hz": [70, 8100],
+      "presence_db": -2,
+      "level_dbfs": [-31.8, -16.5],
+      "expected_sha256": "137d7fea1cdc8b50795e64bbfff0ab57d86c8e8d2f64adc66f7a18ccb4fad86c"
     },
     {
       "file": "impact_wood/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactWood_light_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "wood.wav",
+      "layers": [
+        ["wood", 1224, 1420, 0.94, 0, 0],
+        ["grip", 4561, 4670, 0.94, -10, 14]
+      ],
+      "band_hz": [70, 8100],
+      "presence_db": -2,
+      "level_dbfs": [-31.8, -16.5],
+      "expected_sha256": "a019b0fd3ae61504b7489d203dc7a174ffadaf29a3ae3418c523c369bdaeea93"
     },
     {
       "file": "impact_wood/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactWood_light_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "wood.wav",
+      "layers": [
+        ["wood", 2818, 3000, 1, 0, 0],
+        ["panel", 1690, 1830, 0.76, -7, 2]
+      ],
+      "band_hz": [70, 8100],
+      "presence_db": -2,
+      "level_dbfs": [-31.8, -16.5],
+      "expected_sha256": "e01943a5ede3681f53909bbd740a7fc1be99eb204a1f0f254f16cb1ae08c6b3a"
     },
     {
       "file": "impact_metal/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactMetal_light_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 1565, 1850, 0.7, -5, 0],
+        ["stone", 165, 300, 0.92, 1.4, 6]
+      ],
+      "band_hz": [88, 8060],
+      "presence_db": -5,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "a0fddbabfe432f25725afa2ec0ea18517ba9e9f4ffd15bb52bb6aa800c7f2c46"
     },
     {
       "file": "impact_metal/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactMetal_light_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 4890, 5060, 0.78, 0, 0],
+        ["wood", 5210, 5380, 1.05, -4, 3]
+      ],
+      "band_hz": [88, 8060],
+      "presence_db": -5,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "a69eb37ef287295e4ef0e74b6de4d4effe5d88a0f57d44642c3f9b12d2d1d142"
     },
     {
       "file": "impact_metal/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactMetal_light_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 5064, 5280, 0.75, 0, 0],
+        ["stone", 2336, 2470, 0.95, -5, 5]
+      ],
+      "band_hz": [88, 8060],
+      "presence_db": -5,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "5cac0c91396b3125c1c7a62a0b237018c1528af551ba5ca0e4d8228f3488202c"
     },
     {
       "file": "impact_glass/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGlass_light_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "glass.wav",
+      "layers": [
+        ["glass", 535, 738, 0.95, 0, 0],
+        ["stone", 174, 290, 0.85, -6, 3],
+        ["glass", 3290, 3380, 0.93, -15, 87]
+      ],
+      "band_hz": [80, 9300],
+      "presence_db": -3.8,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "06575ad73a4bcf7a8858ad299b58efdfd3956d0d8ddbbca0fb64fb4acd322420"
     },
     {
       "file": "impact_glass/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGlass_light_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "glass.wav",
+      "layers": [
+        ["glass", 1682, 1889, 0.92, 0, 0],
+        ["poly", 1997, 2090, 0.87, -6, 2]
+      ],
+      "band_hz": [80, 9300],
+      "presence_db": -3.8,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "f7e93f00051eea858dc07f93cb25165e950fbb99e75e2171a255ad6ef66b6f02"
     },
     {
       "file": "impact_glass/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactGlass_light_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "glass.wav",
+      "layers": [
+        ["glass", 2999, 3200, 0.96, 0, 0],
+        ["pottery", 308, 465, 0.91, -8, 3],
+        ["glass", 4726, 4840, 0.85, -17, 92]
+      ],
+      "band_hz": [80, 9300],
+      "presence_db": -3.8,
+      "level_dbfs": [-33, -18],
+      "expected_sha256": "046063842da052318d011c56232012ec14c21dfc2390861d68baf67d5447c818"
     },
     {
       "file": "impact_soft/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactSoft_medium_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "cloth.wav",
+      "layers": [
+        ["cloth", 501, 690, 0.97, 0, 0],
+        ["knit", 935, 1135, 1.18, -11, 5]
+      ],
+      "band_hz": [55, 6350],
+      "presence_db": -2.5,
+      "level_dbfs": [-34, -19],
+      "expected_sha256": "ea13bc02547f82cf3571aa9bf90b266527e2876c108c99fc49318197bccabbbd"
     },
     {
       "file": "impact_soft/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactSoft_medium_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "cloth.wav",
+      "layers": [
+        ["cloth", 4885, 5070, 0.91, 0, 0],
+        ["grip", 3415, 3525, 0.82, -7, 22],
+        ["knit", 917, 1163, 1.08, -9, 8]
+      ],
+      "band_hz": [55, 6350],
+      "presence_db": -2.5,
+      "level_dbfs": [-34, -19],
+      "expected_sha256": "e2c47b6e64ed678a07f85b848cfd0ddb33ce57fe6994f1b7559a3fabf6247952"
     },
     {
       "file": "impact_soft/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactSoft_medium_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "cloth.wav",
+      "layers": [
+        ["cloth", 6160, 6340, 0.92, 0, 0],
+        ["cloth", 3124, 3280, 0.85, -11, 10]
+      ],
+      "band_hz": [55, 6350],
+      "presence_db": -2.5,
+      "level_dbfs": [-34, -19],
+      "expected_sha256": "e7ae3f11f9103f66e4d1198e110d1e038fb1d47fd2eca9f8b0e8713de885d93a"
     },
     {
       "file": "switch_click/01.wav",
-      "source": "kenney_interface",
-      "source_file": "Audio/switch_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "panel.wav",
+      "layers": [
+        ["panel", 146, 313, 1.03, 0, 0],
+        ["button", 4120, 4230, 1.13, -10, 1]
+      ],
+      "band_hz": [109, 8750],
+      "presence_db": -3,
+      "level_dbfs": [-32, -17.5],
+      "expected_sha256": "1be0ecbacc3d35df223b00dc5b66219ff52c07d881996a93a188139416c15e28"
     },
     {
       "file": "switch_click/02.wav",
-      "source": "kenney_interface",
-      "source_file": "Audio/switch_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "panel.wav",
+      "layers": [
+        ["panel", 1691, 1835, 0.96, 0, 0],
+        ["grip", 345, 453, 1, -10, 6]
+      ],
+      "band_hz": [109, 8750],
+      "presence_db": -3,
+      "level_dbfs": [-32, -17.5],
+      "expected_sha256": "a7ee88af90b79416150dec0c2073ca399177a3d9d2e7b37cfeed8f936a59a7cc"
     },
     {
       "file": "switch_click/03.wav",
-      "source": "kenney_interface",
-      "source_file": "Audio/switch_003.ogg",
-      "post_peak_gain": 0.65
+      "source": "places_interaction_foley_015",
+      "source_file": "panel.wav",
+      "layers": [
+        ["panel", 4660, 4800, 0.91, 0, 0],
+        ["button", 3074, 3205, 1, -10, 24]
+      ],
+      "band_hz": [109, 8750],
+      "presence_db": -3,
+      "level_dbfs": [-32, -17.5],
+      "expected_sha256": "4522be47b4281cfa8e2e42867c52def4829484d05c7244750d4cfbf2b9f782bf"
     },
     {
       "file": "door_open/01.wav",
-      "source": "kenney_rpg",
-      "source_file": "Audio/doorOpen_1.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "residential.wav",
+      "layers": [
+        ["residential", 1421, 2100, 0.99, 0, 0],
+        ["reload", 2327, 2472, 0.84, -9, 52],
+        ["arc", 4800, 5100, 0.7, -17, 118]
+      ],
+      "band_hz": [58, 8400],
+      "presence_db": -3.5,
+      "level_dbfs": [-31.5, -16],
+      "expected_sha256": "07ac96c313a616b1ace6f09771b9c70f0036e486267cfb7a2266949bce4c4af1"
     },
     {
       "file": "door_open/02.wav",
-      "source": "kenney_rpg",
-      "source_file": "Audio/doorOpen_2.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "residential.wav",
+      "layers": [
+        ["residential", 4059, 4300, 0.88, 0, 0],
+        ["residential", 4747, 4915, 0.86, -6, 114],
+        ["latch", 3006, 3410, 0.79, -7, 185]
+      ],
+      "band_hz": [58, 8400],
+      "presence_db": -3.5,
+      "level_dbfs": [-31.5, -16],
+      "expected_sha256": "92c921ba740626a08251e516396f2094037ee067130142c3fa9d3502fddedddb"
     },
     {
       "file": "door_close/01.wav",
-      "source": "kenney_rpg",
-      "source_file": "Audio/doorClose_1.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "residential.wav",
+      "layers": [
+        ["residential", 7719, 8390, 1.08, 0, 0],
+        ["latch", 1410, 1830, 1.09, -12, 38]
+      ],
+      "band_hz": [52, 6650],
+      "presence_db": -3.4,
+      "level_dbfs": [-30.8, -15.8],
+      "expected_sha256": "3cc935448173ad71ac2665bb7041301ce6152a7bd27a4b2cbfc88c93a86c3737"
     },
     {
       "file": "door_close/02.wav",
-      "source": "kenney_rpg",
-      "source_file": "Audio/doorClose_2.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "closer.wav",
+      "layers": [
+        ["closer", 4156, 4720, 1.0, 0, 0],
+        ["wood", 5211, 5390, 0.68, -9, 18],
+        ["residential", 4749, 4884, 0.9, -12, 151]
+      ],
+      "band_hz": [52, 6650],
+      "presence_db": -3.4,
+      "level_dbfs": [-30.8, -15.8],
+      "expected_sha256": "c2845f01a2dd4c7dd132c77c251dc00e2c1edbac0c1d3af5d03319763d26380f"
     },
     {
       "file": "prop_plastic/01.wav",
-      "source": "owlish_more",
-      "source_file": "Plastic/Plastic_05.wav"
+      "source": "places_interaction_foley_015",
+      "source_file": "poly.wav",
+      "layers": [
+        ["poly", 156, 323, 0.85, 0, 0],
+        ["knit", 908, 1148, 1, -12, 7]
+      ],
+      "band_hz": [75, 7900],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "df018f4fd75a0c2536c7f5600dca261e096994074bf52af890e7aff0788cbcc7"
     },
     {
       "file": "prop_plastic/02.wav",
-      "source": "owlish_more",
-      "source_file": "Plastic/Plastic_07.wav"
+      "source": "places_interaction_foley_015",
+      "source_file": "poly.wav",
+      "layers": [
+        ["poly", 1997, 2170, 0.87, 0, 0],
+        ["leather", 5268, 5500, 1.2, -11, 12]
+      ],
+      "band_hz": [75, 7900],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "27972b0b84d56d8a52030b54c7c5493918c5af35daac5cc24be14cd1e5b2d02f"
     },
     {
       "file": "prop_plastic/03.wav",
-      "source": "owlish_more",
-      "source_file": "Plastic/Plastic_08.wav",
-      "post_peak_gain": 0.5
+      "source": "places_interaction_foley_015",
+      "source_file": "poly.wav",
+      "layers": [
+        ["poly", 3570, 3730, 0.94, 0, 0],
+        ["grip", 3406, 3540, 0.94, -3, 0],
+        ["leather", 555, 800, 1.05, -14, 32]
+      ],
+      "band_hz": [75, 7900],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "bfd089273216b2f548f3222c1eb0ceb1563ee2ef0f9b5a068139b23310ef63be"
     },
     {
       "file": "prop_ceramic/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactPlate_light_000.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "pottery.wav",
+      "layers": [
+        ["pottery", 308, 558, 0.91, 0, 0],
+        ["grip", 4566, 4690, 0.94, -10, 0],
+        ["pottery", 2720, 2940, 0.79, -4, 0]
+      ],
+      "band_hz": [79, 8400],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "6bf15a13f3e78f3cd366732813d3fdc9be1c10fdc5bdb69cf4818aaade914f75"
     },
     {
       "file": "prop_ceramic/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactPlate_light_001.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "pottery.wav",
+      "layers": [
+        ["pottery", 2716, 2950, 0.88, 0, 0],
+        ["grip", 3420, 3550, 0.94, -5, 0],
+        ["leather", 2870, 3035, 0.95, -14, 43]
+      ],
+      "band_hz": [79, 8400],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "9b2acb0a8bfa1df76e70466520ec2d6c68052beb0ee26e4c256374c8809edff2"
     },
     {
       "file": "prop_ceramic/03.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactPlate_light_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "pottery.wav",
+      "layers": [
+        ["pottery", 4913, 5150, 1.06, 0, 0],
+        ["pottery", 5215, 5410, 0.86, -3, 73],
+        ["glass", 1685, 1860, 0.7, -9, 6],
+        ["grip", 360, 458, 0.88, -8, 0]
+      ],
+      "band_hz": [79, 8400],
+      "presence_db": -3,
+      "level_dbfs": [-34.5, -19.3],
+      "expected_sha256": "6e77718685acc4cc8bad8f80d0d296366d1f7c272a9226b0829d5cd859083d3d"
     },
     {
       "file": "prop_bell/01.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactBell_heavy_002.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "bell.wav",
+      "layers": [
+        ["bell", 983, 1800, 0.78, 0, 0],
+        ["grip", 4560, 4690, 0.94, -2, 0]
+      ],
+      "band_hz": [110, 7400],
+      "presence_db": -5,
+      "level_dbfs": [-35, -21],
+      "expected_sha256": "b0bcda9e527ba1c4c2c540edcde57210c441606f5e3e918bad7ab5cfbcb4978a"
     },
     {
       "file": "prop_bell/02.wav",
-      "source": "kenney_impact",
-      "source_file": "Audio/impactBell_heavy_003.ogg"
+      "source": "places_interaction_foley_015",
+      "source_file": "bell.wav",
+      "layers": [
+        ["bell", 981, 1740, 0.82, 0, 0],
+        ["grip", 3410, 3540, 0.9, -3, 0],
+        ["bells", 831, 1004, 0.8, -13, 26]
+      ],
+      "band_hz": [110, 7400],
+      "presence_db": -5,
+      "level_dbfs": [-35, -21],
+      "expected_sha256": "5f50826e4ca544738194fdd6ea7f5998ae82943e0ad7a9b1ef8dfa68167a2498"
     },
     {
       "file": "prop_duck/01.wav",
@@ -634,13 +876,31 @@
     },
     {
       "file": "elevator_arrive/01.wav",
-      "source": "places_original_elevator_0131",
-      "source_file": "elevator_arrive"
+      "source": "places_interaction_foley_015",
+      "source_file": "bell.wav",
+      "layers": [
+        ["bell", 984, 2120, 0.43, 0, 0],
+        ["reload", 684, 812, 0.77, -5, 7],
+        ["latch", 6297, 6500, 0.8, -12, 0]
+      ],
+      "band_hz": [78, 6200],
+      "presence_db": -4,
+      "level_dbfs": [-33.8, -21],
+      "expected_sha256": "793e1da48e2c81f3e916ac458d7c076461cce366e4d37ef34cd3e8624092027e"
     },
     {
       "file": "elevator_travel/01.wav",
-      "source": "places_original_elevator_0131",
-      "source_file": "elevator_travel"
+      "source": "places_interaction_foley_015",
+      "source_file": "travel.wav",
+      "layers": [
+        ["travel", 618, 2450, 0.98, 0, 0],
+        ["motor", 6655, 7960, 0.87, -6, 48],
+        ["latch", 3012, 3360, 0.89, -8, 1450]
+      ],
+      "band_hz": [42, 4650],
+      "presence_db": -2,
+      "level_dbfs": [-33.2, -22],
+      "expected_sha256": "46965344a2fa50f5b48a198d5daf465ded9c2f793007ad333fde1f397fa60c37"
     },
     {
       "file": "ambience_intercom/01.wav",
@@ -782,66 +1042,133 @@
     },
     {
       "file": "pistol/fire.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_fire",
+      "source": "places_interaction_foley_015",
+      "source_file": "snap.wav",
       "sample_rate": 22050,
-      "expected_sha256": "7d796617a21f82df73d451da4363c2b057c244cd2e0121211972ce435a201a73"
+      "layers": [
+        ["snap", 179, 353, 0.96, 0, 0],
+        ["reload", 5278, 5440, 1.12, -7, 3],
+        ["cloth", 508, 634, 0.74, -7, 1]
+      ],
+      "band_hz": [55, 9000],
+      "presence_db": -2.2,
+      "level_dbfs": [-25.8, -11.5],
+      "expected_sha256": "3192a7d604a7e1839248de04d8cf3f501a1e31934305ae041bf4ccccd2848f05"
     },
     {
       "file": "pistol/empty.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_empty",
+      "source": "places_interaction_foley_015",
+      "source_file": "reload.wav",
       "sample_rate": 22050,
-      "expected_sha256": "94d1f7b6448a6bc8363ef928adae9ba6e15767dad6f2285e28f60a6e4f2a5724"
+      "layers": [
+        ["reload", 685, 793, 0.96, 0, 0],
+        ["button", 4118, 4200, 1, -7, 0]
+      ],
+      "band_hz": [120, 7520],
+      "presence_db": -3.2,
+      "level_dbfs": [-37, -19],
+      "expected_sha256": "4dd8994318b467175cc4428bcea4a4d50978fefa110d6c7c157ace686074860a"
     },
     {
       "file": "pistol/magazine_out.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_magazine_out",
+      "source": "places_interaction_foley_015",
+      "source_file": "reload.wav",
       "sample_rate": 22050,
-      "expected_sha256": "0ea3f7809f9f60d3d502a656474921fb37fb1dfb99ad18f2325f5c9a26822e34"
+      "layers": [
+        ["reload", 858, 1030, 1.15, 0, 0],
+        ["reload", 1783, 1955, 1.13, -7, 9],
+        ["grip", 3419, 3530, 0.97, -7, 0]
+      ],
+      "band_hz": [84, 8500],
+      "presence_db": -3,
+      "level_dbfs": [-33.5, -17.8],
+      "expected_sha256": "adc32fb890e01f68cb4d7d233c24d0dd6bc6fa6e69fc20bbbc245d9f8d40cd42"
     },
     {
       "file": "pistol/magazine_in.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_magazine_in",
+      "source": "places_interaction_foley_015",
+      "source_file": "reload.wav",
       "sample_rate": 22050,
-      "expected_sha256": "d189e1968f51836710bb35bfcb32f50584113df8cb96f8ad229964573bb2aeec"
+      "layers": [
+        ["reload", 2323, 2510, 0.93, 0, 0],
+        ["panel", 3068, 3200, 0.8, -6, 5]
+      ],
+      "band_hz": [81, 8380],
+      "presence_db": -3,
+      "level_dbfs": [-32.7, -17],
+      "expected_sha256": "bb6e5b3d6f59c7ebfbea1454879c775c1d1099b551a354d1cd292d5db08b68a1"
     },
     {
       "file": "pistol/slide.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_slide",
+      "source": "places_interaction_foley_015",
+      "source_file": "reload.wav",
       "sample_rate": 22050,
-      "expected_sha256": "25955e309671ac2934b9d08af7537ef28d315b9bc1417267109aca9123ab3e79"
+      "layers": [
+        ["reload", 5624, 5780, 1.4, 0, 0],
+        ["reload", 5270, 5470, 1.54, -7, 0]
+      ],
+      "band_hz": [88, 8490],
+      "presence_db": -3,
+      "level_dbfs": [-32.2, -16.5],
+      "expected_sha256": "4796d688d2706114a24a6734f17d80d94216bd04a2beca641899726a3be6df71"
     },
     {
       "file": "pistol/impact.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_impact",
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
       "sample_rate": 22050,
-      "expected_sha256": "a941190d342b86858ae6d1354f3a3ddcf46684c7d1570f35c3fefeda64639778"
+      "layers": [
+        ["stone", 171, 329, 1.05, 0, 0],
+        ["brass", 4895, 5050, 1.35, -5, 3]
+      ],
+      "band_hz": [86, 8430],
+      "presence_db": -3.2,
+      "level_dbfs": [-33, -17.8],
+      "expected_sha256": "31d458d285c7ca1f7f3ca4577231100fa7862f919ebe9356e16546b5cc2bbe81"
     },
     {
       "file": "pistol/pickup.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_pickup",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
       "sample_rate": 22050,
-      "expected_sha256": "ea6d48bf0f47f1542a931d193436f91288df51a688ab955e10d9f4919b68045c"
+      "layers": [
+        ["grip", 3418, 3548, 0.98, 0, 0],
+        ["reload", 1780, 1940, 1, -4, 0],
+        ["knit", 928, 1080, 1, -12, 0]
+      ],
+      "band_hz": [72, 8350],
+      "presence_db": -3,
+      "level_dbfs": [-34, -18.5],
+      "expected_sha256": "decf3bc0408c1288dae1b2befcc9950bcc5f0b073122e672fb7982c6ed4bd55b"
     },
     {
       "file": "pistol/casing.wav",
-      "source": "places_original_pistol_0140",
-      "source_file": "pistol_casing",
+      "source": "places_interaction_foley_015",
+      "source_file": "casing.wav",
       "sample_rate": 22050,
-      "expected_sha256": "6ed77dd0caacac99cecbea513c5be6913bdf130ddbb3ec88b7e6638a6a22d945"
+      "layers": [
+        ["casing", 3404, 3551, 1.1, 0, 0],
+        ["casing", 3580, 3670, 1.1, -6, 61],
+        ["casing", 154, 237, 1, -8, 23]
+      ],
+      "band_hz": [178, 8510],
+      "presence_db": -4.5,
+      "level_dbfs": [-39.5, -22.5],
+      "expected_sha256": "968d7f81075c9e423dd4e9a10c58669d4627aa3480bbd917c10497dde4b801d8"
     },
     {
       "file": "christmas_music_box_wind/01.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_music_box_wind/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "wind.wav",
       "sample_rate": 16000,
-      "expected_sha256": "0b75cc7afb8ecb7ac8c689c8610c71ab6c12a2ada7ddc57055e6fb1ef69e4382"
+      "layers": [
+        ["wind", 1675, 2288, 0.97, 0, 0],
+        ["leather", 5280, 5750, 1, -15, 0]
+      ],
+      "band_hz": [106, 6900],
+      "presence_db": -3.5,
+      "level_dbfs": [-35, -20],
+      "expected_sha256": "8ce780893117c73a8067705c0cd628a710fec51757947c207c7e8c8032de8377"
     },
     {
       "file": "christmas_music_box_run_down/01.wav",
@@ -852,52 +1179,457 @@
     },
     {
       "file": "christmas_sleigh_jingle_soft/01.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_soft/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "38f2bd13f4fdab0fcf0f3df0354ab52b1d251d8655748566fa2450da2572a38a"
+      "layers": [
+        ["bells", 211, 421, 1, 0, 0]
+      ],
+      "band_hz": [170, 6050],
+      "presence_db": -4.3,
+      "level_dbfs": [-36, -23],
+      "expected_sha256": "f928748de88336b09a8e8fe9399acc97d8fe23a8de1b9a89d5762bbcc3526647"
     },
     {
       "file": "christmas_sleigh_jingle_soft/02.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_soft/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "31b97781c27aaf5dace48583350b97cbb8a98e1a9aa472878bf8514a309f3db9"
+      "layers": [
+        ["bells", 4363, 4640, 1.15, 0, 0]
+      ],
+      "band_hz": [170, 6050],
+      "presence_db": -4.3,
+      "level_dbfs": [-36, -23],
+      "expected_sha256": "a25d43ec5af203a6a8d8f6be4fedeedf1e2e299e2f4260e06f96a8a4a864dbf4"
     },
     {
       "file": "christmas_sleigh_jingle_soft/03.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_soft/03.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "03a3d69e4b9a9f59f6ef06f9a6c6aa43be493048775cf385b86889c40f7e9adf"
+      "layers": [
+        ["bells", 815, 1010, 0.97, 0, 0]
+      ],
+      "band_hz": [170, 6050],
+      "presence_db": -4.3,
+      "level_dbfs": [-36, -23],
+      "expected_sha256": "a1a13744364aab94be3cf58dc7cb68fb8fc636a8b25ee37717cf5655678203d6"
     },
     {
       "file": "christmas_sleigh_jingle_firm/01.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_firm/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "d8e53c725bf4fbc5fd353ca034c539346d739a8d7dbe942a4927e3be486b6977"
+      "layers": [
+        ["bells", 545, 842, 1.01, 0, 0]
+      ],
+      "band_hz": [145, 6690],
+      "presence_db": -4.5,
+      "level_dbfs": [-32.7, -18],
+      "expected_sha256": "de84e6eeb76b22c849f389e223d2fc371fa19662ea8b8f48ac60a0adcfbe6bc8"
     },
     {
       "file": "christmas_sleigh_jingle_firm/02.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_firm/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "c7eb861b8c563a6ffe348abc5b79fad095d556424ffecac595005c029e064ee2"
+      "layers": [
+        ["bells", 4410, 4660, 1.04, 0, 0]
+      ],
+      "band_hz": [145, 6690],
+      "presence_db": -4.5,
+      "level_dbfs": [-32.7, -18],
+      "expected_sha256": "89dd6dfb8b47a6e4c195765b0b38a1c3c9dc816edc52efbffc22ac65a40cd39e"
     },
     {
       "file": "christmas_sleigh_jingle_firm/03.wav",
-      "source": "places_christmas_motion_exports",
-      "source_file": "assets/audio/christmas_sleigh_jingle_firm/03.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bells.wav",
       "sample_rate": 16000,
-      "expected_sha256": "e07ca409fbc70ebabfe623c31f8b6522553e2abb9e2f6e271ccceebaf0aa4478"
+      "layers": [
+        ["bells", 4770, 5070, 1.04, 0, 0]
+      ],
+      "band_hz": [145, 6690],
+      "presence_db": -4.5,
+      "level_dbfs": [-32.7, -18],
+      "expected_sha256": "e9a5f05c153686d907bbc5822490b649b2f79bf2071c8da012676830a52fa876"
     },
     {
       "file": "prop_glass_shatter/01.wav",
-      "source": "places_glass_shatter_export",
-      "source_file": "assets/audio/prop_glass_shatter/01.wav",
-      "sample_rate": 16000,
-      "expected_sha256": "702e5ea732892a1634607acc6aa5a6bd5cda38246aee4868bac67b6e447fec43"
+      "source": "places_interaction_foley_015",
+      "source_file": "bottle.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["bottle", 3801, 4440, 1.03, 0, 0],
+        ["stone", 170, 340, 0.85, -3, 2]
+      ],
+      "band_hz": [82, 8330],
+      "presence_db": -5,
+      "level_dbfs": [-31.8, -17],
+      "expected_sha256": "8d027f38ab85aaa4be7fd92f490b2b91f16ca27e912f2dfe7226304b31133039"
+    },
+    {
+      "file": "prop_glass_shatter/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "bottle.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["bottle", 317, 950, 1.07, 0, 0],
+        ["stone", 4340, 4530, 0.88, -4, 0]
+      ],
+      "band_hz": [82, 8330],
+      "presence_db": -5,
+      "level_dbfs": [-31.8, -17],
+      "expected_sha256": "6b9e4ad1c3c514367fcf608d5c7ac049e07ef0486979f3e227742beba6932c11"
+    },
+    {
+      "file": "pistol/fire_02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "snap.wav",
+      "sample_rate": 22050,
+      "layers": [
+        ["snap", 3645, 3814, 1.01, 0, 0],
+        ["reload", 5718, 5870, 0.8, -7, 8],
+        ["stone", 2339, 2460, 0.76, -6, 1]
+      ],
+      "band_hz": [55, 9000],
+      "presence_db": -2.2,
+      "level_dbfs": [-25.8, -11.5],
+      "expected_sha256": "fa8d7dd164cb222cb96017b735fdcb0992cd255c438984b02ad78337c9cbbb2d"
+    },
+    {
+      "file": "pistol/impact_02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "sample_rate": 22050,
+      "layers": [
+        ["stone", 6276, 6428, 1.08, 0, 0],
+        ["glass", 4474, 4620, 1.25, -7, 2],
+        ["panel", 3078, 3200, 1.11, -9, 11]
+      ],
+      "band_hz": [86, 8430],
+      "presence_db": -3.2,
+      "level_dbfs": [-33, -17.8],
+      "expected_sha256": "8011b629ec3e06d8b8bb9829b3675dba63a41bef112f974afece2b9f252baa5f"
+    },
+    {
+      "file": "pistol/casing_02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "casing.wav",
+      "sample_rate": 22050,
+      "layers": [
+        ["casing", 79, 217, 1, 0, 0],
+        ["casing", 354, 435, 1.12, -8, 57]
+      ],
+      "band_hz": [178, 8510],
+      "presence_db": -4.5,
+      "level_dbfs": [-39.5, -22.5],
+      "expected_sha256": "93b8800e37fd41528f35eec37a67ed9127854c77342d8229594d18520c3e9e78"
+    },
+    {
+      "file": "hand_grip/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["grip", 3416, 3571, 0.93, 0, 0],
+        ["leather", 530, 835, 1.1, -10, 4],
+        ["knit", 920, 1160, 1.03, -13, 7]
+      ],
+      "band_hz": [74, 7200],
+      "presence_db": -2,
+      "level_dbfs": [-34.3, -19.6],
+      "expected_sha256": "20de5e440979070188cd364dae2b981367520a9a595a6fee2c94348691faa333"
+    },
+    {
+      "file": "hand_grip/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["grip", 4564, 4690, 0.9, 0, 0],
+        ["knit", 5220, 5350, 0.91, -7, 0],
+        ["knit", 5670, 5900, 0.94, -15, 25]
+      ],
+      "band_hz": [74, 7200],
+      "presence_db": -2,
+      "level_dbfs": [-34.3, -19.6],
+      "expected_sha256": "d74539b784069689a33f0b25569b28afd1052f6b2c08506e41b5528ad1a8ae49"
+    },
+    {
+      "file": "hand_grip/03.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["grip", 351, 469, 0.81, 0, 0],
+        ["leather", 5331, 5658, 1.18, -11, 1],
+        ["knit", 462, 640, 1.06, -10, 4]
+      ],
+      "band_hz": [74, 7200],
+      "presence_db": -2,
+      "level_dbfs": [-34.3, -19.6],
+      "expected_sha256": "af6eb5cdfbd447d23cfc859648de756ed1b735c7e6d12094d82f02d55adb4cc4"
+    },
+    {
+      "file": "hand_release/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "knit.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["knit", 918, 1180, 1.08, 0, 0],
+        ["leather", 5866, 6020, 0.93, -8, 1]
+      ],
+      "band_hz": [84, 6600],
+      "presence_db": -2.9,
+      "level_dbfs": [-36.1, -21],
+      "expected_sha256": "4adee862fa09ccc4813b33aa23b6773181e7dac74404e2de57e25456d1096b6b"
+    },
+    {
+      "file": "hand_release/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "knit.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["knit", 5184, 5404, 1.18, 0, 0],
+        ["knit", 5686, 5960, 1.0, -10, 2],
+        ["leather", 770, 954, 1.12, -14, 25]
+      ],
+      "band_hz": [84, 6600],
+      "presence_db": -2.9,
+      "level_dbfs": [-36.1, -21],
+      "expected_sha256": "53c988be48b0db06f7dd9e2de2c0a1196794b90c3433c41796b67ae69a68496b"
+    },
+    {
+      "file": "hand_throw/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "arc.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["arc", 271, 591, 1.08, 0, 0],
+        ["knit", 903, 1155, 0.91, -11, 16]
+      ],
+      "band_hz": [81, 7100],
+      "presence_db": -2.6,
+      "level_dbfs": [-34.1, -21],
+      "expected_sha256": "599de18ee2cc2a2a406d44f020917f31b19746a0b2260fca571ba30e1451aa9e"
+    },
+    {
+      "file": "hand_throw/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "arc.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["arc", 6290, 6615, 1.1, 0, 0],
+        ["knit", 5200, 5420, 1, -9, 0]
+      ],
+      "band_hz": [81, 7100],
+      "presence_db": -2.6,
+      "level_dbfs": [-34.1, -21],
+      "expected_sha256": "8e0f77d5183ee334a583ae3d89f4fb601edbd0b109c6076fb0f44d4470567808"
+    },
+    {
+      "file": "hand_throw/03.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "arc.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["arc", 4800, 5170, 1.22, 0, 0],
+        ["knit", 404, 647, 1, -8, 0]
+      ],
+      "band_hz": [81, 7100],
+      "presence_db": -2.6,
+      "level_dbfs": [-34.1, -21],
+      "expected_sha256": "96ba4cebe7f2fa43f840319664056747024751fd6df16351010538b2158456f5"
+    },
+    {
+      "file": "tool_handle/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["grip", 3416, 3520, 0.94, 0, 0],
+        ["reload", 1781, 1989, 0.9, -7, 22],
+        ["leather", 2910, 3173, 1.12, -9, 0]
+      ],
+      "band_hz": [78, 8100],
+      "presence_db": -2.4,
+      "level_dbfs": [-35, -20],
+      "expected_sha256": "0805fc25f1267e640ec80f590150d89fa529540a492d8fb09bc86b2640aa938e"
+    },
+    {
+      "file": "tool_handle/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "grip.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["grip", 4560, 4690, 0.88, 0, 0],
+        ["reload", 858, 1022, 0.95, -8, 12],
+        ["knit", 914, 1161, 1.18, -9, 2]
+      ],
+      "band_hz": [78, 8100],
+      "presence_db": -2.4,
+      "level_dbfs": [-35, -20],
+      "expected_sha256": "38836124d487353394bcf28ba99aed995a66da4534b659fc512efc4c73cca1fa"
+    },
+    {
+      "file": "flashlight_click/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "button.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["button", 3065, 3221, 1.02, 0, 0],
+        ["button", 1489, 1600, 0.92, -9, 34]
+      ],
+      "band_hz": [105, 8200],
+      "presence_db": -3,
+      "level_dbfs": [-35, -20],
+      "expected_sha256": "9091a3e4ef496d87b3eedfefa8d18ee0f0d6c973c2be609aa787215444b16730"
+    },
+    {
+      "file": "flashlight_click/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "button.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["button", 1479, 1640, 0.91, 0, 0],
+        ["button", 5156, 5280, 1.1, -10, 26]
+      ],
+      "band_hz": [105, 8200],
+      "presence_db": -3,
+      "level_dbfs": [-35, -20],
+      "expected_sha256": "ed9f55810d9671d5d90d336c88fdd603491f3d0bd56094fd58b215a5abf6cf63"
+    },
+    {
+      "file": "crowbar_contact/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 1568, 1912, 0.61, -4.5, 0],
+        ["stone", 172, 333, 0.87, 0, 1],
+        ["wood", 5210, 5400, 0.75, -6, 2]
+      ],
+      "band_hz": [65, 8100],
+      "presence_db": -4.3,
+      "level_dbfs": [-31.5, -16.5],
+      "expected_sha256": "02a2c04d1de6b07376afb4ad8411a7e8c6b350cb64b370b9af360591694a4415"
+    },
+    {
+      "file": "crowbar_contact/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 4892, 5057, 0.57, 0, 0],
+        ["stone", 4342, 4550, 0.92, 1, 0],
+        ["wood", 1225, 1389, 0.79, -6, 0]
+      ],
+      "band_hz": [65, 8100],
+      "presence_db": -4.3,
+      "level_dbfs": [-31.5, -16.5],
+      "expected_sha256": "806c57e44d317a7e370751dadaccbb2390f1e592ffa743f09b6a5f3761d25b97"
+    },
+    {
+      "file": "crowbar_contact/03.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "brass.wav",
+      "layers": [
+        ["brass", 5068, 5281, 0.68, 0, 0],
+        ["stone", 6272, 6432, 0.83, 0, 2],
+        ["wood", 4057, 4300, 0.78, -8, 12]
+      ],
+      "band_hz": [65, 8100],
+      "presence_db": -4.3,
+      "level_dbfs": [-31.5, -16.5],
+      "expected_sha256": "2281f09b6c09bdfbc6f0ca7ff0ede6a823fd82525a6a55c097bef0d88f0ea491"
+    },
+    {
+      "file": "panel_latch/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "latch.wav",
+      "layers": [
+        ["latch", 1317, 1763, 1.02, 0, 0],
+        ["button", 3080, 3190, 0.84, -8, 1]
+      ],
+      "band_hz": [65, 7780],
+      "presence_db": -2.6,
+      "level_dbfs": [-32.5, -17.5],
+      "expected_sha256": "81184ed52a53fa016cce6fe677965e4822d5338c4eec5d1685bbd8c364a0c832"
+    },
+    {
+      "file": "panel_latch/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "latch.wav",
+      "layers": [
+        ["latch", 6550, 7060, 0.98, 0, 0],
+        ["reload", 679, 817, 0.8, -8, 8]
+      ],
+      "band_hz": [65, 7780],
+      "presence_db": -2.6,
+      "level_dbfs": [-32.5, -17.5],
+      "expected_sha256": "20f47f9526821b620f4fab35ccd781901ce9fc41e730f541d2451aa1cb8a730c"
+    },
+    {
+      "file": "door_slide/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "motor.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["motor", 2333, 3338, 1.26, 0, 0],
+        ["travel", 720, 1562, 1.18, -4, 5],
+        ["latch", 1417, 1850, 0.97, -5, 0]
+      ],
+      "band_hz": [53, 7150],
+      "presence_db": -3,
+      "level_dbfs": [-32.6, -18.6],
+      "expected_sha256": "cc8f6b02784df5d9400aaaf4b744e3ce138005ea3ae6851f1bc533031bd38e58"
+    },
+    {
+      "file": "door_slide/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "motor.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["motor", 6805, 7798, 1.12, 0, 0],
+        ["travel", 960, 1800, 1.04, -4, 13],
+        ["latch", 6555, 6960, 0.95, -4, 0]
+      ],
+      "band_hz": [53, 7150],
+      "presence_db": -3,
+      "level_dbfs": [-32.6, -18.6],
+      "expected_sha256": "abf475d56a5953348df29892a01b098cbcec25015a704a14fe7f9c18bb0744ae"
+    },
+    {
+      "file": "prop_bowling/01.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["stone", 6272, 6417, 0.83, 0, 0],
+        ["grip", 4557, 4701, 0.88, -1, 3],
+        ["poly", 1992, 2117, 0.64, -13, 63],
+        ["knit", 5177, 5428, 1.16, -12, 32]
+      ],
+      "band_hz": [57, 6740],
+      "presence_db": -3,
+      "level_dbfs": [-33.2, -19.4],
+      "expected_sha256": "b97408807d158936deaf764913c16de91e4011e270b69e8aaea6285696f25100"
+    },
+    {
+      "file": "prop_bowling/02.wav",
+      "source": "places_interaction_foley_015",
+      "source_file": "stone.wav",
+      "sample_rate": 32000,
+      "layers": [
+        ["stone", 171, 329, 0.71, -1, 4],
+        ["grip", 348, 500, 0.72, 0, 0],
+        ["poly", 2604, 2819, 0.91, -8, 17],
+        ["poly", 4005, 4135, 0.84, -7, 49]
+      ],
+      "band_hz": [57, 6740],
+      "presence_db": -3,
+      "level_dbfs": [-33.2, -19.4],
+      "expected_sha256": "69a7ab1f13cde30f2bee916c6db8fdaff2ad795cbe08c9da17af1023a1c411f8"
     },
     {
       "file": "quiet_pool/01.wav",

@@ -9,7 +9,9 @@ use super::FrameLoop;
 use crate::engine::{
     level::LevelDef,
     physics::{AimedItemAction, ContactHistory, PlayerContext},
+    scene::GestureKind,
 };
+use crate::game::audio::Handling;
 use crate::game::{AppState, CarriedItemTarget};
 
 #[derive(Clone, Copy)]
@@ -654,6 +656,10 @@ impl FrameLoop<'_> {
         {
             self.synchronize_physical_player();
             self.items.release_blocked = !self.game.throw_carried_item(&mut self.items.world);
+            if !self.items.release_blocked {
+                self.game.release_gesture(GestureKind::Throw);
+                Handling::Throw.play(&mut self.audio.system, None);
+            }
             self.trace_world(if self.items.release_blocked {
                 "item_throw_blocked"
             } else {
@@ -687,6 +693,7 @@ impl FrameLoop<'_> {
                 .was_pressed(crate::game::input::Control::Flashlight)
         {
             self.flashlight.toggle();
+            Handling::Flashlight.play(&mut self.audio.system, None);
             self.trace_world("flashlight_toggled");
         }
         self.request_player_wave();
@@ -874,6 +881,8 @@ impl FrameLoop<'_> {
         });
         let stats = self.items.world.stats();
         if stats.auto_dropped_held.is_some() {
+            self.game.release_gesture(GestureKind::Drop);
+            Handling::Release.play(&mut self.audio.system, None);
             self.items.input.invalidate();
             self.items.target = None;
             self.items.release_blocked = false;
@@ -919,6 +928,13 @@ impl FrameLoop<'_> {
                 .game
                 .repair_carried_board(&mut self.items.world, target.key);
             self.items.release_blocked = false;
+            if repaired {
+                self.game.repair_gesture(&target);
+                Handling::Board.play(
+                    &mut self.audio.system,
+                    self.items.world.body_center(target.key),
+                );
+            }
             self.trace_world(if repaired {
                 "board_repaired"
             } else {
@@ -928,6 +944,10 @@ impl FrameLoop<'_> {
         }
         if matches!(self.items.target, Some(InteractionTarget::Drop { key: _ })) {
             self.items.release_blocked = !self.game.drop_carried_item(&mut self.items.world);
+            if !self.items.release_blocked {
+                self.game.release_gesture(GestureKind::Drop);
+                Handling::Release.play(&mut self.audio.system, None);
+            }
             self.trace_world(if self.items.release_blocked {
                 "item_drop_blocked"
             } else {
@@ -935,8 +955,12 @@ impl FrameLoop<'_> {
             });
             return true;
         }
-        if let Some(InteractionTarget::Activate { key, distance: _ }) = self.items.target {
+        if let Some(InteractionTarget::Activate { key, distance }) = self.items.target {
             let activated = self.items.world.activate(key);
+            if activated {
+                self.game.activate_gesture(distance);
+                Handling::Touch.play(&mut self.audio.system, self.items.world.body_center(key));
+            }
             self.trace_world(if activated {
                 "item_activated"
             } else {
@@ -956,6 +980,7 @@ impl FrameLoop<'_> {
                 .pickup(key, eye, view, self.game.player_yaw);
             self.items.release_blocked = false;
             if picked {
+                self.game.cancel_hand_gesture();
                 self.play_item_sound(key);
             }
             self.trace_world(if picked {

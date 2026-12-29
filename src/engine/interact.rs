@@ -488,6 +488,31 @@ pub fn target_distance(
     target_entry(origin, direction.try_normalize()?, item, doors)
 }
 
+impl Interactable {
+    /// The live list may compact when a different door disappears. Keep
+    /// offsets relative to this mechanism, never to the global collider list.
+    pub(crate) fn leaves<'a>(&self, doors: &'a [DoorCollider]) -> Option<&'a [DoorCollider]> {
+        if let Some((start, end)) = self.leaf_range {
+            return doors.get(start..end);
+        }
+        doors.get(self.door_index?).map(std::slice::from_ref)
+    }
+
+    /// First contact of a unit ray, including the affected part of a compound leaf.
+    pub(crate) fn leaf_hit(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        doors: &[DoorCollider],
+    ) -> Option<(usize, f32)> {
+        self.leaves(doors)?
+            .iter()
+            .enumerate()
+            .filter_map(|(part, leaf)| Some((part, leaf.ray_entry(origin, direction, self.reach)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
 /// Exact ray entry into an oriented target, with an already normalized ray.
 fn target_entry(
     origin: Vec3,
@@ -495,16 +520,10 @@ fn target_entry(
     item: &Interactable,
     doors: &[DoorCollider],
 ) -> Option<f32> {
-    if let Some((start, end)) = item.leaf_range {
-        return doors
-            .get(start..end)?
-            .iter()
-            .filter_map(|leaf| leaf.ray_entry(origin, direction, item.reach))
-            .min_by(f32::total_cmp);
-    }
-    if let Some(door_index) = item.door_index {
-        let door = doors.get(door_index)?;
-        return door.ray_entry(origin, direction, item.reach);
+    if item.leaf_range.is_some() || item.door_index.is_some() {
+        return item
+            .leaf_hit(origin, direction, doors)
+            .map(|(_, distance)| distance);
     }
     let [width, height, depth] = item.size;
     let [min_x, base_y, min_z] = item.bounds.min;

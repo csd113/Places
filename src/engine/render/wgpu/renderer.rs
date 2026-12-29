@@ -994,6 +994,7 @@ struct RuntimeObject {
 enum RuntimePlacement {
     Yaw(f32),
     Pose { rotation: [f32; 4], occludes: bool },
+    Display([f32; 4]),
 }
 
 pub(in crate::engine::render) struct RuntimeModelBatch<'a> {
@@ -1019,6 +1020,25 @@ impl RuntimeModelBatch<'_> {
                 occludes: true,
             },
             scale,
+            false,
+        );
+        self.membership_changed |= accepted;
+        accepted
+    }
+
+    pub(in crate::engine::render) fn spawn_display(
+        &mut self,
+        key: u64,
+        path: &str,
+        position: [f32; 3],
+        rotation: [f32; 4],
+    ) -> bool {
+        let accepted = self.renderer.spawn_runtime_model_inner(
+            key,
+            path,
+            position,
+            RuntimePlacement::Display(rotation),
+            1.0,
             false,
         );
         self.membership_changed |= accepted;
@@ -2248,6 +2268,7 @@ impl WgpuRenderer {
                 rotation: pose,
                 occludes,
             } => (0.0, Some(pose), occludes),
+            RuntimePlacement::Display(pose) => (0.0, Some(pose), true),
         };
         let Some(mut candidate) = self
             .dynamic
@@ -2300,6 +2321,7 @@ impl WgpuRenderer {
         // spend the admitted destination bytes before the GPU sees them.
         self.reserve_runtime_geometry(plan);
         candidate.occludes = occludes;
+        candidate.receives_impacts = !matches!(rotation, RuntimePlacement::Display(_));
         let id = self.dynamic.commit_model_spawn(candidate, replacing);
         let slot = self.dynamic.len().saturating_sub(1);
         let _previous_value = self.runtime_objects.insert(key, RuntimeObject { id, slot });
@@ -2476,6 +2498,43 @@ impl WgpuRenderer {
         true
     }
 
+    /// Replicated attachments use the existing mesh. Normal physics publication
+    /// still updates the shot receiver beneath the displayed transform.
+    pub(crate) fn pose_replica(
+        &mut self,
+        key: u64,
+        pose: crate::engine::scene::ReplicaPose,
+    ) -> bool {
+        use crate::engine::scene::ReplicaPose;
+        let Some(RuntimeObject { id, slot }) = self.runtime_objects.get_mut(&key) else {
+            return false;
+        };
+        if !self.dynamic.pose_replica(*id, slot, pose) {
+            return false;
+        }
+        match pose {
+            ReplicaPose::Carried(matrix) => {
+                let (_, rotation, position) = matrix.to_scale_rotation_translation();
+                self.effects
+                    .set_globe_pose(key, position.to_array(), rotation.to_array());
+                self.effects.set_globe_visible(key, true);
+            }
+            ReplicaPose::Retired => self.effects.set_globe_visible(key, false),
+            ReplicaPose::Physical => {
+                if let Some(object) = self.dynamic.get(*id) {
+                    self.effects.set_globe_pose(
+                        key,
+                        object.translation(),
+                        object.base_rotation().to_array(),
+                    );
+                    self.effects.set_globe_visible(key, object.visible());
+                }
+            }
+            ReplicaPose::Tool(_) => {}
+        }
+        true
+    }
+
     /// Hides or restores a retained runtime model without reloading resources.
     ///
     /// Hidden models keep their key and scene budget, but do not draw, cast
@@ -2496,23 +2555,22 @@ impl WgpuRenderer {
         true
     }
 
-    /// Publishes the current interpolated physics pose of a retained model.
-    /// A reported physics model is visible. Other callers keep using the
-    /// unconditional setters, including recovery and scripted model edits.
-    pub fn publish_physics_prop_pose(
+    /// Publishes an interpolated prop or player attachment through its cached
+    /// slot. Recovery and scripted edits keep using the unconditional setters.
+    pub(in crate::engine::render) fn publish_visible_model_pose(
         &mut self,
         key: u64,
         position: [f32; 3],
         orientation: [f32; 4],
-    ) {
+    ) -> bool {
         let Some(RuntimeObject { id, slot }) = self.runtime_objects.get_mut(&key) else {
-            return;
+            return false;
         };
         let Some(pose_accepted) =
             self.dynamic
                 .publish_visible_pose(*id, slot, position, orientation)
         else {
-            return;
+            return false;
         };
         // Globe shell movement and its local flake transform are separate.
         // Keep forwarding accepted poses and visibility even when the shell
@@ -2524,6 +2582,7 @@ impl WgpuRenderer {
         if pose_accepted {
             self.effects.set_globe_pose(key, position, orientation);
         }
+        pose_accepted
     }
 
     /// Read-only pose, sampled HDR and published uniform data for one runtime key.
@@ -3447,6 +3506,7 @@ impl WgpuRenderer {
         }
 
         let lighting_started = cpu_trace_start(self.animation_seconds);
+        self.characters.finish_authored_hands();
         self.sync_pose_visibility();
         cpu_trace_finish("character_lighting", lighting_started);
         if WgpuCharacters::needs_upload(self.world_characters.as_ref(), &self.characters) {
@@ -3613,6 +3673,39 @@ impl WgpuRenderer {
     ) -> bool {
         self.characters
             .set_runtime_character_locomotion(instance_id, locomotion)
+    }
+
+    fn grip_volume(&self, key: u64) -> Option<crate::engine::scene::GripVolume> {
+        let object = self.runtime_objects.get(&key)?;
+        self.dynamic
+            .objects()
+            .get(object.slot)
+            .filter(|item| item.id() == object.id)
+            .or_else(|| self.dynamic.get(object.id))
+            .filter(|item| item.visible())
+            .map(DynamicObject::grip_volume)
+    }
+
+    pub(crate) fn set_player_hands(
+        &mut self,
+        id: &str,
+        hands: &crate::engine::scene::PlayerHands,
+    ) -> bool {
+        let grip = hands.held.and_then(|load| self.grip_volume(load.key));
+        self.characters.set_player_hands(id, hands, grip)
+    }
+
+    pub(crate) fn set_authored_grip(&mut self, id: &str, grip: crate::engine::scene::AuthoredGrip) {
+        let volume = if let crate::engine::scene::AuthoredGrip::Load(load) = grip {
+            self.grip_volume(load.key)
+        } else {
+            None
+        };
+        self.characters.set_authored_grip(id, grip, volume);
+    }
+
+    pub(crate) fn player_tool_pose(&self, id: &str) -> Option<crate::engine::tools::ToolViewPose> {
+        self.characters.player_tool_pose(id)
     }
 
     pub(crate) fn set_player_wave(&mut self, instance_id: &str, request: PlayerWave) -> bool {
@@ -6936,7 +7029,11 @@ impl WgpuRenderer {
                 frame,
                 cull: self.culling,
             };
-            pipeline.encode_opaque(&mut pass, inputs)
+            if reflected {
+                pipeline.encode_opaque(&mut pass, inputs)
+            } else {
+                pipeline.encode_main_opaque(&mut pass, inputs)
+            }
         };
         drop(pass);
         if let (Some(clock), Some(start)) = (timer, checkpoint) {
@@ -7263,7 +7360,7 @@ impl WgpuRenderer {
             sky_pipeline.encode_scene(pass, sky, self.filtering);
             additional_draws = additional_draws.saturating_add(1);
         }
-        let mut totals = pipeline.encode_opaque(pass, inputs);
+        let mut totals = pipeline.encode_main_opaque(pass, inputs);
         if !diagnostic_active {
             self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
         }
@@ -7463,7 +7560,7 @@ impl WgpuRenderer {
                 frame,
                 cull: self.culling,
             };
-            totals = pipeline.encode_opaque(&mut pass, inputs);
+            totals = pipeline.encode_main_opaque(&mut pass, inputs);
             if !diagnostic_active {
                 self.encode_decals(&mut pass, self.decal_pipeline.as_ref(), frame, &mut totals);
             }

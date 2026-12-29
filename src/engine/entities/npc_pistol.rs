@@ -156,10 +156,22 @@ impl EntityWorld {
     }
 
     pub fn npc_pistol_holders(&self) -> impl Iterator<Item = (EntityHandle, &str)> {
-        self.components.pistols.iter().filter_map(|(handle, _)| {
-            let id = self.id_of(handle)?;
-            self.eligible_pistol_npc(handle).then_some((handle, id))
-        })
+        self.npc_pistol_poses().map(|(handle, id, _)| (handle, id))
+    }
+
+    /// Time since the last committed shot, capped at the firing interval.
+    pub(crate) fn npc_pistol_poses(&self) -> impl Iterator<Item = (EntityHandle, &str, f32)> {
+        self.components
+            .pistols
+            .iter()
+            .filter_map(|(handle, state)| {
+                let id = self.id_of(handle)?;
+                self.eligible_pistol_npc(handle).then_some((
+                    handle,
+                    id,
+                    SHOT_INTERVAL - state.cooldown,
+                ))
+            })
     }
 
     fn eligible_pistol_npc(&self, handle: EntityHandle) -> bool {

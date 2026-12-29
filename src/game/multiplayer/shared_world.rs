@@ -647,6 +647,15 @@ impl MemberWorld {
     }
 }
 
+/// The hand follows the request ray, even if the guest turns before the reply.
+#[derive(Clone, Copy)]
+pub(in crate::game) struct PendingSwitch {
+    pub slot: u64,
+    pub version: u32,
+    pub sent: Instant,
+    pub aim: Aim,
+}
+
 #[derive(Default)]
 pub(in crate::game) struct SharedWorld {
     pub(in crate::game) members: BTreeMap<String, MemberWorld>,
@@ -657,6 +666,8 @@ pub(in crate::game) struct SharedWorld {
     seen_items: BTreeSet<u64>,
     seen_lights: BTreeSet<u64>,
     pub(in crate::game) pending_pickup: Option<(u32, u64)>,
+    /// Local feedback only. No optimistic light changes or extra wire messages.
+    pub(in crate::game) pending_switch: Option<PendingSwitch>,
     local_hold: Option<u64>,
     request_notice: Option<(Instant, &'static str)>,
     last_action_update: Option<Instant>,
@@ -875,6 +886,7 @@ impl SharedWorld {
     pub(in crate::game) fn reset_baseline(&mut self) {
         self.ready = false;
         self.pending_pickup = None;
+        self.pending_switch = None;
         self.local_hold = None;
         self.request_notice = None;
         self.seen_items.clear();

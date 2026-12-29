@@ -3,7 +3,7 @@
 use super::{PlayerName, display_character, package::SourceMap};
 use crate::engine::package::world::PackageRevision;
 use crate::engine::scene::{LocomotionSnapshot, LocomotionState};
-use crate::game::{Game, player_colour::PlayerColour};
+use crate::game::{Game, player_colour::PlayerColour, player_model::HandAction};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -124,6 +124,13 @@ pub(in crate::game) struct Pose {
     tool: crate::game::tools::EquippedTool,
     #[serde(default)]
     flashlight: bool,
+    // A replaceable visual sample, never an item lease, hit or interaction request.
+    #[serde(default, skip_serializing_if = "resting_hands")]
+    pub(super) hands: HandAction,
+}
+
+fn resting_hands(hands: &HandAction) -> bool {
+    *hands == HandAction::default()
 }
 
 impl Pose {
@@ -131,6 +138,7 @@ impl Pose {
         game: &Game,
         tool: crate::game::tools::EquippedTool,
         flashlight: bool,
+        hands: HandAction,
     ) -> Self {
         let steps = game.locomotion_snapshot();
         Self {
@@ -147,6 +155,7 @@ impl Pose {
                 .clamp(-crate::game::MAX_PITCH, crate::game::MAX_PITCH),
             tool,
             flashlight,
+            hands,
         }
     }
 
@@ -156,6 +165,7 @@ impl Pose {
             && (0.0..=100.0).contains(&self.speed)
             && self.pitch.is_finite()
             && self.pitch.abs() <= crate::game::MAX_PITCH
+            && self.hands.valid(self.tool, self.eye())
     }
 
     pub(in crate::game) const fn feet(self) -> Vec3 {

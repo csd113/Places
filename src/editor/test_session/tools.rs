@@ -1,6 +1,9 @@
 //! Embedded testing shares inventory, swing timing and contact resolution.
 use super::Session;
-use crate::engine::{audio::AudioSystem, render::Renderer, rules::pistol::Trigger};
+use crate::engine::{
+    audio::AudioSystem, render::Renderer, rules::pistol::Trigger, scene::GestureKind,
+};
+use crate::game::audio::Handling;
 use crate::game::pistol::{self, Cue, ToolInput};
 use sdl3::{event::Event, keyboard::Keycode, mouse::MouseButton};
 
@@ -25,14 +28,20 @@ impl Session {
         let mut ordinary_click = false;
         while let Some(action) = self.tool_actions.pop_front() {
             match action {
-                ToolInput::ToggleCrowbar => {
-                    let _toggled = self.game.toggle_tool();
-                }
-                ToolInput::TogglePistol => {
-                    let _toggled = self.game.toggle_pistol();
+                ToolInput::ToggleCrowbar | ToolInput::TogglePistol => {
+                    let toggled = if action == ToolInput::ToggleCrowbar {
+                        self.game.toggle_tool()
+                    } else {
+                        self.game.toggle_pistol()
+                    };
+                    if toggled {
+                        self.game.cancel_hand_gesture();
+                        Handling::Tool.play(audio, None);
+                    }
                 }
                 ToolInput::Reload => {
                     if self.physics.world.held().is_none() && self.game.begin_pistol_reload() {
+                        self.game.cancel_hand_gesture();
                         let _played = self.audio.play_pistol(audio, Cue::MagazineOut, None);
                     }
                 }
@@ -43,7 +52,7 @@ impl Session {
                 }
                 ToolInput::Click { held: _ } if !ordinary_click => {
                     ordinary_click = true;
-                    self.dispatch_ordinary_mouse();
+                    self.dispatch_ordinary_mouse(audio);
                 }
                 ToolInput::Click { held: _ } => (),
             }
@@ -81,29 +90,20 @@ impl Session {
         }
     }
 
-    fn dispatch_ordinary_mouse(&mut self) {
+    fn dispatch_ordinary_mouse(&mut self, audio: &mut AudioSystem) {
         if self.game.tool_equipped() {
-            self.dispatch_tool_mouse();
+            self.dispatch_tool_mouse(audio);
         } else if self.physics.world.held().is_some() {
             self.status = if self.game.throw_carried_item(&mut self.physics.world) {
+                self.game.release_gesture(GestureKind::Throw);
+                Handling::Throw.play(audio, None);
                 "Threw held item".into()
             } else {
                 "Throw blocked: move the item clear".into()
             };
         }
     }
-    pub(super) fn publish_tool_view(&mut self, renderer: &mut Renderer) -> Result<(), String> {
-        let allowed = !self.gameplay_controls_blocked() && self.physics.world.held().is_none();
-        let camera = self.camera();
-        let pose = self.game.tool_view_pose(
-            camera,
-            self.settings.player_colour,
-            allowed,
-            renderer.drawable_size(),
-        );
-        renderer.set_tool_view(pose)
-    }
-    pub(super) fn observe_tool_event(&mut self, event: &Event) -> bool {
+    pub(super) fn observe_tool_event(&mut self, event: &Event, audio: &mut AudioSystem) -> bool {
         if matches!(
             event,
             Event::MouseButtonUp {
@@ -128,18 +128,30 @@ impl Session {
             self.tool_actions.push_back(action);
             return true;
         }
-        key == Keycode::_1 && self.game.toggle_tool()
+        let toggled = key == Keycode::_1 && self.game.toggle_tool();
+        if toggled {
+            self.game.cancel_hand_gesture();
+            Handling::Tool.play(audio, None);
+        }
+        toggled
     }
 
-    pub(super) fn dispatch_tool_mouse(&mut self) {
+    fn dispatch_tool_mouse(&mut self, audio: &mut AudioSystem) {
+        let carrying = self.physics.world.held().is_some();
         match crate::game::tools::begin_swing(&mut self.game, &mut self.physics.world) {
-            Ok(true) => self.status = "Crowbar swing".into(),
+            Ok(true) => {
+                self.game.cancel_hand_gesture();
+                if carrying {
+                    Handling::Release.play(audio, None);
+                }
+                self.status = "Crowbar swing".into();
+            }
             Ok(false) => {}
             Err(problem) => self.status = problem,
         }
     }
 
-    pub(super) fn advance_tool_strike(&mut self, renderer: &Renderer) {
+    pub(super) fn advance_tool_strike(&mut self, renderer: &Renderer, audio: &mut AudioSystem) {
         if self.gameplay_controls_blocked() {
             self.game.cancel_tool_swing();
             return;
@@ -148,12 +160,15 @@ impl Session {
             return;
         }
         let authored = &self.physics.authored;
-        self.status =
+        Handling::Swing.play(audio, None);
+        let result =
             crate::game::tools::strike(&mut self.game, &mut self.physics.world, renderer, |key| {
                 authored
                     .iter()
                     .find(|(body, _, _)| *body == key)
                     .map(|(_, id, _)| id.clone())
             });
+        Handling::play_strike(audio, result.contact);
+        self.status = result.message;
     }
 }

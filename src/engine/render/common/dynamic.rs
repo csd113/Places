@@ -37,6 +37,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod grip;
+
 use glam::{Mat4, Quat, Vec3};
 
 use super::{LevelDef, Vertex};
@@ -215,6 +217,7 @@ pub struct DynamicMesh {
     pub bounds: Aabb,
     /// Model-space centre of the bounds.
     pub centre: [f32; 3],
+    grip: std::sync::OnceLock<grip::Section>,
 }
 
 impl DynamicMesh {
@@ -310,6 +313,7 @@ impl DynamicMesh {
             textures,
             bounds,
             centre,
+            grip: std::sync::OnceLock::new(),
         })
     }
 
@@ -387,13 +391,16 @@ pub struct DynamicObject {
     visible: bool,
     /// Retained independently of drawing, simulation and collision.
     pub(in crate::engine::render) occludes: bool,
+    /// Display-only attachments can cast shadows without intercepting shots.
+    pub(in crate::engine::render) receives_impacts: bool,
+    replica: grip::Replica,
     mesh_index: usize,
     mesh: Arc<DynamicMesh>,
     /// Shared by visibility, lighting and rendering until the next pose mutation.
     placement: std::sync::OnceLock<DynamicPlacement>,
-    /// Raw interpolated input from the last successful physics publication.
+    /// Raw interpolated input from the last successful visible publication.
     /// Other placement writers invalidate it when they change the transform.
-    physics_pose: Option<([u32; 3], [u32; 4])>,
+    published_pose: Option<([u32; 3], [u32; 4])>,
     translation: Vec3,
     /// Orientation applied before the spin; identity for yaw-only objects.
     base_rotation: Quat,
@@ -476,7 +483,7 @@ impl DynamicObject {
     /// Whether the retained object participates in drawing.
     #[must_use]
     pub const fn visible(&self) -> bool {
-        self.visible
+        self.visible && !matches!(self.replica, grip::Replica::Retired)
     }
 
     /// The shared model-space mesh this object draws.
@@ -510,18 +517,28 @@ impl DynamicObject {
     }
 
     fn placement(&self) -> &DynamicPlacement {
+        match &self.replica {
+            grip::Replica::Tool(display) | grip::Replica::Carried(display) => display,
+            grip::Replica::Physical | grip::Replica::Retired => self.physical_placement(),
+        }
+    }
+
+    fn physical_placement(&self) -> &DynamicPlacement {
         self.placement.get_or_init(|| {
             let spin = spin_matrix(self.spin_axis, self.spin_degrees);
             let rotation = Mat4::from_quat(self.base_rotation).mul_mat4(&spin);
             let scale = Mat4::from_scale(Vec3::splat(self.scale));
             let translation = Mat4::from_translation(self.translation);
-            let model = translation.mul_mat4(&rotation).mul_mat4(&scale);
-            DynamicPlacement {
-                centre: model.transform_point3(Vec3::from(self.mesh.centre)),
-                bounds: super::props::transform_bounds(&self.mesh.bounds, &model),
-                model,
-            }
+            self.measure_placement(translation.mul_mat4(&rotation).mul_mat4(&scale))
         })
+    }
+
+    fn measure_placement(&self, model: Mat4) -> DynamicPlacement {
+        DynamicPlacement {
+            centre: model.transform_point3(Vec3::from(self.mesh.centre)),
+            bounds: super::props::transform_bounds(&self.mesh.bounds, &model),
+            model,
+        }
     }
 
     /// All pose writers pass here. Exact input bits keep even sub-epsilon
@@ -534,7 +551,7 @@ impl DynamicObject {
             || self.scale.to_bits() != scale.to_bits()
         {
             let _previous = self.placement.take();
-            self.physics_pose = None;
+            self.published_pose = None;
         }
         self.translation = translation;
         self.base_rotation = rotation;
@@ -1167,10 +1184,12 @@ impl DynamicScene {
             id,
             visible: true,
             occludes: true,
+            receives_impacts: true,
+            replica: grip::Replica::Physical,
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
-            physics_pose: None,
+            published_pose: None,
             translation: Vec3::from(translation),
             base_rotation: orientation.base_rotation,
             spin_axis: axis.normalize(),
@@ -1353,10 +1372,12 @@ impl DynamicScene {
             id: DynamicId(self.next_id),
             visible: true,
             occludes: true,
+            receives_impacts: true,
+            replica: grip::Replica::Physical,
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
-            physics_pose: None,
+            published_pose: None,
             translation: Vec3::from(translation),
             base_rotation,
             spin_axis: axis.normalize(),
@@ -1496,6 +1517,8 @@ impl DynamicScene {
         let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
             return false;
         };
+        // Resuming local authority over an equipped tool ends the guest view.
+        object.replica = grip::Replica::Physical;
         Self::apply_pose(
             object,
             translation,
@@ -1507,7 +1530,18 @@ impl DynamicScene {
         true
     }
 
-    /// Restores and poses a physics model in one checked slot lookup. The
+    fn object_at<'a>(
+        objects: &'a mut [DynamicObject],
+        id: DynamicId,
+        slot: &mut usize,
+    ) -> Option<&'a mut DynamicObject> {
+        if objects.get(*slot).is_none_or(|object| object.id != id) {
+            *slot = objects.iter().position(|object| object.id == id)?;
+        }
+        objects.get_mut(*slot)
+    }
+
+    /// Restores and poses a visible model in one checked slot lookup. The
     /// hint is repaired if a prior removal shifted the survivor. Missing ids
     /// return `None`; an invalid pose still restores visibility as before.
     pub(in crate::engine::render) fn publish_visible_pose(
@@ -1517,15 +1551,12 @@ impl DynamicScene {
         translation: [f32; 3],
         orientation: [f32; 4],
     ) -> Option<bool> {
-        if self.objects.get(*slot).is_none_or(|object| object.id != id) {
-            *slot = self.objects.iter().position(|object| object.id == id)?;
-        }
-        let object = self.objects.get_mut(*slot)?;
+        let object = Self::object_at(&mut self.objects, id, slot)?;
         if !object.visible {
             object.visible = true;
         }
         let pose = (translation.map(f32::to_bits), orientation.map(f32::to_bits));
-        if object.physics_pose == Some(pose) {
+        if object.published_pose == Some(pose) {
             return Some(true);
         }
         let Some(rotation) = validated_pose_rotation(translation, orientation) else {
@@ -1539,7 +1570,7 @@ impl DynamicScene {
             &mut self.water_motion,
             &mut self.water_motion_index,
         );
-        object.physics_pose = Some(pose);
+        object.published_pose = Some(pose);
         Some(true)
     }
 
@@ -1551,10 +1582,11 @@ impl DynamicScene {
         water_motion: &mut Vec<WaterMotion>,
         water_motion_index: &mut HashMap<DynamicId, usize>,
     ) {
-        let previous_bounds = (water_interactions && object.visible).then(|| object.world_bounds());
+        let previous_bounds =
+            (water_interactions && object.visible).then(|| object.physical_placement().bounds);
         object.set_placement(Vec3::from(translation), rotation, 0.0, object.scale);
         if let Some(previous) = previous_bounds {
-            let current = object.world_bounds();
+            let current = object.physical_placement().bounds;
             if current != previous {
                 Self::queue_water_motion(
                     water_motion,

@@ -129,7 +129,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.09815871060644375
+      "rms_amplitude": 0.04290050995452806,
+      "hearing_rms": 0.09815871060644375
     },
     {
       "id": "impact_wood",
@@ -143,7 +144,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.06761966742922186
+      "rms_amplitude": 0.04333745178136345,
+      "hearing_rms": 0.06761966742922186
     },
     {
       "id": "impact_metal",
@@ -157,7 +159,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.09240569177736742
+      "rms_amplitude": 0.03628171816287078,
+      "hearing_rms": 0.09240569177736742
     },
     {
       "id": "impact_glass",
@@ -171,7 +174,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.09988221600871587
+      "rms_amplitude": 0.041355727654208106,
+      "hearing_rms": 0.09988221600871587
     },
     {
       "id": "impact_soft",
@@ -185,7 +189,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.172447969391344
+      "rms_amplitude": 0.03551361074523898,
+      "hearing_rms": 0.172447969391344
     },
     {
       "id": "switch_click",
@@ -199,7 +204,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.09890527056069871
+      "rms_amplitude": 0.04808781554874926,
+      "hearing_rms": 0.09890527056069871
     },
     {
       "id": "door_open",
@@ -212,7 +218,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.07003382257148348
+      "rms_amplitude": 0.035436256699421506,
+      "hearing_rms": 0.07003382257148348
     },
     {
       "id": "door_close",
@@ -225,7 +232,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.11140615873799743
+      "rms_amplitude": 0.041591064283370574,
+      "hearing_rms": 0.11140615873799743
     },
     {
       "id": "prop_plastic",
@@ -239,7 +247,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.044341808716215035
+      "rms_amplitude": 0.03442419059619486,
+      "hearing_rms": 0.044341808716215035
     },
     {
       "id": "prop_ceramic",
@@ -253,7 +262,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.056190019580705436
+      "rms_amplitude": 0.038483861758295226,
+      "hearing_rms": 0.056190019580705436
     },
     {
       "id": "prop_bell",
@@ -266,7 +276,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.08363245581922184
+      "rms_amplitude": 0.028396187368308005,
+      "hearing_rms": 0.08363245581922184
     },
     {
       "id": "prop_duck",
@@ -401,7 +412,8 @@
       "spatial": true,
       "min_distance": 1.5,
       "max_distance": 12.0,
-      "rms_amplitude": 0.0395479282264154
+      "rms_amplitude": 0.016546011174215842,
+      "hearing_rms": 0.0395479282264154
     },
     {
       "id": "elevator_travel",
@@ -411,7 +423,8 @@
       "gain": 0.7,
       "looping": false,
       "spatial": false,
-      "rms_amplitude": 0.08999941410883415
+      "rms_amplitude": 0.01772080293559865,
+      "hearing_rms": 0.08999941410883415
     },
     {
       "id": "ambience_intercom",
@@ -687,7 +700,8 @@
       "spatial": true,
       "min_distance": 0.5,
       "max_distance": 5,
-      "rms_amplitude": 0.04322261
+      "rms_amplitude": 0.008800397330021545,
+      "hearing_rms": 0.04322261
     },
     {
       "id": "christmas_music_box_run_down",
@@ -713,7 +727,8 @@
       "spatial": true,
       "min_distance": 0.5,
       "max_distance": 6,
-      "rms_amplitude": 0.03270616
+      "rms_amplitude": 0.014257639635275952,
+      "hearing_rms": 0.03270616
     },
     {
       "id": "christmas_sleigh_jingle_firm",
@@ -727,31 +742,36 @@
       "spatial": true,
       "min_distance": 0.7,
       "max_distance": 8,
-      "rms_amplitude": 0.11689101
+      "rms_amplitude": 0.022112649631622565,
+      "hearing_rms": 0.11689101
     },
     {
       "id": "prop_glass_shatter",
       "files": [
-        "prop_glass_shatter/01.wav"
+        "prop_glass_shatter/01.wav",
+        "prop_glass_shatter/02.wav"
       ],
       "gain": 0.43,
-      "rms_amplitude": 0.06970812000197792,
+      "rms_amplitude": 0.02804587033615626,
       "looping": false,
       "spatial": true,
       "min_distance": 1,
-      "max_distance": 24
+      "max_distance": 24,
+      "hearing_rms": 0.06970812000197792
     },
     {
       "id": "pistol_fire",
       "files": [
-        "pistol/fire.wav"
+        "pistol/fire.wav",
+        "pistol/fire_02.wav"
       ],
       "gain": 0.58,
       "looping": false,
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.07561934264604235
+      "rms_amplitude": 0.06187077950438178,
+      "hearing_rms": 0.07561934264604235
     },
     {
       "id": "pistol_empty",
@@ -763,7 +783,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.03576430259749601
+      "rms_amplitude": 0.036120373492103605,
+      "hearing_rms": 0.03576430259749601
     },
     {
       "id": "pistol_magazine_out",
@@ -775,7 +796,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.0672666980226198
+      "rms_amplitude": 0.04242982938360407,
+      "hearing_rms": 0.0672666980226198
     },
     {
       "id": "pistol_magazine_in",
@@ -787,7 +809,8 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.0663507039997464
+      "rms_amplitude": 0.039919790364699746,
+      "hearing_rms": 0.0663507039997464
     },
     {
       "id": "pistol_slide",
@@ -799,19 +822,22 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.062309086237236876
+      "rms_amplitude": 0.041729484530724746,
+      "hearing_rms": 0.062309086237236876
     },
     {
       "id": "pistol_impact",
       "files": [
-        "pistol/impact.wav"
+        "pistol/impact.wav",
+        "pistol/impact_02.wav"
       ],
       "gain": 0.42,
       "looping": false,
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.0429349605454073
+      "rms_amplitude": 0.040003951601594694,
+      "hearing_rms": 0.0429349605454073
     },
     {
       "id": "pistol_pickup",
@@ -823,19 +849,143 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.062021253758491504
+      "rms_amplitude": 0.045013662974739174,
+      "hearing_rms": 0.062021253758491504
     },
     {
       "id": "pistol_casing",
       "files": [
-        "pistol/casing.wav"
+        "pistol/casing.wav",
+        "pistol/casing_02.wav"
       ],
       "gain": 0.39,
       "looping": false,
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.02422957112524489
+      "rms_amplitude": 0.021418798108393065,
+      "hearing_rms": 0.02422957112524489
+    },
+    {
+      "id": "hand_grip",
+      "files": [
+        "hand_grip/01.wav",
+        "hand_grip/02.wav",
+        "hand_grip/03.wav"
+      ],
+      "gain": 0.34,
+      "looping": false,
+      "spatial": false,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.0341684596260124
+    },
+    {
+      "id": "hand_release",
+      "files": [
+        "hand_release/01.wav",
+        "hand_release/02.wav"
+      ],
+      "gain": 0.36,
+      "looping": false,
+      "spatial": false,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.02859676544291914
+    },
+    {
+      "id": "hand_throw",
+      "files": [
+        "hand_throw/01.wav",
+        "hand_throw/02.wav",
+        "hand_throw/03.wav"
+      ],
+      "gain": 0.36,
+      "looping": false,
+      "spatial": false,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.03753192403096552
+    },
+    {
+      "id": "tool_handle",
+      "files": [
+        "tool_handle/01.wav",
+        "tool_handle/02.wav"
+      ],
+      "gain": 0.36,
+      "looping": false,
+      "spatial": false,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.03461894860968222
+    },
+    {
+      "id": "flashlight_click",
+      "files": [
+        "flashlight_click/01.wav",
+        "flashlight_click/02.wav"
+      ],
+      "gain": 0.34,
+      "looping": false,
+      "spatial": false,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.03395711822506654
+    },
+    {
+      "id": "crowbar_contact",
+      "files": [
+        "crowbar_contact/01.wav",
+        "crowbar_contact/02.wav",
+        "crowbar_contact/03.wav"
+      ],
+      "gain": 0.42,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.03458061207835552
+    },
+    {
+      "id": "panel_latch",
+      "files": [
+        "panel_latch/01.wav",
+        "panel_latch/02.wav"
+      ],
+      "gain": 0.38,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.03402369562435391
+    },
+    {
+      "id": "door_slide",
+      "files": [
+        "door_slide/01.wav",
+        "door_slide/02.wav"
+      ],
+      "gain": 0.36,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 12.0,
+      "rms_amplitude": 0.0492088082722476
+    },
+    {
+      "id": "prop_bowling",
+      "files": [
+        "prop_bowling/01.wav",
+        "prop_bowling/02.wav"
+      ],
+      "gain": 0.32,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "hearing_rms": 0.044341808716215035,
+      "rms_amplitude": 0.04810897430125608
     },
     {
       "id": "quiet_pool",

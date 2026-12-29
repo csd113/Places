@@ -12,6 +12,8 @@ use crate::engine::physics::{ImpactAudio, ImpactEvent, ImpactRelease, ItemWorld,
 use glam::{Mat4, Vec3};
 
 pub mod christmas;
+mod handling;
+pub use handling::Handling;
 
 fn play_impact_cue(audio: &mut AudioSystem, cue: &str, impact: ImpactEvent) -> bool {
     let dropped = impact.release == ImpactRelease::Dropped;
@@ -55,6 +57,7 @@ const fn impact_cue(surface: SurfaceMaterial) -> &'static str {
     }
 }
 
+#[must_use]
 pub fn prop_cue(model: &str) -> Option<&'static str> {
     if crate::engine::physics::prop_fracture::bottle_kind(model).is_some() {
         None
@@ -62,6 +65,8 @@ pub fn prop_cue(model: &str) -> Option<&'static str> {
         Some("prop_duck")
     } else if model.contains("bell") {
         Some("prop_bell")
+    } else if model.starts_with("arcade:bowling_ball_") {
+        Some("prop_bowling")
     } else if model.contains("party_cup") {
         Some("prop_plastic")
     } else if model.contains("cup") || model.contains("plate") || model.contains("mug") {
@@ -92,6 +97,7 @@ const ELEVATOR_RIDE_SOURCE: SourceId = SourceId(u64::MAX - 4);
 #[derive(Default)]
 pub struct WorldAudio {
     doors: Vec<DoorState>,
+    mechanisms: handling::Mechanisms,
     elevator_ride: Option<(String, Vec3)>,
     last_feet: Option<Vec3>,
     swimming: Option<WaterSample>,
@@ -285,6 +291,7 @@ impl WorldAudio {
     pub(crate) fn restart_playback(&mut self, system: &mut AudioSystem) {
         system.restart_world_playback();
         self.doors.clear();
+        self.mechanisms = handling::Mechanisms::default();
         self.elevator_ride = None;
         self.reset_movement();
         self.nearest_pool = None;
@@ -519,11 +526,13 @@ impl WorldAudio {
 
     pub fn update_doors(
         &mut self,
-        doors: &crate::engine::door::Doors,
+        world: &crate::engine::entities::EntityWorld,
         delta: f32,
         system: &mut AudioSystem,
         mut observe: impl FnMut(&str, &str, bool),
     ) {
+        self.mechanisms.update(world, system);
+        let doors = world.doors();
         if self.doors.len() != doors.len() {
             self.doors = doors
                 .iter()

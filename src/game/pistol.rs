@@ -195,7 +195,7 @@ struct Pickup {
 #[derive(Default)]
 pub struct Scene {
     pickups: Vec<Pickup>,
-    held_models: Vec<u64>,
+    held_models: [Option<u64>; crate::engine::entities::npc_pistol::MAX_HOLDERS],
 }
 
 impl Scene {
@@ -242,7 +242,7 @@ impl Scene {
                 }
             })
             .collect();
-        self.held_models.clear();
+        self.held_models.fill(None);
     }
 
     pub(crate) fn reset(&mut self, renderer: &mut Renderer, world: &mut ItemWorld) {
@@ -299,15 +299,23 @@ impl Scene {
         &mut self,
         world: &crate::engine::entities::EntityWorld,
         renderer: &mut Renderer,
-        replica: Option<&str>,
+        replica: Option<(&str, f32)>,
     ) {
-        let mut live = Vec::new();
-        for (index, id) in world
-            .npc_pistol_holders()
-            .map(|(handle, id)| (handle.index(), id))
-            .chain(replica.map(|id| (u32::MAX, id)))
-            .take(crate::engine::entities::npc_pistol::MAX_HOLDERS)
-        {
+        let holders = world
+            .npc_pistol_poses()
+            .map(|(handle, id, age)| (handle.index(), id, age))
+            .chain(replica.map(|(id, age)| (u32::MAX, id, age)));
+        self.sync_holders(renderer, false, holders);
+    }
+
+    pub(in crate::game) fn sync_holders<'a>(
+        &mut self,
+        renderer: &mut Renderer,
+        replica: bool,
+        holders: impl Iterator<Item = (u32, &'a str, f32)>,
+    ) {
+        let mut live = [None; crate::engine::entities::npc_pistol::MAX_HOLDERS];
+        for (slot, (index, id, since_shot)) in live.iter_mut().zip(holders) {
             let Some(hand) = renderer.character_socket_transform(id, "hand.R") else {
                 continue;
             };
@@ -327,12 +335,27 @@ impl Scene {
                     scale.x,
                 );
             }
-            if renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array()) {
-                live.push(key);
+            let posed = if replica {
+                renderer.pose_replica(key, crate::engine::scene::ReplicaPose::Tool(grip))
+            } else {
+                renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array())
+            };
+            if posed {
+                let trigger = (1.0 - since_shot / pistol::CYCLE_SECONDS).clamp(0.0, 1.0);
+                renderer.set_authored_grip(
+                    id,
+                    crate::engine::scene::AuthoredGrip::Pistol {
+                        socket: grip,
+                        trigger,
+                    },
+                );
+                *slot = Some(key);
             }
         }
-        for key in self.held_models.drain(..).filter(|key| !live.contains(key)) {
-            let _removed = renderer.despawn_runtime_model(key);
+        for key in self.held_models.into_iter().flatten() {
+            if !live.contains(&Some(key)) {
+                let _removed = renderer.despawn_runtime_model(key);
+            }
         }
         self.held_models = live;
     }
@@ -386,6 +409,11 @@ pub fn player_click(
     } else {
         Trigger::Ignored
     };
+    match trigger {
+        Trigger::Ignored => {}
+        Trigger::Empty => game.empty_trigger_gesture(),
+        Trigger::Fired => game.cancel_hand_gesture(),
+    }
     let mut discharge = Discharge {
         trigger,
         impact: None,
@@ -442,6 +470,62 @@ pub(super) fn trace_player_shot(
     })
 }
 
+// Use the same action and magazine travel in both views. The camera grip
+// follows the bottom edge at rest, while the world grip stays within reach.
+pub(super) fn presentation(
+    cycle: f32,
+    reload: Option<f32>,
+    locked: bool,
+    view_floor: Option<f32>,
+) -> (ToolViewKind, Vec3, Quat) {
+    let progress = reload.unwrap_or_default();
+    let ease = |value: f32| {
+        let t = value.clamp(0.0, 1.0);
+        t * t * (-2.0_f32).mul_add(t, 3.0)
+    };
+    // Bring the magazine well towards the support hand. Let it take hold
+    // before extraction and seat the insert on the actual gameplay cue.
+    let turn = ease(progress / 0.25) * ease((1.0 - progress) / 0.25);
+    let magazine_down = 0.22
+        * ease((progress - 0.16) / 0.20)
+        * ease((pistol::INSERT_PROGRESS - progress) / (pistol::INSERT_PROGRESS - 0.36));
+    let kind = ToolViewKind::Pistol {
+        slide_back: if locked { 0.039 } else { (1.0 - cycle) * 0.039 },
+        magazine_down,
+    };
+    let recoil = (1.0 - cycle).powi(3);
+    let (grip, kick) = view_floor.map_or_else(
+        || {
+            (
+                Vec3::new(
+                    turn.mul_add(-0.06, 0.15),
+                    turn.mul_add(-0.065, -0.15),
+                    recoil.mul_add(0.022, turn.mul_add(0.08, -0.51)),
+                ),
+                0.09,
+            )
+        },
+        |floor| {
+            let idle = floor + 0.09;
+            (
+                Vec3::new(
+                    turn.mul_add(-0.042, 0.133),
+                    turn.mul_add(0.012 - idle, idle),
+                    recoil.mul_add(0.006, turn.mul_add(-0.08, -0.42)),
+                ),
+                0.036,
+            )
+        },
+    );
+    let rotation = Quat::from_euler(
+        glam::EulerRot::XYZ,
+        turn.mul_add(-0.16, recoil * kick),
+        -0.11,
+        turn.mul_add(-0.76, -0.035),
+    );
+    (kind, grip, rotation)
+}
+
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "Camera-local offsets and visual cycle fractions are bounded."
@@ -465,37 +549,16 @@ pub(super) fn view_pose(
         drawable.aspect_ratio(),
     );
     let floor = -0.42 * (fov.to_radians() * 0.5).tan();
-    let cycle = state.cycle_progress();
-    let recoil = (1.0_f32 - cycle).powi(3);
-    let reload = state.reload_progress().unwrap_or(0.0);
-    let lowered = (reload / 0.25).min(1.0) * ((1.0 - reload) / 0.28).min(1.0);
-    let magazine_down = if reload <= 0.36 {
-        (reload / 0.36) * 0.22
-    } else {
-        (1.0 - ((reload - 0.36) / 0.433_103_45).clamp(0.0, 1.0)) * 0.22
-    };
-    let slide_back = if state.readout().loaded == 0 {
-        0.039
-    } else {
-        ((1.0 - cycle) * 0.039).max(0.0)
-    };
-    let local = Vec3::new(
-        0.133,
-        lowered.mul_add(-0.03, floor + 0.055),
-        recoil.mul_add(0.006, -0.42),
+    let (kind, local, rotation) = presentation(
+        state.cycle_progress(),
+        state.reload_progress(),
+        state.readout().loaded == 0,
+        Some(floor),
     );
     Some(ToolViewPose {
-        kind: ToolViewKind::Pistol {
-            slide_back,
-            magazine_down,
-        },
+        kind,
         grip: camera.position + basis.mul_vec3(local),
-        rotation: basis.mul_quat(Quat::from_euler(
-            glam::EulerRot::XYZ,
-            lowered.mul_add(-0.26, recoil * 0.036),
-            -0.11,
-            lowered.mul_add(0.23, -0.035),
-        )),
+        rotation: basis.mul_quat(rotation),
         eye: camera.position,
         arm_tint: colour.linear_rgb(),
     })

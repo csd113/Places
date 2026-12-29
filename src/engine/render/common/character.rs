@@ -68,6 +68,8 @@ use crate::engine::props::{LoadedPropAsset, PropAssets};
 use crate::engine::scene::{LocomotionSnapshot, LocomotionState, PlayerWave};
 use crate::engine::spatial::Aabb;
 
+mod hands;
+
 /// Explicit per-entity pose requests live on the gameplay side
 /// ([`crate::engine::entity::PoseCue`]); a character can be addressed by its placed
 /// instance id so routes and interactions drive it.
@@ -1425,10 +1427,20 @@ impl Character {
     /// Exactly the position uploaded by the skinning path.
     #[must_use]
     pub fn posed_vertex(&self, index: u16) -> Option<Vec3> {
+        self.vertex_with_deltas(index, self.animator.draw_deltas())
+    }
+
+    /// Match `strike_bounds` even when the local presentation moves an arm.
+    pub(super) fn strike_vertex(&self, index: u16) -> Option<Vec3> {
+        self.vertex_with_deltas(index, self.animator.body_deltas())
+    }
+
+    fn vertex_with_deltas(&self, index: u16, deltas: &[Mat4]) -> Option<Vec3> {
         let slot = usize::from(index);
         let model = &self.asset.model;
         let vertex = model.vertices.get(slot)?;
-        let local = self.animator.skin_position(
+        let local = CharacterAnimator::skin_position_with_deltas(
+            deltas,
             model.joints.get(slot).copied().unwrap_or([0; 4]),
             model.weights.get(slot).copied().unwrap_or([0.0; 4]),
             vertex.pos,
@@ -1515,11 +1527,11 @@ impl Character {
         self.instance_id.as_deref()
     }
 
-    /// Exact current posed vertex bounds, transformed like the uploaded mesh.
-    /// This deliberate gameplay query is independent of padded culling bounds.
+    /// Preserve authored bounds for carry handoff, even if a presentation
+    /// layer reaches beyond the actor. Keep the existing zombie overlay.
     #[must_use]
     pub fn posed_bounds(&self) -> Aabb {
-        self.bounds_for_skin(self.animator.draw_deltas())
+        self.bounds_for_skin(self.animator.body_deltas())
     }
 
     /// Crowbar targeting uses the same locomotion pose during a smack or flinch.
@@ -1713,6 +1725,7 @@ impl Character {
 /// model paths the static prop draw path must suppress.
 #[derive(Default)]
 pub struct CharacterScene {
+    pending_hands: bool,
     real_self_shadows: bool,
     characters: Vec<Character>,
     /// Runtime-spawned actors, keyed by instance id. They live in their own
@@ -2162,6 +2175,7 @@ impl CharacterScene {
         }
         let claimed_models = plan.models;
         Self {
+            pending_hands: false,
             real_self_shadows: false,
             characters,
             runtime: Vec::new(),
@@ -2552,7 +2566,9 @@ impl CharacterScene {
             let frame = character
                 .instance_id()
                 .and_then(|id| frames.iter().find(|frame| frame.instance_id == id));
-            if Self::advance_character(character, delta_seconds, frame) {
+            let step = character.runtime_frame_delta.unwrap_or(delta_seconds);
+            let changed = Self::advance_character(character, delta_seconds, frame);
+            if character.prepare_hands(step, changed, &mut self.pending_hands) || changed {
                 moved = moved.saturating_add(1);
             }
             if character.animator.take_cue_finished()
@@ -2678,7 +2694,7 @@ impl CharacterScene {
                 });
                 // Explicit native trace only: inspect every posed vertex so
                 // acceptance can audit full-body containment, not a root point.
-                let posed = character.posed_bounds();
+                let posed = character.bounds_for_skin(animator.draw_deltas());
                 serde_json::json!({"id":instance_id, "cue":cue, "revision":animator.revision,"pose_sockets":sockets,"native_pose_globals":(std::env::var_os("PLACES_BENCH").is_some() && std::env::var_os("PLACES_TALL_GUEST_DUMP_POSE").is_some()).then(||animator.named_globals().into_iter().map(|(name,matrix)|(name,character.transform.mul_mat4(&matrix))).collect::<Vec<_>>()),
                     "posed_bounds":{"min":posed.min,"max":posed.max},
                     "ragdoll_owned":character.ragdoll.is_physical(),
@@ -3079,6 +3095,7 @@ struct AnimatorDefinition {
     clips: Option<ClipPlayer>,
     aliases: &'static [(&'static str, &'static str)],
     neutral_idle: usize,
+    hands: Option<Box<hands::HandRig>>,
 }
 
 impl AnimatorDefinition {
@@ -3099,7 +3116,9 @@ impl AnimatorDefinition {
                 .map(|(index, clip)| (index, clip.name.as_str())),
         )
         .unwrap_or(0);
+        let hands = hands::HandRig::new(&rig, &model.animations).map(Box::new);
         Some(Self {
+            hands,
             rig: Arc::new(rig),
             rigid,
             clips,
@@ -3264,6 +3283,7 @@ pub struct CharacterAnimator {
     normal_deltas: Vec<Option<Mat4>>,
     /// A draw-only palette. The gait still supplies strike bounds and physics.
     zombie_draw_pose: Option<Box<ZombieDrawPose>>,
+    hands: Option<Box<hands::HandLayer>>,
     /// Crossfade scratch per node, only allocated for a rig with clips.
     clip_a: Vec<LocalTrs>,
     clip_b: Vec<LocalTrs>,
@@ -3661,6 +3681,7 @@ impl CharacterAnimator {
             normal_deltas: vec![Some(Mat4::IDENTITY); deltas.len()],
             deltas,
             zombie_draw_pose: None,
+            hands: None,
             clip_a,
             clip_b,
             morph_a: vec![0.0; morph_count],
@@ -3959,6 +3980,13 @@ impl CharacterAnimator {
     }
 
     fn draw_deltas(&self) -> &[Mat4] {
+        if let Some(hands) = self.hands.as_deref().filter(|hands| hands.active) {
+            return &hands.deltas;
+        }
+        self.body_deltas()
+    }
+
+    fn body_deltas(&self) -> &[Mat4] {
         self.active_zombie_draw_pose()
             .map_or(self.deltas.as_slice(), |pose| pose.deltas.as_slice())
     }
@@ -4605,10 +4633,18 @@ impl CharacterAnimator {
     #[must_use]
     pub fn skin_normal(&self, joints: [u16; 4], weights: [f32; 4], normal: [f32; 3]) -> [f32; 3] {
         let normal_deltas = self
-            .active_zombie_draw_pose()
-            .map_or(self.normal_deltas.as_slice(), |pose| {
-                pose.normal_deltas.as_slice()
-            });
+            .hands
+            .as_deref()
+            .filter(|hands| hands.active)
+            .map_or_else(
+                || {
+                    self.active_zombie_draw_pose()
+                        .map_or(self.normal_deltas.as_slice(), |pose| {
+                            pose.normal_deltas.as_slice()
+                        })
+                },
+                |hands| hands.normal_deltas.as_slice(),
+            );
         if weights.map(f32::to_bits) == [1.0_f32.to_bits(), 0, 0, 0]
             && let Some(inverse) =
                 normal_deltas.get(usize::from(joints.first().copied().unwrap_or(0)))
@@ -4646,6 +4682,14 @@ impl CharacterAnimator {
     /// The clip index whose lower-cased name matches `name`, if any.
     #[must_use]
     pub fn clip_index(&self, name: &str) -> Option<usize> {
+        // Finger masks are layer inputs, never stand-alone route cues.
+        if self.definition.hands.is_some()
+            && name
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("hc_"))
+        {
+            return None;
+        }
         let direct = |requested: &str| {
             self.named
                 .iter()
