@@ -1,8 +1,8 @@
 {
   "entities/beach_crab/model/beach_crab.glb": {
-    "sha256": "2dc131e291844b28dd0fdd68dfe2a8eba85e6a8bfe9f0039211ba3acdd6dd9c3",
-    "triangles": 900,
-    "texture_edge": 256,
+    "sha256": "c9e31def8037fc52a30ebcf12a98a48c792f15b4fa68f61a06ef14096e9b68af",
+    "triangles": 2598,
+    "texture_edge": 512,
     "identities": [
       "beach:crab"
     ],
@@ -18,9 +18,9 @@
     ]
   },
   "entities/beach_fish/model/beach_fish.glb": {
-    "sha256": "9ca6cab085d6502e7349a9db02a21af36c65f339baaf29893003f4413278eff2",
-    "triangles": 472,
-    "texture_edge": 256,
+    "sha256": "33100f07b1809dff28d544365310b7cf0aaf5380cc92f97243839b552df81e75",
+    "triangles": 1340,
+    "texture_edge": 512,
     "identities": [
       "beach:fish"
     ],
@@ -36,9 +36,9 @@
     ]
   },
   "entities/beach_seagull/model/beach_seagull.glb": {
-    "sha256": "81d1c2e5726cf66132b8dbec6fc332c33bda508320d719bbb604b8245723605a",
-    "triangles": 556,
-    "texture_edge": 256,
+    "sha256": "b6953509ff949d9710306bce1b138789dc06d8d5ffb166c08dd95a4a46357a30",
+    "triangles": 2684,
+    "texture_edge": 512,
     "identities": [
       "beach:seagull"
     ],
@@ -1685,9 +1685,9 @@
     ]
   },
   "environments/beach/props/bunting.glb": {
-    "sha256": "2781cb30840f409f565f2b8d7571f98a1fba59e6ed2fbdf616c84d72cb64a3ab",
-    "triangles": 280,
-    "texture_edge": 256,
+    "sha256": "7ecbcf7b3d3ea8d07149927a375aef94fb94d22e0fdeb71e760b7092257c693e",
+    "triangles": 326,
+    "texture_edge": 1024,
     "identities": [
       "beach:bunting"
     ],
@@ -1703,9 +1703,9 @@
     ]
   },
   "environments/beach/props/coastal_rock.glb": {
-    "sha256": "cdb0e0a7bac804f318ddef1a236ff5de742ba1a2ae1c73f0a936a105d1abfda2",
-    "triangles": 60,
-    "texture_edge": 256,
+    "sha256": "825f25bcb84d8f6e08a46fa53a02c98c0a5bdcd3e35c78ee05d16f1050b84479",
+    "triangles": 318,
+    "texture_edge": 1024,
     "identities": [
       "beach:coastal_rock"
     ],
@@ -1721,9 +1721,9 @@
     ]
   },
   "environments/beach/props/coastal_rock_wide.glb": {
-    "sha256": "cbb3aa060e87fd18404b0d7a931e1b0d6f23d487b6344bab1d402ed9bff2e340",
-    "triangles": 68,
-    "texture_edge": 256,
+    "sha256": "94fbe3ab710e4c312a5504175dbc6ed4d0fd0c2e53fd2c4af22bf46aadb1fe03",
+    "triangles": 458,
+    "texture_edge": 1024,
     "identities": [
       "beach:coastal_rock_wide"
     ],
@@ -1739,9 +1739,9 @@
     ]
   },
   "environments/beach/props/cove_foam.glb": {
-    "sha256": "3a7eb28b1d97b83bd0d5ac2e535ea8e797559f4bc790142cd6c799a02c44e8d9",
-    "triangles": 548,
-    "texture_edge": 256,
+    "sha256": "41b0aee4f11f2f72aa14183da91a9934a7e7ae01e282763f6025022037b926f5",
+    "triangles": 1154,
+    "texture_edge": 1024,
     "identities": [
       "beach:cove_foam"
     ],
@@ -1757,9 +1757,9 @@
     ]
   },
   "environments/beach/props/crate.glb": {
-    "sha256": "27cd3ebf6144ee8d1e055da3b162cff99b0ac1494c9efe0bc8340728f5c1d60b",
-    "triangles": 468,
-    "texture_edge": 256,
+    "sha256": "b42b3c1d52a8e78e6d4164efddee13fcd86c114a7352b66ceb869530fcff5c4e",
+    "triangles": 668,
+    "texture_edge": 1024,
     "identities": [
       "beach:crate"
     ],
@@ -1775,9 +1775,9 @@
     ]
   },
   "environments/beach/props/dock.glb": {
-    "sha256": "83ec6ba1cd117a27d6e445c137056459c0dc5d5a7e27eccfdbdae1e8df1a589b",
-    "triangles": 300,
-    "texture_edge": 256,
+    "sha256": "b4562eeccc43dfed45ebb8ee67d095517f9b28adfe43dd28617f723f77df744d",
+    "triangles": 1230,
+    "texture_edge": 1024,
     "identities": [
       "beach:dock"
     ],
@@ -1793,9 +1793,9 @@
     ]
   },
   "environments/beach/props/grassy_bank.glb": {
-    "sha256": "4af109df9bf5813e0106abe3efaa30ef199ca0d4f42187487cdfe48e7801053c",
-    "triangles": 70,
-    "texture_edge": 256,
+    "sha256": "2c7ed6d26eafa75220f8ad9e74fac6039ccc1f4a20af17b533947bcfe062ad04",
+    "triangles": 394,
+    "texture_edge": 1024,
     "identities": [
       "beach:grassy_bank"
     ],
@@ -1811,9 +1811,9 @@
     ]
   },
   "environments/beach/props/hut_brown.glb": {
-    "sha256": "0d06713338fbd4a2e82edab9dc2e806b68c7054a289a9c188dffb14f42913d90",
-    "triangles": 396,
-    "texture_edge": 256,
+    "sha256": "80962e84940ceaa195dac5df87c494c00a4e8b3121161dca9a5211919af924ea",
+    "triangles": 1008,
+    "texture_edge": 1024,
     "identities": [
       "beach:hut_brown"
     ],
@@ -1829,9 +1829,9 @@
     ]
   },
   "environments/beach/props/island.glb": {
-    "sha256": "6e511a3f252f6975dcbaa0f327366b4e897da9115d0dd2d5acb158fa2edd4e09",
-    "triangles": 84,
-    "texture_edge": 256,
+    "sha256": "270855449ac4788ee2e5a0d52387cf53723e505fe777655e09b137dcddd82f2d",
+    "triangles": 904,
+    "texture_edge": 1024,
     "identities": [
       "beach:island"
     ],
@@ -1847,9 +1847,9 @@
     ]
   },
   "environments/beach/props/kiosk.glb": {
-    "sha256": "266967188756a7825cae7cd96fd6436cb24874b111d394d08b667c44f19c0c87",
-    "triangles": 400,
-    "texture_edge": 256,
+    "sha256": "41deab704971840e15feff0d14e0460ec88a851679328a6885bcc57e623247f7",
+    "triangles": 818,
+    "texture_edge": 1024,
     "identities": [
       "beach:kiosk"
     ],
@@ -1865,9 +1865,9 @@
     ]
   },
   "environments/beach/props/lighthouse.glb": {
-    "sha256": "ec18f2eeecf27484a0a6c96cea2a40b92cf7e53278b15738a26543c67048b63c",
-    "triangles": 528,
-    "texture_edge": 256,
+    "sha256": "9112de236f2a0519fe37dbb0e884048f5170b6fbfe3f2d20a7495868eec806be",
+    "triangles": 1306,
+    "texture_edge": 1024,
     "identities": [
       "beach:lighthouse"
     ],
@@ -1883,9 +1883,9 @@
     ]
   },
   "environments/beach/props/lounge_chair.glb": {
-    "sha256": "62fd45b35ff3822d88300803bd2cf0bffa722a35045e61f5c168b680543db28e",
-    "triangles": 212,
-    "texture_edge": 256,
+    "sha256": "6ddd405c3e71a28de5d9a6f8951096c85922c63bd7d53b2d809c609ec0f57534",
+    "triangles": 828,
+    "texture_edge": 1024,
     "identities": [
       "beach:lounge_chair"
     ],
@@ -1901,9 +1901,9 @@
     ]
   },
   "environments/beach/props/palm.glb": {
-    "sha256": "4c9e4dd52cbf9b4f6c9cb961ebabd4742d0b736572662b994042138ef0fe8408",
-    "triangles": 634,
-    "texture_edge": 256,
+    "sha256": "fb7f5d03ee1c0ebc428b34a1c61a521041713d7c9b21c4dc2d3faea54c4c4375",
+    "triangles": 1385,
+    "texture_edge": 1024,
     "identities": [
       "beach:palm"
     ],
@@ -1919,9 +1919,9 @@
     ]
   },
   "environments/beach/props/palm_small.glb": {
-    "sha256": "ed3d268f8d477612cbb2e1feee1f6fa7add3df009e4145ef674b9ac06a74066b",
-    "triangles": 558,
-    "texture_edge": 256,
+    "sha256": "175659b7f3a5454d084594fba8e9a6441b2904ce94d04443265e13a8c28d47ad",
+    "triangles": 951,
+    "texture_edge": 1024,
     "identities": [
       "beach:palm_small"
     ],
@@ -1937,9 +1937,9 @@
     ]
   },
   "environments/beach/props/sand_patch.glb": {
-    "sha256": "4a1bac344e7933fe69853903f99a10aa0e86b5542d56984c7a7b286903bbc113",
-    "triangles": 46,
-    "texture_edge": 256,
+    "sha256": "093c4d38c44f3f20b00e1a6bee470a12b9cb95730fee96883aa570dcff0dc89f",
+    "triangles": 442,
+    "texture_edge": 1024,
     "identities": [
       "beach:sand_patch"
     ],
@@ -1955,9 +1955,9 @@
     ]
   },
   "environments/beach/props/sea_arch.glb": {
-    "sha256": "6bbe54f5d06067febba891814689917924ca796a94a588a8cee0b38da32862db",
-    "triangles": 216,
-    "texture_edge": 256,
+    "sha256": "3649bef1a839455d3637af76a541348a59102bb722bab536f70ee250b5db99b9",
+    "triangles": 1434,
+    "texture_edge": 1024,
     "identities": [
       "beach:sea_arch"
     ],
@@ -1973,9 +1973,9 @@
     ]
   },
   "environments/beach/props/shoreline_foam.glb": {
-    "sha256": "665847327a97027206edea1e193fc5f64d31ec263759fca364a2412a5f53ff55",
-    "triangles": 248,
-    "texture_edge": 256,
+    "sha256": "85b5696e15cae879177f7c4f5e038d599cd64d4943f742b1d80166d80bd45829",
+    "triangles": 874,
+    "texture_edge": 1024,
     "identities": [
       "beach:shoreline_foam"
     ],
@@ -1991,9 +1991,9 @@
     ]
   },
   "environments/beach/props/signpost.glb": {
-    "sha256": "41289de50ac294af8ad07f2bc2352c707f504d000524978778ae56fb8b19cd0c",
-    "triangles": 84,
-    "texture_edge": 256,
+    "sha256": "606d4c9f3a152132400685f654e6e023e58b948bd22e66471636792ce3febcdf",
+    "triangles": 148,
+    "texture_edge": 1024,
     "identities": [
       "beach:signpost"
     ],
@@ -2009,9 +2009,9 @@
     ]
   },
   "environments/beach/props/stilt_house_blue.glb": {
-    "sha256": "3768bf9c2d8cd2f24695eeaaa3517d4da3ef82e3f02a7576e7d813b4e381048d",
-    "triangles": 672,
-    "texture_edge": 256,
+    "sha256": "71134f8ef36f9e1f8f3f69596dab33febb21abe25ae4942312e3e9c710b32ffc",
+    "triangles": 1462,
+    "texture_edge": 1024,
     "identities": [
       "beach:stilt_house_blue"
     ],
@@ -2027,9 +2027,9 @@
     ]
   },
   "environments/beach/props/town_arch.glb": {
-    "sha256": "c3d06479c3fc0fa53ea7c74ae1efe8338f3284290735f2a023df38e5693b2195",
-    "triangles": 176,
-    "texture_edge": 256,
+    "sha256": "788e971869deb44eb09c3bf56f39c2e0ad1e726f1ba100a1bd69f689522f4843",
+    "triangles": 598,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_arch"
     ],
@@ -2045,9 +2045,9 @@
     ]
   },
   "environments/beach/props/town_house_blue.glb": {
-    "sha256": "8e21752aeadb5e5e82150d0e529895729b77cf2321d32126990f706309799051",
-    "triangles": 384,
-    "texture_edge": 256,
+    "sha256": "18f2d124107d84eda8fe5de49360f890a93407809e852d44499be89252898f21",
+    "triangles": 1340,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_house_blue"
     ],
@@ -2063,9 +2063,9 @@
     ]
   },
   "environments/beach/props/town_house_coral.glb": {
-    "sha256": "785a09fbd490fd210dc8f5716e58510443411cf471a6c67cc6dbc6df9a39e4fd",
-    "triangles": 444,
-    "texture_edge": 256,
+    "sha256": "5f39b1a837f134f041fefa45dd2c1126a131a64c50e63401d8ed71806fac8bc9",
+    "triangles": 1192,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_house_coral"
     ],
@@ -2081,9 +2081,9 @@
     ]
   },
   "environments/beach/props/town_house_cream.glb": {
-    "sha256": "56f18bdc36fd32ffc336c75b101ac6e182c4cfb4dc825105fff8fdfb9bb5be51",
-    "triangles": 444,
-    "texture_edge": 256,
+    "sha256": "dd2e768d728ab0a3978f404d598a299e9f866ef2f5d704d71d63c424668de93a",
+    "triangles": 1494,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_house_cream"
     ],
@@ -2099,9 +2099,9 @@
     ]
   },
   "environments/beach/props/town_parapet.glb": {
-    "sha256": "9b11447a1cee4801b8b8a98d622745e6a5425ba16191794046b1f3775a6687c7",
-    "triangles": 32,
-    "texture_edge": 256,
+    "sha256": "cac8667e668b7457098a11ede96517e6bad055cb616ebeeff751a1617ec60492",
+    "triangles": 66,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_parapet"
     ],
@@ -2117,9 +2117,9 @@
     ]
   },
   "environments/beach/props/town_shrub.glb": {
-    "sha256": "6c249df15c399006075d86b7cdc46d33705e6a03ab14d37e764f0a301c521f56",
-    "triangles": 132,
-    "texture_edge": 256,
+    "sha256": "85932530a7cf736485769d938fb5b918e978cb88dbc7f214bd6cf519b889a2fe",
+    "triangles": 1217,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_shrub"
     ],
@@ -2135,9 +2135,9 @@
     ]
   },
   "environments/beach/props/town_stairs.glb": {
-    "sha256": "a7e17b235cdbd959aa45d2c062f247753893f09b923a228696074214aa140313",
-    "triangles": 308,
-    "texture_edge": 256,
+    "sha256": "218ffa9d3c60007e006af8a598adc0121f9dfcd17125634939f576ba20920e3d",
+    "triangles": 384,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_stairs"
     ],
@@ -2153,9 +2153,9 @@
     ]
   },
   "environments/beach/props/town_terrace.glb": {
-    "sha256": "31a215a58001468b4c3bc16d77f294e7ba7f0eaf613d097e2857d66dc345f2f6",
-    "triangles": 140,
-    "texture_edge": 256,
+    "sha256": "573922b27c8724482a55227dafb50912bc8a1f4c16eade85a2abf324440f47b3",
+    "triangles": 122,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_terrace"
     ],
@@ -2171,9 +2171,9 @@
     ]
   },
   "environments/beach/props/town_terrace_base.glb": {
-    "sha256": "28b7d3201f7851440157c12100d5a093e8c32f61e7b61863a53da627eb6d4e55",
-    "triangles": 424,
-    "texture_edge": 256,
+    "sha256": "da28a39b9236070c7de978bdc5de88e1a3b8aaf3fb89b79209f5530267840747",
+    "triangles": 720,
+    "texture_edge": 1024,
     "identities": [
       "beach:town_terrace_base"
     ],
@@ -2189,9 +2189,9 @@
     ]
   },
   "environments/beach/props/umbrella.glb": {
-    "sha256": "c35eb6f1aee0d4869852907e2aa41af8d847b3214dc1e383e68c502d3b1116d2",
-    "triangles": 308,
-    "texture_edge": 256,
+    "sha256": "274db11b59474eff65c0103883a472d3ceaf944b729d1d94553e08a5b017325a",
+    "triangles": 876,
+    "texture_edge": 1024,
     "identities": [
       "beach:umbrella"
     ],

@@ -580,217 +580,217 @@
   },
   "beach:bunting": {
     "path": "editor/previews/985883521b056c8c5b1da09f.webp",
-    "sha256": "2781cb30840f409f565f2b8d7571f98a1fba59e6ed2fbdf616c84d72cb64a3ab",
+    "sha256": "7ecbcf7b3d3ea8d07149927a375aef94fb94d22e0fdeb71e760b7092257c693e",
     "source": "environments/beach/props/bunting.glb"
   },
   "beach:coastal_rock": {
     "path": "editor/previews/972f83bc82259e111c6564e7.webp",
-    "sha256": "cdb0e0a7bac804f318ddef1a236ff5de742ba1a2ae1c73f0a936a105d1abfda2",
+    "sha256": "825f25bcb84d8f6e08a46fa53a02c98c0a5bdcd3e35c78ee05d16f1050b84479",
     "source": "environments/beach/props/coastal_rock.glb"
   },
   "beach:coastal_rock_wide": {
     "path": "editor/previews/f02c02ecaf397ce310328e0d.webp",
-    "sha256": "cbb3aa060e87fd18404b0d7a931e1b0d6f23d487b6344bab1d402ed9bff2e340",
+    "sha256": "94fbe3ab710e4c312a5504175dbc6ed4d0fd0c2e53fd2c4af22bf46aadb1fe03",
     "source": "environments/beach/props/coastal_rock_wide.glb"
   },
   "beach:cove_foam": {
     "path": "editor/previews/4f04cdffb296da7c5b5a2f0f.webp",
-    "sha256": "3a7eb28b1d97b83bd0d5ac2e535ea8e797559f4bc790142cd6c799a02c44e8d9",
+    "sha256": "41b0aee4f11f2f72aa14183da91a9934a7e7ae01e282763f6025022037b926f5",
     "source": "environments/beach/props/cove_foam.glb"
   },
   "beach:crab": {
     "path": "editor/previews/1264de8ddea94aae5d7a8f46.webp",
-    "sha256": "2dc131e291844b28dd0fdd68dfe2a8eba85e6a8bfe9f0039211ba3acdd6dd9c3",
+    "sha256": "c9e31def8037fc52a30ebcf12a98a48c792f15b4fa68f61a06ef14096e9b68af",
     "source": "entities/beach_crab/model/beach_crab.glb"
   },
   "beach:crate": {
     "path": "editor/previews/fef849255544f6600f3fccbe.webp",
-    "sha256": "27cd3ebf6144ee8d1e055da3b162cff99b0ac1494c9efe0bc8340728f5c1d60b",
+    "sha256": "b42b3c1d52a8e78e6d4164efddee13fcd86c114a7352b66ceb869530fcff5c4e",
     "source": "environments/beach/props/crate.glb"
   },
   "beach:dock": {
     "path": "editor/previews/118456360178b8fa92072512.webp",
-    "sha256": "83ec6ba1cd117a27d6e445c137056459c0dc5d5a7e27eccfdbdae1e8df1a589b",
+    "sha256": "b4562eeccc43dfed45ebb8ee67d095517f9b28adfe43dd28617f723f77df744d",
     "source": "environments/beach/props/dock.glb"
   },
   "beach:fish": {
     "path": "editor/previews/3f5b304866240d60fdcbbf4e.webp",
-    "sha256": "9ca6cab085d6502e7349a9db02a21af36c65f339baaf29893003f4413278eff2",
+    "sha256": "33100f07b1809dff28d544365310b7cf0aaf5380cc92f97243839b552df81e75",
     "source": "entities/beach_fish/model/beach_fish.glb"
   },
   "beach:foam_01": {
     "path": "editor/previews/4a121bddaf87afb94584a7f5.webp",
-    "sha256": "3f956cfd05d943b5048792bf7e589feb296cdf7a2b81c6bcef9b856ce46d6395",
+    "sha256": "da7ae094583491bdb818ea6d4bb9547fba3835a35da58e45d1b7b7e6e0479975",
     "source": "environments/beach/textures/water/foam_01.webp"
   },
   "beach:grass_01": {
     "path": "editor/previews/3e401b0aa5b6293ed6e62d5b.webp",
-    "sha256": "e4870b1e47ebfcbf35659fbf836c45f3f43a4b33f22fb1e49ed7aa406ec1f403",
+    "sha256": "438efa1c9ffe3400217bb0991464b2f3abd94a8d688058676cd193971023b13c",
     "source": "environments/beach/textures/floors/grass_01.webp"
   },
   "beach:grassy_bank": {
     "path": "editor/previews/bfef0804f30b6f31c82b4278.webp",
-    "sha256": "4af109df9bf5813e0106abe3efaa30ef199ca0d4f42187487cdfe48e7801053c",
+    "sha256": "2c7ed6d26eafa75220f8ad9e74fac6039ccc1f4a20af17b533947bcfe062ad04",
     "source": "environments/beach/props/grassy_bank.glb"
   },
   "beach:hut_brown": {
     "path": "editor/previews/cdabab4f1a646df1e9cabe9a.webp",
-    "sha256": "0d06713338fbd4a2e82edab9dc2e806b68c7054a289a9c188dffb14f42913d90",
+    "sha256": "80962e84940ceaa195dac5df87c494c00a4e8b3121161dca9a5211919af924ea",
     "source": "environments/beach/props/hut_brown.glb"
   },
   "beach:island": {
     "path": "editor/previews/774befacc50cebb736e01cfd.webp",
-    "sha256": "6e511a3f252f6975dcbaa0f327366b4e897da9115d0dd2d5acb158fa2edd4e09",
+    "sha256": "270855449ac4788ee2e5a0d52387cf53723e505fe777655e09b137dcddd82f2d",
     "source": "environments/beach/props/island.glb"
   },
   "beach:kiosk": {
     "path": "editor/previews/e9cdd511476c0f6f151ced0a.webp",
-    "sha256": "266967188756a7825cae7cd96fd6436cb24874b111d394d08b667c44f19c0c87",
+    "sha256": "41deab704971840e15feff0d14e0460ec88a851679328a6885bcc57e623247f7",
     "source": "environments/beach/props/kiosk.glb"
   },
   "beach:lighthouse": {
     "path": "editor/previews/9ea6626d037158c226ef1853.webp",
-    "sha256": "ec18f2eeecf27484a0a6c96cea2a40b92cf7e53278b15738a26543c67048b63c",
+    "sha256": "9112de236f2a0519fe37dbb0e884048f5170b6fbfe3f2d20a7495868eec806be",
     "source": "environments/beach/props/lighthouse.glb"
   },
   "beach:lounge_chair": {
     "path": "editor/previews/fe9e75c9c30c25ad456751ea.webp",
-    "sha256": "62fd45b35ff3822d88300803bd2cf0bffa722a35045e61f5c168b680543db28e",
+    "sha256": "6ddd405c3e71a28de5d9a6f8951096c85922c63bd7d53b2d809c609ec0f57534",
     "source": "environments/beach/props/lounge_chair.glb"
   },
   "beach:palm": {
     "path": "editor/previews/242d6e2e6f8c9327799a0471.webp",
-    "sha256": "4c9e4dd52cbf9b4f6c9cb961ebabd4742d0b736572662b994042138ef0fe8408",
+    "sha256": "fb7f5d03ee1c0ebc428b34a1c61a521041713d7c9b21c4dc2d3faea54c4c4375",
     "source": "environments/beach/props/palm.glb"
   },
   "beach:palm_leaf_01": {
     "path": "editor/previews/18b4e6c191dd85b56cc21e8b.webp",
-    "sha256": "78b351c245e0d603228d001b30652e44ccc42d08e18dc759e137ee3e82540d50",
+    "sha256": "0df212af1b95738585b15ae360b5137c99199090a5ac182a85a450dc28e5d7d6",
     "source": "environments/beach/textures/walls/palm_leaf_01.webp"
   },
   "beach:palm_small": {
     "path": "editor/previews/53518b60977700077cafbe5e.webp",
-    "sha256": "ed3d268f8d477612cbb2e1feee1f6fa7add3df009e4145ef674b9ac06a74066b",
+    "sha256": "175659b7f3a5454d084594fba8e9a6441b2904ce94d04443265e13a8c28d47ad",
     "source": "environments/beach/props/palm_small.glb"
   },
   "beach:palm_trunk_01": {
     "path": "editor/previews/7dd6903ec4d9d95538dd5f95.webp",
-    "sha256": "a4c0fb5016da53f16376a3a03a02acdc04d95182d3a16fb9dab823f9d3ca2794",
+    "sha256": "856cdcbd168d170e260299d7ab1b507b7364735669f4109cf2ed9f408a3ea683",
     "source": "environments/beach/textures/walls/palm_trunk_01.webp"
   },
   "beach:rock_01": {
     "path": "editor/previews/0b4ded24f7252d96bf926017.webp",
-    "sha256": "594163eb683ac706eba4e19a911b81b336c45b43ea9ec1380202d20aaf2f7321",
+    "sha256": "c205b7a6b1a5a5ff25992adc90d47cf19361ddd8e132b75395151d0e3d801817",
     "source": "environments/beach/textures/walls/rock_01.webp"
   },
   "beach:roof_yellow_01": {
     "path": "editor/previews/784d18631ce814d2f825ef42.webp",
-    "sha256": "dd27b87fe58285b7ce570680c453187d582e116dc99aaceef61393961fe7ffae",
+    "sha256": "2b9dabce2c335cdc906d3872797e32fb346d1217b0bf11012fdcde0f96538785",
     "source": "environments/beach/textures/ceilings/roof_yellow_01.webp"
   },
   "beach:sand_01": {
     "path": "editor/previews/82f7d1051ab0152a175856e9.webp",
-    "sha256": "f3ab291e6919ff4d44e8969f69c6122612639e53c98114ad62cc30bb6cadeef4",
+    "sha256": "a6d0029299bded7aefdafd9c9f49af51f94d7418e40434fa2d287012353d9ac7",
     "source": "environments/beach/textures/floors/sand_01.webp"
   },
   "beach:sand_patch": {
     "path": "editor/previews/323a93a8fbf28b345db3f4e3.webp",
-    "sha256": "4a1bac344e7933fe69853903f99a10aa0e86b5542d56984c7a7b286903bbc113",
+    "sha256": "093c4d38c44f3f20b00e1a6bee470a12b9cb95730fee96883aa570dcff0dc89f",
     "source": "environments/beach/props/sand_patch.glb"
   },
   "beach:sea_arch": {
     "path": "editor/previews/3fb0d890600e3388c3418a67.webp",
-    "sha256": "6bbe54f5d06067febba891814689917924ca796a94a588a8cee0b38da32862db",
+    "sha256": "3649bef1a839455d3637af76a541348a59102bb722bab536f70ee250b5db99b9",
     "source": "environments/beach/props/sea_arch.glb"
   },
   "beach:seagull": {
     "path": "editor/previews/58f364a9981e2b03de4a2fdf.webp",
-    "sha256": "81d1c2e5726cf66132b8dbec6fc332c33bda508320d719bbb604b8245723605a",
+    "sha256": "b6953509ff949d9710306bce1b138789dc06d8d5ffb166c08dd95a4a46357a30",
     "source": "entities/beach_seagull/model/beach_seagull.glb"
   },
   "beach:shoreline_foam": {
     "path": "editor/previews/c89a88ef04eebc0d89d579ea.webp",
-    "sha256": "665847327a97027206edea1e193fc5f64d31ec263759fca364a2412a5f53ff55",
+    "sha256": "85b5696e15cae879177f7c4f5e038d599cd64d4943f742b1d80166d80bd45829",
     "source": "environments/beach/props/shoreline_foam.glb"
   },
   "beach:signpost": {
     "path": "editor/previews/910fdadef50897d0d13730ad.webp",
-    "sha256": "41289de50ac294af8ad07f2bc2352c707f504d000524978778ae56fb8b19cd0c",
+    "sha256": "606d4c9f3a152132400685f654e6e023e58b948bd22e66471636792ce3febcdf",
     "source": "environments/beach/props/signpost.glb"
   },
   "beach:stilt_house_blue": {
     "path": "editor/previews/87d2e731bf1e2c073d860c46.webp",
-    "sha256": "3768bf9c2d8cd2f24695eeaaa3517d4da3ef82e3f02a7576e7d813b4e381048d",
+    "sha256": "71134f8ef36f9e1f8f3f69596dab33febb21abe25ae4942312e3e9c710b32ffc",
     "source": "environments/beach/props/stilt_house_blue.glb"
   },
   "beach:stucco_01": {
     "path": "editor/previews/f882a857a12aadc609e855bc.webp",
-    "sha256": "5d0150e93a38eee1ef1bbbecbbaf78efb979f03687142513b2a01a3edf5a485f",
+    "sha256": "f375af2fea5788bce451ba905454448d9c1e1611b6ec4e54c546757f7793924d",
     "source": "environments/beach/textures/walls/stucco_01.webp"
   },
   "beach:town_arch": {
     "path": "editor/previews/2a5e4aa2735c5001bbb641d4.webp",
-    "sha256": "c3d06479c3fc0fa53ea7c74ae1efe8338f3284290735f2a023df38e5693b2195",
+    "sha256": "788e971869deb44eb09c3bf56f39c2e0ad1e726f1ba100a1bd69f689522f4843",
     "source": "environments/beach/props/town_arch.glb"
   },
   "beach:town_house_blue": {
     "path": "editor/previews/8bce20572fdc75395dd1c279.webp",
-    "sha256": "8e21752aeadb5e5e82150d0e529895729b77cf2321d32126990f706309799051",
+    "sha256": "18f2d124107d84eda8fe5de49360f890a93407809e852d44499be89252898f21",
     "source": "environments/beach/props/town_house_blue.glb"
   },
   "beach:town_house_coral": {
     "path": "editor/previews/ebfd652bad1325dbe4adea0e.webp",
-    "sha256": "785a09fbd490fd210dc8f5716e58510443411cf471a6c67cc6dbc6df9a39e4fd",
+    "sha256": "5f39b1a837f134f041fefa45dd2c1126a131a64c50e63401d8ed71806fac8bc9",
     "source": "environments/beach/props/town_house_coral.glb"
   },
   "beach:town_house_cream": {
     "path": "editor/previews/dfbd6c6ba45772c496818df3.webp",
-    "sha256": "56f18bdc36fd32ffc336c75b101ac6e182c4cfb4dc825105fff8fdfb9bb5be51",
+    "sha256": "dd2e768d728ab0a3978f404d598a299e9f866ef2f5d704d71d63c424668de93a",
     "source": "environments/beach/props/town_house_cream.glb"
   },
   "beach:town_parapet": {
     "path": "editor/previews/321bfcdc7f64c3faba0f3995.webp",
-    "sha256": "9b11447a1cee4801b8b8a98d622745e6a5425ba16191794046b1f3775a6687c7",
+    "sha256": "cac8667e668b7457098a11ede96517e6bad055cb616ebeeff751a1617ec60492",
     "source": "environments/beach/props/town_parapet.glb"
   },
   "beach:town_shrub": {
     "path": "editor/previews/62a87d1d20d58619ed65ccd2.webp",
-    "sha256": "6c249df15c399006075d86b7cdc46d33705e6a03ab14d37e764f0a301c521f56",
+    "sha256": "85932530a7cf736485769d938fb5b918e978cb88dbc7f214bd6cf519b889a2fe",
     "source": "environments/beach/props/town_shrub.glb"
   },
   "beach:town_stairs": {
     "path": "editor/previews/bd57f02454c8efd15e347789.webp",
-    "sha256": "a7e17b235cdbd959aa45d2c062f247753893f09b923a228696074214aa140313",
+    "sha256": "218ffa9d3c60007e006af8a598adc0121f9dfcd17125634939f576ba20920e3d",
     "source": "environments/beach/props/town_stairs.glb"
   },
   "beach:town_terrace": {
     "path": "editor/previews/17af7d418ffc385d37a14c46.webp",
-    "sha256": "31a215a58001468b4c3bc16d77f294e7ba7f0eaf613d097e2857d66dc345f2f6",
+    "sha256": "573922b27c8724482a55227dafb50912bc8a1f4c16eade85a2abf324440f47b3",
     "source": "environments/beach/props/town_terrace.glb"
   },
   "beach:town_terrace_base": {
     "path": "editor/previews/0606c1f02fc7344be2c1972b.webp",
-    "sha256": "28b7d3201f7851440157c12100d5a093e8c32f61e7b61863a53da627eb6d4e55",
+    "sha256": "da28a39b9236070c7de978bdc5de88e1a3b8aaf3fb89b79209f5530267840747",
     "source": "environments/beach/props/town_terrace_base.glb"
   },
   "beach:umbrella": {
     "path": "editor/previews/d71f523d59ee5de4893a6b48.webp",
-    "sha256": "c35eb6f1aee0d4869852907e2aa41af8d847b3214dc1e383e68c502d3b1116d2",
+    "sha256": "274db11b59474eff65c0103883a472d3ceaf944b729d1d94553e08a5b017325a",
     "source": "environments/beach/props/umbrella.glb"
   },
   "beach:water_deep_01": {
     "path": "editor/previews/fc0b80f5d8d3c1caca5d8e59.webp",
-    "sha256": "deaacf2d3ddaf1a30ffd6a59f04cdf55e417fd45efc69d32724b6dc2174c96c1",
+    "sha256": "586b3469b534851699feca67d6513cde2a3c15859a88938e788f9e7dbc706278",
     "source": "environments/beach/textures/water/water_01.webp"
   },
   "beach:water_shallow_01": {
     "path": "editor/previews/943bd241747dacb10c952d42.webp",
-    "sha256": "deaacf2d3ddaf1a30ffd6a59f04cdf55e417fd45efc69d32724b6dc2174c96c1",
+    "sha256": "586b3469b534851699feca67d6513cde2a3c15859a88938e788f9e7dbc706278",
     "source": "environments/beach/textures/water/water_01.webp"
   },
   "beach:wood_plank_01": {
     "path": "editor/previews/f98c42947fddbec5cb0ddb50.webp",
-    "sha256": "2a595c8849c59c7c72867c16f2f89071d800cbf8de7148c8d43259b5bdf276a1",
+    "sha256": "5f74da32c1edff49b6ce8ecd373ed98b9e1e93b83caacc30f9e98be33299ef94",
     "source": "environments/beach/textures/floors/wood_plank_01.webp"
   },
   "carved-pumpkin": {

@@ -29,7 +29,7 @@
     {
       "id": "beach",
       "display_name": "Beach",
-      "description": "Warm low-poly tropical coast: cream sand, turquoise polygon-cell water, banded palms, timber beach structures and a pastel seaside town."
+      "description": "A tropical coast with shell sand, turquoise shallows, palms, timber piers and a pastel town of plaster arches and tiled roofs."
     },
     {
       "id": "frutiger_aero",
@@ -6791,7 +6791,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/sand_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Warm cream sand with shell fragments and wind ripples."
     },
     {
       "id": "beach:tex_water_01",
@@ -6802,7 +6802,7 @@
       "source": "file",
       "model": "environments/beach/textures/water/water_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 1024 × 1024 colour sheet. Fine intersecting ripples shared by shallow and deep seawater."
     },
     {
       "id": "beach:tex_rock_01",
@@ -6813,7 +6813,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/rock_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Weathered coastal stone with cool faces and traces of iron."
     },
     {
       "id": "beach:tex_stucco_01",
@@ -6824,7 +6824,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/stucco_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Pale lime plaster with a fine mineral grain."
     },
     {
       "id": "beach:tex_wood_plank_01",
@@ -6835,7 +6835,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/wood_plank_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Sun-bleached timber boards with salt marks and dark joints."
     },
     {
       "id": "beach:tex_palm_trunk_01",
@@ -6846,7 +6846,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/palm_trunk_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 1024 × 1024 colour sheet. Fibrous palm bark with horizontal leaf scars."
     },
     {
       "id": "beach:tex_palm_leaf_01",
@@ -6857,7 +6857,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/palm_leaf_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 1024 × 1024 colour sheet. Close parallel fronds with raised ribs and green folds."
     },
     {
       "id": "beach:tex_grass_01",
@@ -6868,7 +6868,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/grass_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Coastal turf with broad leaves and patches of dry grass."
     },
     {
       "id": "beach:tex_roof_yellow_01",
@@ -6879,7 +6879,7 @@
       "source": "file",
       "model": "environments/beach/textures/ceilings/roof_yellow_01.webp",
       "surface": "ceiling",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 2048 × 2048 colour sheet. Overlapping courses of honey-coloured clay tiles."
     },
     {
       "id": "beach:tex_foam_01",
@@ -6890,7 +6890,7 @@
       "source": "file",
       "model": "environments/beach/textures/water/foam_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
+      "description": "Seamless 1024 × 1024 colour sheet. White flecks and broken bubbles at the waterline."
     },
     {
       "id": "beach:tex_sky_day_01",
@@ -6901,7 +6901,7 @@
       "source": "file",
       "surface": "sky",
       "model": "environments/beach/textures/sky/sky_day_01.webp",
-      "description": "Seamless opaque 2048x1024 equirectangular day sky with a pale horizon, chunky faceted clouds and a small sun at bearing/elevation +45 degrees."
+      "description": "Coastal daylight panorama with drifting cloud banks and a pale horizon. The sun is aligned to the daylight direction."
     },
     {
       "id": "beach:sand_01",
@@ -6913,7 +6913,7 @@
       "surface": "floor",
       "texture": "beach:tex_sand_01",
       "tile_metres": 4,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Warm cream sand with shell fragments and wind ripples. Repeats every 4 m."
     },
     {
       "id": "beach:rock_01",
@@ -6925,7 +6925,7 @@
       "surface": "wall",
       "texture": "beach:tex_rock_01",
       "tile_metres": 4,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Weathered coastal stone with cool faces and traces of iron. Repeats every 4 m."
     },
     {
       "id": "beach:stucco_01",
@@ -6937,7 +6937,7 @@
       "surface": "wall",
       "texture": "beach:tex_stucco_01",
       "tile_metres": 2,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Pale lime plaster with a fine mineral grain. Repeats every 2 m."
     },
     {
       "id": "beach:wood_plank_01",
@@ -6949,7 +6949,7 @@
       "surface": "floor",
       "texture": "beach:tex_wood_plank_01",
       "tile_metres": 1.2,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Sun-bleached timber boards with salt marks and dark joints. Repeats every 1.2 m."
     },
     {
       "id": "beach:palm_trunk_01",
@@ -6961,7 +6961,7 @@
       "surface": "wall",
       "texture": "beach:tex_palm_trunk_01",
       "tile_metres": 1.8,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Fibrous palm bark with horizontal leaf scars. Repeats every 1.8 m."
     },
     {
       "id": "beach:palm_leaf_01",
@@ -6973,7 +6973,7 @@
       "surface": "wall",
       "texture": "beach:tex_palm_leaf_01",
       "tile_metres": 1,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Close parallel fronds with raised ribs and green folds. Repeats every 1 m."
     },
     {
       "id": "beach:grass_01",
@@ -6985,7 +6985,7 @@
       "surface": "floor",
       "texture": "beach:tex_grass_01",
       "tile_metres": 4,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Coastal turf with broad leaves and patches of dry grass. Repeats every 4 m."
     },
     {
       "id": "beach:roof_yellow_01",
@@ -6997,7 +6997,7 @@
       "surface": "ceiling",
       "texture": "beach:tex_roof_yellow_01",
       "tile_metres": 1.2,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "Overlapping courses of honey-coloured clay tiles. Repeats every 1.2 m."
     },
     {
       "id": "beach:foam_01",
@@ -7009,7 +7009,7 @@
       "surface": "floor",
       "texture": "beach:tex_foam_01",
       "tile_metres": 4,
-      "description": "Matte broad-facet Beach surface; lighting is supplied by the existing HDR bake and renderer."
+      "description": "White flecks and broken bubbles at the waterline. Repeats every 4 m."
     },
     {
       "id": "beach:water_shallow_01",
@@ -7032,7 +7032,7 @@
       "opacity": 1,
       "reflection_mode": "probe",
       "reflection_strength": 0.2,
-      "description": "Polygon-cell sea water; authored WaterDef opacity and depth attenuation supply transparent coverage using the existing water renderer."
+      "description": "Turquoise ripples for the shallows. The water volume controls opacity and depth attenuation."
     },
     {
       "id": "beach:water_deep_01",
@@ -7055,7 +7055,7 @@
       "opacity": 1,
       "reflection_mode": "probe",
       "reflection_strength": 0.2,
-      "description": "Polygon-cell sea water; authored WaterDef opacity and depth attenuation supply transparent coverage using the existing water renderer."
+      "description": "Deeper blue ripples for open water. The water volume controls opacity and depth attenuation."
     },
     {
       "id": "beach:sand_patch",
@@ -7073,7 +7073,7 @@
       "color": "#ead2a8",
       "category": "Terrain",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "A low wedge of sand and small shells. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7095,7 +7095,7 @@
       "color": "#74b041",
       "category": "Terrain",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "Grassed bank with exposed earth at the edge. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7117,7 +7117,7 @@
       "color": "#737b90",
       "category": "Rocks",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "An upright stone weathered by the tide. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7139,7 +7139,7 @@
       "color": "#737b90",
       "category": "Rocks",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "A broad outcrop with a split in the rock face. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7161,7 +7161,7 @@
       "color": "#737b90",
       "category": "Terrain",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "A grassy island edged with a rocky shelf. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7183,7 +7183,7 @@
       "color": "#737b90",
       "category": "Terrain",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "Rock arch with a clear opening and a grass-covered top. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7205,7 +7205,7 @@
       "color": "#74b041",
       "category": "Vegetation",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "Tall palm with a gently bowed trunk and feathered fronds. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7227,7 +7227,7 @@
       "color": "#74b041",
       "category": "Vegetation",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "Short companion palm with a spreading crown. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7249,7 +7249,7 @@
       "color": "#74b041",
       "category": "Vegetation",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "Woody shrub with clusters of broad leaves. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -7271,7 +7271,7 @@
       "color": "#faf5e8",
       "category": "Terrain",
       "solid": false,
-      "description": "Faceted Beach visual; author walking support and structural collision separately.",
+      "description": "An eight-metre strand of broken surf. Author walking support and collision separately.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -8452,6 +8452,7 @@
       ],
       "color": "#f4eee0",
       "category": "Beach Nature",
+      "description": "A curved 48 m strip of white water. Author walking support and collision separately.",
       "solid": false,
       "authoring": {
         "tool": "completed",

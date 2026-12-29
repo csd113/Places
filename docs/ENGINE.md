@@ -225,6 +225,25 @@ forms of the window pane. The editor's frosting control and the
 the same optical profile. [Reflection routing](../src/engine/render/common/reflections.rs)
 recognizes either pool water finish on an actual water range.
 
+### Beach assets
+
+[Beach](../assets/environments/beach/) keeps the sand, grass, rock,
+foam and both water colours on four-metre repeats. Both water finishes
+sample the same ripple sheet. The water volume supplies depth attenuation.
+Architecture and vegetation share fitted colour atlases. The
+[shared mesh upload](../src/engine/render/wgpu/props/staged.rs) keeps
+the vertex colours and alpha. The instance shader multiplies the RGB by
+the placement tint. Keep the paint bands and trim in the source colours.
+The town arches, terraces and shoreline pieces retain their placement
+bounds. Provide walking support and collision for decorative pieces in
+the editor.
+
+The crab, fish and gull live under `assets/entities/beach_*`. Their
+existing rigs play the authored clips in place. Keep the skinned mesh,
+bind transforms and clip targets together when editing [the source
+scenes](../assets/references/environments/beach/). The same folder holds
+the layered surface artwork and static prop sources.
+
 ### Frutiger Aero assets
 
 [Frutiger Aero](../assets/environments/frutiger_aero/) uses a 2.4 m

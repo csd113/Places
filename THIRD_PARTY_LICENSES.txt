@@ -168,6 +168,58 @@ https://ambientcg.com/a/Grass005
 Graded lawn texture for the rolling green_backdrop.glb terrain.
 
 ========================================================================
+Places Beach art in assets/environments/beach/
+
+Surface colour sources from Poly Haven, CC0 1.0
+https://polyhaven.com/license
+
+Sand 03 by Charlotte Baglioni
+https://polyhaven.com/a/sand_03
+Coast Sand 03 by Rob Tuytel
+https://polyhaven.com/a/coast_sand_03
+Cream sand with a mix of shell fragments and wind ripples.
+
+Leafy Grass by Charlotte Baglioni
+https://polyhaven.com/a/leafy_grass
+Small verge plants mixed into coastal turf.
+
+Rock Face 03 by Dario Barresi and Rico Cilliers
+https://polyhaven.com/a/rock_face_03
+Recoloured the stone with cooler faces and iron-stained inclusions.
+
+White Stucco 02 by Dimitrios Savva
+https://polyhaven.com/a/white_stucco_02
+Toned for sun-aged lime plaster.
+
+Wood Planks by Amal Kumar
+https://polyhaven.com/a/wood_planks
+Rough Wood by Rob Tuytel
+https://polyhaven.com/a/rough_wood
+Wood Planks Grey by Rob Tuytel
+https://polyhaven.com/a/wood_planks_grey
+Adjusted grain, salt marks and colour for decking, joinery and piers.
+
+Roof Tiles 14 by Rob Tuytel
+https://polyhaven.com/a/roof_tiles_14
+Selected and aligned the courses and recoloured them in honey ochre.
+
+Palm Tree Bark by Dimitrios Savva and Rico Cilliers
+https://polyhaven.com/a/palm_tree_bark
+Cropped, aligned and graded the trunk fibres and scars.
+
+Sunflowers (Pure Sky) by Sergej Majboroda and Jarod Guest
+https://polyhaven.com/a/sunflowers_puresky
+Adapted the clouds to a coastal gradient and aligned the sun with the sky light.
+
+Grass 005 by Lennart Demes (ambientCG), CC0 1.0
+https://ambientcg.com/a/Grass005
+https://docs.ambientcg.com/license/
+Recoloured for the coast and blended in leafy patches and dry seed heads.
+
+Parts of these adapted colour sheets also form the fitted architectural
+and landscape atlases shared by the Beach models.
+
+========================================================================
 Text ID: 861399f8c21c042b
 Sources:
 adler2 2.0.1/LICENSE-0BSD
