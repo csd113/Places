@@ -9227,6 +9227,59 @@
       "x": 3.4,
       "y": 0,
       "z": 4.0
+    },
+    {
+      "id": "editor_prop_1",
+      "model": "beach:island",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "solid": false,
+      "x": -19.0,
+      "y": -0.44999998807907104,
+      "z": -17.0
+    },
+    {
+      "id": "editor_prop_2",
+      "model": "beach:island",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 0.6499999761581421,
+      "solid": false,
+      "x": 2.0,
+      "y": -0.10000000149011612,
+      "z": -22.0
+    },
+    {
+      "id": "editor_prop_3",
+      "model": "beach:coastal_rock_wide",
+      "pitch_degrees": 177.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 15.0,
+      "scale": 1.7999999523162842,
+      "solid": false,
+      "x": -8.460000038146973,
+      "y": 1.5399999618530273,
+      "z": -15.380000114440918
+    },
+    {
+      "id": "editor_prop_4",
+      "model": "beach:sea_arch",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 180.0,
+      "rotation_degrees": 87.5,
+      "scale": 1.0399999618530273,
+      "size": [
+        13.0,
+        5.8,
+        4.5
+      ],
+      "solid": false,
+      "x": -17.200000762939453,
+      "y": 0.6600000262260437,
+      "z": -6.300000190734863
     }
   ],
   "ramps": [
