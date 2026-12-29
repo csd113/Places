@@ -8374,6 +8374,7 @@
       "color": "#f5f0ea",
       "category": "Frutiger Aero",
       "solid": false,
+      "description": "Daylit office towers with pale cloud reflections and a soft fill on the window panes. Place beyond the glazed bays.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -8395,6 +8396,7 @@
       "color": "#f5f0ea",
       "category": "Frutiger Aero",
       "solid": false,
+      "description": "Rolling grass bank with the turf mapped along the slopes. Align its long edge with the horizon.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"

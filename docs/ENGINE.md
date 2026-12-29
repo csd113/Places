@@ -253,6 +253,8 @@ to the colour sheets. The glass canopy and partition use blended panes.
 The planter uses cutout leaves. The banners, kiosk and five decals share
 upright botanical lettering and emblems. The light pod, ring and soffit
 carry their own emissive lens artwork.
+The distant office glazing uses a low emissive factor on the fitted
+cloud reflections. The turf follows the slopes of the green backdrop.
 
 The closed and open double doors are separate placements. At unit scale
 the open frame sits 0.503 m behind its pivot. To align the frames, move

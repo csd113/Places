@@ -132,7 +132,7 @@
     "environments/frutiger_aero/props/banner_atrium.webp": "dd47d0238ec76e90b3fc8318235ae3968d55e0831ae1c9b7acb19362d4637d92",
     "environments/frutiger_aero/props/banner_corridor.webp": "b400484c1b741b8ca2184c6be2fde71ea3b8c9b83e6fb5f547eb21a7b27668e1",
     "environments/frutiger_aero/props/banner_reception.webp": "ce10d4baae468601eb7050ca2641da3ba8705b0f466eccb6dc2dced7e67e358c",
-    "environments/frutiger_aero/props/frutiger_aero_atlas.webp": "b41595afc5cf839714e615b33ca35576472df94d139a936144fffd21dd3fa804",
+    "environments/frutiger_aero/props/frutiger_aero_atlas.webp": "5666ab7cfe9d25e813a62678bb3bc9df2118dd3b90404607fbb8fb3eb874269c",
     "environments/frutiger_aero/props/kiosk_atlas.webp": "d5013b183d0a12f4aa78483e3a1cd3600a7311f5fca9163d87d29b31753aa7e9",
     "environments/home/props/armchair.webp": "a7334cb18b94752e24690a1fe8b8735d4b1bb043f99ae8d3ae38ba5432c2836c",
     "environments/home/props/ball_light.webp": "d0e18bfca9bc422348035c9fb91eaf75abea3285a12fd412110d6054a11fdfbb",
@@ -537,7 +537,7 @@
       "environments/frutiger_aero/props/wall_bay.glb",
       "environments/frutiger_aero/props/wall_bay_tall.glb"
     ],
-    "b41595afc5cf839714e615b33ca35576472df94d139a936144fffd21dd3fa804": [
+    "5666ab7cfe9d25e813a62678bb3bc9df2118dd3b90404607fbb8fb3eb874269c": [
       "environments/frutiger_aero/props/city_backdrop.glb",
       "environments/frutiger_aero/props/green_backdrop.glb"
     ],

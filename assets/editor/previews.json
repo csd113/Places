@@ -1572,7 +1572,7 @@
   },
   "frutiger_aero:city_backdrop": {
     "path": "editor/previews/96ad18950f23c331cf5687ad.webp",
-    "sha256": "02b0adc36e72670233246b64971fc1c327de558b7413392dd5f58b60285541ad",
+    "sha256": "ffd779e1fce043b742c31632148f67c8b5756732d7a4c1ac580463a517fbdbba",
     "source": "environments/frutiger_aero/props/city_backdrop.glb"
   },
   "frutiger_aero:cyan_glass_01": {
@@ -1642,7 +1642,7 @@
   },
   "frutiger_aero:green_backdrop": {
     "path": "editor/previews/6100f4f5c8895dc21206d7d9.webp",
-    "sha256": "81a2fd94e6cce0a67b70bbc9917dbee8db93583873f87fd6370fa9c130ea548e",
+    "sha256": "a337412320af6243c4997d1c256d267eff802e721cc32418d6a2e68b61c1b8ab",
     "source": "environments/frutiger_aero/props/green_backdrop.glb"
   },
   "frutiger_aero:light_pod": {

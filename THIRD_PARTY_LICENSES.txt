@@ -141,6 +141,7 @@ Kloofendal 48d Partly Cloudy (Pure Sky) by Greg Zaal and Jarod Guest, Poly Haven
 https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
 The HDR sky was realigned to the authored sun, tone mapped, graded
 and blended into a pale horizon for textures/sky/sky_day_01.webp.
+The cloud bank also supplies reflections in the distant office glazing.
 
 Terrazzo Tiles by Amal Kumar, Poly Haven
 https://polyhaven.com/a/terrazzo_tiles
