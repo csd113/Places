@@ -264,6 +264,9 @@ fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
     validate_semantics(reader, &manifest, &level)?;
     let catalog = check_catalog_build_input(reader, &manifest, &level, root)?;
     check_dependencies(&manifest, root)?;
+    if let Some(assets) = root {
+        crate::engine::audio::LevelAudio::from(&level).validate(assets)?;
+    }
     Ok((
         OpenedPackage {
             project_id: None,
@@ -363,6 +366,7 @@ pub(crate) fn validate_member_semantics(
         return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
     }
     crate::engine::loader::validate_level(level)?;
+    super::dependencies::validate_audio(level, &manifest.dependencies)?;
     validate_stored_receivers(level)?;
     zombie_horde::validate_playable(level)?;
     zombie_horde::validate_zombie_dependencies(level, &manifest.dependencies)
@@ -1176,6 +1180,24 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
     Ok(())
 }
 
+pub(crate) fn audio_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
+    [
+        (
+            !level.acoustic_materials.is_empty()
+                || level.rooms.iter().any(|room| {
+                    room.acoustics != crate::engine::audio::acoustics::RoomAcoustics::default()
+                }),
+            "material-acoustics-v1",
+        ),
+        (
+            !crate::engine::audio::LevelAudio::from(level).is_empty(),
+            "level-audio-v1",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(required, capability)| required.then_some(capability))
+}
+
 fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
     use crate::engine::{entities::logic, level::zombie_horde};
     [
@@ -1261,13 +1283,6 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
             "celestial-visuals-v1",
         ),
         (
-            !level.acoustic_materials.is_empty()
-                || level.rooms.iter().any(|room| {
-                    room.acoustics != crate::engine::audio::acoustics::RoomAcoustics::default()
-                }),
-            "material-acoustics-v1",
-        ),
-        (
             crate::engine::ai::authoring::level_requires_shared_ai(level),
             "shared-ai-v1",
         ),
@@ -1276,4 +1291,5 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
     ]
     .into_iter()
     .filter_map(|(required, capability)| required.then_some(capability))
+    .chain(audio_capabilities(level))
 }

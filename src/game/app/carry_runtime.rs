@@ -18,7 +18,7 @@ use crate::engine::{
     scene::{AuthoredGrip, GestureKind, ReplicaPose},
     spatial::Aabb,
 };
-use crate::game::multiplayer::scene::CarryDisplay;
+use crate::game::multiplayer::scene::{CarryDisplay, SocketGrip};
 
 struct Attachment {
     key: u64,
@@ -432,7 +432,11 @@ impl CarryRuntime {
             .map(|(id, attachment)| CarryDisplay {
                 actor: id,
                 key: attachment.key,
-                grip: (!attachment.retired).then_some((&attachment.socket, attachment.local)),
+                grip: (!attachment.retired).then_some(SocketGrip {
+                    socket: &attachment.socket,
+                    local: attachment.local,
+                    seated_degrees: attachment.rotation_degrees,
+                }),
             })
     }
 
@@ -440,10 +444,14 @@ impl CarryRuntime {
         &mut self,
         renderer: &mut Renderer,
         world: &ItemWorld,
-        entities: &crate::engine::entities::EntityWorld,
         carries: impl Iterator<Item = CarryDisplay<'a>>,
     ) {
-        for CarryDisplay { actor, key, grip } in carries {
+        for CarryDisplay {
+            actor,
+            key,
+            grip: attachment,
+        } in carries
+        {
             if world.held() == Some(key)
                 || !world
                     .body_motion(key)
@@ -451,24 +459,22 @@ impl CarryRuntime {
             {
                 continue;
             }
-            let pose = if let Some((name, local)) = grip {
+            let pose = if let Some(grip) = attachment {
                 // A host spawn may exist only in the guest's renderer.
-                let Some(socket) = renderer.character_socket_transform(actor, name) else {
+                let Some(socket) = renderer.character_socket_transform(actor, grip.socket) else {
                     continue;
                 };
-                ReplicaPose::Carried(socket.mul_mat4(&local))
+                ReplicaPose::Carried(socket.mul_mat4(&grip.local))
             } else {
                 ReplicaPose::Retired
             };
             if renderer.pose_replica(key, pose) {
                 let _previous = self.replicas.insert(key, true);
-                if let Some((name, _)) = grip {
-                    let degrees = entities
-                        .handle_of(actor)
-                        .and_then(|handle| entities.components().carries.get(handle))
-                        .filter(|carry| carry.def.socket == name)
-                        .map_or([0.0; 3], |carry| carry.def.rotation_degrees);
-                    renderer.set_authored_grip(actor, AuthoredGrip::load(key, name, degrees));
+                if let Some(grip) = attachment {
+                    renderer.set_authored_grip(
+                        actor,
+                        AuthoredGrip::load(key, grip.socket, grip.seated_degrees),
+                    );
                 }
             }
         }

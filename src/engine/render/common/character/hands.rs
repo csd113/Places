@@ -89,7 +89,7 @@ impl CharacterScene {
     pub(crate) fn set_player_hands(
         &mut self,
         id: &str,
-        input: PlayerHands,
+        input: &PlayerHands,
         volume: Option<GripVolume>,
     ) -> bool {
         // Joining players can share a spawn. While the camera is inside
@@ -102,7 +102,7 @@ impl CharacterScene {
                         .animator
                         .hands
                         .as_deref()
-                        .and_then(|layer| layer.input)
+                        .and_then(|layer| layer.input.as_ref())
                         .is_some_and(|other| {
                             other.local && other.eye.distance_squared(input.eye) < 0.14 * 0.14
                         })
@@ -130,13 +130,21 @@ impl CharacterScene {
                 })
             })
             .filter(|item| item.center.distance_squared(origin) < 16.0);
-        if layer.input.and_then(|prior| prior.held) != input.held
+        if layer.input.as_ref().and_then(|prior| prior.held) != input.held
             || layer.grip.is_none() != grip.is_none()
         {
-            layer.faces = grip.and_then(|item| targets::Faces::at_pickup(item, placement));
+            layer.faces = grip.and_then(|item| {
+                if let Some(load) = input.held
+                    && volume.is_some()
+                {
+                    targets::Faces::select(item, load.aligned)
+                } else {
+                    targets::Faces::at_pickup(item, placement)
+                }
+            });
         }
-        layer.dirty |= layer.input != Some(input) || layer.grip != grip;
-        layer.input = Some(input);
+        layer.dirty |= layer.input.as_ref() != Some(input) || layer.grip != grip;
+        layer.input = Some(*input);
         layer.grip = grip;
         true
     }
@@ -166,7 +174,7 @@ impl Character {
 
     pub(in crate::engine::render) fn first_person_arms(&self) -> Option<ArmView> {
         let layer = self.animator.hands.as_deref()?;
-        let input = layer.input?;
+        let input = layer.input.as_ref()?;
         (input.local && !self.runtime_visible && layer.active)
             .then_some(ArmView {
                 left: layer.primary.visible,
@@ -396,6 +404,7 @@ impl HandLayer {
         };
         let step = self
             .input
+            .as_ref()
             .map_or(delta, |input| delta.max(input.background_step));
         if !changed
             && !self.dirty
@@ -411,7 +420,7 @@ impl HandLayer {
         self.dirty = false;
         let previous = self.active;
         self.tool = None;
-        let requests = if let Some(input) = self.input {
+        let requests = if let Some(input) = self.input.as_ref() {
             // A hidden body at rest has nothing to upload. Let a departing
             // interaction finish before skipping the layer.
             if input.local
@@ -458,10 +467,14 @@ impl HandLayer {
             &mut self.globals,
         );
         self.active = true;
-        self.tool = self.input.and_then(|input| input.tool).and_then(|tool| {
-            let hand = *self.globals.get(rig.primary.hand)?;
-            targets::attach_tool(tool, placement, hand)
-        });
+        self.tool = self
+            .input
+            .as_ref()
+            .and_then(|input| input.tool)
+            .and_then(|tool| {
+                let hand = *self.globals.get(rig.primary.hand)?;
+                targets::attach_tool(tool, placement, hand)
+            });
         CharacterAnimator::compute_skin_deltas(
             &animator.rig,
             &self.globals,

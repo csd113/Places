@@ -15,6 +15,7 @@ fn limit(kind: DependencyKind) -> Result<u64, String> {
         }
         DependencyKind::Texture => u64::try_from(crate::engine::materials::MAX_ENCODED_IMAGE_BYTES)
             .map_err(|e| e.to_string()),
+        DependencyKind::Audio => Ok(crate::engine::audio::MAX_AUDIO_FILE_BYTES),
         DependencyKind::Embedded => {
             Err("Embedded dependencies are archive records, not installed files".into())
         }
@@ -22,7 +23,7 @@ fn limit(kind: DependencyKind) -> Result<u64, String> {
 }
 
 /// Hash one confined regular installed resource using an 8 KiB buffer and the
-/// same encoded byte limit its model or texture consumer applies, including growth.
+/// same encoded byte limit its consumer applies, including growth.
 pub fn identity(root: &Path, path: &str, kind: DependencyKind) -> Result<(u64, String), String> {
     if super::normalize_entry_name(path).as_deref() != Some(path) {
         return Err(format!("Unsafe installed dependency path '{path}'"));
@@ -100,6 +101,29 @@ pub fn validate(root: &Path, dependency: &PackageDependency) -> Result<(), Strin
             "dependency '{}' content/size changed (recorded {} bytes); rebuild against the installed assets",
             dependency.path, dependency.bytes
         ));
+    }
+    Ok(())
+}
+
+/// A package can require only the exact installed recordings selected by its
+/// typed room and water records. Check both missing and unsolicited paths.
+pub fn validate_audio(
+    level: &crate::engine::level::LevelDef,
+    dependencies: &[PackageDependency],
+) -> Result<(), String> {
+    let selected = crate::engine::audio::LevelAudio::from(level);
+    let recorded = dependencies
+        .iter()
+        .filter(|d| d.kind == DependencyKind::Audio);
+    for path in selected.paths() {
+        if !recorded.clone().any(|d| d.path == path) {
+            return Err(format!(
+                "Package is missing the selected audio dependency '{path}'"
+            ));
+        }
+    }
+    if recorded.count() != selected.paths().count() {
+        return Err("Package declares audio outside the selected room and water sounds".into());
     }
     Ok(())
 }

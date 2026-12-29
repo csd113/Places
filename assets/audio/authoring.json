@@ -213,6 +213,46 @@
         "60 ms RMS at catalog gain",
         "peak ceiling at catalog gain"
       ]
+    },
+    {
+      "id": "places_original_baths",
+      "title": "Places bathhouse ambiences, water contacts and instrumental score",
+      "author": "Places contributors",
+      "license": "MIT",
+      "archive": "original",
+      "recipe": "Original OpenAI Sound recordings made for Places. Offline editing with FFmpeg 9.1, float processing and PCM16 export. Stereo sources at 48 kHz, equal left and right weights for mono. Loop overlaps use quarter-sine curves at both ends. The wading layers also use the corresponding rubberduck CC0 wet contacts credited in this library.",
+      "takes": [
+        {
+          "file": "lap.wav",
+          "seed": 381902,
+          "seconds": 34,
+          "description": "Small laps at a tiled edge with faint circulation"
+        },
+        {
+          "file": "ripple.wav",
+          "seed": 385219,
+          "seconds": 42,
+          "description": "Fine water swishes against ceramic"
+        },
+        {
+          "file": "air.wav",
+          "seed": 381903,
+          "seconds": 28,
+          "description": "Diffuse ventilation in an empty changing room"
+        },
+        {
+          "file": "splash.wav",
+          "seed": 381904,
+          "seconds": 7,
+          "description": "Soft displacement and settling water"
+        },
+        {
+          "file": "vesper.wav",
+          "seed": 381901,
+          "seconds": 82,
+          "description": "Sparse felt piano and warm suspended pads, instrumental"
+        }
+      ]
     }
   ],
   "clips": [
@@ -1590,6 +1630,91 @@
       "presence_db": -3,
       "level_dbfs": [-33.2, -19.4],
       "expected_sha256": "69a7ab1f13cde30f2bee916c6db8fdaff2ad795cbe08c9da17af1023a1c411f8"
+    },
+    {
+      "file": "quiet_pool/01.wav",
+      "source": "places_original_baths",
+      "source_file": "lap.wav",
+      "sample_rate": 32000,
+      "rms_dbfs": -29.311768,
+      "peak_dbfs": -11.359344,
+      "crossfade_seconds": 2,
+      "recipe": "Mix lap 1–30 s (205–3000 Hz, +37.5 dB) with ripple.wav 5–34 s (160–2200 Hz, +32 dB, compressor threshold 0.015, ratio 6, attack 1 ms, release 350 ms). Sum without normalization. Resample and wrap the opening 64000 frames into the tail.",
+      "expected_sha256": "327f9dfc938c8d3ea07bfa656908fbd7a386bfbf9078d2b24f7f87281674b6d2"
+    },
+    {
+      "file": "quiet_air/01.wav",
+      "source": "places_original_baths",
+      "source_file": "air.wav",
+      "sample_rate": 16000,
+      "rms_dbfs": -35.828499,
+      "peak_dbfs": -23.599841,
+      "crossfade_seconds": 1.5,
+      "recipe": "Band limit to 70–4750 Hz and add 28 dB. At 16 kHz use frames [43055, 388946) and wrap the opening 24000 frames into the tail.",
+      "expected_sha256": "2525c60d450a4e54fd7a9e8e68a553bdd438223267c235b446d2c58ac5e42f0d"
+    },
+    {
+      "file": "quiet_transition/01.wav",
+      "source": "places_original_baths",
+      "source_file": "splash.wav",
+      "sample_rate": 32000,
+      "rms_dbfs": -24.722455,
+      "peak_dbfs": -5.835446,
+      "recipe": "Mix splash 0.85–1.82 s (90–5800 Hz) with ripple.wav 1.977–2.947 s (95–4100 Hz), both +24 dB. Fade the first 1200 and last 7680 frames at 32 kHz.",
+      "expected_sha256": "092a6fc05c9dd1b3b340b2b946f0f34b198094f3fc43534530db00abdd3554db"
+    },
+    {
+      "file": "quiet_wade/01.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "sample_rate": 32000,
+      "rms_dbfs": -24.640557,
+      "peak_dbfs": -6.06205,
+      "contact_layer": "footstep_water/01.wav",
+      "recipe": "Take 0.5 s from 3.405 s (115–3900 Hz, +32 dB). Mix the contact layer (75–1350 Hz, −9 dB), fade the first 320 and last 4800 frames at 32 kHz. Trim by 1.25 dB.",
+      "expected_sha256": "c3637c6f93bb0adc371083a08853ef94f0fc392c309ba66bde2eb27a955cddc9"
+    },
+    {
+      "file": "quiet_wade/02.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "sample_rate": 32000,
+      "rms_dbfs": -24.990889,
+      "peak_dbfs": -5.540549,
+      "contact_layer": "footstep_water/02.wav",
+      "recipe": "Take 0.5 s from 21.835 s (115–3900 Hz, +33 dB). Mix the contact layer (75–1350 Hz, −9 dB), fade the first 320 and last 4800 frames at 32 kHz. Compress at 0.14, ratio 3, attack 0.5 ms, release 50 ms, then add 6.5 dB.",
+      "expected_sha256": "0ac4ea9e0124c5b0f01ecb51dbd582e3b21bc917856a996a6c8716ed49e6afe0"
+    },
+    {
+      "file": "quiet_wade/03.wav",
+      "source": "places_original_baths",
+      "source_file": "ripple.wav",
+      "sample_rate": 32000,
+      "rms_dbfs": -24.852983,
+      "peak_dbfs": -7.233311,
+      "contact_layer": "footstep_water/03.wav",
+      "recipe": "Take 0.5 s from 23.345 s (115–3900 Hz, +34 dB). Mix the contact layer (75–1350 Hz, −9 dB), fade the first 320 and last 4800 frames at 32 kHz. Compress at 0.14, ratio 3, attack 0.5 ms, release 50 ms, then add 5 dB.",
+      "expected_sha256": "9f7cd98ce0e239a9096b167615a14ae3e932e8cbea037fee3f01fae25133b624"
+    },
+    {
+      "file": "pool_spa_01/01.wav",
+      "source": "places_original_baths",
+      "source_file": "vesper.wav",
+      "sample_rate": 48000,
+      "rms_dbfs": -22.813432,
+      "peak_dbfs": -6.880906,
+      "channels": 2,
+      "crossfade_seconds": 3,
+      "channel_rms_dbfs": [
+        -22.603233,
+        -23.034325
+      ],
+      "channel_peak_dbfs": [
+        -6.880906,
+        -8.478473
+      ],
+      "recipe": "High-pass at 28 Hz, +9 dB, linked maximum compressor at 0.11, ratio 2.5, attack 4 ms, release 680 ms, knee 2.1. Trim frames [222720, 3906000). Match sustained pad sections between attacks by ear and local stereo correlation. Wrap 144000 opening frames into the tail, then add 3.5 dB. Repeat all 3539280 frames.",
+      "expected_sha256": "765901277dcddcc8e421e5c2fba978560cc8350bc491d3551c36a8f3c87ddec2"
     }
   ]
 }

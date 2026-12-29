@@ -3,7 +3,7 @@
 use super::{Game, PLAYER_MODEL_ID, PlayerModel};
 use crate::engine::{
     render::Renderer,
-    scene::{GestureKind, HandGesture, HandTravel, LocomotionState, PlayerHands},
+    scene::{GestureKind, HandGesture, HandTravel, LocomotionState, PlayerGrip, PlayerHands},
     tools::{ToolViewKind, ToolViewPose},
 };
 use crate::game::tools::EquippedTool;
@@ -29,7 +29,7 @@ enum ToolPhase {
 #[serde(deny_unknown_fields)]
 pub struct HandAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    held: Option<u64>,
+    held: Option<PlayerGrip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gesture: Option<HandGesture>,
     #[serde(default)]
@@ -41,7 +41,7 @@ pub struct HandAction {
 impl HandAction {
     pub(crate) fn sample(
         game: &mut Game,
-        held: Option<u64>,
+        held: Option<(u64, Quat)>,
         tool: EquippedTool,
         delta: f32,
     ) -> Self {
@@ -78,7 +78,11 @@ impl HandAction {
             EquippedTool::Holstered | EquippedTool::Crowbar => None,
         };
         Self {
-            held,
+            held: held.map(|(key, rotation)| PlayerGrip {
+                key,
+                // The solver looks down -Z. The mannequin faces +Z.
+                aligned: Quat::from_xyzw(0.0, 1.0, 0.0, 0.0).mul_quat(rotation),
+            }),
             gesture: game.hand_gesture(delta),
             travel,
             phase,
@@ -115,9 +119,11 @@ impl HandAction {
                     .contact
                     .is_some_and(|point| Vec3::from_array(point).distance_squared(eye) <= 8.0 * 8.0)
             })
-            && self.held.is_none_or(|key| {
+            && self.held.is_none_or(|grip| {
                 let first = crate::engine::physics::prop_fracture::authored_item_key(0);
-                (first..first.saturating_add(crate::engine::level::MAX_LEVEL_PROPS)).contains(&key)
+                grip.aligned.is_normalized()
+                    && (first..first.saturating_add(crate::engine::level::MAX_LEVEL_PROPS))
+                        .contains(&grip.key)
             })
     }
 
@@ -239,7 +245,7 @@ impl PlayerModel {
             hands.tool = self.view_tool;
         }
         if self.spawned {
-            let _applied = renderer.set_player_hands(PLAYER_MODEL_ID, hands);
+            let _applied = renderer.set_player_hands(PLAYER_MODEL_ID, &hands);
         }
     }
 

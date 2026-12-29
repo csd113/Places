@@ -45,7 +45,7 @@ impl Faces {
         clippy::arithmetic_side_effects,
         reason = "orthogonal unit axes and positive prop dimensions in metres"
     )]
-    fn select(item: GripVolume, relative: Quat) -> Option<Self> {
+    pub(super) fn select(item: GripVolume, relative: Quat) -> Option<Self> {
         // Spheres can roll under fixed palms. A cylindrical cross-section
         // alone does not imply a sphere: follow tilted handles and bottles.
         if item.round && item.half.min_element() > item.half.max_element() * 0.94 {
@@ -75,6 +75,18 @@ impl Faces {
             };
             (x.0 * x.1.x.signum(), z.0 * z.1.z.signum())
         };
+        Some(Self {
+            lateral,
+            forward,
+            half: Self::extents(item, lateral, forward),
+        })
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "project a bounded mesh section along orthogonal unit axes"
+    )]
+    fn extents(item: GripVolume, lateral: Vec3, forward: Vec3) -> Vec3 {
         let extent = |axis: Vec3| {
             if item.round {
                 (axis * item.half).length()
@@ -82,15 +94,32 @@ impl Faces {
                 axis.abs().dot(item.half)
             }
         };
-        Some(Self {
+        Vec3::new(
+            extent(lateral),
+            extent(forward.cross(lateral)),
+            extent(forward),
+        )
+    }
+
+    /// While a turned load is sweeping back to its hold, approach from
+    /// the final sides. Keep the palms outside the moving corners until
+    /// they can follow the chosen faces without crossing the arms.
+    fn approach(self, item: GripVolume, live: Quat, aligned: Quat) -> Self {
+        let agreement = live.dot(aligned).abs();
+        if agreement >= 0.996 {
+            return self;
+        }
+        let correction = Quat::IDENTITY.slerp(
+            live.inverse().mul_quat(aligned),
+            ease((0.996 - agreement) / 0.18),
+        );
+        let lateral = correction.mul_vec3(self.lateral);
+        let forward = correction.mul_vec3(self.forward);
+        Self {
             lateral,
             forward,
-            half: Vec3::new(
-                extent(lateral),
-                extent(forward.cross(lateral)),
-                extent(forward),
-            ),
-        })
+            half: Self::extents(item, lateral, forward),
+        }
     }
 }
 
@@ -98,6 +127,7 @@ impl Faces {
 struct Grip {
     center: Vec3,
     half: Vec3,
+    clearance: Vec3,
     lateral: Vec3,
     forward: Vec3,
     both: bool,
@@ -109,18 +139,25 @@ impl Grip {
         clippy::arithmetic_side_effects,
         reason = "orthonormal model axes and positive placement scale"
     )]
-    fn new(item: GripVolume, placement: Mat4, faces: Option<Faces>) -> Self {
+    fn new(item: GripVolume, placement: Mat4, faces: Option<Faces>, aligned: Option<Quat>) -> Self {
         let (scale, orientation, _) = placement.to_scale_rotation_translation();
         let relative = orientation.inverse() * item.rotation;
         // Classify a grip in the held item's frame. World-axis height
         // would turn a tilted dish into a box halfway through a carry.
-        let (lateral, forward, dimensions) = faces.map_or((Vec3::X, Vec3::Z, item.half), |axes| {
-            (relative * axes.lateral, relative * axes.forward, axes.half)
+        let dimensions = faces.map_or(item.half, |axes| axes.half);
+        let (lateral, forward, clearance) = faces.map_or((Vec3::X, Vec3::Z, item.half), |axes| {
+            let contact = aligned.map_or(axes, |goal| axes.approach(item, relative, goal));
+            (
+                relative * contact.lateral,
+                relative * contact.forward,
+                contact.half,
+            )
         });
         let half = dimensions / scale.x;
         Self {
             center: placement.inverse().transform_point3(item.center),
             half,
+            clearance: clearance / scale.x,
             lateral,
             forward,
             both: half.x > 0.080
@@ -143,8 +180,8 @@ impl Grip {
         if self.both && self.half.y < 0.025 && narrow > 0.065 {
             let up = self.forward.cross(self.lateral);
             let mut pose = Request::fingers(rig.lift, 1.0).reach(Wrist {
-                point: self.center + self.lateral * (side * (self.half.x + 0.025))
-                    - up * (self.half.y + 0.019),
+                point: self.center + self.lateral * (side * (self.clearance.x + 0.025))
+                    - up * (self.clearance.y + 0.019),
                 rotation: basis(up * -side, self.lateral * -side),
                 influence: 1.0,
             });
@@ -160,7 +197,7 @@ impl Grip {
         } else if self.round && self.both {
             (rig.round, 0.0125, 0.063)
         } else if self.both || !self.round && narrow > 0.045 {
-            (rig.lift, 0.017, self.half.z + 0.047)
+            (rig.lift, 0.017, self.clearance.z + 0.047)
         } else if narrow < 0.018 {
             (rig.pinch, 0.013, 0.081)
         } else {
@@ -172,7 +209,7 @@ impl Grip {
         } else {
             Vec3::ZERO
         };
-        let point = self.center + stagger + self.lateral * (side * (self.half.x + gap))
+        let point = self.center + stagger + self.lateral * (side * (self.clearance.x + gap))
             - self.forward * inset;
         let mut request = Request::fingers(clip, 1.0).reach(Wrist {
             point,
@@ -223,7 +260,7 @@ pub(super) fn attach_tool(
 fn tool_request(
     rig: &HandRig,
     tool: ToolViewPose,
-    input: PlayerHands,
+    input: &PlayerHands,
     side: f32,
     placement: Mat4,
 ) -> Option<Request> {
@@ -290,7 +327,7 @@ impl HandLayer {
                 let Some(volume) = self.grip else {
                     return keyed;
                 };
-                let grip = Grip::new(volume, placement, self.faces);
+                let grip = Grip::new(volume, placement, self.faces, None);
                 let hand = |side, fallback, working| {
                     let Some(mut pose) = grip.request(side, rig, load.key, working) else {
                         return fallback;
@@ -336,12 +373,12 @@ impl HandLayer {
         rig: &HandRig,
         animator: &CharacterAnimator,
         placement: Mat4,
-        input: PlayerHands,
+        input: &PlayerHands,
     ) -> [Request; 2] {
-        let grip = self
-            .grip
-            .zip(input.held)
-            .map(|(volume, key)| (Grip::new(volume, placement, self.faces), key));
+        let grip = self.grip.zip(input.held).map(|(volume, load)| {
+            let goal = input.animated_bounds.is_none().then_some(load.aligned);
+            (Grip::new(volume, placement, self.faces, goal), load.key)
+        });
         let inverse = placement.inverse();
         let eye = inverse.transform_point3(input.eye);
         let aim = inverse
@@ -502,7 +539,7 @@ fn use_control(
 )]
 fn travel(
     rig: &HandRig,
-    input: PlayerHands,
+    input: &PlayerHands,
     clock: f32,
     inverse: Mat4,
     eye: Vec3,

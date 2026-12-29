@@ -8,9 +8,8 @@ use super::FrameLoop;
 use crate::engine::audio::{
     AudioBus, AudioSettings, AudioSystem, Listener, PlayRequest, SourceId, TimeDomain,
 };
-use crate::engine::physics::{ImpactAudio, SurfaceMaterial};
 
-use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, play_impact_cue, prop_cue};
+use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, prop_cue};
 use crate::game::settings::AudioVolume;
 
 pub(super) struct Audio {
@@ -19,8 +18,6 @@ pub(super) struct Audio {
     world_reset: u64,
     guest_fence: crate::engine::tall_guest::audio_fence::Fence,
     guest_delivery: guest_delivery::Delivery,
-    swimming: Option<bool>,
-    last_water_sound: Option<std::time::Instant>,
     capture: Option<Capture>,
 }
 
@@ -35,8 +32,6 @@ impl Audio {
             world_reset: 0,
             guest_fence: crate::engine::tall_guest::audio_fence::Fence::default(),
             guest_delivery: guest_delivery::Delivery::new(),
-            swimming: None,
-            last_water_sound: None,
             capture: Capture::new(),
         }
     }
@@ -47,8 +42,6 @@ impl Audio {
         self.guest_delivery = guest_delivery::Delivery::new();
         self.world = WorldAudio::default();
         self.world_reset = 0;
-        self.swimming = None;
-        self.last_water_sound = None;
     }
 
     pub fn light_toggles(&mut self, toggles: &[(usize, bool)]) {
@@ -106,7 +99,9 @@ impl FrameLoop<'_> {
                 forward,
                 up: self.frame_camera().up,
             },
-            !self.simulation_active(),
+            // A network world can keep simulating behind the local pause menu.
+            // Presentation, including the score clock, follows the local player.
+            !self.gameplay_active(),
             self.items.world.simulation_state().time_scale,
             AudioSettings {
                 spatial_mode: self.settings.spatial_audio,
@@ -114,6 +109,7 @@ impl FrameLoop<'_> {
                 effects_volume: self.settings.effects_volume,
                 ambient_volume: self.settings.ambient_volume,
                 prop_sound_volume: self.settings.prop_sound_volume,
+                music_volume: self.settings.music_volume,
                 muted: self.settings.muted,
             },
         );
@@ -129,7 +125,11 @@ impl FrameLoop<'_> {
     }
 
     fn play_player_footstep(&mut self) {
-        if let Some(step) = self.audio.world.footstep(self.game, &self.items.world) {
+        if let Some(step) =
+            self.audio
+                .world
+                .footstep(self.game, &self.items.world, &mut self.audio.system)
+        {
             let request = step.request();
             let played = self.audio.system.play(step.cue, request);
             if self.bench.enabled() {
@@ -215,29 +215,6 @@ impl FrameLoop<'_> {
             .world
             .update_elevator_ride(self.game, active, &mut self.audio.system);
         if active {
-            let swimming = self.game.is_swimming();
-            if self
-                .audio
-                .swimming
-                .replace(swimming)
-                .is_some_and(|old| old != swimming)
-                && !self.game.noclip_enabled()
-                && self
-                    .audio
-                    .last_water_sound
-                    .is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(750))
-            {
-                // Shallow ramp contact can briefly toggle swimming. Bound the
-                // audible retrigger rate without delaying or changing physics.
-                self.audio.last_water_sound = Some(std::time::Instant::now());
-                self.play_game_sound(
-                    "water_transition",
-                    None,
-                    if swimming { 0.7 } else { 0.45 },
-                    TimeDomain::Real,
-                    AudioBus::Effects,
-                );
-            }
             self.play_player_footstep();
             self.audio.world.update_doors(
                 self.game.entities(),
@@ -286,9 +263,8 @@ impl FrameLoop<'_> {
         self.update_guest_audio();
         let audio = &mut self.audio.system;
         let world_audio = &mut self.audio.world;
-        let entities = self.game.entities_mut();
         self.items.world.drain_impact_audio(|impact, route| {
-            play_prop_impact(audio, world_audio, entities, impact, route);
+            let _played = world_audio.play_prop_impact(audio, self.game, impact, route);
         });
         self.audio.system.update_acoustic_doors(self.game.doors());
         self.audio
@@ -309,12 +285,17 @@ impl FrameLoop<'_> {
                 self.audio
                     .world
                     .prepare(&loaded.level, &loaded.catalog, &self.game.light_states());
-                self.audio.system.set_acoustic_scene(
-                    crate::engine::audio::acoustics::AcousticScene::build(&loaded.level),
+                let scene = crate::engine::audio::acoustics::AcousticScene::for_playback(
+                    &loaded.level,
+                    loaded.catalog.assets(),
                 );
+                if let Err(error) = self.audio.system.install_scene(scene) {
+                    crate::engine::logging::warn(format!("Level audio unavailable: {error}"));
+                }
             }
             if self.simulation_active() {
                 self.audio.world.update_environment(
+                    self.game,
                     listener_position,
                     self.visual_delta_seconds(),
                     &mut self.audio.system,
@@ -409,72 +390,6 @@ impl FrameLoop<'_> {
             TimeDomain::Real,
             AudioBus::Prop,
         );
-    }
-}
-
-fn play_prop_impact(
-    audio: &mut AudioSystem,
-    world_audio: &mut WorldAudio,
-    entities: &mut crate::engine::entities::EntityWorld,
-    impact: crate::engine::physics::ImpactEvent,
-    route: ImpactAudio,
-) {
-    if route == ImpactAudio::PistolCasing {
-        let _played = world_audio.play_pistol(
-            audio,
-            crate::game::pistol::Cue::Casing,
-            Some(impact.position),
-        );
-        return;
-    }
-    entities.note_guest_impact(impact);
-    if route == ImpactAudio::ReplacedByShatter {
-        // The committed shatter supplies its own playback/perception event.
-        return;
-    }
-    let dropped = impact.release == crate::engine::physics::ImpactRelease::Dropped;
-    let radius = if dropped {
-        1.0
-    } else {
-        impact.strength.clamp(0.0, 1.0) * 8.0
-    };
-    entities.note_stimulus(impact.position, radius, "impact", None);
-    let cue = if route == ImpactAudio::BottleGlass {
-        "impact_glass"
-    } else if dropped {
-        dropped_impact_cue(impact.surface)
-    } else {
-        impact_cue(impact.surface)
-    };
-    let _played = play_impact_cue(audio, cue, impact);
-}
-
-// A dropped item uses the same surface footstep sample and at most the
-// crouch request gain, with a one-metre spatial falloff. It cannot become a
-// louder impact merely because a heavy object fell farther or bounced later.
-const fn dropped_impact_cue(surface: SurfaceMaterial) -> &'static str {
-    match surface {
-        SurfaceMaterial::Wood => "footstep_wood",
-        SurfaceMaterial::Carpet => "footstep_carpet",
-        SurfaceMaterial::Grass => "footstep_grass",
-        SurfaceMaterial::Gravel => "footstep_gravel",
-        SurfaceMaterial::Sand => "footstep_sand",
-        SurfaceMaterial::Snow => "footstep_snow",
-        SurfaceMaterial::Water => "footstep_water",
-        SurfaceMaterial::Hard | SurfaceMaterial::Metal | SurfaceMaterial::Glass => "footstep_hard",
-    }
-}
-
-const fn impact_cue(surface: SurfaceMaterial) -> &'static str {
-    match surface {
-        SurfaceMaterial::Wood => "impact_wood",
-        SurfaceMaterial::Metal => "impact_metal",
-        SurfaceMaterial::Glass => "impact_glass",
-        SurfaceMaterial::Carpet
-        | SurfaceMaterial::Grass
-        | SurfaceMaterial::Sand
-        | SurfaceMaterial::Snow => "impact_soft",
-        SurfaceMaterial::Hard | SurfaceMaterial::Gravel | SurfaceMaterial::Water => "impact_hard",
     }
 }
 

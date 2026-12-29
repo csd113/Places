@@ -21,7 +21,9 @@ use crate::engine::render::SurfaceKind;
 use crate::engine::spatial::Aabb;
 
 const MAX_TRIANGLES: usize = 200_000;
-const MAX_PAIR_VISITS: usize = 2_000_000;
+// The traversal charges internal node visits and rejected pairs as well as
+// clips. Large floor faces can touch many leaves of a detailed model.
+const MAX_PAIR_VISITS: usize = 16_000_000;
 const PLANE_EPS: f32 = 0.0015;
 const AREA_EPS: f32 = 0.0001;
 

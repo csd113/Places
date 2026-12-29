@@ -164,6 +164,39 @@ fullscreen resolution, the game previews the change for ten seconds. Click
 or press Enter to keep it. Press Escape or wait for the countdown to end
 to restore the previous mode.
 
+### Listening in a place
+
+**Settings → Audio** stores Master, Ambient, Prop Sound, Effects and Music
+as levels from 0 to 1. Music defaults to 0.50 and the other four to 1. Mute
+preserves all five. Music zero leaves room sound and movement audible.
+The [engine mix](ENGINE.md#room-acoustics-and-playback) keeps the score in
+stereo, independent of world speed, spatial output mode and room reflections.
+Pausing silences the local output and freezes the score cursor even when a
+network match keeps running. Mute and Music zero let its clock continue.
+
+The [shared player and Test Map audio](../src/game/audio.rs) listens at the
+active camera for room air. Music follows the player's room even during
+camera cuts. After 1.5 seconds in a scored room the track fades in over
+6 seconds. Adjoining rooms with the same selection keep one cursor.
+Leaving holds it for 1 second, then fades it out over 4 seconds. Returning
+during the fade reverses it. Travel, world reset and Test exit clear playback.
+
+One Ambient voice follows the nearest enabled rectangular or circular water
+surface, measured in three dimensions. Ties favour the current region.
+The source stays on water when two disconnected basins exchange priority.
+A change of recording fades through silence. The quiet profile uses a
+0.20 request trim and squared distance falloff between 1.25 and 7 metres.
+Quiet air replaces the automatic room bed. Powered fluorescent fixtures
+and fixed ducts retain their own positional sounds.
+
+Effects covers walking, wading, swimming transitions, switches and doors.
+A step samples the water column 5 cm above the feet. The body midpoint
+governs swim transitions, with a 750 ms retrigger guard. The last wet
+contact supplies the exit recording and position. Playback uses the foot
+or surface contact while gameplay hearing uses a body position. Changing
+a volume slider cannot change what a character hears. Pickups and physical
+impacts use Prop Sound. A rendered ripple alone makes no contact sound.
+
 ## Map locks and player settings
 
 First launch uses High. Saved quality choices persist. Ultra fits loose and
@@ -312,7 +345,10 @@ takeoff and landing clips. The game still controls height and ground contact.
 
 Both peers need the same LAN protocol (11). The existing pose message
 carries [hand state](../src/game/player_model/hands.rs) with a held item key,
-a short gesture and progress, travel state and tool phase. Ladder indices
+target grip rotation, a short gesture and progress, travel state and tool
+phase. The owner converts the view-relative hold to R2’s forward axis.
+Observers use this rotation only to choose the same sides of the object,
+even when joining during a pickup. Ladder indices
 resolve against each client's loaded level. A pistol slide, magazine and
 trigger track the owner's cycle, lock and reload state. A guest sees the
 Horde robot's trigger pull when its replicated round count falls. The
@@ -320,9 +356,10 @@ receiver fits to the displayed item using its own joint transforms.
 Ordinary host scenes identify actors holding crowbars or pistols and
 carry the elapsed part of each pistol cycle. A guest fits these models
 to its sampled sockets without advancing AI, firing or applying damage.
-For a handoff the host sends the carried item's key, socket name and
-relative pose, including the initial lift. The guest places the existing
-movable model on the sampled hand, including for actors spawned in play.
+For a handoff the host sends the carried item's key, socket name, live
+relative pose and final grip rotation. The guest places the existing
+movable model on the sampled hand. The final rotation keeps both palms
+on the same faces during the lift, even for an actor spawned in play.
 The normal physics pose becomes visible again on release. Retiring a
 hidden pair keeps both meshes hidden while the host retains the item.
 Ownership, attack traces and inventory still use their existing authorities.

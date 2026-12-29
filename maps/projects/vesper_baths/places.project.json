@@ -1,0 +1,15 @@
+{
+  "entry_level": "vesper_baths",
+  "id": "vesper_baths",
+  "levels": [
+    {
+      "display_name": "Vesper Baths",
+      "id": "vesper_baths",
+      "source": "levels/vesper_baths.json"
+    }
+  ],
+  "name": "Vesper Baths",
+  "package_version": "1.0.0",
+  "project_format": 1,
+  "schema": "places-project"
+}

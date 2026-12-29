@@ -343,6 +343,11 @@ fn budget_report(reason: &str) -> SafetyReport {
 // The offline checker accepts large jobs. Bound this interactive worker before
 // allocating its mesh or flood grids; source/build limits remain unchanged.
 fn complexity_limit(level: &LevelDef) -> Option<String> {
+    const MAX_GRID_CELLS: f64 = 32_000_000.0;
+    // The estimate charges every box against every cell. In practice the
+    // flood seeds the room interior without querying colliders. Allow a
+    // 40,000-cell plan with 6,400 contact slices from arches and curves.
+    const MAX_COLLIDER_CHECKS: f64 = 256_000_000.0;
     let count = [
         level.rooms.len(),
         level.walls.len(),
@@ -389,6 +394,11 @@ fn complexity_limit(level: &LevelDef) -> Option<String> {
                 * 16.0_f64
         })
         .sum::<f64>();
+    if !cells.is_finite() || cells > MAX_GRID_CELLS {
+        return Some(format!(
+            "Estimated floor review exceeds {MAX_GRID_CELLS:.0} grid cells ({cells:.0})."
+        ));
+    }
     let collider_bound = u32::try_from(
         level
             .collision_aabbs()
@@ -396,10 +406,10 @@ fn complexity_limit(level: &LevelDef) -> Option<String> {
             .saturating_add(level.doors.len()),
     )
     .unwrap_or(u32::MAX);
-    let collider_work = cells * f64::from(collider_bound.max(1));
-    if collider_work > 32_000_000.0_f64 {
+    let collider_work = cells * f64::from(collider_bound);
+    if collider_work > MAX_COLLIDER_CHECKS {
         return Some(format!(
-            "Estimated surface/collider review exceeds 32 million sample checks ({collider_work:.0})."
+            "Estimated surface/collider review exceeds {MAX_COLLIDER_CHECKS:.0} sample checks ({collider_work:.0})."
         ));
     }
     None

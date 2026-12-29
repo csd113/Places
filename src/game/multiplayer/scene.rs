@@ -367,7 +367,15 @@ impl Glow {
 pub(in crate::game) struct CarryDisplay<'a> {
     pub(in crate::game) actor: &'a str,
     pub(in crate::game) key: u64,
-    pub(in crate::game) grip: Option<(&'a str, Mat4)>,
+    pub(in crate::game) grip: Option<SocketGrip<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::game) struct SocketGrip<'a> {
+    pub(in crate::game) socket: &'a str,
+    pub(in crate::game) local: Mat4,
+    /// Stable face selection while the live transform moves into place.
+    pub(in crate::game) seated_degrees: [f32; 3],
 }
 
 /// A visible attachment on a host actor. The guest samples its own model
@@ -386,6 +394,7 @@ pub(in crate::game) enum ActorTool {
         socket: String,
         offset: [f32; 3],
         rotation: [f32; 4],
+        seated_degrees: [f32; 3],
     },
 }
 
@@ -396,11 +405,20 @@ fn authored_key(key: u64) -> bool {
 
 // A seated grip is within two metres on each axis. Allow room for the
 // loose object's centre to approach it during a pickup.
-fn valid_grip(key: u64, socket: &str, offset: [f32; 3], rotation: [f32; 4]) -> bool {
+fn valid_grip(
+    key: u64,
+    socket: &str,
+    offset: [f32; 3],
+    rotation: [f32; 4],
+    seated_degrees: [f32; 3],
+) -> bool {
     authored_key(key)
         && text(socket, 96)
         && Vec3::from_array(offset).length_squared() <= 64.0
         && Quat::from_array(rotation).is_normalized()
+        && seated_degrees
+            .iter()
+            .all(|angle| angle.is_finite() && angle.abs() <= 360.0)
 }
 
 fn equip_actors<'a>(
@@ -440,14 +458,19 @@ fn equip_actors<'a>(
         grip,
     } in grips
     {
-        let Some((socket, local)) = grip else {
+        let Some(SocketGrip {
+            socket,
+            local,
+            seated_degrees,
+        }) = grip
+        else {
             equip(id, ActorTool::Retired(key));
             continue;
         };
         let (_, orientation, position) = local.to_scale_rotation_translation();
         let offset = position.to_array();
         let rotation = orientation.to_array();
-        if valid_grip(key, socket, offset, rotation) {
+        if valid_grip(key, socket, offset, rotation, seated_degrees) {
             equip(
                 id,
                 ActorTool::Load {
@@ -455,6 +478,7 @@ fn equip_actors<'a>(
                     socket: socket.to_owned(),
                     offset,
                     rotation,
+                    seated_degrees,
                 },
             );
         }
@@ -799,7 +823,11 @@ impl LevelScene {
                     offset,
                     rotation,
                     socket,
-                } => valid_grip(*key, socket, *offset, *rotation) && loads.insert(key),
+                    seated_degrees,
+                } => {
+                    valid_grip(*key, socket, *offset, *rotation, *seated_degrees)
+                        && loads.insert(key)
+                }
                 // All u32 pistol slots live in the dedicated held-model key range.
                 ActorTool::Pistol {
                     slot,
@@ -911,6 +939,7 @@ impl RemoteScene {
                     socket,
                     offset,
                     rotation,
+                    seated_degrees,
                 } => {
                     let local = Mat4::from_rotation_translation(
                         Quat::from_array(*rotation),
@@ -919,7 +948,11 @@ impl RemoteScene {
                     Some(CarryDisplay {
                         actor,
                         key: *key,
-                        grip: Some((socket, local)),
+                        grip: Some(SocketGrip {
+                            socket,
+                            local,
+                            seated_degrees: *seated_degrees,
+                        }),
                     })
                 }
                 ActorTool::Retired(key) => Some(CarryDisplay {

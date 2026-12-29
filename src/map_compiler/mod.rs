@@ -643,14 +643,7 @@ fn build_inner(
     {
         required.push("item-receipts-v1".into());
     }
-    if !level.acoustic_materials.is_empty()
-        || level
-            .rooms
-            .iter()
-            .any(|room| room.acoustics != crate::engine::audio::acoustics::RoomAcoustics::default())
-    {
-        required.push("material-acoustics-v1".into());
-    }
+    required.extend(crate::engine::package::world::audio_capabilities(&level).map(str::to_owned));
     if !level.water.is_empty() {
         required.push("water-motion-v1".into());
     }
@@ -1221,6 +1214,7 @@ fn collect_dependencies(
         )?;
     }
     let dependencies: Vec<_> = identities.into_values().flatten().collect();
+    crate::engine::package::dependencies::validate_audio(level, &dependencies)?;
     crate::engine::level::zombie_horde::validate_zombie_dependencies(level, &dependencies)?;
     Ok(dependencies)
 }
@@ -1252,6 +1246,11 @@ fn collect_fixed_runtime_dependencies(
     add: &mut impl FnMut(DependencyKind, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     use crate::engine::{entities::npc_pistol, level::zombie_horde, rules::pistol};
+    let audio = crate::engine::audio::LevelAudio::from(level);
+    audio.validate(root)?;
+    for path in audio.paths() {
+        add(DependencyKind::Audio, path)?;
+    }
     if zombie_horde::enabled(level) {
         for (kind, path) in zombie_horde::zombie_dependencies(level) {
             add(kind, path)?;
@@ -1350,6 +1349,7 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
     match kind {
         DependencyKind::Model => "model",
         DependencyKind::Texture => "texture",
+        DependencyKind::Audio => "audio",
         DependencyKind::Embedded => "embedded",
     }
 }

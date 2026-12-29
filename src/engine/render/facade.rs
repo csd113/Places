@@ -1005,7 +1005,7 @@ impl Renderer {
     pub(crate) fn set_player_hands(
         &mut self,
         id: &str,
-        hands: crate::engine::scene::PlayerHands,
+        hands: &crate::engine::scene::PlayerHands,
     ) -> bool {
         self.renderer.set_player_hands(id, hands)
     }

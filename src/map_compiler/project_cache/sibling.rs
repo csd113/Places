@@ -18,8 +18,16 @@ pub(in crate::map_compiler) fn stage_current_sibling(
     staging: &archive::OwnedStaging,
     assets: &AssetInputs,
 ) -> Result<Option<VerifiedSibling>, String> {
+    let sibling = compiler::package_path_for(&folder.root().join(member.source.as_str()));
+    // Opening every ancestor can request directory access even when this
+    // optional build is absent. A metadata miss can only trigger a fresh build.
+    if std::fs::symlink_metadata(&sibling)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        progress::check_cancelled()?;
+        return Ok(None);
+    }
     let result = (|| {
-        let sibling = compiler::package_path_for(&folder.root().join(member.source.as_str()));
         progress::stage(format!(
             "snapshotting Final Build sibling for {}",
             member.id

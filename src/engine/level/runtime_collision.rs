@@ -10,7 +10,7 @@ pub use physics::PhysicalPatch;
 use super::{
     ArchitectureBox, CeilingProfileDef, DEFAULT_WATER_MATERIAL, FlightPart, FloorRect, LevelDef,
     LevelSurfaces, MIN_STRUCTURE_M, ROOM_EDGE_EPS_M, RampSurface, StairSurface, WallAxis,
-    WaterMotionDef, WaterShape, ceiling_y_for_volume,
+    WaterMotionDef, WaterShape, WaterSoundProfile, ceiling_y_for_volume,
 };
 use crate::engine::collision::WallAabb;
 use crate::engine::package::binary::{Reader, Writer};
@@ -2025,6 +2025,7 @@ pub struct WaterVolume {
     pub enabled: bool,
     /// Source controls restored beside compiled collision geometry.
     pub motion: WaterMotionDef,
+    pub sound_profile: Option<WaterSoundProfile>,
 }
 
 impl WaterShape {
@@ -2115,6 +2116,8 @@ impl WaterVolume {
 /// What one point inside a water volume reports to the controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaterSample {
+    /// Sound of the same enabled volume that supplied this contact.
+    pub sound_profile: Option<WaterSoundProfile>,
     /// World Y of the free surface.
     pub surface_y: f32,
     /// World Y of the volume's resolved bottom.
@@ -2263,6 +2266,7 @@ impl WaterVolumes {
                 swimming: def.swimming,
                 enabled: true,
                 motion: def.motion,
+                sound_profile: def.sound_profile,
             });
         }
         Self { volumes }
@@ -2270,9 +2274,10 @@ impl WaterVolumes {
 
     /// Restore source-only controls without changing the collision record layout.
     #[must_use]
-    pub fn with_motion(mut self, level: &LevelDef) -> Self {
+    pub fn with_source_controls(mut self, level: &LevelDef) -> Self {
         for (volume, source) in self.volumes.iter_mut().zip(&level.water) {
             volume.motion = source.motion;
+            volume.sound_profile = source.sound_profile;
         }
         self
     }
@@ -2326,6 +2331,7 @@ impl WaterVolumes {
                 continue;
             }
             return Some(WaterSample {
+                sound_profile: volume.sound_profile,
                 surface_y: volume.surface_y,
                 bottom_y: volume.bottom_y,
                 depth: volume.depth(),
@@ -2513,6 +2519,7 @@ fn read_water_volume(reader: &mut Reader<'_>) -> Result<WaterVolume, String> {
         swimming,
         enabled: true,
         motion: WaterMotionDef::default(),
+        sound_profile: None,
     })
 }
 

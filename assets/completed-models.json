@@ -5850,7 +5850,7 @@
     ]
   },
   "environments/pool/props/pool_bench.glb": {
-    "sha256": "793aafa4f343d027b58926f221ece2ed342ee2f013d94df5a3c6c5250ed48fca",
+    "sha256": "3681da12dce363c1c3c40fd1699e6292c955199dcfcbbeb2740e1b35a49951c9",
     "triangles": 836,
     "texture_edge": 2048,
     "identities": [
@@ -5976,7 +5976,7 @@
     ]
   },
   "environments/pool/props/pool_drain.glb": {
-    "sha256": "3bfffeed861d144bc4a1d5c85ef87e83920ff816edc881e19daca399f11b3581",
+    "sha256": "2bf74aedcc11f3530c8036a8b0f920ea179cdee95d0d7d0271f3289b63887690",
     "triangles": 940,
     "texture_edge": 2048,
     "identities": [

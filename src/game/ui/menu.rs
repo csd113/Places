@@ -1041,6 +1041,7 @@ const fn volume_description(control: AudioVolume) -> &'static str {
         AudioVolume::Effects => "Movement, doors and general effects.",
         AudioVolume::Ambient => "Environmental sounds around you.",
         AudioVolume::PropSound => "Sounds emitted by props, including impacts.",
+        AudioVolume::Music => "Room music. Turn it down to hear the space on its own.",
     }
 }
 

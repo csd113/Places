@@ -3689,9 +3689,9 @@ impl WgpuRenderer {
     pub(crate) fn set_player_hands(
         &mut self,
         id: &str,
-        hands: crate::engine::scene::PlayerHands,
+        hands: &crate::engine::scene::PlayerHands,
     ) -> bool {
-        let grip = hands.held.and_then(|key| self.grip_volume(key));
+        let grip = hands.held.and_then(|load| self.grip_volume(load.key));
         self.characters.set_player_hands(id, hands, grip)
     }
 

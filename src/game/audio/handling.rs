@@ -7,7 +7,6 @@ use glam::Vec3;
 #[derive(Clone, Copy)]
 pub enum Handling {
     Grip,
-    Material(&'static str),
     Touch,
     Release,
     Throw,
@@ -30,7 +29,6 @@ impl Handling {
     pub(crate) fn play(self, system: &mut AudioSystem, position: Option<Vec3>) {
         let (cue, gain, bus, time_domain) = match self {
             Self::Grip => ("hand_grip", 1.0, AudioBus::Prop, TimeDomain::Real),
-            Self::Material(id) => (id, 0.7, AudioBus::Prop, TimeDomain::Real),
             Self::Touch => ("hand_grip", 0.68, AudioBus::Prop, TimeDomain::Real),
             Self::Release => ("hand_release", 1.0, AudioBus::Prop, TimeDomain::Real),
             Self::Throw => ("hand_throw", 1.0, AudioBus::Prop, TimeDomain::Real),

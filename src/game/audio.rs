@@ -4,37 +4,18 @@ use crate::engine::audio::{
     AudioBus, AudioSystem, PerceptionOwner, PlayRequest, SourceId, TimeDomain,
 };
 use crate::engine::door::DoorPhase;
-use crate::engine::level::{LevelDef, LevelSurfaces};
+use crate::engine::level::{
+    LevelDef, LevelSurfaces, RoomAmbience, WaterSample, WaterSoundProfile, WaterVolume,
+};
 use crate::engine::loader::PropCatalog;
-use crate::engine::physics::{ImpactEvent, ImpactRelease, ItemWorld, SurfaceMaterial};
+use crate::engine::physics::{ImpactAudio, ImpactEvent, ImpactRelease, ItemWorld, SurfaceMaterial};
 use glam::{Mat4, Vec3};
 
 pub mod christmas;
 mod handling;
 pub use handling::Handling;
 
-#[must_use]
-pub fn prop_cue(model: &str) -> Option<&'static str> {
-    if crate::engine::physics::prop_fracture::bottle_kind(model).is_some() {
-        None
-    } else if model.contains("rubber_duck") {
-        Some("prop_duck")
-    } else if model.contains("bell") {
-        Some("prop_bell")
-    } else if model.starts_with("arcade:bowling_ball_") {
-        Some("prop_bowling")
-    } else if model.contains("party_cup") {
-        Some("prop_plastic")
-    } else if model.contains("cup") || model.contains("plate") || model.contains("mug") {
-        Some("prop_ceramic")
-    } else if model.contains("bottle") || model.contains("ball") {
-        Some("prop_plastic")
-    } else {
-        None
-    }
-}
-
-pub fn play_impact_cue(audio: &mut AudioSystem, cue: &str, impact: ImpactEvent) -> bool {
+fn play_impact_cue(audio: &mut AudioSystem, cue: &str, impact: ImpactEvent) -> bool {
     let dropped = impact.release == ImpactRelease::Dropped;
     // Ordinary drops preserve their one-metre footstep radius. Let a bottle's
     // quiet glass clink reach the standing player's ears from the floor.
@@ -63,6 +44,40 @@ pub fn play_impact_cue(audio: &mut AudioSystem, cue: &str, impact: ImpactEvent) 
     )
 }
 
+const fn impact_cue(surface: SurfaceMaterial) -> &'static str {
+    match surface {
+        SurfaceMaterial::Wood => "impact_wood",
+        SurfaceMaterial::Metal => "impact_metal",
+        SurfaceMaterial::Glass => "impact_glass",
+        SurfaceMaterial::Carpet
+        | SurfaceMaterial::Grass
+        | SurfaceMaterial::Sand
+        | SurfaceMaterial::Snow => "impact_soft",
+        SurfaceMaterial::Hard | SurfaceMaterial::Gravel | SurfaceMaterial::Water => "impact_hard",
+    }
+}
+
+#[must_use]
+pub fn prop_cue(model: &str) -> Option<&'static str> {
+    if crate::engine::physics::prop_fracture::bottle_kind(model).is_some() {
+        None
+    } else if model.contains("rubber_duck") {
+        Some("prop_duck")
+    } else if model.contains("bell") {
+        Some("prop_bell")
+    } else if model.starts_with("arcade:bowling_ball_") {
+        Some("prop_bowling")
+    } else if model.contains("party_cup") {
+        Some("prop_plastic")
+    } else if model.contains("cup") || model.contains("plate") || model.contains("mug") {
+        Some("prop_ceramic")
+    } else if model.contains("bottle") || model.contains("ball") {
+        Some("prop_plastic")
+    } else {
+        None
+    }
+}
+
 pub fn play_bottle_shatter(audio: &mut AudioSystem, position: Vec3) -> bool {
     audio.play(
         "prop_glass_shatter",
@@ -85,11 +100,13 @@ pub struct WorldAudio {
     mechanisms: handling::Mechanisms,
     elevator_ride: Option<(String, Vec3)>,
     last_feet: Option<Vec3>,
+    swimming: Option<WaterSample>,
+    last_water_sound: Option<std::time::Instant>,
     distance: f32,
     environment_ready: bool,
     christmas: christmas::Props,
     fluorescents: Vec<(usize, Vec3, bool)>,
-    pools: Vec<crate::engine::level::WaterVolumeDef>,
+    nearest_pool: Option<usize>,
     ducts: Vec<DuctSource>,
     environment: [EnvironmentLoop; 4],
     pistol: super::pistol::PistolAudio,
@@ -107,6 +124,8 @@ struct DoorState {
 pub struct PlayerFootstep {
     pub cue: &'static str,
     pub origin: Vec3,
+    contact: Vec3,
+    profile: Option<WaterSoundProfile>,
     pub movement: crate::engine::ai::perception::PlayerMovement,
     pub serial: u64,
 }
@@ -116,11 +135,15 @@ impl PlayerFootstep {
     #[must_use]
     pub fn request(self) -> PlayRequest {
         PlayRequest {
-            position: Some(self.origin),
-            spatial: Some(false),
+            position: Some(self.contact),
+            spatial: Some(true),
+            attenuation: Some([2.0, 24.0]),
             gain: match self.movement {
                 crate::engine::ai::perception::PlayerMovement::Walking => 0.65,
                 crate::engine::ai::perception::PlayerMovement::Crouched => 0.35,
+            } * match self.profile {
+                Some(WaterSoundProfile::QuietPool) => 0.70,
+                None => 1.0,
             },
             time_domain: TimeDomain::Real,
             perception: crate::engine::audio::PerceptionOwner::Gameplay { event: self.serial },
@@ -130,6 +153,51 @@ impl PlayerFootstep {
 }
 
 impl WorldAudio {
+    pub(crate) fn play_prop_impact(
+        &mut self,
+        audio: &mut AudioSystem,
+        game: &mut Game,
+        impact: ImpactEvent,
+        route: ImpactAudio,
+    ) -> bool {
+        if route == ImpactAudio::PistolCasing {
+            return self.play_pistol(audio, super::pistol::Cue::Casing, Some(impact.position));
+        }
+        game.entities_mut().note_guest_impact(impact);
+        if route == ImpactAudio::ReplacedByShatter {
+            return false;
+        }
+        let dropped = impact.release == ImpactRelease::Dropped;
+        let radius = if dropped {
+            1.0
+        } else {
+            impact.strength.clamp(0.0, 1.0) * 8.0
+        };
+        game.entities_mut()
+            .note_stimulus(impact.position, radius, "impact", None);
+        let position = impact.position;
+        let cue = if route == ImpactAudio::BottleGlass {
+            "impact_glass"
+        } else if impact.surface == SurfaceMaterial::Water
+            && game
+                .water
+                .sample(position.x, position.z, position.y - 0.03)
+                .is_some_and(|water| {
+                    water.sound_profile == Some(WaterSoundProfile::QuietPool)
+                        && (water.surface_y - position.y).abs() <= 0.03
+                })
+        {
+            // Only an admitted physical contact at the waterline can replace
+            // this impact. Rendered ripples never publish a sound.
+            "quiet_transition"
+        } else if dropped {
+            footstep_cue(impact.surface)
+        } else {
+            impact_cue(impact.surface)
+        };
+        play_impact_cue(audio, cue, impact)
+    }
+
     pub fn play_pistol(
         &mut self,
         system: &mut AudioSystem,
@@ -216,6 +284,7 @@ impl WorldAudio {
 
     pub const fn reset_movement(&mut self) {
         self.last_feet = None;
+        self.swimming = None;
         self.distance = 0.0;
     }
 
@@ -225,6 +294,8 @@ impl WorldAudio {
         self.mechanisms = handling::Mechanisms::default();
         self.elevator_ride = None;
         self.reset_movement();
+        self.nearest_pool = None;
+        self.last_water_sound = None;
         self.christmas.restart_playback();
         self.environment = Default::default();
         self.pistol = super::pistol::PistolAudio::default();
@@ -268,91 +339,127 @@ impl WorldAudio {
                 )
             })
             .collect();
-        self.pools.clone_from(&level.water);
+        self.nearest_pool = None;
         self.ducts = duct_sources(level, catalog);
         self.christmas.prepare(level);
         self.environment_ready = true;
     }
 
-    pub fn update_environment(&mut self, listener: Vec3, delta: f32, system: &mut AudioSystem) {
-        // One voice per family, irrespective of fixture/pool/duct count. Nearest
-        // points and preallocated controls avoid per-frame vectors or restarts.
+    pub fn update_environment(
+        &mut self,
+        game: &Game,
+        listener: Vec3,
+        delta: f32,
+        system: &mut AudioSystem,
+    ) {
+        // Air follows the listening space. A cinematic camera cannot change the
+        // player's programme or restart it at a cut.
+        let (air, music) = system.room_audio_at(listener);
+        system.set_music(if listener == game.player_position {
+            music
+        } else {
+            system.room_audio_at(game.player_position).1
+        });
         let fluorescent = nearest(
             listener,
             self.fluorescents
                 .iter()
                 .filter_map(|(_, position, on)| on.then_some(*position)),
         );
-        let pool = nearest(
-            listener,
-            self.pools.iter().map(|water| water_point(water, listener)),
-        );
-        let room = nearest(listener, fluorescent.into_iter().chain(pool));
+        let water = nearest_water(game.water.volumes(), listener, self.nearest_pool);
+        self.nearest_pool = water.map(|point| point.index);
+        let pool = water.map(|point| point.position);
+        let profile = water.and_then(|point| point.profile);
+        let room = match air {
+            Some(RoomAmbience::QuietAir) => Some(listener),
+            None => nearest(listener, fluorescent.into_iter().chain(pool)),
+        };
         let duct = nearest(
             listener,
             self.ducts.iter().map(|duct| duct.nearest(listener)),
         );
-        for ((voice, spec), candidate) in
-            self.environment
-                .iter_mut()
-                .zip(ENVIRONMENT)
-                .zip([fluorescent, pool, room, duct])
-        {
-            let target =
-                candidate.filter(|point| point.distance_squared(listener) < spec.far * spec.far);
-            let blend = 1.0 - (-delta.clamp(0.0, 0.1) / 0.35).exp();
-            voice.gain =
-                (if target.is_some() { 1.0 } else { 0.0 } - voice.gain).mul_add(blend, voice.gain);
-            if let Some(position) = target {
-                voice.position = Some(if spec.cue == HVAC_CUE {
-                    // Never sweep the sound anchor through empty space
-                    // when the nearest duct changes.
-                    position
-                } else {
-                    voice
-                        .position
-                        .map_or(position, |old| old.lerp(position, blend))
-                });
-            }
-            if !voice.active
-                && let Some(position) = target
-            {
-                voice.active = system.play(
-                    spec.cue,
-                    PlayRequest {
-                        source: Some(spec.source),
-                        position: Some(position),
-                        direction: None,
-                        spatial: Some(true),
-                        looping: Some(true),
-                        gain: voice.gain,
-                        attenuation: Some([spec.near, spec.far]),
-                        time_domain: TimeDomain::Real,
-                        bus: AudioBus::Ambient,
-                        perception: crate::engine::audio::PerceptionOwner::Playback,
-                        cursor_seconds: 0.0,
-                        replacement_fade: 0.0,
-                    },
-                );
-            }
-            if voice.active {
-                system.set_source_gain(spec.source, voice.gain);
-                if target.is_none() && voice.gain < 0.001 {
-                    system.stop_source(spec.source);
-                    *voice = EnvironmentLoop::default();
-                }
-            }
+        let targets = [
+            (Environment::Fluorescent, fluorescent),
+            (Environment::Water(profile), pool),
+            (Environment::Room(air), room),
+            (Environment::Duct, duct),
+        ];
+        for (voice, (selection, position)) in self.environment.iter_mut().zip(targets) {
+            voice.update(system, listener, selection, position, delta);
         }
     }
 
-    pub fn footstep(&mut self, game: &mut Game, items: &ItemWorld) -> Option<PlayerFootstep> {
+    fn update_swimming(&mut self, game: &mut Game, feet: Vec3, system: &mut AudioSystem) {
+        let middle = game.body_height().mul_add(0.5, feet.y);
+        let current = game
+            .water
+            .sample(feet.x, feet.z, middle)
+            .filter(|sample| game.deep_water_under(Some(*sample)));
+        let previous = std::mem::replace(&mut self.swimming, current);
+        let Some(prior_feet) = self.last_feet else {
+            return;
+        };
+        if prior_feet.distance_squared(feet) > 1.0
+            || previous.is_some() == current.is_some()
+            || self
+                .last_water_sound
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_millis(750))
+        {
+            return;
+        }
+        // The exit can already be on dry deck. Keep the actual waterline and
+        // sound profile of the bath just left.
+        let Some(water) = current.or(previous) else {
+            return;
+        };
+        let entering = current.is_some();
+        let wet = if entering { feet } else { prior_feet };
+        // Keep the original 24 m × 0.38 × 0.70/0.45 hearing distances
+        // independent of the recording, device, listener and volume sliders.
+        let radius = if entering { 6.384 } else { 4.104 };
+        game.entities_mut()
+            .note_stimulus(Vec3::new(feet.x, middle, feet.z), radius, "sound", None);
+        let (cue, gain) = match water.sound_profile {
+            Some(WaterSoundProfile::QuietPool) => {
+                ("quiet_transition", if entering { 0.40 } else { 0.25 })
+            }
+            None => ("water_transition", if entering { 0.70 } else { 0.45 }),
+        };
+        self.last_water_sound = Some(std::time::Instant::now());
+        let _played = system.play(
+            cue,
+            PlayRequest {
+                position: Some(Vec3::new(wet.x, water.surface_y + 0.03, wet.z)),
+                spatial: Some(true),
+                attenuation: Some([2.0, 24.0]),
+                gain,
+                time_domain: TimeDomain::Real,
+                perception: PerceptionOwner::Gameplay {
+                    event: game.frame_count(),
+                },
+                ..PlayRequest::default()
+            },
+        );
+    }
+
+    pub fn footstep(
+        &mut self,
+        game: &mut Game,
+        items: &ItemWorld,
+        system: &mut AudioSystem,
+    ) -> Option<PlayerFootstep> {
         let feet = Vec3::new(
             game.player_position.x,
             game.feet_y(),
             game.player_position.z,
         );
+        if game.noclip_enabled() {
+            self.reset_movement();
+            return None;
+        }
+        self.update_swimming(game, feet, system);
         let last_position = self.last_feet.replace(feet);
-        if game.noclip_enabled() || game.is_climbing() || game.is_swimming() || !game.grounded {
+        if game.is_climbing() || game.is_swimming() || self.swimming.is_some() || !game.grounded {
             self.distance = 0.0;
             return None;
         }
@@ -373,12 +480,19 @@ impl WorldAudio {
             return None;
         }
         self.distance %= stride;
-        let surface = if game.water.sample(feet.x, feet.z, feet.y + 0.05).is_some() {
-            SurfaceMaterial::Water
-        } else {
-            items
-                .floor_material_at(feet)
-                .map_or(SurfaceMaterial::Hard, SurfaceMaterial::from_material_id)
+        let water = game
+            .water
+            .sample(feet.x, feet.z, feet.y + 0.05)
+            .filter(|sample| feet.y + 0.05 >= sample.bottom_y);
+        let profile = water.and_then(|sample| sample.sound_profile);
+        let cue = match profile {
+            Some(WaterSoundProfile::QuietPool) => "quiet_wade",
+            None if water.is_some() => "footstep_water",
+            None => footstep_cue(
+                items
+                    .floor_material_at(feet)
+                    .map_or(SurfaceMaterial::Hard, SurfaceMaterial::from_material_id),
+            ),
         };
         let movement = if game.is_crouched() {
             crate::engine::ai::perception::PlayerMovement::Crouched
@@ -387,9 +501,24 @@ impl WorldAudio {
         };
         let origin = Vec3::new(feet.x, game.body_height().mul_add(0.5, feet.y), feet.z);
         let serial = game.entities_mut().note_player_footstep(origin, movement);
+        // A just-played swim exit covers this wet contact, but hearing and
+        // stride still advance even if its audible duplicate is suppressed.
+        if water.is_some()
+            && self
+                .last_water_sound
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_millis(250))
+        {
+            return None;
+        }
         Some(PlayerFootstep {
-            cue: footstep_cue(surface),
+            cue,
             origin,
+            contact: Vec3::new(
+                feet.x,
+                water.map_or(feet.y, |sample| sample.surface_y) + 0.08,
+                feet.z,
+            ),
+            profile,
             movement,
             serial,
         })
@@ -450,55 +579,117 @@ impl WorldAudio {
         if source == ELEVATOR_RIDE_SOURCE {
             return self.elevator_ride.as_ref().map(|(_, position)| *position);
         }
-        ENVIRONMENT
+        self.environment
             .iter()
-            .position(|spec| spec.source == source)
-            .and_then(|index| self.environment.get(index))
+            .find(|voice| voice.playing.is_some_and(|bed| bed.source() == source))
             .and_then(|voice| voice.position)
     }
 }
 
 #[derive(Default)]
 struct EnvironmentLoop {
+    playing: Option<Environment>,
     position: Option<Vec3>,
+    /// Normalized envelope. Recording trims are applied exactly once on output.
     gain: f32,
-    active: bool,
 }
 
-struct EnvironmentSpec {
-    cue: &'static str,
-    source: SourceId,
-    near: f32,
-    far: f32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Environment {
+    Fluorescent,
+    Water(Option<WaterSoundProfile>),
+    Room(Option<RoomAmbience>),
+    Duct,
 }
-// Engine entity keys occupy the regular identity space. These four private
-// application sources are resolved here instead of the authored-entity seam.
-const ENVIRONMENT: [EnvironmentSpec; 4] = [
-    EnvironmentSpec {
-        cue: "fluorescent_buzz",
-        source: SourceId(u64::MAX),
-        near: 0.5,
-        far: 6.5,
-    },
-    EnvironmentSpec {
-        cue: "pool_lapping",
-        source: SourceId(u64::MAX - 1),
-        near: 1.5,
-        far: 11.0,
-    },
-    EnvironmentSpec {
-        cue: "empty_room",
-        source: SourceId(u64::MAX - 2),
-        near: 4.0,
-        far: 18.0,
-    },
-    EnvironmentSpec {
-        cue: HVAC_CUE,
-        source: SourceId(u64::MAX - 3),
-        near: 0.75,
-        far: 8.0,
-    },
-];
+
+impl Environment {
+    // These stable owners are disjoint from the authored-entity identity space.
+    const fn source(self) -> SourceId {
+        SourceId(match self {
+            Self::Fluorescent => u64::MAX,
+            Self::Water(_) => u64::MAX - 1,
+            Self::Room(_) => u64::MAX - 2,
+            Self::Duct => u64::MAX - 3,
+        })
+    }
+
+    const fn recording(self) -> (&'static str, Option<[f32; 2]>) {
+        match self {
+            Self::Fluorescent => ("fluorescent_buzz", Some([0.5, 6.5])),
+            Self::Water(None) => ("pool_lapping", Some([1.5, 11.0])),
+            Self::Water(Some(WaterSoundProfile::QuietPool)) => ("quiet_pool", Some([1.25, 7.0])),
+            Self::Room(None) => ("empty_room", Some([4.0, 18.0])),
+            Self::Room(Some(RoomAmbience::QuietAir)) => ("quiet_air", None),
+            Self::Duct => (HVAC_CUE, Some([0.75, 8.0])),
+        }
+    }
+
+    const fn gain(self, envelope: f32) -> f32 {
+        if matches!(self, Self::Water(Some(WaterSoundProfile::QuietPool))) {
+            envelope * 0.20
+        } else {
+            envelope
+        }
+    }
+}
+
+impl EnvironmentLoop {
+    fn update(
+        &mut self,
+        system: &mut AudioSystem,
+        listener: Vec3,
+        selection: Environment,
+        position: Option<Vec3>,
+        delta: f32,
+    ) {
+        let (cue, attenuation) = selection.recording();
+        let target = position.filter(|point| {
+            attenuation.is_none_or(|[_, far]| point.distance_squared(listener) < far * far)
+        });
+        let changing = self.playing.is_some_and(|current| current != selection);
+        let audible = target.is_some() && !changing;
+        // Briefly fade through silence when changing recordings. Keep advancing
+        // the existing cursor on ties, adjoining shelves and reversals.
+        let seconds = if changing { 0.045 } else { 0.35 };
+        let blend = 1.0 - (-delta.clamp(0.0, 0.1) / seconds).exp();
+        self.gain = (f32::from(u8::from(audible)) - self.gain).mul_add(blend, self.gain);
+        if let Some(point) = target.filter(|_| !changing) {
+            // Water and ducts must stay on a real surface, including when the
+            // closest point jumps across dry deck between disjoint basins.
+            self.position = Some(match selection {
+                Environment::Duct | Environment::Water(_) | Environment::Room(Some(_)) => point,
+                Environment::Fluorescent | Environment::Room(None) => {
+                    self.position.map_or(point, |old| old.lerp(point, blend))
+                }
+            });
+        }
+        if let Some(current) = self.playing {
+            if !audible && self.gain < 0.001 {
+                system.stop_source(current.source());
+                *self = Self::default();
+            } else {
+                system.set_source_gain(current.source(), current.gain(self.gain));
+            }
+        } else if audible
+            && system.play(
+                cue,
+                PlayRequest {
+                    source: Some(selection.source()),
+                    position: self.position,
+                    spatial: Some(attenuation.is_some()),
+                    looping: Some(true),
+                    gain: selection.gain(self.gain),
+                    attenuation,
+                    time_domain: TimeDomain::Real,
+                    bus: AudioBus::Ambient,
+                    ..PlayRequest::default()
+                },
+            )
+        {
+            self.playing = Some(selection);
+        }
+    }
+}
 
 /// Immutable acoustic envelope using the same transform as the rendered stock.
 /// The fitted box handles either horizontal direction and vertical up/down.
@@ -548,21 +739,57 @@ fn nearest(listener: Vec3, points: impl Iterator<Item = Vec3>) -> Option<Vec3> {
     })
 }
 
-fn water_point(water: &crate::engine::level::WaterVolumeDef, listener: Vec3) -> Vec3 {
-    if let Some(radius) = water.radius {
-        let centre = Vec3::new(water.x + radius, water.surface_y, water.z + radius);
-        let offset = Vec3::new(listener.x - centre.x, 0.0, listener.z - centre.z);
-        let bounded = offset.clamp_length_max(radius);
-        return Vec3::new(centre.x + bounded.x, centre.y, centre.z + bounded.z);
+#[derive(Clone, Copy)]
+struct WaterPoint {
+    index: usize,
+    position: Vec3,
+    profile: Option<WaterSoundProfile>,
+}
+
+fn nearest_water(
+    volumes: &[WaterVolume],
+    listener: Vec3,
+    previous: Option<usize>,
+) -> Option<WaterPoint> {
+    let point = |(index, volume): (usize, &WaterVolume)| WaterPoint {
+        index,
+        position: water_point(volume, listener),
+        profile: volume.sound_profile,
+    };
+    let closest = volumes
+        .iter()
+        .enumerate()
+        .filter(|(_, volume)| volume.enabled)
+        .map(point)
+        .min_by(|a, b| {
+            a.position
+                .distance_squared(listener)
+                .total_cmp(&b.position.distance_squared(listener))
+        })?;
+    if let Some(index) = previous
+        && index != closest.index
+        && let Some(volume) = volumes.get(index).filter(|v| v.enabled)
+    {
+        let last = point((index, volume));
+        // A centimetre of hysteresis stops roundoff at seams swapping owners.
+        if last.position.distance(listener) <= closest.position.distance(listener) + 0.01 {
+            return Some(last);
+        }
+    }
+    Some(closest)
+}
+
+fn water_point(water: &WaterVolume, listener: Vec3) -> Vec3 {
+    if water.radius > 0.0 {
+        let (x, z) = water.center();
+        let offset = Vec3::new(listener.x - x, 0.0, listener.z - z);
+        let bounded = offset.clamp_length_max(water.radius);
+        return Vec3::new(x + bounded.x, water.surface_y, z + bounded.z);
     }
     Vec3::new(
-        listener
-            .x
-            .clamp(water.x, water.x + water.width.unwrap_or(0.0)),
+        listener.x.clamp(water.x0, water.x1),
         water.surface_y,
-        listener
-            .z
-            .clamp(water.z, water.z + water.depth.unwrap_or(0.0)),
+        listener.z.clamp(water.z0, water.z1),
     )
 }
 

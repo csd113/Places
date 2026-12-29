@@ -82,6 +82,10 @@ enum Kind {
     Json,
     Number,
     Text,
+    Choice {
+        options: &'static [&'static str],
+        fallback: &'static str,
+    },
     Bool,
     Level,
     Arrival,
@@ -118,6 +122,19 @@ const fn flag(path: &'static str, label: &'static str, default: &'static str) ->
         default,
     }
 }
+const fn choice(
+    path: &'static str,
+    label: &'static str,
+    options: &'static [&'static str],
+    fallback: &'static str,
+) -> Field {
+    Field {
+        path: Cow::Borrowed(path),
+        label,
+        kind: Kind::Choice { options, fallback },
+        default: "",
+    }
+}
 impl Tool {
     const fn title(self) -> &'static str {
         match self {
@@ -132,7 +149,7 @@ impl Tool {
             Self::Glazing => "Glazed window / storefront lite",
             Self::EmptyWindow => "Add empty window",
             Self::RailPath => "Railing / fence path",
-            Self::Tunnel => "Crouch tunnel",
+            Self::Tunnel => "Passage / crouch tunnel",
             Self::Column => "Rectangular pillar",
             Self::Pillar => "Circular pillar",
             Self::ArcWall => "Curved wall",
@@ -299,12 +316,14 @@ impl Tool {
                 text("/post_material", "Post material", ""),
                 text("/glass", "Glass infill / blank = open railing", ""),
             ],
-            Self::Water => water_fields(),
+            Self::Water => water_fields("2"),
             Self::Sky | Self::Weather | Self::Sun => self.environment_fields(),
             Self::Ceiling => vec![
                 text("/ceiling/kind", "Ceiling: flat / open", "flat"),
                 number("/acoustics/wet", "Room reflections 0..0.5", "0.18"),
                 number("/acoustics/decay_scale", "Decay multiplier 0.25..2", "1"),
+                choice("/ambience", "Room ambience", &["quiet_air"], "Automatic"),
+                choice("/music", "Music", &["pool_spa_01"], "Off"),
             ],
             Self::AcousticMaterial => vec![
                 text("/material", "Existing material ID", "core:carpet_beige_01"),
@@ -423,12 +442,12 @@ impl Tool {
     }
 }
 
-fn water_fields() -> Vec<Field> {
+fn water_fields(extent: &'static str) -> Vec<Field> {
     vec![
         number("/x", "X", "0"),
         number("/z", "Z", "0"),
-        number("/width", "Width m / blank circle", "2"),
-        number("/depth", "Depth m / blank circle", "2"),
+        number("/width", "Width m / blank circle", extent),
+        number("/depth", "Depth m / blank circle", extent),
         number("/surface_y", "World surface Y", "-0.2"),
         number("/bottom_y", "World bottom Y / auto", ""),
         flag("/swimming", "Swimming", "true"),
@@ -445,6 +464,7 @@ fn water_fields() -> Vec<Field> {
             "Flow yaw: 0 north, 90 east",
             "0",
         ),
+        choice("/sound_profile", "Water sounds", &["quiet_pool"], "Default"),
     ]
 }
 
@@ -562,6 +582,7 @@ impl Draft {
                 original
                     .as_ref()
                     .and_then(|record| record.pointer(&field.path))
+                    .filter(|v| !v.is_null() || !matches!(tool, Tool::Ceiling | Tool::Water))
             };
             let content = derived.as_ref().or(source_value).map_or_else(
                 || field.default.into(),
@@ -734,15 +755,30 @@ impl Draft {
                 .unwrap_or_else(|| serde_json::json!({}))
         };
         for (field, content) in &self.fields {
+            // Changing a sound must leave omitted optical, geometry and
+            // acoustic defaults alone, including the extents of a disc.
+            if matches!(self.tool, Tool::Ceiling | Tool::Water)
+                && content == field.default
+                && self
+                    .original
+                    .as_ref()
+                    .is_some_and(|source| source.pointer(&field.path).is_none_or(Value::is_null))
+            {
+                continue;
+            }
             let value = if content.trim().is_empty() {
                 None
             } else {
                 Some(match field.kind {
                     Kind::Json => serde_json::from_str(content)
                         .map_err(|e| format!("{}: {e}", field.label))?,
-                    Kind::Text | Kind::Level | Kind::Arrival => {
-                        Value::String(content.trim().into())
+                    Kind::Text
+                    | Kind::Choice {
+                        options: _,
+                        fallback: _,
                     }
+                    | Kind::Level
+                    | Kind::Arrival => Value::String(content.trim().into()),
                     Kind::Number | Kind::InitialStop => {
                         let value: Value = serde_json::from_str(content)
                             .map_err(|_error| format!("{} needs a finite number", field.label))?;
@@ -1186,6 +1222,21 @@ impl App {
                 return Ok(());
             }
             if let Some((field, value)) = draft.fields.get_mut(index)
+                && let Kind::Choice {
+                    options,
+                    fallback: _,
+                } = field.kind
+            {
+                let next = options
+                    .iter()
+                    .position(|option| *option == value.as_str())
+                    .map_or(0, |current| current.saturating_add(1));
+                value.clear();
+                if let Some(option) = options.get(next) {
+                    value.push_str(option);
+                }
+                draft.active = None;
+            } else if let Some((field, value)) = draft.fields.get_mut(index)
                 && field.path.as_ref() == "/trim/placement"
             {
                 *value = match value.as_str() {
@@ -1622,6 +1673,10 @@ fn form_fields(tool: Tool, record: Option<&Value>) -> Vec<Field> {
         elevators::fields(record)
     } else if tool == Tool::Route {
         route_fields(record)
+    } else if tool == Tool::Water
+        && record.and_then(|r| r.get("shape")).and_then(Value::as_str) == Some("circle")
+    {
+        water_fields("")
     } else {
         tool.fields()
     }

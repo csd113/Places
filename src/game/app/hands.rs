@@ -3,7 +3,7 @@ use crate::game::{player_model::HandAction, tools::EquippedTool};
 
 impl FrameLoop<'_> {
     pub(super) fn sync_player_hands(&mut self, tool: EquippedTool, delta: f32) -> HandAction {
-        let held = self.items.world.held();
+        let held = self.items.world.held_grip();
         let action = HandAction::sample(self.game, held, tool, delta);
         let local =
             self.bench.camera_position_override().is_none() && !self.cinematic_controls_blocked();
@@ -16,7 +16,7 @@ impl FrameLoop<'_> {
         );
         let shareable = action.valid(tool, targets.eye);
         if !shareable {
-            targets.animated_bounds = held.and_then(|key| self.items.world.body_bounds(key));
+            targets.animated_bounds = held.and_then(|(key, _)| self.items.world.body_bounds(key));
         }
         let allowed = self.game.app_state() == AppState::Playing
             && local
@@ -41,7 +41,7 @@ impl FrameLoop<'_> {
             .pose_hands(self.renderer, targets, view);
         if let Some(id) = self.console_runtime.representation.mannequin_id() {
             targets.local = local && !self.console_runtime.representation.is_third_person();
-            let _posed = self.renderer.set_player_hands(id, targets);
+            let _posed = self.renderer.set_player_hands(id, &targets);
         }
         // Console-only props have no replica at the other end of the link.
         if shareable {
@@ -74,7 +74,6 @@ impl FrameLoop<'_> {
         self.items.carry.sync_replicas(
             self.renderer,
             &self.items.world,
-            self.game.entities(),
             remote_scene
                 .into_iter()
                 .flat_map(crate::game::multiplayer::scene::RemoteScene::carried),

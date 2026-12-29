@@ -145,10 +145,19 @@ pub(crate) struct LadderGrip {
     pub half_width: f32,
 }
 
+/// Stable player contact frame for the duration of one hold. The visible
+/// object supplies the current pose independently on every client.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlayerGrip {
+    pub key: u64,
+    pub aligned: glam::Quat,
+}
+
 /// Visual targets never feed movement, interaction rays or gameplay sockets.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct PlayerHands {
-    pub held: Option<u64>,
+    pub held: Option<PlayerGrip>,
     /// Only session-created animated items lack a dynamic mesh section.
     pub animated_bounds: Option<(glam::Vec3, glam::Vec3)>,
     pub local: bool,

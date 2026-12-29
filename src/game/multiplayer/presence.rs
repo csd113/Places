@@ -400,7 +400,7 @@ impl Presence {
             if delta <= 0.0 {
                 targets.background_step = frame_time.as_secs_f32().min(0.1);
             }
-            let _applied = renderer.set_player_hands(model, targets);
+            let _applied = renderer.set_player_hands(model, &targets);
             if waves_active {
                 let started = start_wave && MannequinFit::wave(renderer, model);
                 // A background Playing window still presents a live peer.

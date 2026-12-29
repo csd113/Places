@@ -8280,11 +8280,17 @@ https://polyhaven.com/a/interior_tiles
 Fitted from the native 16K diffuse for the original 10 x 10, 1.5 m deck
 repeat. The same 2048 x 2048 colour sheet serves dry and wet materials.
   assets/environments/pool/textures/floors/pool_tile_deck_01.webp
+Places authored the dry deck's tile bevels and shallow grout to the
+measured joint spacing of this colour sheet.
+  assets/environments/pool/textures/floors/pool_tile_deck_normal_01.webp
 
 Tiles133A by ambientCG
 https://ambientcg.com/a/Tiles133A
 Adapted 2048 x 2048 color WebP (10 x 10 tile crop from the 8K source):
   assets/environments/pool/textures/walls/pool_tile_wall_01.webp (graded to match the original wall)
+Places authored the glazed wall's tile bevels to the joint centres and
+widths of the fitted colour sheet.
+  assets/environments/pool/textures/walls/pool_tile_wall_normal_01.webp
 
 Tiles107 by ambientCG
 https://ambientcg.com/a/Tiles107
@@ -8656,9 +8662,13 @@ https://ambientcg.com/a/Plastic010
 https://ambientcg.com/a/Fabric030
 https://ambientcg.com/a/Rubber001
 
-Separate Pool bench surface: native Plastic010 colour detail, fitted in place
-to the original charcoal palette and ten slat divisions.
+The Pool bench uses a separate charcoal adaptation of Plastic010.
+Places removed the painted crossbands with OpenAI image editing and
+matched the colour to the original resin. All four boards retain their
+original UVs.
   assets/environments/pool/props/pool_bench_charcoal.webp
+  assets/environments/pool/props/pool_bench.glb
+
 The potted plant retains its original leaf silhouette, UVs and two greens;
 the vein lines use original Places vector artwork.
   assets/environments/pool/props/pool_pointed_leaves.webp

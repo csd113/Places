@@ -79,7 +79,25 @@ impl Session {
                 );
                 self.status = if picked {
                     self.game.cancel_hand_gesture();
-                    self.physics.play_pickup(audio, key);
+                    let model = self
+                        .physics
+                        .authored
+                        .iter()
+                        .find_map(|(body, _, model)| (*body == key).then_some(model.as_str()));
+                    if let Some(cue) = model.and_then(crate::game::audio::prop_cue) {
+                        let _played = audio.play(
+                            cue,
+                            PlayRequest {
+                                position: self.physics.world.body_center(key),
+                                gain: 0.7,
+                                time_domain: TimeDomain::Real,
+                                bus: crate::engine::audio::AudioBus::Prop,
+                                ..PlayRequest::default()
+                            },
+                        );
+                    } else {
+                        Handling::Grip.play(audio, self.physics.world.body_center(key));
+                    }
                     format!(
                         "Picked up item. {} drops. Left click throws.",
                         self.settings.bindings.interact

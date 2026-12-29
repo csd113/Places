@@ -3,9 +3,15 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+mod openings;
+mod rooms;
+
+use crate::engine::assets::AssetCatalog;
 use crate::engine::collision::{DoorCollider, WallAabb};
 use crate::engine::door::DoorRuntime;
-use crate::engine::level::{LevelDef, LevelSurfaces, RoomDef, WallAxis, WallDef, WallSlice};
+use crate::engine::level::{LevelDef, LevelSurfaces, MusicId, RoomAmbience, WallAxis};
+use openings::Opening;
+use rooms::{Cell, Room, RoomBuilder};
 
 /// Material absorption in low/mid/high bands and sound transmitted by a solid.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -23,6 +29,30 @@ impl Default for AcousticMaterial {
     }
 }
 impl AcousticMaterial {
+    const CERAMIC: Self = Self {
+        absorption: [0.02, 0.04, 0.08],
+        transmission: 0.2,
+    };
+
+    fn tagged(tags: &[String]) -> Option<Self> {
+        tags.iter().find_map(|tag| match tag.as_str() {
+            "acoustic:ceramic" => Some(Self::CERAMIC),
+            "acoustic:plaster" => Some(Self {
+                absorption: [0.05, 0.07, 0.1],
+                transmission: 0.16,
+            }),
+            "acoustic:cloth" => Some(Self {
+                absorption: [0.1, 0.38, 0.68],
+                transmission: 0.75,
+            }),
+            "acoustic:furniture" => Some(Self {
+                absorption: [0.05, 0.09, 0.14],
+                transmission: 0.3,
+            }),
+            _ => None,
+        })
+    }
+
     /// Backward-compatible surface defaults; explicit material IDs override these.
     #[must_use]
     pub fn for_id(id: &str) -> Self {
@@ -37,10 +67,7 @@ impl AcousticMaterial {
             || name.contains("glass")
             || name.contains("marble")
         {
-            Self {
-                absorption: [0.02, 0.04, 0.08],
-                transmission: 0.2,
-            }
+            Self::CERAMIC
         } else if name.contains("wood") {
             Self {
                 absorption: [0.15, 0.12, 0.2],
@@ -145,6 +172,8 @@ pub struct RoomResponse {
     pub decay_seconds: f32,
     pub damping: f32,
     pub size: [f32; 3],
+    /// Round-trip metres to nearby reflecting faces, including the local roof.
+    pub early_paths: [f32; 3],
 }
 struct Surface {
     bounds: WallAabb,
@@ -158,13 +187,6 @@ struct Node {
     range: std::ops::Range<usize>,
     children: Option<[usize; 2]>,
 }
-struct Room {
-    bounds: WallAabb,
-    response: RoomResponse,
-    volume: f32,
-    absorption_area: f32,
-    scale: f32,
-}
 
 /// Immutable BVH plus bounded dynamic door poses, rebuilt only on map install.
 pub struct AcousticScene {
@@ -173,6 +195,10 @@ pub struct AcousticScene {
     doors: Vec<Option<DoorCollider>>,
     elevators: Vec<DoorCollider>,
     rooms: Vec<Room>,
+    cells: Vec<Cell>,
+    cell_nodes: Vec<Node>,
+    openings: Vec<Opening>,
+    pub(super) audio: super::LevelAudio,
     door_closed: Vec<f32>,
     pub revision: u64,
 }
@@ -184,15 +210,37 @@ impl Default for AcousticScene {
             doors: Vec::new(),
             elevators: Vec::new(),
             rooms: Vec::new(),
+            cells: Vec::new(),
+            cell_nodes: Vec::new(),
+            openings: Vec::new(),
+            audio: super::LevelAudio::default(),
             door_closed: Vec::new(),
             revision: 1,
         }
     }
 }
 impl AcousticScene {
-    /// Build once from the same sliced wall solids used by collision.
+    /// Resolve geometry and authored materials without a live asset catalog.
     #[must_use]
     pub fn build(level: &LevelDef) -> Self {
+        Self::from_geometry(level, None, true)
+    }
+
+    /// Gameplay visibility needs the identical blockers, without installing
+    /// listening areas, room connections or authored playback selections.
+    #[must_use]
+    pub(crate) fn for_visibility(level: &LevelDef) -> Self {
+        Self::from_geometry(level, None, false)
+    }
+
+    /// Build playback-only room ownership and material responses alongside
+    /// the ordinary blocker geometry. Gameplay visibility keeps its own path.
+    #[must_use]
+    pub fn for_playback(level: &LevelDef, assets: &AssetCatalog) -> Self {
+        Self::from_geometry(level, Some(assets), true)
+    }
+
+    fn from_geometry(level: &LevelDef, assets: Option<&AssetCatalog>, playback: bool) -> Self {
         let mut scene = Self::default();
         let surfaces = LevelSurfaces::new(level);
         let material = |id: &str| {
@@ -201,11 +249,16 @@ impl AcousticScene {
                 .iter()
                 .find(|entry| entry.material == id)
                 .map_or_else(
-                    || AcousticMaterial::for_id(id),
+                    || {
+                        assets
+                            .and_then(|catalog| catalog.material(id))
+                            .and_then(|entry| AcousticMaterial::tagged(&entry.tags))
+                            .unwrap_or_else(|| AcousticMaterial::for_id(id))
+                    },
                     AcousticMaterialDef::properties,
                 )
         };
-        scene.build_walls_and_rooms(level, &surfaces, &material);
+        let mut rooms = scene.build_walls_and_rooms(level, &surfaces, &material, playback);
         // Reuse canonical cutout-aware architecture and authored solid-prop
         // proxies, without duplicating the material-bearing wall slices above.
         let mut known: std::collections::BTreeSet<_> = scene
@@ -222,26 +275,35 @@ impl AcousticScene {
                 });
             }
         }
-        append_horizontals(&mut scene.surfaces, level, &surfaces, &material);
+        append_horizontals(&mut scene, &mut rooms, level, &surfaces, &material);
         if !scene.surfaces.is_empty() {
-            let _root = build_node(&mut scene.nodes, &mut scene.surfaces, 0);
+            let _root = build_node(&mut scene.nodes, &mut scene.surfaces, 0, |surface| {
+                surface.bounds
+            });
         }
-        scene.doors = level
-            .doors
-            .iter()
-            .map(|def| Some(DoorRuntime::new(def, level).collider()))
-            .collect();
-        scene.door_closed = level
-            .doors
-            .iter()
-            .map(|def| {
-                1.0 - DoorRuntime::new(def, level)
-                    .angle()
-                    .to_radians()
-                    .sin()
-                    .abs()
-            })
-            .collect();
+        let mut closed = Vec::new();
+        for def in &level.doors {
+            let door = DoorRuntime::new(def, level);
+            scene.doors.push(door.has_leaf().then(|| door.collider()));
+            scene.door_closed.push(closure(&door));
+            if playback {
+                closed.push(door.closed_collider());
+            }
+        }
+        if playback {
+            scene.audio.include(level);
+            if !scene.cells.is_empty() {
+                let _root = build_node(&mut scene.cell_nodes, &mut scene.cells, 0, |cell| {
+                    cell.bounds
+                });
+            }
+            rooms::add_contents(&mut rooms, level, &surfaces, assets, &material);
+            scene.rooms = rooms
+                .into_iter()
+                .map(|room| room.finish(level, &material))
+                .collect();
+            scene.connect_rooms(level, &surfaces, &closed);
+        }
         let elevators: Vec<_> = level
             .elevators
             .iter()
@@ -252,16 +314,18 @@ impl AcousticScene {
         scene
     }
 
-    fn build_walls_and_rooms(
+    fn build_walls_and_rooms<'a>(
         &mut self,
         level: &LevelDef,
-        surfaces: &LevelSurfaces<'_>,
+        surfaces: &LevelSurfaces<'a>,
         material: &impl Fn(&str) -> AcousticMaterial,
-    ) {
+        playback: bool,
+    ) -> Vec<RoomBuilder<'a>> {
         let default_wall = material(&level.defaults.wall);
         let mut rooms: Vec<_> = surfaces
             .rooms()
             .iter()
+            .filter(|_| playback)
             .map(|room| RoomBuilder::new(room, level, material, default_wall))
             .collect();
         for wall in &level.walls {
@@ -309,10 +373,7 @@ impl AcousticScene {
                 }
             }
         }
-        self.rooms = rooms
-            .into_iter()
-            .map(|room| room.finish(level, material))
-            .collect();
+        rooms
     }
 
     /// Updates exact oriented leaves and invalidates cached paths on a pose change.
@@ -323,7 +384,7 @@ impl AcousticScene {
             .zip(&mut self.door_closed)
             .zip(doors.iter())
         {
-            *closed = 1.0 - door.angle().to_radians().sin().abs();
+            *closed = closure(door);
             let pose = door.has_leaf().then(|| door.collider());
             let changed = match (*saved, pose) {
                 (Some(a), Some(b)) => (a.dir_x - b.dir_x).abs() + (a.dir_z - b.dir_z).abs() > 0.002,
@@ -367,77 +428,34 @@ impl AcousticScene {
     /// the caller's responsibility.
     #[must_use]
     pub fn static_clear(&self, from: Vec3, to: Vec3) -> bool {
-        if !from.is_finite() || !to.is_finite() {
-            return false;
-        }
-        let mut stack = [0_usize; 64];
-        let mut len = usize::from(!self.nodes.is_empty());
-        let mut work = 0_usize;
-        while len > 0 && work < 256 {
-            len = len.saturating_sub(1);
-            work = work.saturating_add(1);
-            let Some(node) = stack.get(len).and_then(|index| self.nodes.get(*index)) else {
-                return false;
-            };
-            if !segment_box(from, to, node.bounds) {
-                continue;
-            }
-            if let Some(children) = node.children {
-                for child in children {
-                    let Some(slot) = stack.get_mut(len) else {
-                        return false;
-                    };
-                    *slot = child;
-                    len = len.saturating_add(1);
-                }
-            } else if self
-                .surfaces
-                .get(node.range.clone())
-                .unwrap_or_default()
-                .iter()
-                .any(|surface| surface_span(from, to, surface).is_some())
-            {
-                return false;
-            }
-        }
-        len == 0
+        from.is_finite()
+            && to.is_finite()
+            && visit(
+                &self.nodes,
+                &self.surfaces,
+                |bounds| segment_box(from, to, bounds),
+                |surface| surface_span(from, to, surface).is_none(),
+            )
     }
 
-    /// At most 256 BVH nodes, 256 hinged leaves and 192 shared elevator boxes.
-    /// Fixed hit storage merges touching solids; queries allocate no memory.
-    /// Exhaustion returns conservative muffling; it never grows a backlog.
+    /// At most 256 BVH nodes on the direct segment, 256 hinged leaves and 192
+    /// elevator boxes. Verify at most one short alternate route for a blocked
+    /// segment. No alternate path is admitted on budget exhaustion.
     #[must_use]
     pub fn path(&self, from: Vec3, to: Vec3) -> AcousticPath {
         let mut path = AcousticPath::default();
         let mut hits = Hits::default();
-        let mut stack = [0_usize; 64];
-        let mut len = usize::from(!self.nodes.is_empty());
-        let mut work = 0_usize;
-        while len > 0 && work < 256 {
-            len = len.saturating_sub(1);
-            work = work.saturating_add(1);
-            let Some(node) = stack.get(len).and_then(|index| self.nodes.get(*index)) else {
-                break;
-            };
-            if !segment_box(from, to, node.bounds) {
-                continue;
-            }
-            if let Some(children) = node.children {
-                for child in children {
-                    if let Some(slot) = stack.get_mut(len) {
-                        *slot = child;
-                        len = len.saturating_add(1);
-                    }
+        if !visit(
+            &self.nodes,
+            &self.surfaces,
+            |bounds| segment_box(from, to, bounds),
+            |surface| {
+                if let Some(span) = surface_span(from, to, surface) {
+                    hits.insert(span, surface.material);
                 }
-            } else {
-                for surface in self.surfaces.get(node.range.clone()).unwrap_or_default() {
-                    if let Some(span) = surface_span(from, to, surface) {
-                        hits.insert(span, surface.material);
-                    }
-                }
-            }
-        }
-        if len > 0 && work >= 256 {
+                true
+            },
+        ) {
             path.budget_exhausted = true;
             block(&mut path, AcousticMaterial::default());
         }
@@ -474,34 +492,132 @@ impl AcousticScene {
             path.transmission = 0.025;
             path.cutoff_hz = path.cutoff_hz.min(450.0);
         }
+        if !path.budget_exhausted && path.transmission < 0.5 && !self.openings.is_empty() {
+            self.indirect_path(from, to, &mut path);
+        }
         path
     }
-    /// Size/shape/material Sabine approximation with aperture leakage.
+    /// Find the actual floor cell, then choose the highest visible support below
+    /// the listener. At a coplanar seam the same first owner as terrain wins.
+    fn owner(&self, position: Vec3) -> Option<usize> {
+        if !position.is_finite() {
+            return None;
+        }
+        let mut best = None::<(f32, usize)>;
+        let complete = visit(
+            &self.cell_nodes,
+            &self.cells,
+            |b| contains(b, position),
+            |cell| {
+                if let Some(y) = cell.support(position, &self.rooms)
+                    && best.is_none_or(|(height, index)| {
+                        y > height || (y.to_bits() == height.to_bits() && cell.owner < index)
+                    })
+                {
+                    best = Some((y, cell.owner));
+                }
+                true
+            },
+        );
+        if complete {
+            best.map(|(_, index)| index)
+        } else {
+            None
+        }
+    }
+
+    /// Explicit air and score selections belong to the physical occupant.
+    /// Reflections may blend through an opening, authored selections never do.
+    #[must_use]
+    pub fn room_audio_at(&self, position: Vec3) -> (Option<RoomAmbience>, Option<MusicId>) {
+        if self.audio.is_empty() {
+            return (None, None);
+        }
+        self.owner(position)
+            .and_then(|index| self.rooms.get(index))
+            .map_or((None, None), |room| (room.ambience, room.music))
+    }
+
+    /// Three-band Sabine estimate, including the local vault, material response
+    /// and the current unblocked area of actual shared openings.
     #[must_use]
     pub fn room_at(&self, position: Vec3) -> RoomResponse {
-        let Some(room) = self
-            .rooms
-            .iter()
-            .rev()
-            .find(|room| contains(room.bounds, position))
-        else {
+        let Some(owner) = self.owner(position) else {
             return RoomResponse::default();
         };
-        let mut area = room.absorption_area;
-        for (leaf, closed) in self.doors.iter().zip(&self.door_closed) {
-            let Some(door) = leaf else { continue };
-            if contains(
-                room.bounds,
-                Vec3::new(door.hinge_x, door.hinge_y + 0.1, door.hinge_z),
-            ) {
-                // Closed door removes the corresponding open aperture energy.
-                area = f32::mul_add(door.width * door.height * closed, -0.85, area);
+        let Some(room) = self.rooms.get(owner) else {
+            return RoomResponse::default();
+        };
+        let response = room.response_at(position, self);
+        if response.wet <= 0.0 {
+            return response;
+        }
+        let mut result = self.blend_at_opening(owner, position, response);
+        if !room.in_passage(position) {
+            // A partition, curve or open bay can put the nearest reflecting
+            // face well away from a room's nominal edge.
+            let [x, y, z] = result.early_paths;
+            result.early_paths = [
+                self.early_path(position, WallAxis::X, x),
+                y,
+                self.early_path(position, WallAxis::Z, z),
+            ];
+        }
+        result
+    }
+
+    /// One bounded diameter per horizontal axis, shared by all world voices.
+    /// The largest useful round trip fits the existing 8,000-frame delay.
+    fn early_path(&self, position: Vec3, axis: WallAxis, fallback: f32) -> f32 {
+        const RADIUS: f32 = 28.0;
+        let endpoint = |offset| match axis {
+            WallAxis::X => Vec3::new(position.x + offset, position.y, position.z),
+            WallAxis::Z => Vec3::new(position.x, position.y, position.z + offset),
+        };
+        let from = endpoint(-RADIUS);
+        let to = endpoint(RADIUS);
+        let mut closest = RADIUS;
+        let mut observe = |(start, end): (f32, f32)| {
+            let distance = (start - 0.5).max(0.5 - end).max(0.0) * (2.0 * RADIUS);
+            closest = closest.min(distance);
+        };
+        if !visit(
+            &self.nodes,
+            &self.surfaces,
+            |bounds| segment_box(from, to, bounds),
+            |surface| {
+                if let Some(span) = surface_span(from, to, surface) {
+                    observe(span);
+                }
+                true
+            },
+        ) {
+            return fallback;
+        }
+        for door in self
+            .doors
+            .iter()
+            .flatten()
+            .take(256)
+            .chain(self.elevators.iter().take(192))
+        {
+            if let Some(span) = door_span(from, to, door) {
+                observe(span);
             }
         }
-        RoomResponse {
-            decay_seconds: (0.161 * room.volume / area.max(1.0) * room.scale).clamp(0.12, 3.0),
-            ..room.response
+        if closest < RADIUS {
+            (2.0 * closest).max(0.5)
+        } else {
+            fallback
         }
+    }
+}
+
+fn closure(door: &DoorRuntime) -> f32 {
+    if door.has_leaf() {
+        1.0 - door.angle().to_radians().sin().abs()
+    } else {
+        0.0
     }
 }
 fn block(path: &mut AcousticPath, material: AcousticMaterial) {
@@ -546,7 +662,51 @@ fn segment_span(from: Vec3, to: Vec3, b: WallAabb) -> Option<(f32, f32)> {
     }
     Some((enter, leave))
 }
-fn build_node(nodes: &mut Vec<Node>, surfaces: &mut [Surface], base: usize) -> usize {
+/// Share the fixed-depth traversal between collision and spatial ownership.
+/// Return false on an early stop or exhausted query, never a partial success.
+fn visit<T>(
+    nodes: &[Node],
+    values: &[T],
+    intersects: impl Fn(WallAabb) -> bool,
+    mut accept: impl FnMut(&T) -> bool,
+) -> bool {
+    let mut stack = [0_usize; 64];
+    let mut len = usize::from(!nodes.is_empty());
+    for _ in 0..256_u16 {
+        if len == 0 {
+            return true;
+        }
+        len = len.saturating_sub(1);
+        let Some(node) = stack.get(len).and_then(|index| nodes.get(*index)) else {
+            return false;
+        };
+        if !intersects(node.bounds) {
+            continue;
+        }
+        if let Some(children) = node.children {
+            for child in children {
+                let Some(slot) = stack.get_mut(len) else {
+                    return false;
+                };
+                *slot = child;
+                len = len.saturating_add(1);
+            }
+        } else if !values
+            .get(node.range.clone())
+            .is_some_and(|items| items.iter().all(&mut accept))
+        {
+            return false;
+        }
+    }
+    len == 0
+}
+
+fn build_node<T>(
+    nodes: &mut Vec<Node>,
+    surfaces: &mut [T],
+    base: usize,
+    bounds_of: impl Fn(&T) -> WallAabb + Copy,
+) -> usize {
     let bounds = surfaces.iter().fold(
         WallAabb {
             min_x: f32::INFINITY,
@@ -558,12 +718,13 @@ fn build_node(nodes: &mut Vec<Node>, surfaces: &mut [Surface], base: usize) -> u
             step_up: 0.0,
         },
         |mut b, s| {
-            b.min_x = b.min_x.min(s.bounds.min_x);
-            b.min_y = b.min_y.min(s.bounds.min_y);
-            b.min_z = b.min_z.min(s.bounds.min_z);
-            b.max_x = b.max_x.max(s.bounds.max_x);
-            b.max_y = b.max_y.max(s.bounds.max_y);
-            b.max_z = b.max_z.max(s.bounds.max_z);
+            let item = bounds_of(s);
+            b.min_x = b.min_x.min(item.min_x);
+            b.min_y = b.min_y.min(item.min_y);
+            b.min_z = b.min_z.min(item.min_z);
+            b.max_x = b.max_x.max(item.max_x);
+            b.max_y = b.max_y.max(item.max_y);
+            b.max_z = b.max_z.max(item.max_z);
             b
         },
     );
@@ -587,163 +748,27 @@ fn build_node(nodes: &mut Vec<Node>, surfaces: &mut [Surface], base: usize) -> u
             2
         };
         surfaces.sort_unstable_by(|a, b| {
-            let center = |s: &Surface| match axis {
-                0 => s.bounds.min_x + s.bounds.max_x,
-                1 => s.bounds.min_y + s.bounds.max_y,
-                _ => s.bounds.min_z + s.bounds.max_z,
+            let center = |s: &T| {
+                let item = bounds_of(s);
+                match axis {
+                    0 => item.min_x + item.max_x,
+                    1 => item.min_y + item.max_y,
+                    _ => item.min_z + item.max_z,
+                }
             };
             center(a).total_cmp(&center(b))
         });
         let half = surfaces.len() / 2;
         let (left, right) = surfaces.split_at_mut(half);
         let children = [
-            build_node(nodes, left, base),
-            build_node(nodes, right, base.saturating_add(half)),
+            build_node(nodes, left, base, bounds_of),
+            build_node(nodes, right, base.saturating_add(half), bounds_of),
         ];
         if let Some(node) = nodes.get_mut(index) {
             node.children = Some(children);
         }
     }
     index
-}
-
-struct RoomBuilder<'a> {
-    room: &'a RoomDef,
-    size: [f32; 3],
-    floor_area: f32,
-    wall_area: f32,
-    floor: AcousticMaterial,
-    weighted: [f32; 3],
-    aperture: f32,
-}
-
-impl<'a> RoomBuilder<'a> {
-    fn new(
-        room: &'a RoomDef,
-        level: &LevelDef,
-        material: &impl Fn(&str) -> AcousticMaterial,
-        wall: AcousticMaterial,
-    ) -> Self {
-        let (x0, x1, z0, z1) = room.bounds();
-        let w = x1 - x0;
-        let d = z1 - z0;
-        let h = f32::mul_add(room.ceiling.ridge_rise_m(), 0.5, room.height);
-        let floor = material(room.material.as_deref().unwrap_or(&level.defaults.floor));
-        let ceiling = material(
-            room.ceiling_material
-                .as_deref()
-                .unwrap_or(&level.defaults.ceiling),
-        );
-        let mut weighted = [0.0_f32; 3];
-        let floor_area = w * d;
-        let wall_area = 2.0 * (w + d) * h;
-        for (i, total) in weighted.iter_mut().enumerate() {
-            *total = f32::mul_add(
-                wall_area,
-                wall.absorption.get(i).copied().unwrap_or_default(),
-                floor_area
-                    * (floor.absorption.get(i).copied().unwrap_or_default()
-                        + ceiling.absorption.get(i).copied().unwrap_or_default()),
-            );
-        }
-        Self {
-            room,
-            size: [w, h, d],
-            floor_area,
-            wall_area,
-            floor,
-            weighted,
-            aperture: 0.0,
-        }
-    }
-
-    fn apply_override(&mut self, area: f32, authored: AcousticMaterial, base: AcousticMaterial) {
-        for ((total, value), default) in self
-            .weighted
-            .iter_mut()
-            .zip(authored.absorption)
-            .zip(base.absorption)
-        {
-            *total = f32::mul_add(area, value - default, *total);
-        }
-    }
-
-    fn add_wall(
-        &mut self,
-        wall: &WallDef,
-        slices: &[WallSlice],
-        authored: AcousticMaterial,
-        default_wall: AcousticMaterial,
-    ) {
-        // Only the solid face area actually inside this room replaces its default.
-        let surface_area = slices
-            .iter()
-            .map(|slice| {
-                wall_room_area(
-                    self.room,
-                    wall,
-                    slice.start,
-                    slice.end,
-                    slice.bottom,
-                    slice.top,
-                )
-            })
-            .sum::<f32>();
-        self.apply_override(surface_area, authored, default_wall);
-        for opening in &wall.openings {
-            if opening.glass_material().is_none() {
-                self.aperture += wall_room_area(
-                    self.room,
-                    wall,
-                    opening.offset,
-                    opening.end(),
-                    opening.bottom(wall.y),
-                    opening.top(wall.y),
-                );
-            }
-        }
-    }
-
-    fn finish(mut self, level: &LevelDef, material: &impl Fn(&str) -> AcousticMaterial) -> Room {
-        let room = self.room;
-        let (x0, x1, z0, z1) = room.bounds();
-        for patch in &level.floor_patches {
-            // Like the floor emitter, ignore malformed non-positive patch extents.
-            let patch_area = ((patch.x + patch.width).min(x1) - patch.x.max(x0)).max(0.0)
-                * ((patch.z + patch.depth).min(z1) - patch.z.max(z0)).max(0.0);
-            self.apply_override(patch_area, material(&patch.material), self.floor);
-        }
-        if room.ceiling.is_open() {
-            self.aperture += self.floor_area;
-        }
-        let absorption_area = self
-            .weighted
-            .iter()
-            .zip([0.2_f32, 0.6, 0.2])
-            .map(|(area, weight)| area * weight)
-            .sum::<f32>()
-            + self.aperture;
-        let area = 2.0f32.mul_add(self.floor_area, self.wall_area);
-        let [w, h, d] = self.size;
-        let [_, mid, high] = self.weighted;
-        let volume = w * d * h;
-        Room {
-            bounds: WallAabb::with_y(x0, room.floor_y, z0, w, h, d),
-            response: RoomResponse {
-                wet: if room.ceiling.is_open() {
-                    0.0
-                } else {
-                    room.acoustics.wet * (1.0 - mid / area.max(1.0)).clamp(0.1, 1.0)
-                },
-                decay_seconds: 0.0,
-                damping: (high / area.max(1.0)).clamp(0.05, 0.95),
-                size: self.size,
-            },
-            volume,
-            absorption_area,
-            scale: room.acoustics.decay_scale,
-        }
-    }
 }
 
 fn box_key(bounds: WallAabb) -> [u32; 6] {
@@ -787,7 +812,8 @@ fn wall_material(
 /// Use the same convex terrain patches as rendered backing and rigid bodies.
 /// Material-only cuts subdivide these prisms without changing their geometry.
 fn append_horizontals(
-    output: &mut Vec<Surface>,
+    scene: &mut AcousticScene,
+    rooms: &mut [RoomBuilder<'_>],
     level: &LevelDef,
     surfaces: &LevelSurfaces<'_>,
     material: &impl Fn(&str) -> AcousticMaterial,
@@ -795,6 +821,7 @@ fn append_horizontals(
     use crate::engine::level::{WalkableCeiling, WalkableFloor};
     let floors = WalkableFloor::from_level(level).structural_patches();
     let ceilings = WalkableCeiling::from_level(level).physical_patches(&floors);
+    let water = rooms::Water::new(level, !rooms.is_empty());
     let grids: Vec<_> = surfaces
         .rooms()
         .iter()
@@ -822,7 +849,7 @@ fn append_horizontals(
         let height = |(px, pz)| sx.mul_add(px - origin.x, sz.mul_add(pz - origin.z, origin.y));
         if patch.ceiling {
             push_plane(
-                output,
+                &mut scene.surfaces,
                 (origin.x, opposite.x, origin.z, opposite.z),
                 height,
                 patch.backing,
@@ -838,6 +865,10 @@ fn append_horizontals(
         let Some(grid) = grids.get(owner) else {
             continue;
         };
+        let cell = Cell::new(owner, room, patch, sx, sz);
+        if !rooms.is_empty() && patch.belt.is_none() {
+            scene.cells.push(cell);
+        }
         for z_span in grid.zs.windows(2) {
             let &[z0, z1] = z_span else {
                 continue;
@@ -860,7 +891,20 @@ fn append_horizontals(
                     f32::midpoint(bounds.2, bounds.3),
                 );
                 let id = floor_material(level, surfaces, room, centre);
-                push_plane(output, bounds, height, patch.backing, false, material(id));
+                let finish = material(id);
+                if patch.belt.is_none()
+                    && let Some(builder) = rooms.get_mut(owner)
+                {
+                    builder.add_floor(cell, bounds, finish, &water);
+                }
+                push_plane(
+                    &mut scene.surfaces,
+                    bounds,
+                    height,
+                    patch.backing,
+                    false,
+                    finish,
+                );
             }
         }
     }

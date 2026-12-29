@@ -340,12 +340,14 @@ pub fn validate_installation() -> Result<(), String> {
             }
         }
     }
-    let _audio = crate::engine::audio::AudioCatalog::load(root).map_err(|error| {
-        format!(
-            "Required sound library at {}: {error}",
-            root.join("audio").display()
-        )
-    })?;
+    crate::engine::audio::LevelAudio::all()
+        .validate_metadata(root)
+        .map_err(|error| {
+            format!(
+                "Required sound library at {}: {error}",
+                root.join("audio").display()
+            )
+        })?;
     Ok(())
 }
 
@@ -676,21 +678,31 @@ pub struct AssetEntry {
 }
 
 impl AssetEntry {
-    /// Apply the fitted catalog shape only to pickup placements that saved the
-    /// corresponding old default. Keep all other authored physics untouched.
+    /// Resolve the stock fit for pickups saved with either stock shape.
+    /// A custom collider never inherits the fitted shape's ballast.
     #[must_use]
     pub fn fitted_pickup_physics<'a>(
         &self,
         authored: &'a crate::engine::physics::PhysicsDef,
     ) -> std::borrow::Cow<'a, crate::engine::physics::PhysicsDef> {
-        match (&self.previous_pickup_shape, &self.physics) {
-            (Some(previous), Some(current)) if previous.matches(authored) => {
-                let mut fitted = authored.clone();
-                fitted.shape.clone_from(&current.shape);
-                std::borrow::Cow::Owned(fitted)
-            }
-            _ => std::borrow::Cow::Borrowed(authored),
+        let (Some(previous), Some(current)) = (&self.previous_pickup_shape, &self.physics) else {
+            return std::borrow::Cow::Borrowed(authored);
+        };
+        let replace_shape = previous.matches(authored);
+        let balance_fitted = current.ballast.is_some()
+            && authored.ballast.is_none()
+            && authored.pickup
+            && authored.motion == crate::engine::physics::BodyMotion::Dynamic
+            && authored.shape == current.shape;
+        if !replace_shape && !balance_fitted {
+            return std::borrow::Cow::Borrowed(authored);
         }
+        let mut fitted = authored.clone();
+        if replace_shape {
+            fitted.shape.clone_from(&current.shape);
+        }
+        fitted.ballast = current.ballast;
+        std::borrow::Cow::Owned(fitted)
     }
 
     /// True when this asset is placed as a model by the prop pipeline.
@@ -748,6 +760,7 @@ struct PickupShapeFit {
     // An omitted previous shape denotes the old model-bounds cuboid.
     previous: Option<crate::engine::physics::ShapeDef>,
     fitted: crate::engine::physics::ShapeDef,
+    ballast: Option<crate::engine::physics::config::PickupBallast>,
 }
 
 /// A strict runtime-only override; visual catalog fields are never accepted.
@@ -1841,6 +1854,7 @@ impl AssetCatalog {
                 }
                 let mut fitted = profile.clone();
                 fitted.shape = Some(fit.fitted.clone());
+                fitted.ballast = fit.ballast;
                 validate_asset_physics(id, &entry.asset_type, Some(&fitted))?;
             }
             validate_ground_friction(
@@ -1864,6 +1878,7 @@ impl AssetCatalog {
                     }
                     if let Some(profile) = &mut entry.physics {
                         profile.shape = Some(fit.fitted);
+                        profile.ballast = fit.ballast;
                     }
                     entry.previous_pickup_shape = Some(previous);
                 }

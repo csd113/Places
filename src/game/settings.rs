@@ -568,6 +568,9 @@ pub struct Settings {
     /// Prop sound level before the master volume.
     #[serde(default = "default_audio_volume")]
     pub prop_sound_volume: f32,
+    /// Dry room music before the common master fader.
+    #[serde(default = "default_music_volume")]
+    pub music_volume: f32,
     /// Silence all audio while preserving the selected volume levels.
     #[serde(default)]
     pub muted: bool,
@@ -704,6 +707,7 @@ pub enum AudioVolume {
     Ambient,
     PropSound,
     Effects,
+    Music,
 }
 
 impl AudioVolume {
@@ -714,12 +718,17 @@ impl AudioVolume {
             Self::Ambient => "Ambient Volume",
             Self::PropSound => "Prop Sound Volume",
             Self::Effects => "Effects Volume",
+            Self::Music => "Music Volume",
         }
     }
 }
 
 const fn default_audio_volume() -> f32 {
     1.0
+}
+
+const fn default_music_volume() -> f32 {
+    0.5
 }
 
 /// Normalizes persisted and selected audio levels before they reach playback.
@@ -732,8 +741,8 @@ const fn sanitized_audio_volume(volume: f32) -> f32 {
 }
 
 /// Stores a finite audio level and reports a genuine value change.
-const fn set_audio_volume(current: &mut f32, volume: f32) -> bool {
-    let normalized = sanitized_audio_volume(volume);
+const fn set_audio_volume(current: &mut f32, volume: f32, fallback: f32) -> bool {
+    let normalized = sanitized_scalar(volume, 0.0, 1.0, fallback);
     let changed = current.to_bits() != normalized.to_bits();
     *current = normalized;
     changed
@@ -786,6 +795,7 @@ impl Default for Settings {
             effects_volume: default_audio_volume(),
             ambient_volume: default_audio_volume(),
             prop_sound_volume: default_audio_volume(),
+            music_volume: default_music_volume(),
             muted: false,
             vsync: default_vsync(),
             texture_filtering: "high".to_string(),
@@ -997,6 +1007,7 @@ impl Settings {
         self.effects_volume = sanitized_audio_volume(self.effects_volume);
         self.ambient_volume = sanitized_audio_volume(self.ambient_volume);
         self.prop_sound_volume = sanitized_audio_volume(self.prop_sound_volume);
+        self.music_volume = sanitized_scalar(self.music_volume, 0.0, 1.0, default_music_volume());
         // An unknown level falls back to the default rather than picking a
         // tier the player did not ask for.
         let quality = QualityLevel::parse(&self.quality).unwrap_or_default();
@@ -1430,6 +1441,7 @@ impl Settings {
             AudioVolume::Ambient => self.ambient_volume,
             AudioVolume::PropSound => self.prop_sound_volume,
             AudioVolume::Effects => self.effects_volume,
+            AudioVolume::Music => self.music_volume,
         }
     }
 
@@ -1440,8 +1452,14 @@ impl Settings {
             AudioVolume::Ambient => &mut self.ambient_volume,
             AudioVolume::PropSound => &mut self.prop_sound_volume,
             AudioVolume::Effects => &mut self.effects_volume,
+            AudioVolume::Music => &mut self.music_volume,
         };
-        let changed = set_audio_volume(current, volume);
+        let fallback = if matches!(control, AudioVolume::Music) {
+            default_music_volume()
+        } else {
+            default_audio_volume()
+        };
+        let changed = set_audio_volume(current, volume, fallback);
         self.pending.audio |= changed;
         changed
     }

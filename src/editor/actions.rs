@@ -7,10 +7,14 @@ use crate::engine::paths;
 use sdl3::video::Window;
 
 use super::App;
-use super::document::{Document, ObjectId, ObjectKind, wall_edit::WallSide};
+use super::document::{
+    Document, ObjectId, ObjectKind,
+    wall_edit::{DoorwayPlacement, DoorwayTarget, WallSide},
+};
 use super::operation_feedback::{self, Issue, Kind as OperationKind};
 use super::process::{BuildOutcome, CompileJob};
 use super::ui::{self, Action, Hit, Paint};
+use crate::engine::level::{OpeningShape, WallAxis, WallDef};
 
 #[derive(Clone)]
 pub(super) enum Pending {
@@ -219,7 +223,7 @@ impl Popup {
         ui::dim_window(app, v, 0.6);
         let panel = if matches!(self, Self::PlayOptions) {
             super::play_here::PANEL
-        } else if matches!(self, Self::Create) {
+        } else if matches!(self, Self::Create | Self::Arches) {
             [130.0, 65.0, 260.0, 184.0]
         } else {
             [130.0, 65.0, 260.0, 146.0]
@@ -320,7 +324,7 @@ impl Popup {
                 ui::choices_popup(app, v, hits, *choice, *page);
             }
             Self::Geometry => ui::geometry_popup(app, v, hits),
-            Self::Arches => ui::arches_popup(v, hits),
+            Self::Arches => ui::arches_popup(app, v, hits),
             Self::Shape => ui::shape_popup(app, v, hits),
             Self::Unsaved(_) => draw_unsaved_prompt(v, hits),
             Self::Number {
@@ -390,6 +394,16 @@ fn draw_number(
     }
     if let Some(message) = error {
         operation_feedback::draw_field_error(vertices, message, [140.0, 120.0], 57, 7);
+    } else if let Some((_, label, _)) = opening_control(field) {
+        ui::text(vertices, label, 140.0, 122.0, ui::ACCENT, 24);
+        ui::text(
+            vertices,
+            "Target a clear span or fit a door to a doorway.",
+            140.0,
+            134.0,
+            ui::INK,
+            65,
+        );
     } else {
         draw_numeric_hint(vertices);
     }
@@ -1278,6 +1292,13 @@ impl App {
         match field {
             super::escalators::LENGTH_FIELD => "Escalator length including plates (m)",
             super::document::wall_edit::SPLIT_FIELD => "Wall split world coordinate (m)",
+            _ if opening_control(field).is_some() => {
+                match self.selected_wall().map(WallDef::axis) {
+                    Ok(WallAxis::X) => "Opening at world X (m)",
+                    Ok(WallAxis::Z) => "Opening at world Z (m)",
+                    Err(_) => "Select a wall first",
+                }
+            }
             CHIMNEY_HEIGHT_FIELD => "Chimney top above hood underside (local m)",
             20..=23 => "Room edge displacement (m)",
             11 => "Pitch (degrees)",
@@ -1322,14 +1343,9 @@ impl App {
             let (_, duct) = self.selected_hood()?;
             return Ok(duct.height());
         }
-        if field == super::document::wall_edit::SPLIT_FIELD {
-            let wall = self.selected_wall_for_split()?;
-            let (x, z) = wall.length_origin();
-            let origin = match wall.axis() {
-                crate::engine::level::WallAxis::X => x,
-                crate::engine::level::WallAxis::Z => z,
-            };
-            return Ok(wall.length().mul_add(0.5, origin));
+        if field == super::document::wall_edit::SPLIT_FIELD || opening_control(field).is_some() {
+            let wall = self.selected_wall()?;
+            return Ok(wall.length().mul_add(0.5, wall_origin(wall)));
         }
         if (20..=23).contains(&field) {
             return Ok(0.0);
@@ -1402,7 +1418,7 @@ impl App {
         Ok(())
     }
 
-    fn selected_wall_for_split(&self) -> Result<&crate::engine::level::WallDef, String> {
+    fn selected_wall(&self) -> Result<&WallDef, String> {
         let Some(super::document::ObjectId::Wall(index)) = self.selected else {
             return Err("Select a wall first".into());
         };
@@ -1412,7 +1428,11 @@ impl App {
             .ok_or_else(|| "Select a wall first".into())
     }
 
-    fn split_wall(&mut self, coordinate: f32) -> Result<(), String> {
+    fn edit_wall_at(
+        &mut self,
+        coordinate: f32,
+        opening: Option<DoorwayPlacement>,
+    ) -> Result<(), String> {
         let Some(id @ super::document::ObjectId::Wall(index)) = self.selected else {
             return Err("Select a wall first".into());
         };
@@ -1421,16 +1441,29 @@ impl App {
         }
         let doc = self.document.as_ref().ok_or("Open a project first")?;
         let expected = doc.raw().clone();
-        let (candidate, far) = doc.wall_split_candidate(index, coordinate)?;
+        let (candidate, selection) = if let Some(placement) = opening {
+            let wall = self.selected_wall()?;
+            let offset = coordinate - wall_origin(wall);
+            if !(0.0..=wall.length()).contains(&offset) {
+                return Err("Choose a coordinate on the selected wall.".into());
+            }
+            doc.doorway_candidate(index, DoorwayTarget::WallFace(offset), placement)?
+        } else {
+            doc.wall_split_candidate(index, coordinate)?
+        };
         self.check_focused_edit(&candidate)?;
         self.document
             .as_mut()
             .ok_or("Open a project first")?
             .apply_authoring_edit(&expected, candidate)?;
-        self.selected = Some(far);
+        self.selected = Some(selection);
         self.changed();
-        self.status =
-            "Wall split in one undo step; the higher-coordinate piece is selected.".into();
+        self.status = if opening.is_some() {
+            "Opening placed. Cmd/Ctrl Z undoes the entire edit."
+        } else {
+            "Wall split in one undo step; the higher-coordinate piece is selected."
+        }
+        .into();
         Ok(())
     }
 
@@ -1454,11 +1487,14 @@ impl App {
     }
 
     pub(super) fn apply_field(&mut self, field: usize, mut value: f32) -> Result<(), String> {
-        if field == super::document::wall_edit::SPLIT_FIELD {
-            return self.split_wall(value);
-        }
         if !value.is_finite() {
             return Err("Enter a finite number".into());
+        }
+        if field == super::document::wall_edit::SPLIT_FIELD {
+            return self.edit_wall_at(value, None);
+        }
+        if let Some((_, _, placement)) = opening_control(field) {
+            return self.edit_wall_at(value, Some(placement));
         }
         if field == CHIMNEY_HEIGHT_FIELD {
             return self.set_chimney_height(value);
@@ -1653,6 +1689,33 @@ impl App {
 }
 
 pub(super) const CHIMNEY_HEIGHT_FIELD: usize = 26;
+
+// Use the ordinary numeric argument sheet and the same checked placement
+// operations as a wall-face click. The two arch profiles never fit a leaf.
+pub(super) const OPENING_CONTROLS: [(usize, &str, DoorwayPlacement); 4] = [
+    (27, "Arch", DoorwayPlacement::Arched(OpeningShape::Arch)),
+    (
+        28,
+        "Floor arch",
+        DoorwayPlacement::Arched(OpeningShape::FloorArch),
+    ),
+    (29, "Doorway", DoorwayPlacement::Rectangular),
+    (30, "Door", DoorwayPlacement::WithLeaf),
+];
+
+fn opening_control(field: usize) -> Option<(usize, &'static str, DoorwayPlacement)> {
+    OPENING_CONTROLS
+        .into_iter()
+        .find(|(index, _, _)| *index == field)
+}
+
+fn wall_origin(wall: &WallDef) -> f32 {
+    let (x, z) = wall.length_origin();
+    match wall.axis() {
+        WallAxis::X => x,
+        WallAxis::Z => z,
+    }
+}
 
 fn draw_numeric_hint(v: &mut Paint<'_>) {
     ui::text(

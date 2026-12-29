@@ -418,16 +418,15 @@ games, actor carry/use assemblies and complete world reset require testing the
 exported project in the player. Encountering these operations stops quick testing
 with a visible diagnostic.
 
-Automatic HVAC from placed fixed ducts, room/pool/fluorescent ambience,
-material footsteps and door movement sounds use the player's shared policies and
-spatial mixer. Light changes update the hum. A switch that changes a light
-plays a click at its own position. Walking, crouching and wet floors
-select the same footsteps. One automatic loop per family prevents stacked ducts
-or fixtures from multiplying volume. Legacy HVAC emitter actions remain silent,
-as in the player; other authored emitters/actions retain their source identities,
-spatial settings and stop controls. All test audio clears on return to editing;
-chooser previews keep their separate, quiet three-second audition. Export the
-complete project through Project for full campaign acceptance.
+Test Map shares the [player's audio rules](GAME.md#listening-in-a-place) for
+room acoustics, ambience, music, footsteps, swimming, pickups, impacts and
+doors. Its preview mix uses Master 0.8, Ambient 0.6 and the player's Music
+preference. A switch that changes a light clicks at its own position. Fixed
+ducts own automatic HVAC and legacy HVAC emitter actions stay silent. Other
+authored sounds keep their source identities, spatial settings and stop
+controls. Returning to editing clears all Test audio. The sound chooser's
+quiet three-second preview remains separate. Use the player to check the
+complete export.
 
 ## Developer diagnostics
 
@@ -522,6 +521,14 @@ Open **Arches** in Build and choose a wall opening **with straight sides** or
 height. The curve uses angled faces sized to the arch. Point at a clear wall
 face and click when the preview is in place.
 Use **Doorway opening** for a rectangular passage or **Door** to fit a leaf.
+
+For numeric placement, select an editable straight wall first. In
+**Build > Arches**, Tab to **Arch**, **Floor arch**, **Doorway** or **Door**
+in the selected-wall row, then press Enter. The field starts at the wall
+midpoint. Enter the **world X or Z** shown for the wall's long axis, in
+metres. The normal wall-face checks apply, including the 0.1 m end margin
+and opening clearances. Target an existing rectangular doorway with **Door**
+to fit its leaf. Enter applies the edit as one undo step. Escape cancels.
 
 Escape or focus loss cancels a placement/drag. Use the Add action again to repeat.
 
@@ -643,6 +650,8 @@ is signed; negative lowers the basin and positive raises a platform. A region
 has no independent thickness. Even narrow height changes retain their
 authored edges. Water remains an independent preserved collection.
 
+**Build > Arches > Curved wall** opens the numeric centre, radius, thickness,
+angle, finish and trim controls. Use the selected curve's inspector to edit it.
 On a curved wall, the segment count controls the straight faces you see.
 Picking and collision follow the faces with short axis-aligned boxes.
 Trim follows the inner and outer edges, including the join on a full ring.
@@ -653,8 +662,11 @@ without overlap on the wall itself, even beside a taller room.
 A flight needs some room support. Its centre may extend over a void.
 The unsupported portion provides no walking surface. Where ordinary
 stairs overlap other stairs, or ramps overlap other ramps, the later
-entry covers the earlier one. Treads replace the floor surface even in
-a recess. Picking the tread selects its supporting room.
+entry covers the earlier one. Treads supply their own walking surface.
+For a pool entry, cut the global floor regions into rectangles that meet
+the stair or ramp edges. Overlapping a global region with a flight or ramp
+fails validation. Water can cover both the treads and adjacent basin bed.
+Picking a tread selects its supporting room.
 
 Select a room, then `Shape >` to choose a snapped world-space rectangular
 opening or add an upper floor. A cut replaces the selected room with up to four
@@ -678,6 +690,17 @@ the details; reopening Safety retains the reviewed finding. Model collision
 warnings and envelope layering estimates are labeled estimates, not triangle
 proofs. Intentional artistic intersections remain unchanged; decals use their
 separate depth-biased pass and are excluded from model coplanarity comparisons.
+
+Safety bounds its interactive work before and after geometry preparation.
+The floor estimate allows up to 32 million cells including the perimeter
+margin. A separate estimate allows up to 256 million cell and collider pairs.
+It counts every slice of a curved wall or vault against every cell, even
+though the flood starts inside each room and tests barriers at its frontier.
+The model review stores up to 200,000 transformed triangles and allows
+16 million spatial tree and triangle pair checks. Large floor faces can
+span many branches, even when only the feet of a model touch the floor.
+**Review limits** reports incomplete coverage when a limit is reached.
+These limits do not alter collision resolution or export validation.
 
 Construction/Safety is available directly in Simple and Advanced modes. It shares
 the offline wall-plane/thickness classification, rectangular endpoint checks,
@@ -1089,6 +1112,30 @@ and does not
 change legacy global patch/region semantics. Water preview includes X/Z elevation
 slices with real room/ramp/stair samples and the selected water depth band.
 
+### Room and water audio
+
+Select a room, then open **Room ceiling / acoustics** in the space and
+environment tools. Activate **Room ambience** to switch from **Automatic**
+to `quiet_air`. **Music** independently switches between **Off** and
+`pool_spa_01`. Give adjoining rooms the same music for continuous playback.
+Set only the ambience for a quiet unscored room. Reflections start at 0.18
+with a decay multiplier of 1. The **Acoustic material** form overrides
+absorption by band and solid transmission for a material ID.
+
+In **Water volume**, open the last page and activate **Water sounds** to
+switch between **Default** and `quiet_pool`. Select each adjoining part of
+a pool, including its shallow shelf. This changes lapping, wading and
+swim contacts. The surface material, opacity and current remain independent.
+An existing circle can keep blank width and depth.
+
+Use **Preview** to validate, then **Apply** for one undoable change. Returning
+a choice to its default omits the optional field. Saving checks the selected
+recordings. Reopen the level or use **Test Map** to check the choices.
+These [installed selections](MAP_COMPILER.md#installed-audio) are separate
+from the sound emitter list and need no play-on-load or trigger action.
+
+### Route and logic forms
+
 Legacy route forms preserve ordered existing steps and offer Move, Wait and Pose
 steps. Field labels identify step numbers; pages keep the sheet compact. The
 validated path preview is sampled for display; admission retains the finer
@@ -1435,6 +1482,14 @@ centres to set its length. The same arch runs the whole way between the
 mouths, and the room supplies the floor. Both start 2.40 m wide with a 2.35 m
 crown. Select the carrier room and use **Edit passages** to adjust the
 endpoints, width, height, shell and material.
+
+To build by measurement, open **Customize > Geometry / stairs > Edit
+passages** on the carrier room. Choose **New** for another passage.
+Enter the two mouth centres relative to the room, then cycle **Passage
+shape** on the second page. **Rectangle** uses the crouch limits above.
+For **arch** (straight sides) or **floor_arch** (curve starts at the
+floor), set clear width to 1.8–3 m and crown clearance to 2–3 m before
+applying. The profile must still clear a standing player at the centre.
 
 Passages and tunnels support straight, level X/Z routes 1–30 m long, inside one
 flat room. Angled/bent/vertical connections, automatic wall cuts, ramps, stairs,

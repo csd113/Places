@@ -5,7 +5,7 @@ use crate::engine::loader::LoadedLevel;
 use crate::engine::physics::{ImpactAudio, ItemWorld, PlayerContext};
 use crate::engine::props::PropAssets;
 use crate::engine::render::Renderer;
-use crate::game::audio::{Handling, prop_cue};
+use crate::game::audio::Handling;
 use crate::game::{CollisionWorld, Game};
 use glam::Vec3;
 
@@ -32,17 +32,6 @@ pub(super) fn player_context(game: &Game) -> PlayerContext {
 }
 
 impl PreparedPhysics {
-    pub(super) fn play_pickup(&self, audio: &mut AudioSystem, key: u64) {
-        let handling =
-            match placement_identity(&self.authored, key).and_then(|(_, model)| prop_cue(model)) {
-                // Keep Pool audio unchanged in editor test sessions.
-                Some("prop_duck") => return,
-                Some(cue) => Handling::Material(cue),
-                None => Handling::Grip,
-            };
-        handling.play(audio, self.world.body_center(key));
-    }
-
     pub fn prepare(
         loaded: &LoadedLevel,
         collision: &CollisionWorld,
@@ -203,25 +192,20 @@ impl PreparedPhysics {
                 "[quick-test bottle] prop_glass_shatter accepted={played}"
             ));
         });
-        // Quick Test has no generic contact playback. Only the newly added
-        // bottle cues opt into this narrow, shared route.
-        self.world.drain_impact_audio(|impact, route| match route {
-            ImpactAudio::BottleGlass => {
-                let played = crate::game::audio::play_impact_cue(audio, "impact_glass", impact);
-                witness.glass = witness.glass.saturating_add(u64::from(played));
-                crate::engine::logging::info(format_args!(
-                    "[quick-test bottle] impact_glass release={:?} accepted={played}",
-                    impact.release
-                ));
-            }
-            ImpactAudio::ReplacedByShatter => witness.replaced = witness.replaced.saturating_add(1),
-            ImpactAudio::Surface => {}
-            ImpactAudio::PistolCasing => {
-                let _played = world_audio.play_pistol(
-                    audio,
-                    crate::game::pistol::Cue::Casing,
-                    Some(impact.position),
-                );
+        self.world.drain_impact_audio(|impact, route| {
+            let played = world_audio.play_prop_impact(audio, game, impact, route);
+            match route {
+                ImpactAudio::BottleGlass => {
+                    witness.glass = witness.glass.saturating_add(u64::from(played));
+                    crate::engine::logging::info(format_args!(
+                        "[quick-test bottle] impact_glass release={:?} accepted={played}",
+                        impact.release
+                    ));
+                }
+                ImpactAudio::ReplacedByShatter => {
+                    witness.replaced = witness.replaced.saturating_add(1);
+                }
+                ImpactAudio::Surface | ImpactAudio::PistolCasing => {}
             }
         });
         for recovery in self.world.take_recoveries() {

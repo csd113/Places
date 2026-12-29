@@ -162,7 +162,14 @@ pub(super) fn choose(doc: &Document, draft: &mut Draft, index: usize) -> Result<
                 );
             }
         }
-        Kind::Json | Kind::Text | Kind::Number | Kind::Bool => return Ok(false),
+        Kind::Json
+        | Kind::Text
+        | Kind::Number
+        | Kind::Bool
+        | Kind::Choice {
+            options: _,
+            fallback: _,
+        } => return Ok(false),
     }
     let next = choices
         .iter()
@@ -278,9 +285,16 @@ pub(super) fn draw(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 .and_then(Value::as_str)
                 .unwrap_or(value)
                 .to_owned(),
-            Kind::Json | Kind::Number | Kind::Text | Kind::Bool | Kind::Level | Kind::Arrival => {
-                value.clone()
+            Kind::Json
+            | Kind::Number
+            | Kind::Text
+            | Kind::Choice {
+                options: _,
+                fallback: _,
             }
+            | Kind::Bool
+            | Kind::Level
+            | Kind::Arrival => value.clone(),
         };
         ui::text(v, field.label, 126.0, y + 3.0, ui::INK, 43);
         ui::popup_button(

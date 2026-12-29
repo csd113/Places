@@ -321,7 +321,7 @@ impl CollisionWorld {
         navigation: Option<crate::engine::nav::NavMesh>,
     ) -> Self {
         statics.floor.bind_supports(level);
-        statics.water = statics.water.with_motion(level);
+        statics.water = statics.water.with_source_controls(level);
         let world = EntityWorld::from_compiled(level, &statics);
         Self {
             ground_surfaces: GroundSurfaces::default(),

@@ -322,11 +322,6 @@ records into movement queries. The game owns the player controller and feeds it
 engine collision and floor information. AI and scripted actors use the same
 scene rules.
 
-During [acoustic scene construction](../src/engine/audio/acoustics.rs), each
-wall's solid slices supply both the sound barriers and the clipped area inside
-each room. Rooms accumulate material contributions in authored wall order,
-then apply floor patches. Live doors and elevators update independently.
-
 Interaction targeting queries current geometry in authored table order. It
 skips occlusion for hits that cannot beat an already visible target and shares
 the winning exact distance with the caller. Pickup and activation use the same
@@ -369,8 +364,12 @@ does not rotate a door or provide a second interaction ray.
 A player reaches from the animated shoulder to a displayed prop, including
 an interpolated replica. The [mesh section](../src/engine/render/common/dynamic/grip.rs)
 is measured once per picked mesh. Width, depth and shape determine the
-grip and whether both hands are needed. The chosen faces and dimensions
-stay in prop space as the load tilts. Round handles follow the shaft,
+grip and whether both hands are needed. For a physics pickup,
+[`ItemWorld::held_grip`](../src/engine/physics/hold.rs) exposes the solver’s
+target rotation relative to the view. The renderer chooses the faces in
+that settled frame, even for a box picked up upside down. While it turns,
+the palms approach from those sides and clear the moving corners. Once
+aligned, the hands follow the faces in prop space. Round handles follow the shaft,
 while a ball can roll under the palms. A two-link solve can extend the
 drawn segments for a hold beyond the rig’s reach. For an authored actor,
 the game or editor first resolves the real item or tool against the
@@ -418,6 +417,19 @@ can wake them. Authored dormancy remains a separate state.
 After a successful group reset, the game can retrieve the sorted body keys
 committed by physics to update [LAN ownership](GAME.md#lan-play).
 
+A fitted pickup in [gameplay.json](../assets/gameplay.json) can carry
+`pickup_shape.ballast`. Its `fraction` reserves part of the existing mass
+for a point at `position` in model-origin metres. The fraction must be
+strictly between zero and one. The [item solver](../src/engine/physics/collision.rs)
+scales the position with the model, checks that it lies inside the fitted
+shape and combines the two masses and their moments of inertia. Water
+continues to use the full hull and its specified displacement.
+
+The duck places 39 g of its 65 g at `[0, 0.010, -0.020]` so a gentle
+release can settle upright. The installed fit applies in Test and Play to
+pickups with either stock shape. Custom colliders keep their own balance.
+Ballast stays in the installed profile and is never written to level files.
+
 [Character profiles](../src/engine/physics/ragdoll_profile.rs) describe which
 bones move and which follow them. For shapes fitted to the mesh, the engine
 limits how easily a thin limb can spin by setting a minimum radius of gyration
@@ -447,6 +459,59 @@ can still use slot 65,535 in a full buffer. The world and both decal
 upload paths share this rule. A stored PMW1 vertex takes 64 bytes. The
 runtime world stream adds one water value for a 68-byte stride. Skinning
 writes just position and normal in that stream.
+
+### Room acoustics and playback
+
+The player and Test Map install an
+[acoustic scene](../src/engine/audio/acoustics.rs) with
+`AcousticScene::for_playback`. The highest supporting floor cell below a
+point and the local roof determine its room. This keeps an immersed listener
+in the pool hall and separates vertically overlapping storeys. A room can
+select its own ambient recording and score. These choices use physical
+ownership even where adjacent reverberation blends. Guest visibility uses
+`for_visibility` with the same static blockers and its own hearing rules.
+
+[Room estimates](../src/engine/audio/acoustics/rooms.rs) use clipped wall
+slices, roof profile, floor finishes, curved segments and tunnel linings.
+Subsamples on each floor cell count the highest exposed water in place of
+the covered floor. Tagged cloth and furnishings contribute an estimate of
+exposed area without adding collision. Explicit `acoustic_materials`
+override installed surface tags, followed by the existing material-name
+defaults. The catalog distinguishes `acoustic:ceramic`, `acoustic:plaster`,
+`acoustic:cloth` and `acoustic:furniture`. Optical gloss and water attenuation
+have no acoustic meaning.
+
+Low, middle and high absorption contribute to equivalent absorption area.
+Decay in seconds is 0.161 times enclosed volume times `decay_scale`, divided
+by that area plus opening leakage, bounded to 0.12–3 seconds. Default wet
+level is 0.18 and default scale is 1. An open ceiling has zero return.
+An arched passage uses its own cross-section and two open mouths. Horizontal
+obstruction probes and the local roof provide early reflection distances.
+
+The [connection cache](../src/engine/audio/acoustics/openings.rs) admits up
+to 16 links per room and 512 overall through actual openings and clear seams.
+Door leaf coverage changes leakage and the response near the aperture. Direct
+transmission and filtering use physical barriers. For obstructed sound the
+engine checks one candidate through at most two openings and admits it only
+when every segment is clear. Geometry stays on the game thread. The mixer
+tracks up to 64 voices, revisits at most eight dirty paths per 20 ms tick
+and limits stale path use to 150 ms.
+
+The [native output](../src/engine/audio/native.rs) applies Effects, Ambient
+and Prop Sound upstream of the [room effect](../src/engine/audio/dsp.rs).
+Three early taps and four feedback lines crossfade between fixed delay
+positions over 64 ms. Wet level and damping ease over 180 ms. The dry
+stereo score joins the processed world before a single Master, Mute and
+pause ramp. Capture reads that final mix. A world epoch clears delayed
+samples and transport state on reset or travel.
+
+[`LevelAudio`](../src/engine/audio/installed.rs) resolves only the installed
+roles selected by room and water records. One [sound library](../assets/audio/README.md)
+accounts for unique sample buffers. The game thread prepares selected clips
+and swaps the packed score under the SDL stream lock, then releases retired
+storage outside the callback. No file reads, geometry queries or buffer
+allocation are needed by the callback. An absent audio device permits
+silent play and still requires valid selected content.
 
 ### Trigger occupancy and logic
 
@@ -770,6 +835,13 @@ the ready frame.
 
 
 ### Pool reflections
+
+The deck and glazed wall each use a lossless 2048² OpenGL tangent-space
+normal aligned to ten tiles per repeat. `core:pool_tile_deck_01` uses
+`pool:tex_tile_deck_normal_01` at 0.12 over 1.5 m. `pool:glazed_wall_01`
+uses `pool:tex_tile_wall_normal_01` at 0.15 over 2 m. The plain wall and
+wet deck keep their own finishes. Grout relief follows the base artwork,
+with the same specular and shine parameters across each sheet.
 
 With Full reflections and water optics enabled, the renderer can spend its
 single half-resolution planar capture on a visible pool below the camera.

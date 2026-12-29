@@ -425,6 +425,9 @@
       "category": "Furniture",
       "solid": true,
       "description": "Round white moulded resin patio table with rolled edge and four tapered feet.",
+      "tags": [
+        "acoustic:furniture"
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -447,6 +450,9 @@
       "category": "Furniture",
       "solid": true,
       "description": "White moulded resin armchair with an arched vertically slotted back.",
+      "tags": [
+        "acoustic:furniture"
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -491,6 +497,9 @@
       "category": "Decorative",
       "solid": false,
       "description": "Freestanding commercial privacy curtain module: two posts on foot plates, an extruded top track and a gathered pleated cloth panel.",
+      "tags": [
+        "acoustic:cloth"
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -513,6 +522,9 @@
       "category": "Decorative",
       "solid": false,
       "description": "Half-width end module that closes a curtain run.",
+      "tags": [
+        "acoustic:cloth"
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -535,6 +547,9 @@
       "category": "Decorative",
       "solid": false,
       "description": "L-shaped curtain module that turns a run through 90 degrees.",
+      "tags": [
+        "acoustic:cloth"
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -885,6 +900,11 @@
       "surface": "floor",
       "texture": "core:tex_pool_tile_deck_01",
       "tile_metres": 1.5,
+      "normal_texture": "pool:tex_tile_deck_normal_01",
+      "normal_strength": 0.12,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.36,
       "shine": 0.43,
       "description": "Pale commercial tile for the pool deck: glazed, so a restrained visible sheen, never a mirror.",
@@ -901,6 +921,9 @@
       "surface": "floor",
       "texture": "core:tex_pool_tile_basin_01",
       "tile_metres": 1.0,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.3,
       "shine": 0.4,
       "description": "Cool blue 10 cm glazed basin ceramic, for submerged floors and basin skirts."
@@ -915,6 +938,9 @@
       "surface": "wall",
       "texture": "core:tex_pool_tile_wall_01",
       "tile_metres": 2.0,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.3,
       "shine": 0.4,
       "description": "Pale 20 cm glazed wall ceramic with quiet fine grout."
@@ -929,6 +955,11 @@
       "surface": "wall",
       "texture": "core:tex_pool_tile_wall_01",
       "tile_metres": 2.0,
+      "normal_texture": "pool:tex_tile_wall_normal_01",
+      "normal_strength": 0.15,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.38,
       "shine": 0.46,
       "description": "Above-water glazed ceramic. Use Pool Wall Tile on submerged edges.",
@@ -945,6 +976,9 @@
       "surface": "ceiling",
       "texture": "core:tex_pool_ceiling_01",
       "tile_metres": 2.0,
+      "tags": [
+        "acoustic:plaster"
+      ],
       "description": "Sterile painted ceiling panel for the pool room."
     },
     {
@@ -1130,6 +1164,15 @@
       "description": "Commercial 15 cm deck tile at a 1.5 m repeat."
     },
     {
+      "id": "pool:tex_tile_deck_normal_01",
+      "display_name": "Pool Deck Tile Relief",
+      "asset_class": "environment",
+      "theme": "pool",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/pool/textures/floors/pool_tile_deck_normal_01.webp"
+    },
+    {
       "id": "core:tex_pool_tile_basin_01",
       "display_name": "Pool Basin Tile Texture",
       "asset_class": "environment",
@@ -1150,6 +1193,15 @@
       "model": "environments/pool/textures/walls/pool_tile_wall_01.webp",
       "surface": "wall",
       "description": "Commercial pale 20 cm wall tile at a 2 m repeat."
+    },
+    {
+      "id": "pool:tex_tile_wall_normal_01",
+      "display_name": "Pool Wall Tile Relief",
+      "asset_class": "environment",
+      "theme": "pool",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/pool/textures/walls/pool_tile_wall_normal_01.webp"
     },
     {
       "id": "core:tex_pool_ceiling_01",
@@ -1647,6 +1699,9 @@
       "surface": "floor",
       "texture": "core:tex_pool_tile_deck_01",
       "tile_metres": 1.5,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "tint": [
         0.45,
         0.5,
@@ -5463,6 +5518,9 @@
       "texture": "pool:tex_coping_01",
       "surface": "floor",
       "tile_metres": 1.5,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.32,
       "shine": 0.41,
       "reflection_mode": "probe",
@@ -5488,6 +5546,9 @@
       "texture": "pool:tex_band_01",
       "surface": "wall",
       "tile_metres": 1.0,
+      "tags": [
+        "acoustic:ceramic"
+      ],
       "specular": 0.25,
       "shine": 0.35
     },
@@ -5524,6 +5585,9 @@
       "asset_type": "prop",
       "source": "file",
       "model": "environments/pool/props/pool_bench.glb",
+      "tags": [
+        "acoustic:furniture"
+      ],
       "size": [
         1.6,
         0.45,
@@ -11541,6 +11605,9 @@
     {
       "id": "janitor:folded_towel",
       "display_name": "Folded Towel",
+      "tags": [
+        "acoustic:cloth"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11805,6 +11872,9 @@
     {
       "id": "janitor:folded_towel_blue",
       "display_name": "Folded Towel \u2014 Slate Blue",
+      "tags": [
+        "acoustic:cloth"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",

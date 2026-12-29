@@ -83,10 +83,20 @@ def _validate_physics_shape(shape: object, where: str, scale: float, compound: b
 
 def validate_pickup_shape(fit: object, profile: dict, where: str) -> List[str]:
     """Mirror PickupShapeFit and PreviousPickupShape::matches on a validated profile."""
-    if not isinstance(fit, dict) or "fitted" not in fit or fit.keys() - {"previous", "fitted"}:
-        return [f"{where}: pickup_shape requires fitted and accepts only an optional previous shape"]
+    if not isinstance(fit, dict) or "fitted" not in fit or fit.keys() - {"previous", "fitted", "ballast"}:
+        return [f"{where}: pickup_shape requires fitted and accepts optional previous and ballast"]
     if profile.get("motion") != "dynamic" or profile.get("pickup") is not True:
         return [f"{where}: pickup_shape requires a dynamic pickup profile"]
+
+    ballast = fit.get("ballast")
+    if ballast is not None:
+        if not isinstance(ballast, dict) or set(ballast) != {"fraction", "position"}:
+            return [f"{where}: ballast requires a mass fraction and model position"]
+        fraction, position = ballast["fraction"], ballast["position"]
+        if (not _bounded_physical_number(fraction, 0, 1) or not 0 < _shape_at_f32_precision(fraction) < 1
+                or not isinstance(position, list) or len(position) != 3
+                or not all(_bounded_physical_number(v, -100, 100) for v in position)):
+            return [f"{where}: invalid ballast fraction or position"]
 
     # An omitted previous shape means the old model-bounds cuboid, never a wildcard.
     previous = fit.get("previous")
