@@ -225,6 +225,26 @@ forms of the window pane. The editor's frosting control and the
 the same optical profile. [Reflection routing](../src/engine/render/common/reflections.rs)
 recognizes either pool water finish on an actual water range.
 
+### Frutiger Aero assets
+
+[Frutiger Aero](../assets/environments/frutiger_aero/) uses a 2.4 m
+repeat for the opal panels and aqua tile. The joints are 1.2 m and
+0.6 m apart respectively. Keep the matching tangent normals registered
+to the colour sheets. The glass canopy and partition use blended panes.
+The planter uses cutout leaves. The banners, kiosk and five decals share
+upright botanical lettering and emblems. The light pod, ring and soffit
+carry their own emissive lens artwork.
+
+The closed and open double doors are separate placements. At unit scale
+the open frame sits 0.503 m behind its pivot. To align the frames, move
+the open prop 0.503 m along local +Z from the closed prop's origin. Rotate
+and scale that offset with the prop and keep clearance for the open leaves.
+
+[Blender scenes and GIMP layers](../assets/references/environments/frutiger_aero/)
+preserve the fitted prints, lens sheets and material sources. The
+[desktop asset policy](../release/desktop-assets.json) stores repeated
+palettes and atlases once per installation.
+
 ### Laboratory assets
 
 The [Laboratory catalog](../assets/catalog.json) resolves `laboratory:` IDs

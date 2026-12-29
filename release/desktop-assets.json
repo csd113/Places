@@ -126,12 +126,13 @@
     "environments/beach/props/beach_nature_fitted.webp": "c5d785806a422860de96373675a7b00c85ef1248724756800771c35faa0192f3",
     "environments/christmas/textures/advent_print.webp": "effa37be924d227dd5171d231250610bc61c58e102b81746160901164eab49aa",
     "environments/christmas/textures/christmas_materials.webp": "43b91d1cd6048f6ac20197a56f628d4ad2f7056f2b40a3ac77489abfade4cdf4",
-    "environments/frutiger_aero/props/accent_panel_atlas.webp": "e02c922324d9cb1b8d68488a6ab4e8a75f6c10ddeb137c3fbf0114a6c971b060",
-    "environments/frutiger_aero/props/aero_palette.webp": "608a861052087e8b73fff46112087f4dba596e148c537e181974086614a05176",
-    "environments/frutiger_aero/props/banner_atrium.webp": "5b84644d65f89c4dff8fb70ca0d4776dd13c2593755486f51a873771905ff5ef",
-    "environments/frutiger_aero/props/banner_corridor.webp": "c463c003df96b618afa5a4e833301090c52488b5e483eece04679d0cf98e3882",
-    "environments/frutiger_aero/props/banner_reception.webp": "ba477bd338f0eefec0bf548f5b5008b4ad1d1f4a386917614910c38cb1b6a0de",
-    "environments/frutiger_aero/props/kiosk_atlas.webp": "4d28666477f1b2753d5204ad641b9613fe359842be40ab5c25897d8bf34d21d5",
+    "environments/frutiger_aero/props/accent_panel_atlas.webp": "80e371be259ea41540274a0036fe736d348909ee9aae4cb1a0d1cfbe86cd08d3",
+    "environments/frutiger_aero/props/aero_palette.webp": "57918045049c672346ffa41954fe632f7958d4ba91c71c1c772e6df84b524e5c",
+    "environments/frutiger_aero/props/banner_atrium.webp": "dd47d0238ec76e90b3fc8318235ae3968d55e0831ae1c9b7acb19362d4637d92",
+    "environments/frutiger_aero/props/banner_corridor.webp": "b400484c1b741b8ca2184c6be2fde71ea3b8c9b83e6fb5f547eb21a7b27668e1",
+    "environments/frutiger_aero/props/banner_reception.webp": "ce10d4baae468601eb7050ca2641da3ba8705b0f466eccb6dc2dced7e67e358c",
+    "environments/frutiger_aero/props/frutiger_aero_atlas.webp": "b41595afc5cf839714e615b33ca35576472df94d139a936144fffd21dd3fa804",
+    "environments/frutiger_aero/props/kiosk_atlas.webp": "d5013b183d0a12f4aa78483e3a1cd3600a7311f5fca9163d87d29b31753aa7e9",
     "environments/home/props/armchair.webp": "a7334cb18b94752e24690a1fe8b8735d4b1bb043f99ae8d3ae38ba5432c2836c",
     "environments/home/props/ball_light.webp": "d0e18bfca9bc422348035c9fb91eaf75abea3285a12fd412110d6054a11fdfbb",
     "environments/home/props/book_stack.webp": "2841920c142b3a9280f828b3e712c14840c0cf05d3a0d050981902fa4a2c505d",
@@ -515,6 +516,34 @@
     "b3a773f0099fe4d4432a1ce6096f28c71ea188b2aaf93540c9c01fe94d919100": [
       "environments/janitor_closet/models/cardboard_supply_box.glb",
       "shared/props/cardboard_box.glb"
+    ],
+    "57918045049c672346ffa41954fe632f7958d4ba91c71c1c772e6df84b524e5c": [
+      "environments/frutiger_aero/props/atrium_dome.glb",
+      "environments/frutiger_aero/props/bubble_sculpture.glb",
+      "environments/frutiger_aero/props/ceiling_ring.glb",
+      "environments/frutiger_aero/props/double_doors.glb",
+      "environments/frutiger_aero/props/double_doors_open.glb",
+      "environments/frutiger_aero/props/fountain_basin.glb",
+      "environments/frutiger_aero/props/glass_canopy.glb",
+      "environments/frutiger_aero/props/glass_partition.glb",
+      "environments/frutiger_aero/props/light_pod.glb",
+      "environments/frutiger_aero/props/lime_arch.glb",
+      "environments/frutiger_aero/props/portal_spandrel.glb",
+      "environments/frutiger_aero/props/reception_counter.glb",
+      "environments/frutiger_aero/props/reception_soffit.glb",
+      "environments/frutiger_aero/props/seating_pod.glb",
+      "environments/frutiger_aero/props/tree_planter.glb",
+      "environments/frutiger_aero/props/wall_bay.glb",
+      "environments/frutiger_aero/props/wall_bay_tall.glb"
+    ],
+    "b41595afc5cf839714e615b33ca35576472df94d139a936144fffd21dd3fa804": [
+      "environments/frutiger_aero/props/city_backdrop.glb",
+      "environments/frutiger_aero/props/green_backdrop.glb"
+    ],
+    "e34a420f9775adb5c0a0451cacd57e3801d895f98c5d561a033d18b7107a6aa0": [
+      "environments/frutiger_aero/props/ceiling_ring.glb",
+      "environments/frutiger_aero/props/light_pod.glb",
+      "environments/frutiger_aero/props/reception_soffit.glb"
     ]
   },
   "identical_sheets": [

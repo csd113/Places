@@ -131,6 +131,43 @@ base UV registration. Relief and fluorescent wear follow the damage
 where the surface calls for them.
 
 ========================================================================
+Places Frutiger Aero art in assets/environments/frutiger_aero/
+Editable Blender and GIMP work in assets/references/environments/frutiger_aero/
+
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Kloofendal 48d Partly Cloudy (Pure Sky) by Greg Zaal and Jarod Guest, Poly Haven
+https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
+The HDR sky was realigned to the authored sun, tone mapped, graded
+and blended into a pale horizon for textures/sky/sky_day_01.webp.
+
+Terrazzo Tiles by Amal Kumar, Poly Haven
+https://polyhaven.com/a/terrazzo_tiles
+The stone aggregate was isolated, graded and layered into new porcelain
+and enamel layouts for aqua_tile_01.webp and white_panel_01.webp. The
+paired normal maps use those layouts and the fine surface grain.
+
+Surface Imperfections 015 by Lennart Demes (ambientCG)
+https://ambientcg.com/a/SurfaceImperfections015
+The dust mask supplies a thin film on cyan_glass_01.webp and fine grain
+in the recessed joints of the new tiles and panels.
+
+Pachira Aquatica 01 by Rico Cilliers and Rob Tuytel, Poly Haven
+https://polyhaven.com/a/pachira_aquatica_01
+Leaf, opacity and bark crops were regraded and mapped onto the new
+tree_planter.glb branches and leaf clusters.
+
+Source Sans 3 by Adobe, SIL Open Font License 1.1
+https://github.com/adobe-fonts/source-sans/tree/release
+https://github.com/adobe-fonts/source-sans/blob/release/LICENSE.md
+Raster lettering for Frutiger Aero signs and decals. No font files are included.
+
+Grass 005 by Lennart Demes (ambientCG), CC0 1.0 Universal
+https://ambientcg.com/a/Grass005
+Graded lawn texture for the rolling green_backdrop.glb terrain.
+
+========================================================================
 Text ID: 861399f8c21c042b
 Sources:
 adler2 2.0.1/LICENSE-0BSD

@@ -34,7 +34,7 @@
     {
       "id": "frutiger_aero",
       "display_name": "Frutiger Aero",
-      "description": "Airy optimistic early2000s clean white/aqua/green architecture and natural branding."
+      "description": "Sunlit atriums with curved opal panels, aqua glass, fountains, planted terraces and early-2000s botanical signage."
     },
     {
       "id": "arcade",
@@ -7712,7 +7712,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/walls/white_panel_01.webp",
       "surface": "wall",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
+      "description": "Seamless 2048-square opal cladding with a 1.2 m half-offset panel grid."
     },
     {
       "id": "frutiger_aero:tex_aqua_tile_01",
@@ -7723,7 +7723,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/floors/aqua_tile_01.webp",
       "surface": "floor",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
+      "description": "Seamless 2048-square terrazzo and ceramic colour sheet with the original 600 mm tile registration."
     },
     {
       "id": "frutiger_aero:tex_cyan_glass_01",
@@ -7734,7 +7734,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/walls/cyan_glass_01.webp",
       "surface": "wall",
-      "description": "Seamless 512-square cyan glass with straight alpha52..64; retained1024-square master, no painted highlights."
+      "description": "Seamless 2048-square blue glass with straight alpha from 52 to 64 and unlit surface grain."
     },
     {
       "id": "frutiger_aero:tex_cyan_water_01",
@@ -7745,7 +7745,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/water/cyan_water_01.webp",
       "surface": "floor",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
+      "description": "Seamless 1024-square fountain colour with intersecting ripples."
     },
     {
       "id": "frutiger_aero:tex_sky_day_01",
@@ -7756,7 +7756,27 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/sky/sky_day_01.webp",
       "surface": "sky",
-      "description": "Opaque U-periodic 2048x1024 equirectangular day panorama; +45 degree sun bearing/elevation."
+      "description": "Daylight panorama with scattered cloud and a sun at +45° bearing and elevation."
+    },
+    {
+      "id": "frutiger_aero:tex_aqua_tile_normal_01",
+      "display_name": "Aqua Tile Relief",
+      "asset_class": "environment",
+      "theme": "frutiger_aero",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/frutiger_aero/textures/floors/aqua_tile_normal_01.webp",
+      "description": "Tangent-space normals for 600 mm glazed ceramic, with the same half-tile offset as the Aqua Tile colour sheet."
+    },
+    {
+      "id": "frutiger_aero:tex_white_panel_normal_01",
+      "display_name": "White Panel Relief",
+      "asset_class": "environment",
+      "theme": "frutiger_aero",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/frutiger_aero/textures/walls/white_panel_normal_01.webp",
+      "description": "Tangent-space normals for the 1.2 m opal panels and recessed joints shared by wall, floor and ceiling finishes."
     },
     {
       "id": "frutiger_aero:decal_atrium_banner_01",
@@ -7766,7 +7786,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/frutiger_aero/decals/atrium_banner_01.webp",
-      "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
+      "description": "Upright white leaf and atrium lettering on a transparent 1:2 sheet."
     },
     {
       "id": "frutiger_aero:decal_corridor_typography_01",
@@ -7776,7 +7796,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/frutiger_aero/decals/corridor_typography_01.webp",
-      "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
+      "description": "Blue corridor lettering on a transparent square sheet."
     },
     {
       "id": "frutiger_aero:decal_reception_banner_01",
@@ -7786,7 +7806,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/frutiger_aero/decals/reception_banner_01.webp",
-      "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
+      "description": "Green leaf and Places reception lettering on a transparent 1:2 sheet."
     },
     {
       "id": "frutiger_aero:decal_kiosk_typography_01",
@@ -7796,7 +7816,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/frutiger_aero/decals/kiosk_typography_01.webp",
-      "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
+      "description": "White leaf and A Brighter Tomorrow lettering on a transparent 1:2 sheet."
     },
     {
       "id": "frutiger_aero:decal_leaf_brand_01",
@@ -7806,13 +7826,15 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/frutiger_aero/decals/leaf_brand_01.webp",
-      "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
+      "description": "Folded lime leaf emblem with a transparent square margin."
     },
     {
       "id": "frutiger_aero:white_panel_01",
       "display_name": "Aero White Panel",
       "surface": "wall",
       "texture": "frutiger_aero:tex_white_panel_01",
+      "normal_texture": "frutiger_aero:tex_white_panel_normal_01",
+      "normal_strength": 0.4,
       "tile_metres": 2.4,
       "specular": 0.18,
       "shine": 0.3,
@@ -7820,13 +7842,15 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Clean concept albedo and controlled sheen through existing material facilities; no exposure compensation."
+      "description": "Satin opal cladding with a rolled lip and narrow gasket. Two panels per 2.4 m repeat."
     },
     {
       "id": "frutiger_aero:white_floor_01",
       "display_name": "Aero White Floor",
       "surface": "floor",
       "texture": "frutiger_aero:tex_white_panel_01",
+      "normal_texture": "frutiger_aero:tex_white_panel_normal_01",
+      "normal_strength": 0.5,
       "tile_metres": 2.4,
       "specular": 0.28,
       "shine": 0.42,
@@ -7836,13 +7860,15 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Clean concept albedo and controlled sheen through existing material facilities; no exposure compensation."
+      "description": "Polished pearl floor slabs on the 1.2 m panel grid."
     },
     {
       "id": "frutiger_aero:aqua_tile_01",
       "display_name": "Aero Aqua Tile",
       "surface": "floor",
       "texture": "frutiger_aero:tex_aqua_tile_01",
+      "normal_texture": "frutiger_aero:tex_aqua_tile_normal_01",
+      "normal_strength": 0.5,
       "tile_metres": 2.4,
       "grid_metres": 0.6,
       "specular": 0.32,
@@ -7853,7 +7879,7 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Clean concept albedo and controlled sheen through existing material facilities; no exposure compensation."
+      "description": "Aqua and pearl terrazzo tiles with glazed edges, fine aggregate and mineral grout. Four tiles per 2.4 m repeat."
     },
     {
       "id": "frutiger_aero:cyan_glass_01",
@@ -7871,7 +7897,7 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Clean concept albedo and controlled sheen through existing material facilities; no exposure compensation."
+      "description": "Pale blue laminated glass with fine surface traces and translucent coverage."
     },
     {
       "id": "frutiger_aero:cyan_water_01",
@@ -7889,7 +7915,7 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Controlled Aero sheen through the existing material/reflection path. WaterDef opacity/depth supplies water coverage; no new reflection or refraction system."
+      "description": "Aquamarine ripples for shallow pools and fountains. Water depth and opacity control coverage."
     },
     {
       "id": "frutiger_aero:wall_bay",
@@ -8379,6 +8405,8 @@
       "display_name": "Aero Matte Ceiling",
       "surface": "ceiling",
       "texture": "frutiger_aero:tex_white_panel_01",
+      "normal_texture": "frutiger_aero:tex_white_panel_normal_01",
+      "normal_strength": 0.32,
       "tile_metres": 2.4,
       "specular": 0.05,
       "shine": 0.08,
@@ -8386,7 +8414,7 @@
       "theme": "frutiger_aero",
       "asset_type": "material",
       "source": "definition",
-      "description": "Diffuse pale ceiling panels with restrained broad response, using the committed white panel artwork."
+      "description": "Diffuse overhead finish on the 1.2 m opal panel stock."
     },
     {
       "id": "beach:town_terrace_base",

@@ -17,6 +17,8 @@ on this geometry. The **asset catalog** is
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
 [Worn finishes](ENGINE.md#worn-surface-materials) are separate materials
 with their own previews, relief and UV response where applicable.
+The [Frutiger Aero guide](ENGINE.md#frutiger-aero-assets) covers the panel
+grid, fitted artwork and paired door placements.
 Level loading shares the runtime CPU workers across independent image decodes.
 Graphics changes also prepare textures for players and other characters that
 will stay in the world when the renderer switches quality.

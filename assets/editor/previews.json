@@ -1532,177 +1532,177 @@
   },
   "frutiger_aero:accent_panel": {
     "path": "editor/previews/465bdc0c7cf211e7e1a620c8.webp",
-    "sha256": "5c5a594a6bbd6abf840dd6986e34126c0b9edc6c32f9d23f5f41899de0704835",
+    "sha256": "a479ef37f10f0bd8ff2ff7ef00c9aa8e69e2d8b7d0c0f84faab8713617b55aea",
     "source": "environments/frutiger_aero/props/accent_panel.glb"
   },
   "frutiger_aero:aqua_tile_01": {
     "path": "editor/previews/06c72625f18fd02c1a955094.webp",
-    "sha256": "7e8e224064ba8649d189aa78f45b109261ccb3e872735e546f197732f7ba745b",
+    "sha256": "db9b1e89b036abd77cb0d9332f8cc77185577ef166ce94b9230934d25d64fe55",
     "source": "environments/frutiger_aero/textures/floors/aqua_tile_01.webp"
   },
   "frutiger_aero:atrium_dome": {
     "path": "editor/previews/46bd719e110207d28329499f.webp",
-    "sha256": "d8b7cbcb296b8a300380ac2f9838295afeb10f236f5d3418aba9c7cf003e8fa6",
+    "sha256": "9a82d0e2c6074647ff5d5b57f2fb30258c7ff83bd19d8c76f52e7d4bcb645600",
     "source": "environments/frutiger_aero/props/atrium_dome.glb"
   },
   "frutiger_aero:banner_atrium": {
     "path": "editor/previews/8cf0d8f758645c1b5c2274d6.webp",
-    "sha256": "41e87caf72e8b6fb4186b804836c4d2ffc7370f21b5a040687fef1987194d355",
+    "sha256": "4c35bd69aebaa533bf70ca6766401c6813c3756bb22d56aa2f760cff6eca754f",
     "source": "environments/frutiger_aero/props/banner_atrium.glb"
   },
   "frutiger_aero:banner_corridor": {
     "path": "editor/previews/382680e70eec93fbce2ccc99.webp",
-    "sha256": "6cb0467e5a5da77b8d67e8dd9a12d2f01c0315811b986a2507e67dba93508d02",
+    "sha256": "7da3aae8b10d66b1270c33871508f93891d468b44970c54e9a0e5dad3a1b4511",
     "source": "environments/frutiger_aero/props/banner_corridor.glb"
   },
   "frutiger_aero:banner_reception": {
     "path": "editor/previews/2ab07f40f43c9aa41e2f76d4.webp",
-    "sha256": "4a0dd8031486e61509c784e31b210fac90161f89b2fe2c55960213f9b95d9aed",
+    "sha256": "151be2904b744ba908472d258e6f42c7095fc9f28f761f0f47346965c6b2d9e3",
     "source": "environments/frutiger_aero/props/banner_reception.glb"
   },
   "frutiger_aero:bubble_sculpture": {
     "path": "editor/previews/06f57b3ebef34de4230e4bbc.webp",
-    "sha256": "bf8281965b092718dd3e70203cb8939fff13e7d3ef9b5341a2a8bdde468e7c2c",
+    "sha256": "e586cf3fac852fd3cb04b0d3044511f8616eacbe72034c4ce01e7af0948fdd10",
     "source": "environments/frutiger_aero/props/bubble_sculpture.glb"
   },
   "frutiger_aero:ceiling_ring": {
     "path": "editor/previews/4bfc55f77fa9972df45f7603.webp",
-    "sha256": "7879e2fb155422c2f85d1894cc47a13fecfcf23a155c0090b3042d99b3234425",
+    "sha256": "c12dec500144ccca5eb398f0aaeb55b8285359a4f805d631b56b91099d563110",
     "source": "environments/frutiger_aero/props/ceiling_ring.glb"
   },
   "frutiger_aero:city_backdrop": {
     "path": "editor/previews/96ad18950f23c331cf5687ad.webp",
-    "sha256": "4c6ff93a60f3519c3d7f6edefeb45010aadae5423617e2a3285d15d57b1f205e",
+    "sha256": "02b0adc36e72670233246b64971fc1c327de558b7413392dd5f58b60285541ad",
     "source": "environments/frutiger_aero/props/city_backdrop.glb"
   },
   "frutiger_aero:cyan_glass_01": {
     "path": "editor/previews/041632ec791eb841c270a63b.webp",
-    "sha256": "58cce90026bf6571e229598e7265048039ed492f35e28e1897b48a815ac1a745",
+    "sha256": "472bae026402c84545975d2aa0d05ae7d9e9d82eb047b199a582c320c0601a2c",
     "source": "environments/frutiger_aero/textures/walls/cyan_glass_01.webp"
   },
   "frutiger_aero:cyan_water_01": {
     "path": "editor/previews/8ce04e313d641e156382b777.webp",
-    "sha256": "59bf11cddcfc3f55a89ffecd9158a9ea8d9dded112b71d390da0c821827f51c6",
+    "sha256": "af784c7bcefba2036cc348de6b5b983c03e81abd0284dcde9b1e8394955bc3c8",
     "source": "environments/frutiger_aero/textures/water/cyan_water_01.webp"
   },
   "frutiger_aero:decal_atrium_banner_01": {
     "path": "editor/previews/618595508112b7d5ce96b246.webp",
-    "sha256": "4e315ae6eadaa44b7dae7c26e77f51e27e98ed01a76c949bb1db9a70f7eecb84",
+    "sha256": "9c44190cbe8883856c0ecbb469faf6a66871ca69aefcbcc2d27b3d1c6d3d5ea6",
     "source": "environments/frutiger_aero/decals/atrium_banner_01.webp"
   },
   "frutiger_aero:decal_corridor_typography_01": {
     "path": "editor/previews/e77e23ee1e281c40415e165c.webp",
-    "sha256": "ecc39d7931910fbf2a3ff5aac313cda18a147b635b888ea952cd41df3ec71fd0",
+    "sha256": "5f3f586d899b8d26b6739cf51c9a2d29ce13f9f82e085288bce44e8c23b7033c",
     "source": "environments/frutiger_aero/decals/corridor_typography_01.webp"
   },
   "frutiger_aero:decal_kiosk_typography_01": {
     "path": "editor/previews/161585be4c044059b52151cf.webp",
-    "sha256": "4101892b251dfaf3b7804e77d0cc74174a3e7dffff500f051fb750ee711b605d",
+    "sha256": "26cec087293d256e88022ca0364bf72f1b43b030ad285169faf168e5f4143d43",
     "source": "environments/frutiger_aero/decals/kiosk_typography_01.webp"
   },
   "frutiger_aero:decal_leaf_brand_01": {
     "path": "editor/previews/c64ddd246b39f9d26c8f4711.webp",
-    "sha256": "ab280a5397294ae6b5b86e4fd77a21aea67996ed1663b33605750e3068962eaa",
+    "sha256": "100bc1af03e8ea0c6207e4cfaf6ae083ae8aac2adeb7f763ac5ba07e21dff50b",
     "source": "environments/frutiger_aero/decals/leaf_brand_01.webp"
   },
   "frutiger_aero:decal_reception_banner_01": {
     "path": "editor/previews/f46f50df58657edd86e02971.webp",
-    "sha256": "ebd4f2d7ce0116539c3b292a5ebf0c4535712ecbd0f6e2c868852070e3c9830a",
+    "sha256": "a9f7a253a2b3bae5eb848e8fb2d1260f14793ff9f5a63ca1fadd02c08957148d",
     "source": "environments/frutiger_aero/decals/reception_banner_01.webp"
   },
   "frutiger_aero:display_kiosk": {
     "path": "editor/previews/db4f2ba27e1dc7592f45e5d0.webp",
-    "sha256": "fbb879c81a367bfe5c9d072cc90704facd8ea7be4dcc309b71adeb6ca103baf5",
+    "sha256": "d47edf80f3bea062501d842d4365d537d0d2d3a5b07138554e3aa0d0445d5895",
     "source": "environments/frutiger_aero/props/display_kiosk.glb"
   },
   "frutiger_aero:double_doors": {
     "path": "editor/previews/8d71e3b45e616cb1a3a67e04.webp",
-    "sha256": "53162bfa726631a0bc9d6f63a6c374e5b8d42afa298b43812733d0fbc9ceaf27",
+    "sha256": "c0f47ca9b38d6b8e6eec355b5c61908ffc9e18f7d47e960771673f9c60bcad8a",
     "source": "environments/frutiger_aero/props/double_doors.glb"
   },
   "frutiger_aero:double_doors_open": {
     "path": "editor/previews/681c75acbc14bcb9efba2575.webp",
-    "sha256": "aa3a95215a24b018ed3438f23485f875e1860dbaa8f84d4fda7fc1a7652bc54b",
+    "sha256": "a49daeafd7bf9cbce89fcfcffdcc1f15158cbac371fd7f53a40783e84c03ac3f",
     "source": "environments/frutiger_aero/props/double_doors_open.glb"
   },
   "frutiger_aero:fountain_basin": {
     "path": "editor/previews/3369a2137a9eb911bc5d94ce.webp",
-    "sha256": "52fe1bce28033d8ce5dbadb4552904c1b01835900dbb7800258254fc8214aba0",
+    "sha256": "6f29f9ef4ea9095dd100e89e1ec962808f09246ddfcb0ff48ec9383e21b3237a",
     "source": "environments/frutiger_aero/props/fountain_basin.glb"
   },
   "frutiger_aero:glass_canopy": {
     "path": "editor/previews/4c72ead7119d00e5dae4a3d1.webp",
-    "sha256": "d5ccf80259469662aaaca8992a084b87913c0b13ab3cdc38977792267124c0a7",
+    "sha256": "bab2d8923c0f2b54f41cb5fbb4fe01a638e13fa28fe128b35f797adc2f9dfee0",
     "source": "environments/frutiger_aero/props/glass_canopy.glb"
   },
   "frutiger_aero:glass_partition": {
     "path": "editor/previews/ce4e1ff801d9fb7479d3e21d.webp",
-    "sha256": "edc1e088cfea4fa940d9a32bf6279678d0ab27e30c80d55daaf57638dd1823bd",
+    "sha256": "2b015c7577f2b407cb204ef20d593bdcc2172538bb25745075a5d3ad85beb30f",
     "source": "environments/frutiger_aero/props/glass_partition.glb"
   },
   "frutiger_aero:green_backdrop": {
     "path": "editor/previews/6100f4f5c8895dc21206d7d9.webp",
-    "sha256": "73798bd42fd3806899c9475b775f53c24075cb20e8f660875ad2e30aec59e4af",
+    "sha256": "81a2fd94e6cce0a67b70bbc9917dbee8db93583873f87fd6370fa9c130ea548e",
     "source": "environments/frutiger_aero/props/green_backdrop.glb"
   },
   "frutiger_aero:light_pod": {
     "path": "editor/previews/7d708e7c09681c5a553d09a4.webp",
-    "sha256": "05443c217ad5912a17779c1e7df224b39ea7ce6db6fbf49c4fb9b759419a2207",
+    "sha256": "39bf8c602a32cd0e7a2c86b6ab66a46d694219a32b68ad2ae79d467d076c7977",
     "source": "environments/frutiger_aero/props/light_pod.glb"
   },
   "frutiger_aero:lime_arch": {
     "path": "editor/previews/4d6f64e7c0b660a78990f77a.webp",
-    "sha256": "90ee2765ff08f093d64aaa2400b9358844205907823b1f1584bc80666582b036",
+    "sha256": "3d0eafc31c86760ad16df858aca16884baabff725e0239c276764c8ce2135ce0",
     "source": "environments/frutiger_aero/props/lime_arch.glb"
   },
   "frutiger_aero:portal_spandrel": {
     "path": "editor/previews/d42f366b1ab5109aa5c72177.webp",
-    "sha256": "250929ca94120126f293f80116ce94a440d72f0ed65f0da64fe8b7022831d451",
+    "sha256": "9525d831f27ae90c1ddd9ecd5f0e391ece663189620b3cdc200c118f989de57f",
     "source": "environments/frutiger_aero/props/portal_spandrel.glb"
   },
   "frutiger_aero:reception_counter": {
     "path": "editor/previews/f5abda1142c91fa1ffd3ad96.webp",
-    "sha256": "e3eb59042e0fbaea4ac7b45e0c9eb432c91c57b526d7d6cf3105e0775939c1b1",
+    "sha256": "afd7774c094e7591e924e1a5d78a51b565cde998c04b8ddb3b909d1b51b322db",
     "source": "environments/frutiger_aero/props/reception_counter.glb"
   },
   "frutiger_aero:reception_soffit": {
     "path": "editor/previews/d5b7afb4ca17df5392f95fbb.webp",
-    "sha256": "ec69cfb93c2dadddd914b20e61764a6009876f5051c53a1cb1ba7f408f687e6c",
+    "sha256": "90eef4001119e323eb14aae57e3c063cecf6fb5bbbc1af01f6aee34bfe08d239",
     "source": "environments/frutiger_aero/props/reception_soffit.glb"
   },
   "frutiger_aero:seating_pod": {
     "path": "editor/previews/48d720ad1e8686a90aafbdf6.webp",
-    "sha256": "63988c015ae486c2697c2d2026c6f2b29f80b2bdddb6e2a211c870d5e9c730e1",
+    "sha256": "47f1e1933ab7e98f141f96cfd26817f8172292fbe7bf9a0915337500d3741abf",
     "source": "environments/frutiger_aero/props/seating_pod.glb"
   },
   "frutiger_aero:tree_planter": {
     "path": "editor/previews/003ef53fa56c1bd39ba5b487.webp",
-    "sha256": "cfde1d5df5a7648bb45b169d3452869d05b7e19e07ff8eb2c05d0130438f1cae",
+    "sha256": "97f2230c8625a9ef0f48ebf3b1bc83cca3949a25df6a91cea08b3093cb634f4c",
     "source": "environments/frutiger_aero/props/tree_planter.glb"
   },
   "frutiger_aero:wall_bay": {
     "path": "editor/previews/3eb4791774eceb8067b448f5.webp",
-    "sha256": "0ea137e6e699eda98ea480cd93a12a4c422f95fe96b6bc74e573548edee73661",
+    "sha256": "a55068064d8ef14ca81ee795cd5486aab6075399b302c307194cd76cca49a56f",
     "source": "environments/frutiger_aero/props/wall_bay.glb"
   },
   "frutiger_aero:wall_bay_tall": {
     "path": "editor/previews/8570756d4736e54fc7e121a7.webp",
-    "sha256": "fe01ae9c5f8cb210748229e76bac5d57b761a7078e723408c636fd6e33471f39",
+    "sha256": "660d681e8b09b54ff325a76b9f2f445c9038b569132972e5e09f4e0dab9547e6",
     "source": "environments/frutiger_aero/props/wall_bay_tall.glb"
   },
   "frutiger_aero:white_ceiling_01": {
     "path": "editor/previews/564cfd82a27bd2278d1b9891.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "frutiger_aero:white_floor_01": {
     "path": "editor/previews/c924c2f90c191a0398731ba6.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "frutiger_aero:white_panel_01": {
     "path": "editor/previews/5a0cd9742bbe4fb1e6e31ba8.webp",
-    "sha256": "02c347aacd7f923c924dfa23396c6b8b76eed87d807061f67831e2dbc4745fed",
+    "sha256": "563fd5c7981af8c61ec204bfd17fe576603ff94abd5e6619b2ee292f3ed94754",
     "source": "environments/frutiger_aero/textures/walls/white_panel_01.webp"
   },
   "home:armchair": {

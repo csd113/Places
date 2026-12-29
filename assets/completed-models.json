@@ -2675,9 +2675,9 @@
     ]
   },
   "environments/frutiger_aero/props/accent_panel.glb": {
-    "sha256": "5c5a594a6bbd6abf840dd6986e34126c0b9edc6c32f9d23f5f41899de0704835",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "a479ef37f10f0bd8ff2ff7ef00c9aa8e69e2d8b7d0c0f84faab8713617b55aea",
+    "triangles": 184,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:accent_panel"
     ],
@@ -2693,9 +2693,9 @@
     ]
   },
   "environments/frutiger_aero/props/atrium_dome.glb": {
-    "sha256": "d8b7cbcb296b8a300380ac2f9838295afeb10f236f5d3418aba9c7cf003e8fa6",
-    "triangles": 1212,
-    "texture_edge": 256,
+    "sha256": "9a82d0e2c6074647ff5d5b57f2fb30258c7ff83bd19d8c76f52e7d4bcb645600",
+    "triangles": 1468,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:atrium_dome"
     ],
@@ -2711,63 +2711,63 @@
     ]
   },
   "environments/frutiger_aero/props/banner_atrium.glb": {
-    "sha256": "41e87caf72e8b6fb4186b804836c4d2ffc7370f21b5a040687fef1987194d355",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "4c35bd69aebaa533bf70ca6766401c6813c3756bb22d56aa2f760cff6eca754f",
+    "triangles": 184,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:banner_atrium"
     ],
     "bounds_min": [
-      -0.5999999642372131,
+      -0.6000000238418579,
       0.0,
       -0.029999999329447746
     ],
     "bounds_max": [
-      0.5999999642372131,
-      2.3999998569488525,
+      0.6000000238418579,
+      2.4000000953674316,
       0.029999999329447746
     ]
   },
   "environments/frutiger_aero/props/banner_corridor.glb": {
-    "sha256": "6cb0467e5a5da77b8d67e8dd9a12d2f01c0315811b986a2507e67dba93508d02",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "7da3aae8b10d66b1270c33871508f93891d468b44970c54e9a0e5dad3a1b4511",
+    "triangles": 184,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:banner_corridor"
     ],
     "bounds_min": [
-      -0.5999999642372131,
+      -0.6000000238418579,
       0.0,
       -0.029999999329447746
     ],
     "bounds_max": [
-      0.5999999642372131,
-      2.3999998569488525,
+      0.6000000238418579,
+      2.4000000953674316,
       0.029999999329447746
     ]
   },
   "environments/frutiger_aero/props/banner_reception.glb": {
-    "sha256": "4a0dd8031486e61509c784e31b210fac90161f89b2fe2c55960213f9b95d9aed",
-    "triangles": 36,
-    "texture_edge": 256,
+    "sha256": "151be2904b744ba908472d258e6f42c7095fc9f28f761f0f47346965c6b2d9e3",
+    "triangles": 184,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:banner_reception"
     ],
     "bounds_min": [
-      -0.5999999642372131,
+      -0.6000000238418579,
       0.0,
       -0.029999999329447746
     ],
     "bounds_max": [
-      0.5999999642372131,
-      2.3999998569488525,
+      0.6000000238418579,
+      2.4000000953674316,
       0.029999999329447746
     ]
   },
   "environments/frutiger_aero/props/bubble_sculpture.glb": {
-    "sha256": "bf8281965b092718dd3e70203cb8939fff13e7d3ef9b5341a2a8bdde468e7c2c",
-    "triangles": 324,
-    "texture_edge": 256,
+    "sha256": "e586cf3fac852fd3cb04b0d3044511f8616eacbe72034c4ce01e7af0948fdd10",
+    "triangles": 1012,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:bubble_sculpture"
     ],
@@ -2783,9 +2783,9 @@
     ]
   },
   "environments/frutiger_aero/props/ceiling_ring.glb": {
-    "sha256": "7879e2fb155422c2f85d1894cc47a13fecfcf23a155c0090b3042d99b3234425",
-    "triangles": 444,
-    "texture_edge": 256,
+    "sha256": "c12dec500144ccca5eb398f0aaeb55b8285359a4f805d631b56b91099d563110",
+    "triangles": 700,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:ceiling_ring"
     ],
@@ -2801,9 +2801,9 @@
     ]
   },
   "environments/frutiger_aero/props/city_backdrop.glb": {
-    "sha256": "4c6ff93a60f3519c3d7f6edefeb45010aadae5423617e2a3285d15d57b1f205e",
-    "triangles": 576,
-    "texture_edge": 256,
+    "sha256": "02b0adc36e72670233246b64971fc1c327de558b7413392dd5f58b60285541ad",
+    "triangles": 630,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:city_backdrop"
     ],
@@ -2819,9 +2819,9 @@
     ]
   },
   "environments/frutiger_aero/props/display_kiosk.glb": {
-    "sha256": "fbb879c81a367bfe5c9d072cc90704facd8ea7be4dcc309b71adeb6ca103baf5",
-    "triangles": 148,
-    "texture_edge": 256,
+    "sha256": "d47edf80f3bea062501d842d4365d537d0d2d3a5b07138554e3aa0d0445d5895",
+    "triangles": 692,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:display_kiosk"
     ],
@@ -2832,14 +2832,14 @@
     ],
     "bounds_max": [
       0.5,
-      2.3999998569488525,
+      2.4000000953674316,
       0.2985000014305115
     ]
   },
   "environments/frutiger_aero/props/double_doors.glb": {
-    "sha256": "53162bfa726631a0bc9d6f63a6c374e5b8d42afa298b43812733d0fbc9ceaf27",
-    "triangles": 156,
-    "texture_edge": 256,
+    "sha256": "c0f47ca9b38d6b8e6eec355b5c61908ffc9e18f7d47e960771673f9c60bcad8a",
+    "triangles": 1036,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:double_doors"
     ],
@@ -2855,9 +2855,9 @@
     ]
   },
   "environments/frutiger_aero/props/double_doors_open.glb": {
-    "sha256": "aa3a95215a24b018ed3438f23485f875e1860dbaa8f84d4fda7fc1a7652bc54b",
-    "triangles": 156,
-    "texture_edge": 256,
+    "sha256": "a49daeafd7bf9cbce89fcfcffdcc1f15158cbac371fd7f53a40783e84c03ac3f",
+    "triangles": 1036,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:double_doors_open"
     ],
@@ -2869,13 +2869,13 @@
     "bounds_max": [
       1.399999976158142,
       3.200000047683716,
-      0.6729114651679993
+      0.6729113459587097
     ]
   },
   "environments/frutiger_aero/props/fountain_basin.glb": {
-    "sha256": "52fe1bce28033d8ce5dbadb4552904c1b01835900dbb7800258254fc8214aba0",
-    "triangles": 676,
-    "texture_edge": 256,
+    "sha256": "6f29f9ef4ea9095dd100e89e1ec962808f09246ddfcb0ff48ec9383e21b3237a",
+    "triangles": 1494,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:fountain_basin"
     ],
@@ -2891,9 +2891,9 @@
     ]
   },
   "environments/frutiger_aero/props/glass_canopy.glb": {
-    "sha256": "d5ccf80259469662aaaca8992a084b87913c0b13ab3cdc38977792267124c0a7",
-    "triangles": 480,
-    "texture_edge": 256,
+    "sha256": "bab2d8923c0f2b54f41cb5fbb4fe01a638e13fa28fe128b35f797adc2f9dfee0",
+    "triangles": 712,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:glass_canopy"
     ],
@@ -2909,9 +2909,9 @@
     ]
   },
   "environments/frutiger_aero/props/glass_partition.glb": {
-    "sha256": "edc1e088cfea4fa940d9a32bf6279678d0ab27e30c80d55daaf57638dd1823bd",
-    "triangles": 240,
-    "texture_edge": 256,
+    "sha256": "2b015c7577f2b407cb204ef20d593bdcc2172538bb25745075a5d3ad85beb30f",
+    "triangles": 746,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:glass_partition"
     ],
@@ -2927,9 +2927,9 @@
     ]
   },
   "environments/frutiger_aero/props/green_backdrop.glb": {
-    "sha256": "73798bd42fd3806899c9475b775f53c24075cb20e8f660875ad2e30aec59e4af",
-    "triangles": 70,
-    "texture_edge": 256,
+    "sha256": "81a2fd94e6cce0a67b70bbc9917dbee8db93583873f87fd6370fa9c130ea548e",
+    "triangles": 416,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:green_backdrop"
     ],
@@ -2945,27 +2945,27 @@
     ]
   },
   "environments/frutiger_aero/props/light_pod.glb": {
-    "sha256": "05443c217ad5912a17779c1e7df224b39ea7ce6db6fbf49c4fb9b759419a2207",
-    "triangles": 316,
-    "texture_edge": 256,
+    "sha256": "39bf8c602a32cd0e7a2c86b6ab66a46d694219a32b68ad2ae79d467d076c7977",
+    "triangles": 666,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:light_pod"
     ],
     "bounds_min": [
-      -1.1999999284744263,
+      -1.2000000476837158,
       0.0,
-      -1.1999999284744263
+      -1.2000000476837158
     ],
     "bounds_max": [
-      1.1999999284744263,
+      1.2000000476837158,
       3.5999999046325684,
-      1.1999999284744263
+      1.2000000476837158
     ]
   },
   "environments/frutiger_aero/props/lime_arch.glb": {
-    "sha256": "90ee2765ff08f093d64aaa2400b9358844205907823b1f1584bc80666582b036",
-    "triangles": 192,
-    "texture_edge": 256,
+    "sha256": "3d0eafc31c86760ad16df858aca16884baabff725e0239c276764c8ce2135ce0",
+    "triangles": 556,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:lime_arch"
     ],
@@ -2981,9 +2981,9 @@
     ]
   },
   "environments/frutiger_aero/props/portal_spandrel.glb": {
-    "sha256": "250929ca94120126f293f80116ce94a440d72f0ed65f0da64fe8b7022831d451",
-    "triangles": 76,
-    "texture_edge": 256,
+    "sha256": "9525d831f27ae90c1ddd9ecd5f0e391ece663189620b3cdc200c118f989de57f",
+    "triangles": 104,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:portal_spandrel"
     ],
@@ -2994,21 +2994,21 @@
     ],
     "bounds_max": [
       1.7999999523162842,
-      2.366000175476074,
+      2.365999937057495,
       0.11999999731779099
     ]
   },
   "environments/frutiger_aero/props/reception_counter.glb": {
-    "sha256": "e3eb59042e0fbaea4ac7b45e0c9eb432c91c57b526d7d6cf3105e0775939c1b1",
-    "triangles": 560,
-    "texture_edge": 256,
+    "sha256": "afd7774c094e7591e924e1a5d78a51b565cde998c04b8ddb3b909d1b51b322db",
+    "triangles": 1306,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:reception_counter"
     ],
     "bounds_min": [
       -2.25,
       0.0,
-      -0.7387855052947998
+      -0.7387857437133789
     ],
     "bounds_max": [
       2.25,
@@ -3017,9 +3017,9 @@
     ]
   },
   "environments/frutiger_aero/props/reception_soffit.glb": {
-    "sha256": "ec69cfb93c2dadddd914b20e61764a6009876f5051c53a1cb1ba7f408f687e6c",
-    "triangles": 572,
-    "texture_edge": 256,
+    "sha256": "90eef4001119e323eb14aae57e3c063cecf6fb5bbbc1af01f6aee34bfe08d239",
+    "triangles": 742,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:reception_soffit"
     ],
@@ -3035,45 +3035,45 @@
     ]
   },
   "environments/frutiger_aero/props/seating_pod.glb": {
-    "sha256": "63988c015ae486c2697c2d2026c6f2b29f80b2bdddb6e2a211c870d5e9c730e1",
-    "triangles": 472,
-    "texture_edge": 256,
+    "sha256": "47f1e1933ab7e98f141f96cfd26817f8172292fbe7bf9a0915337500d3741abf",
+    "triangles": 1452,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:seating_pod"
     ],
     "bounds_min": [
-      -1.1999999284744263,
+      -1.2000000476837158,
       0.0,
       -0.550000011920929
     ],
     "bounds_max": [
-      1.1999999284744263,
+      1.2000000476837158,
       1.0399999618530273,
       0.550000011920929
     ]
   },
   "environments/frutiger_aero/props/tree_planter.glb": {
-    "sha256": "cfde1d5df5a7648bb45b169d3452869d05b7e19e07ff8eb2c05d0130438f1cae",
-    "triangles": 1244,
-    "texture_edge": 256,
+    "sha256": "97f2230c8625a9ef0f48ebf3b1bc83cca3949a25df6a91cea08b3093cb634f4c",
+    "triangles": 1474,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:tree_planter"
     ],
     "bounds_min": [
       -0.7930834889411926,
       0.0,
-      -0.8142364621162415
+      -0.8142365217208862
     ],
     "bounds_max": [
       0.7930834889411926,
       3.0088698863983154,
-      0.8142364621162415
+      0.8142365217208862
     ]
   },
   "environments/frutiger_aero/props/wall_bay.glb": {
-    "sha256": "0ea137e6e699eda98ea480cd93a12a4c422f95fe96b6bc74e573548edee73661",
-    "triangles": 312,
-    "texture_edge": 256,
+    "sha256": "a55068064d8ef14ca81ee795cd5486aab6075399b302c307194cd76cca49a56f",
+    "triangles": 738,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:wall_bay"
     ],
@@ -3089,9 +3089,9 @@
     ]
   },
   "environments/frutiger_aero/props/wall_bay_tall.glb": {
-    "sha256": "fe01ae9c5f8cb210748229e76bac5d57b761a7078e723408c636fd6e33471f39",
-    "triangles": 312,
-    "texture_edge": 256,
+    "sha256": "660d681e8b09b54ff325a76b9f2f445c9038b569132972e5e09f4e0dab9547e6",
+    "triangles": 738,
+    "texture_edge": 1024,
     "identities": [
       "frutiger_aero:wall_bay_tall"
     ],
