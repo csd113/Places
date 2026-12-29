@@ -20,21 +20,37 @@ pub(super) struct Faces {
 }
 
 impl Faces {
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "orthogonal unit axes and positive prop dimensions in metres"
-    )]
     pub(super) fn at_pickup(item: GripVolume, placement: Mat4) -> Option<Self> {
-        // Spheres can roll under fixed palms. A cylindrical cross-section
-        // alone does not imply a sphere: follow tilted handles and bottles.
-        if item.round && item.half.min_element() > item.half.max_element() * 0.94 {
-            return None;
-        }
         let relative = placement
             .to_scale_rotation_translation()
             .1
             .inverse()
             .mul_quat(item.rotation);
+        Self::select(item, relative)
+    }
+
+    /// In both R2 carry loops, wrist +Y points forward and +Z down.
+    /// Use the seated socket orientation even during the lift. A guest
+    /// joining halfway through a turn must choose the same pair of faces.
+    pub(super) fn at_socket(item: GripVolume, degrees: [f32; 3]) -> Option<Self> {
+        let [x, y, z] = degrees.map(f32::to_radians);
+        let local = Quat::from_euler(glam::EulerRot::XYZ, x, y, z);
+        Self::select(
+            item,
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).mul_quat(local),
+        )
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "orthogonal unit axes and positive prop dimensions in metres"
+    )]
+    fn select(item: GripVolume, relative: Quat) -> Option<Self> {
+        // Spheres can roll under fixed palms. A cylindrical cross-section
+        // alone does not imply a sphere: follow tilted handles and bottles.
+        if item.round && item.half.min_element() > item.half.max_element() * 0.94 {
+            return None;
+        }
         let (lateral, forward) = if item.round {
             let axis = relative * Vec3::Y;
             let sign = if axis.x.abs() > axis.y.abs() {
@@ -270,20 +286,23 @@ impl HandLayer {
             ]
         });
         let (socket, kind, clip, phase) = match contact {
-            AuthoredGrip::Load(key) => {
+            AuthoredGrip::Load(load) => {
                 let Some(volume) = self.grip else {
                     return keyed;
                 };
                 let grip = Grip::new(volume, placement, self.faces);
-                let hand = |side, fallback| {
-                    let Some(mut pose) = grip.request(side, rig, key, side > 0.0) else {
+                let hand = |side, fallback, working| {
+                    let Some(mut pose) = grip.request(side, rig, load.key, working) else {
                         return fallback;
                     };
-                    pose.source = Source::Socket(key);
+                    pose.source = Source::Socket(load.key);
                     pose.transition = 0.095;
                     pose
                 };
-                return Some([hand(-1.0, left), hand(1.0, right)]);
+                return Some([
+                    hand(-1.0, left, load.primary),
+                    hand(1.0, right, !load.primary),
+                ]);
             }
             AuthoredGrip::Crowbar(socket) => (socket, ToolViewKind::Crowbar, rig.handle, 1.0),
             AuthoredGrip::Pistol { socket, trigger } => (

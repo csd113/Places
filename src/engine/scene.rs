@@ -63,13 +63,31 @@ pub(crate) enum ReplicaPose {
     Tool(glam::Mat4),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AuthoredLoad {
+    pub key: u64,
+    pub primary: bool,
+    pub hand_rotation_degrees: Option<[f32; 3]>,
+}
+
 /// Final world-space attachments published after sampling the body cue.
 /// Only the draw pose is fitted to these contacts.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum AuthoredGrip {
-    Load(u64),
+    Load(AuthoredLoad),
     Crowbar(glam::Mat4),
     Pistol { socket: glam::Mat4, trigger: f32 },
+}
+
+impl AuthoredGrip {
+    pub(crate) fn load(key: u64, socket: &str, rotation_degrees: [f32; 3]) -> Self {
+        Self::Load(AuthoredLoad {
+            key,
+            primary: matches!(socket.rsplit_once('.'), Some((_, "L"))),
+            hand_rotation_degrees: matches!(socket, "hand.L" | "hand.R")
+                .then_some(rotation_degrees),
+        })
+    }
 }
 
 /// Short, interruptible gestures. A replica cannot request gameplay by

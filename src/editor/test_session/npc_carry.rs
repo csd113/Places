@@ -241,8 +241,14 @@ impl Carry {
                 pose.position.to_array(),
                 pose.rotation.to_array(),
             ) {
-                renderer
-                    .set_authored_grip(actor, crate::engine::scene::AuthoredGrip::Load(held.key));
+                renderer.set_authored_grip(
+                    actor,
+                    crate::engine::scene::AuthoredGrip::load(
+                        held.key,
+                        &held.def.socket,
+                        held.def.rotation_degrees,
+                    ),
+                );
             }
             game.entities_mut()
                 .observe_carried_pose(&held.item, pose.position);

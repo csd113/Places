@@ -374,8 +374,11 @@ stay in prop space as the load tilts. Round handles follow the shaft,
 while a ball can roll under the palms. A two-link solve can extend the
 drawn segments for a hold beyond the rig’s reach. For an authored actor,
 the game or editor first resolves the real item or tool against the
-keyed socket. The renderer finishes the hand fit at character publication,
-after those contacts are known.
+keyed socket. R2 hand sockets select the grip faces using the authored
+rotation in the settled carry frame. Joining during the lift or looking
+at a bevelled load from a different angle leaves that choice unchanged.
+The renderer finishes the hand fit at character publication, after those
+contacts are known.
 
 The hidden local mannequin can draw either or both
 [arm ranges](../src/engine/render/wgpu/character_arms.rs) from its existing

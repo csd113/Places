@@ -74,6 +74,7 @@ impl FrameLoop<'_> {
         self.items.carry.sync_replicas(
             self.renderer,
             &self.items.world,
+            self.game.entities(),
             remote_scene
                 .into_iter()
                 .flat_map(crate::game::multiplayer::scene::RemoteScene::carried),

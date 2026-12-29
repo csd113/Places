@@ -65,9 +65,15 @@ impl CharacterScene {
                 continue;
             };
             if layer.contact != frame.contact || layer.grip.is_none() != frame.grip.is_none() {
-                layer.faces = frame
-                    .grip
-                    .and_then(|item| targets::Faces::at_pickup(item, actor.transform));
+                layer.faces = frame.grip.and_then(|item| {
+                    if let Some(AuthoredGrip::Load(load)) = frame.contact
+                        && let Some(degrees) = load.hand_rotation_degrees
+                    {
+                        targets::Faces::at_socket(item, degrees)
+                    } else {
+                        targets::Faces::at_pickup(item, actor.transform)
+                    }
+                });
             }
             layer.dirty |= layer.contact != frame.contact || layer.grip != frame.grip;
             layer.contact = frame.contact;

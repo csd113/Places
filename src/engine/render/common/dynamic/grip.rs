@@ -134,10 +134,13 @@ impl Section {
                 return Self {
                     center: lo.midpoint(hi),
                     half: half.with_y(whole.y),
-                    round: [hi.x + hi.z, hi.x - lo.z, hi.z - lo.x, -lo.x - lo.z]
-                        .into_iter()
-                        .zip(diagonals)
-                        .all(|(corner, peak)| corner - peak > 0.22 * half.x.min(half.z)),
+                    // A bevel also cuts all four corners. Keep distinct
+                    // faces on broad, shallow sections as the item turns.
+                    round: half.x.min(half.z) > 0.60 * half.x.max(half.z)
+                        && [hi.x + hi.z, hi.x - lo.z, hi.z - lo.x, -lo.x - lo.z]
+                            .into_iter()
+                            .zip(diagonals)
+                            .all(|(corner, peak)| corner - peak > 0.22 * half.x.min(half.z)),
                 };
             }
         }

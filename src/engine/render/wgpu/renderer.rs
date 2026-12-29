@@ -3696,8 +3696,8 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn set_authored_grip(&mut self, id: &str, grip: crate::engine::scene::AuthoredGrip) {
-        let volume = if let crate::engine::scene::AuthoredGrip::Load(key) = grip {
-            self.grip_volume(key)
+        let volume = if let crate::engine::scene::AuthoredGrip::Load(load) = grip {
+            self.grip_volume(load.key)
         } else {
             None
         };

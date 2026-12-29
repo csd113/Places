@@ -24,6 +24,7 @@ struct Attachment {
     key: u64,
     item: String,
     socket: String,
+    rotation_degrees: [f32; 3],
     local: Mat4,
     alignment: Option<GripAlignment>,
     retirement_requested: bool,
@@ -439,6 +440,7 @@ impl CarryRuntime {
         &mut self,
         renderer: &mut Renderer,
         world: &ItemWorld,
+        entities: &crate::engine::entities::EntityWorld,
         carries: impl Iterator<Item = CarryDisplay<'a>>,
     ) {
         for CarryDisplay { actor, key, grip } in carries {
@@ -460,8 +462,13 @@ impl CarryRuntime {
             };
             if renderer.pose_replica(key, pose) {
                 let _previous = self.replicas.insert(key, true);
-                if grip.is_some() {
-                    renderer.set_authored_grip(actor, AuthoredGrip::Load(key));
+                if let Some((name, _)) = grip {
+                    let degrees = entities
+                        .handle_of(actor)
+                        .and_then(|handle| entities.components().carries.get(handle))
+                        .filter(|carry| carry.def.socket == name)
+                        .map_or([0.0; 3], |carry| carry.def.rotation_degrees);
+                    renderer.set_authored_grip(actor, AuthoredGrip::load(key, name, degrees));
                 }
             }
         }
@@ -927,6 +934,7 @@ impl FrameLoop<'_> {
                 key,
                 item: item.clone(),
                 socket,
+                rotation_degrees: def.rotation_degrees,
                 local,
                 alignment,
                 retirement_requested: false,
@@ -1313,7 +1321,11 @@ impl FrameLoop<'_> {
             ) {
                 self.renderer.set_authored_grip(
                     actor,
-                    crate::engine::scene::AuthoredGrip::Load(attachment.key),
+                    AuthoredGrip::load(
+                        attachment.key,
+                        &attachment.socket,
+                        attachment.rotation_degrees,
+                    ),
                 );
             }
             let Some(mut bounds) = self.renderer.character_posed_bounds(actor) else {
