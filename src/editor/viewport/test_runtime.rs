@@ -174,11 +174,11 @@ impl Viewport {
             .ok_or("Respawn speech verification needs an active Quick Test")?
             .verification_respawn_speech(modal)
     }
-    pub fn runtime_event(&mut self, event: &sdl3::event::Event) {
+    pub fn runtime_event(&mut self, event: &sdl3::event::Event, audio: &mut AudioSystem) {
         if self.testing.failure.is_none()
             && let Some(session) = &mut self.testing.session
         {
-            session.event(event);
+            session.event(event, audio);
         }
     }
     pub const fn take_runtime_failure(&mut self) -> Option<String> {

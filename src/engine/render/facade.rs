@@ -647,6 +647,26 @@ impl Renderer {
         })
     }
 
+    /// Replace the visible tool as a unit. A rejected part leaves no partial
+    /// assembly, and a change of tool requires just one geometry publication.
+    pub(crate) fn replace_player_tool<const N: usize>(
+        &mut self,
+        retired: &[u64],
+        parts: [(u64, &str, [f32; 3]); N],
+        rotation: [f32; 4],
+    ) -> bool {
+        self.renderer.with_runtime_model_batch(|batch| {
+            let _retired = batch.despawn(retired);
+            for (key, model, position) in parts {
+                if !batch.spawn_display(key, model, position, rotation) {
+                    let _removed = batch.despawn(&parts.map(|(id, _, _)| id));
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
     /// Despawns the runtime object a key spawned; returns whether it was live.
     ///
     /// The key map is cleared with the neutral dynamic scene by a level
@@ -691,6 +711,15 @@ impl Renderer {
             .set_runtime_model_pose(key, position, orientation)
     }
 
+    /// Projects a remote character's prop without moving the local shot receiver.
+    pub(crate) fn pose_replica(
+        &mut self,
+        key: u64,
+        pose: crate::engine::scene::ReplicaPose,
+    ) -> bool {
+        self.renderer.pose_replica(key, pose)
+    }
+
     /// Hides or restores a retained runtime model without reloading geometry.
     /// Hidden objects retain their key and budget; ordinary dynamic updates
     /// refresh movable visibility and restored lighting. Returns whether the
@@ -707,8 +736,19 @@ impl Renderer {
         position: [f32; 3],
         orientation: [f32; 4],
     ) {
+        let _published = self.publish_visible_model_pose(key, position, orientation);
+    }
+
+    /// The cached slot is repaired after removals. An absent or invalid part
+    /// returns false so the owner can retire the rest of an assembly.
+    pub(crate) fn publish_visible_model_pose(
+        &mut self,
+        key: u64,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> bool {
         self.renderer
-            .publish_physics_prop_pose(key, position, orientation);
+            .publish_visible_model_pose(key, position, orientation)
     }
 
     /// Explicit trace snapshot of live pose, sampled HDR and published uniforms.
@@ -956,6 +996,22 @@ impl Renderer {
     ) -> bool {
         self.renderer
             .set_runtime_character_locomotion(instance_id, locomotion)
+    }
+
+    pub(crate) fn set_authored_grip(&mut self, id: &str, grip: crate::engine::scene::AuthoredGrip) {
+        self.renderer.set_authored_grip(id, grip);
+    }
+
+    pub(crate) fn set_player_hands(
+        &mut self,
+        id: &str,
+        hands: crate::engine::scene::PlayerHands,
+    ) -> bool {
+        self.renderer.set_player_hands(id, hands)
+    }
+
+    pub(crate) fn player_tool_pose(&self, id: &str) -> Option<crate::engine::tools::ToolViewPose> {
+        self.renderer.player_tool_pose(id)
     }
 
     /// Controls the player's right-arm wave independently of locomotion.

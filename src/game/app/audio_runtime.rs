@@ -10,7 +10,7 @@ use crate::engine::audio::{
 };
 use crate::engine::physics::{ImpactAudio, SurfaceMaterial};
 
-use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, play_impact_cue};
+use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, play_impact_cue, prop_cue};
 use crate::game::settings::AudioVolume;
 
 pub(super) struct Audio {
@@ -240,7 +240,7 @@ impl FrameLoop<'_> {
             }
             self.play_player_footstep();
             self.audio.world.update_doors(
-                self.game.doors(),
+                self.game.entities(),
                 self.game.delta_seconds(),
                 &mut self.audio.system,
                 |cue, id, played| {
@@ -398,6 +398,8 @@ impl FrameLoop<'_> {
             .find_map(|(body, _, model)| (*body == key).then_some(model.as_str()))
             .or_else(|| self.console_runtime.given_model(key));
         let Some(cue) = model.and_then(prop_cue) else {
+            crate::game::audio::Handling::Grip
+                .play(&mut self.audio.system, self.items.world.body_center(key));
             return;
         };
         self.play_game_sound(
@@ -473,24 +475,6 @@ const fn impact_cue(surface: SurfaceMaterial) -> &'static str {
         | SurfaceMaterial::Sand
         | SurfaceMaterial::Snow => "impact_soft",
         SurfaceMaterial::Hard | SurfaceMaterial::Gravel | SurfaceMaterial::Water => "impact_hard",
-    }
-}
-
-fn prop_cue(model: &str) -> Option<&'static str> {
-    if crate::engine::physics::prop_fracture::bottle_kind(model).is_some() {
-        None
-    } else if model.contains("rubber_duck") {
-        Some("prop_duck")
-    } else if model.contains("bell") {
-        Some("prop_bell")
-    } else if model.contains("party_cup") {
-        Some("prop_plastic")
-    } else if model.contains("cup") || model.contains("plate") || model.contains("mug") {
-        Some("prop_ceramic")
-    } else if model.contains("bottle") || model.contains("ball") {
-        Some("prop_plastic")
-    } else {
-        None
     }
 }
 

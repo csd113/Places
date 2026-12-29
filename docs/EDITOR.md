@@ -389,6 +389,15 @@ or exports a package. **Play Here** offers the current camera
 body clearance without changing the authored spawn. Authored spawn testing
 also refuses an obstructed spawn instead of silently moving it.
 
+Quick Test uses the [player hand layer](ENGINE.md#runtime-systems) and
+[interaction cues](../assets/audio/README.md#player-interactions). To
+check an attachment, pick up a narrow prop and then a wide one, turn,
+and try dropping or throwing each. With the starter pistol equipped,
+fire and reload to check the support hand. Authored mannequin carries
+fit to the item after resolving the authored socket. Test player-to-actor
+handoffs in standalone play. The internal `hc_` finger masks require no
+map setting or extra animation component.
+
 WASD moves, mouse looks, Space jumps, Ctrl crouches, E uses/picks up/drops,
 left click throws a held item, F toggles the flashlight, and F1 requests authored guidance. Script instructions use a readable paged card: Page Up/Page Down browse and Enter continues. Quick testing queues up to 16 instruction messages; completed outcomes stay visible until Escape. Escape, Stop,
 focus loss and closing discard the temporary simulation and release input/audio.

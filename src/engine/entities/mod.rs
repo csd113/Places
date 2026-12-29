@@ -442,6 +442,8 @@ pub struct WorldTick {
     pub doors_acted: usize,
     /// Light controllers changed by bindings this tick, for action feedback.
     pub lights_toggled: usize,
+    /// Authored playback requests, including those from child bindings.
+    pub sounds: usize,
     /// Sequences that completed this tick.
     pub sequences_completed: usize,
     /// Entities spawned this tick.
@@ -468,6 +470,7 @@ impl WorldTick {
         self.actions_run = self.actions_run.saturating_add(report.actions_run);
         self.doors_acted = self.doors_acted.saturating_add(report.doors_acted);
         self.lights_toggled = self.lights_toggled.saturating_add(report.lights_toggled);
+        self.sounds = self.sounds.saturating_add(report.sounds);
         self.spawned = self.spawned.saturating_add(report.spawned);
         self.despawned = self.despawned.saturating_add(report.despawned);
         self.missing_targets = self.missing_targets.saturating_add(report.missing_targets);
@@ -2398,6 +2401,10 @@ impl EntityWorld {
     #[must_use]
     pub const fn doors(&self) -> &Doors {
         &self.doors
+    }
+
+    pub(crate) fn animated_doors(&self) -> &[crate::engine::animated_door::AnimatedDoor] {
+        &self.fixed_mechanisms.animated_doors
     }
 
     /// Common state for native slabs and explicitly authored compound doors.

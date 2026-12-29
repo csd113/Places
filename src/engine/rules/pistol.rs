@@ -19,7 +19,8 @@ pub const MAX_PICKUPS: usize = 24;
 pub const PLAYER_MODELS: [&str; 4] = [MODEL, ARM_MODEL, SLIDE_MODEL, INSERT_MODEL];
 const INSERT_SECONDS: f32 = 0.46;
 const RELOAD_SECONDS: f32 = 0.58;
-const CYCLE_SECONDS: f32 = 0.105;
+pub(crate) const INSERT_PROGRESS: f32 = INSERT_SECONDS / RELOAD_SECONDS;
+pub(crate) const CYCLE_SECONDS: f32 = 0.105;
 
 #[must_use]
 pub fn is_pickup(

@@ -337,6 +337,23 @@ impl Panel {
         ]
     }
 
+    /// Visual contact in the door GLB's local hinge frame, at the pull bar.
+    pub(crate) fn door_grip(&self) -> Vec3 {
+        let door = self.door_pose(self.state.opening);
+        door.rotation
+            .mul_vec3(Vec3::new(0.48, 0.008, 0.044))
+            .mul_add(Vec3::ONE, door.origin)
+    }
+
+    /// The lever model pivots at its axle. Follow the moving crosspiece.
+    pub(crate) fn lever_grip(&self) -> Vec3 {
+        let [_, lever] = self.parts();
+        lever
+            .rotation
+            .mul_vec3(Vec3::new(0.0, 0.0, 0.055))
+            .mul_add(Vec3::ONE, lever.origin)
+    }
+
     #[must_use]
     pub fn body(&self) -> WallAabb {
         let bounds = body_bounds(glam::Mat4::from_rotation_translation(
@@ -368,6 +385,10 @@ impl Panel {
     #[must_use]
     pub fn leaf(&self) -> DoorCollider {
         self.leaf_at(self.state.opening)
+    }
+
+    pub(crate) const fn opening(&self) -> f32 {
+        self.state.opening
     }
 
     #[must_use]

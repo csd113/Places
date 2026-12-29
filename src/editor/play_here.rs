@@ -198,7 +198,7 @@ impl App {
                 {
                     self.stop_runtime();
                 } else {
-                    self.viewport.runtime_event(event);
+                    self.viewport.runtime_event(event, &mut self.preview_audio);
                 }
             }
             Event::KeyDown {
@@ -206,7 +206,7 @@ impl App {
                 repeat: false,
                 ..
             } => self.request_capture(),
-            _ => self.viewport.runtime_event(event),
+            _ => self.viewport.runtime_event(event, &mut self.preview_audio),
         }
         true
     }

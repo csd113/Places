@@ -5,8 +5,8 @@ use std::path::{Component, Path};
 use serde::Deserialize;
 
 const MAX_CATALOG_BYTES: u64 = 262_144;
-pub(super) const MAX_CUES: usize = 72;
-pub(super) const MAX_FILES: usize = 128;
+pub(super) const MAX_CUES: usize = 256;
+pub(super) const MAX_FILES: usize = 512;
 pub(super) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Validated authored cue metadata. Loading it performs no audio-device work.
@@ -27,6 +27,9 @@ pub(super) struct Cue {
     /// Measured maximum per-variant RMS; legacy catalogs use nominal0.1.
     #[serde(default)]
     pub rms_amplitude: Option<f32>,
+    /// Stable masking reference when an author loops a remastered one-shot.
+    #[serde(default)]
+    pub hearing_rms: Option<f32>,
     #[serde(default)]
     pub looping: bool,
     #[serde(default = "spatial_default")]
@@ -57,7 +60,8 @@ impl AudioCatalog {
     pub fn hearing_profile(&self, id: &str) -> Option<(f32, [f32; 2], bool)> {
         self.cues.iter().find(|cue| cue.id == id).map(|cue| {
             (
-                cue.gain.mul_add(cue.rms_amplitude.unwrap_or(0.1), 0.0),
+                cue.gain
+                    .mul_add(cue.hearing_rms.or(cue.rms_amplitude).unwrap_or(0.1), 0.0),
                 [cue.min_distance, cue.max_distance],
                 cue.spatial,
             )
@@ -146,6 +150,7 @@ impl AudioCatalog {
                 || cue.files.len() > 8
                 || !valid_gain(cue.gain)
                 || cue.rms_amplitude.is_some_and(|value| !valid_gain(value))
+                || cue.hearing_rms.is_some_and(|value| !valid_gain(value))
                 || !cue.min_distance.is_finite()
                 || !cue.max_distance.is_finite()
                 || cue.min_distance < 0.01
@@ -170,7 +175,7 @@ impl AudioCatalog {
             }
             files = files.saturating_add(cue.files.len());
             if files > MAX_FILES {
-                return Err("audio catalog exceeds 128 file references".to_owned());
+                return Err(format!("audio catalog exceeds {MAX_FILES} file references"));
             }
         }
         Ok(catalog)

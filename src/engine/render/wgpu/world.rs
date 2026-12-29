@@ -31,6 +31,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::util::DeviceExt;
 
+use super::character::CharacterPass;
 use super::material::WorldMaterials;
 use super::surface::DEPTH_FORMAT;
 use super::texture::{
@@ -3577,6 +3578,18 @@ impl WorldPipeline {
         totals
     }
 
+    /// Main camera colour and receiver depth share the same arm selection.
+    /// Captures and shadows keep the ordinary world-only draw list.
+    pub(super) fn encode_main_opaque<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        inputs: WorldEncodeInputs<'a>,
+    ) -> WorldDrawTotals {
+        let mut totals = self.encode_opaque(pass, inputs);
+        totals.absorb(self.encode_view_arms(pass, inputs, false));
+        totals
+    }
+
     /// Opaque/cutout phase, before the one shared refraction snapshot.
     pub fn encode_opaque<'a>(
         &'a self,
@@ -3741,7 +3754,7 @@ impl WorldPipeline {
                                 inputs,
                                 characters,
                                 selection,
-                                emission_only,
+                                self.character_pass(inputs.handheld, emission_only),
                                 BatchPass::Translucent,
                             ));
                         }
@@ -3925,6 +3938,44 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut totals = self.encode_dynamic(pass, inputs, dynamic, false, BatchPass::Opaque, None);
         totals.absorb(self.encode_dynamic(pass, inputs, dynamic, false, BatchPass::Cutout, None));
+        totals.absorb(self.encode_view_arms(pass, inputs, true));
+        totals
+    }
+
+    /// Tool arms use the tool depth buffer. Other arms share world depth so
+    /// nearby objects and walls occlude them at their actual point of contact.
+    fn encode_view_arms<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        inputs: WorldEncodeInputs<'a>,
+        tool: bool,
+    ) -> WorldDrawTotals {
+        let mut totals = WorldDrawTotals::default();
+        let Some(characters) = inputs.characters else {
+            return totals;
+        };
+        let Some(character) = characters.view_arm_character(tool) else {
+            return totals;
+        };
+        for wanted in [BatchPass::Opaque, BatchPass::Cutout] {
+            if characters.has_submesh_pass(character, wanted) {
+                self.bind_character_state(pass, false, wanted, inputs.refraction);
+                totals.absorb(self.encode_character_submeshes(
+                    pass,
+                    WorldEncodeInputs {
+                        cull: false,
+                        ..inputs
+                    },
+                    characters,
+                    CharacterDraw {
+                        character,
+                        span: None,
+                    },
+                    CharacterPass::FirstPerson,
+                    wanted,
+                ));
+            }
+        }
         totals
     }
 
@@ -4030,6 +4081,20 @@ impl WorldPipeline {
         totals
     }
 
+    fn character_pass(&self, handheld: bool, emission_only: bool) -> CharacterPass {
+        if self.programs.format == DEPTH_FORMAT {
+            if handheld {
+                CharacterPass::FlashlightShadow
+            } else {
+                CharacterPass::Shadow
+            }
+        } else if emission_only {
+            CharacterPass::Emission
+        } else {
+            CharacterPass::Surface
+        }
+    }
+
     /// Encodes the frame's character submeshes of one pass.
     ///
     /// One draw per character per primitive, culled by the character's
@@ -4049,6 +4114,7 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         self.bind_character_state(pass, emission_only, wanted, inputs.refraction);
+        let kind = self.character_pass(inputs.handheld, emission_only);
         for character in 0..characters.character_count() {
             totals.absorb(self.encode_character_submeshes(
                 pass,
@@ -4058,7 +4124,7 @@ impl WorldPipeline {
                     character,
                     span: None,
                 },
-                emission_only,
+                kind,
                 wanted,
             ));
         }
@@ -4105,10 +4171,11 @@ impl WorldPipeline {
         inputs: WorldEncodeInputs<'a>,
         characters: &'a super::character::WgpuCharacters,
         selection: CharacterDraw,
-        emission_only: bool,
+        kind: CharacterPass,
         wanted: BatchPass,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
+        let emission_only = kind == CharacterPass::Emission;
         if let Some(span) = selection.span.filter(|span| span.batch.is_some()) {
             return self.encode_character_blend_batch(
                 pass,
@@ -4118,7 +4185,6 @@ impl WorldPipeline {
                 emission_only,
             );
         }
-        let depth = self.programs.format == DEPTH_FORMAT;
         let character = selection.character;
         let Some(bounds) = characters.world_bounds(character) else {
             return totals;
@@ -4147,6 +4213,20 @@ impl WorldPipeline {
             {
                 continue;
             }
+            let Some((vertex_buffer, index_buffer, first_index, index_count)) =
+                selection.span.map_or_else(
+                    || characters.geometry(character, submesh, kind),
+                    |span| {
+                        characters
+                            .transparent_geometry(character)
+                            .map(|(vertices, indices)| {
+                                (vertices, indices, span.first_index, span.index_count)
+                            })
+                    },
+                )
+            else {
+                continue;
+            };
             pass.set_pipeline(self.character_pipeline_for(
                 characters,
                 (character, submesh),
@@ -4172,20 +4252,6 @@ impl WorldPipeline {
                 totals.texture_binds = totals.texture_binds.saturating_add(1);
                 bound_texture = Some(material_slot);
             }
-            let Some((vertex_buffer, index_buffer, first_index, index_count)) =
-                selection.span.map_or_else(
-                    || characters.geometry(character, submesh, depth, inputs.handheld),
-                    |span| {
-                        characters
-                            .transparent_geometry(character)
-                            .map(|(vertices, indices)| {
-                                (vertices, indices, span.first_index, span.index_count)
-                            })
-                    },
-                )
-            else {
-                continue;
-            };
             if bound_geometry != Some(character) {
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                 pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint16);

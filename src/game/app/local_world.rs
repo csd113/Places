@@ -4,10 +4,11 @@ use super::{FrameLoop, LoadIntent};
 use crate::engine::entities::{SharedLight, SharedLighting};
 use crate::engine::level::LevelDef;
 use crate::engine::physics::SharedBody;
+use crate::game::audio::Handling;
 use crate::game::multiplayer::{
     Command, MemberPreparation, MemberSight, Role, Session,
     scene::{LevelScene, RemoteActor, RemoteScene},
-    shared_world::{Aim, Intent, MemberWorld, SharedItem, WorldFrame},
+    shared_world::{Aim, Intent, MemberWorld, PendingSwitch, SharedItem, WorldFrame},
 };
 use glam::Vec3;
 use std::collections::{BTreeMap, BTreeSet};
@@ -399,6 +400,7 @@ impl FrameLoop<'_> {
                     && world.claim(Role::Host, item.slot, item.version).is_some()
                 {
                     self.multiplayer.world.picked_up(body_key);
+                    self.game.cancel_hand_gesture();
                     self.play_item_sound(body_key);
                     self.trace_world("shared_item_picked_up");
                 }
@@ -462,7 +464,7 @@ impl FrameLoop<'_> {
                     version,
                     aim: self.local_aim(),
                 };
-                self.request_shared_interaction(member, intent);
+                self.request_shared_interaction(member, intent, None);
             }
             Role::Guest => {}
         }
@@ -515,15 +517,36 @@ impl FrameLoop<'_> {
             target,
             aim: self.local_aim(),
         };
-        self.request_shared_interaction(member, intent);
+        self.request_shared_interaction(member, intent, Some(index));
         true
     }
 
-    fn request_shared_interaction(&mut self, member: String, intent: Intent) {
+    fn request_shared_interaction(
+        &mut self,
+        member: String,
+        intent: Intent,
+        target: Option<usize>,
+    ) {
+        let control = if let Intent::Switch { slot, version, aim } = &intent {
+            version.checked_add(1).map(|next| PendingSwitch {
+                slot: *slot,
+                version: next,
+                sent: Instant::now(),
+                aim: *aim,
+            })
+        } else {
+            None
+        };
         let message = if self
             .session_request(Command::WorldIntent { member, intent })
             .is_ok()
         {
+            if control.is_some() {
+                self.multiplayer.world.pending_switch = control;
+            } else if let Some(index) = target {
+                self.game.guest_interaction_gesture(index);
+                Handling::guest_press(&mut self.audio.system, self.game, index);
+            }
             "Interaction requested"
         } else {
             "Could not request interaction"
@@ -590,6 +613,7 @@ impl FrameLoop<'_> {
         else {
             return;
         };
+        Handling::authored_switch(&mut self.audio.system, self.game, index, &report);
         if report.actions_run > 0 {
             self.multiplayer.publish_action();
         }
@@ -623,13 +647,14 @@ impl FrameLoop<'_> {
         {
             world.observe_lights(self.game.entities());
         }
-        let scene = match LevelScene::sample(self.game, self.renderer) {
-            Ok(scene) => scene,
-            Err(error) => {
-                self.local_gameplay_error(error);
-                return;
-            }
-        };
+        let scene =
+            match LevelScene::sample(self.game, self.renderer, self.items.carry.display_grips()) {
+                Ok(scene) => scene,
+                Err(error) => {
+                    self.local_gameplay_error(error);
+                    return;
+                }
+            };
         self.multiplayer.last_scene = Some(Instant::now());
         if let Some(session) = &self.multiplayer.session {
             session.share_scene(member, epoch, scene);
@@ -717,6 +742,7 @@ impl FrameLoop<'_> {
             epoch,
             host_epoch,
             frames,
+            tools: scene.tools(),
             spawned,
             descriptors,
         });
@@ -1087,6 +1113,18 @@ impl FrameLoop<'_> {
         }
         let changed = world.switch(slot, expected.unwrap_or(world.light_version));
         if resident {
+            if !changed.is_empty()
+                && let Some(control) = world.lights.switch_target(slot)
+            {
+                if expected.is_none() {
+                    self.game.shared_switch_gesture(
+                        control,
+                        self.game.player_position,
+                        self.game.view_direction(),
+                    );
+                }
+                Handling::Switch.play(&mut self.audio.system, Some(control.anchor));
+            }
             for state in changed {
                 let _applied = world.lights.apply(self.game.entities_mut(), state);
             }
@@ -1225,8 +1263,23 @@ impl FrameLoop<'_> {
             .as_mut()
             .filter(|world| version >= world.light_version)
         {
+            let pending = &mut self.multiplayer.world.pending_switch;
             for light in lights {
-                let _applied = world.lights.apply(self.game.entities_mut(), light);
+                if world.lights.apply(self.game.entities_mut(), light)
+                    && let Some(request) = *pending
+                    && version == request.version
+                    && request.sent.elapsed() < Duration::from_secs(1)
+                    && world.lights.switch_controls(request.slot, light.group)
+                    && let Some(control) = world.lights.switch_target(request.slot)
+                {
+                    self.game.shared_switch_gesture(
+                        control,
+                        request.aim.eye(),
+                        request.aim.direction(),
+                    );
+                    Handling::Switch.play(&mut self.audio.system, Some(control.anchor));
+                    *pending = None;
+                }
             }
             world.light_version = version;
         }
@@ -1262,6 +1315,7 @@ impl FrameLoop<'_> {
                 .pickup(native_key, aim.eye(), aim.direction(), self.game.player_yaw)
             {
                 self.multiplayer.world.picked_up(native_key);
+                self.game.cancel_hand_gesture();
                 self.play_item_sound(native_key);
                 self.trace_world("shared_item_picked_up");
             } else {

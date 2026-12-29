@@ -15,8 +15,10 @@ use crate::engine::{
     materials::MaterialTable,
     physics::{ItemPose, ItemWorld},
     render::Renderer,
+    scene::{AuthoredGrip, GestureKind, ReplicaPose},
     spatial::Aabb,
 };
+use crate::game::multiplayer::scene::CarryDisplay;
 
 struct Attachment {
     key: u64,
@@ -330,6 +332,7 @@ pub fn authored_grip(def: &crate::engine::level::CarryDef) -> Mat4 {
 #[derive(Default)]
 pub(super) struct CarryRuntime {
     attachments: BTreeMap<String, Attachment>,
+    replicas: BTreeMap<u64, bool>,
     pending_pickups: BTreeMap<String, ContactMotion>,
     loose_operations: BTreeMap<String, crate::engine::ai::controller::OperationToken>,
     loose_items: BTreeMap<String, String>,
@@ -409,6 +412,7 @@ impl CarryRuntime {
             .collect();
         Self {
             attachments: BTreeMap::new(),
+            replicas: BTreeMap::new(),
             pending_pickups: BTreeMap::new(),
             loose_operations: BTreeMap::new(),
             loose_items: BTreeMap::new(),
@@ -417,6 +421,58 @@ impl CarryRuntime {
             occluders,
             item_groups,
         }
+    }
+
+    /// Only socket-local presentation crosses the scene channel. The
+    /// original body and its custody remain in the host's carry runtime.
+    pub(super) fn display_grips(&self) -> impl Iterator<Item = CarryDisplay<'_>> {
+        self.attachments
+            .iter()
+            .map(|(id, attachment)| CarryDisplay {
+                actor: id,
+                key: attachment.key,
+                grip: (!attachment.retired).then_some((&attachment.socket, attachment.local)),
+            })
+    }
+
+    pub(super) fn sync_replicas<'a>(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &ItemWorld,
+        carries: impl Iterator<Item = CarryDisplay<'a>>,
+    ) {
+        for CarryDisplay { actor, key, grip } in carries {
+            if world.held() == Some(key)
+                || !world
+                    .body_motion(key)
+                    .is_some_and(crate::engine::physics::BodyMotion::is_movable)
+            {
+                continue;
+            }
+            let pose = if let Some((name, local)) = grip {
+                // A host spawn may exist only in the guest's renderer.
+                let Some(socket) = renderer.character_socket_transform(actor, name) else {
+                    continue;
+                };
+                ReplicaPose::Carried(socket.mul_mat4(&local))
+            } else {
+                ReplicaPose::Retired
+            };
+            if renderer.pose_replica(key, pose) {
+                let _previous = self.replicas.insert(key, true);
+                if grip.is_some() {
+                    renderer.set_authored_grip(actor, AuthoredGrip::Load(key));
+                }
+            }
+        }
+        // Clear a stale view on release, loss of the socket, or disconnect.
+        self.replicas.retain(|&key, updated| {
+            let keep = std::mem::take(updated);
+            if !keep {
+                let _restored = renderer.pose_replica(key, ReplicaPose::Physical);
+            }
+            keep
+        });
     }
 
     pub(super) fn has_attachment(&self, id: &str) -> bool {
@@ -783,6 +839,19 @@ impl FrameLoop<'_> {
         };
         Some((grip, local))
     }
+
+    fn transfer_to_actor(&mut self, key: u64, loose_pickup: bool) -> bool {
+        if loose_pickup {
+            return self.items.world.remove_movable(key);
+        }
+        if !self.items.world.transfer_held(key) {
+            return false;
+        }
+        self.game.release_gesture(GestureKind::Pass);
+        crate::game::audio::Handling::Release.play(&mut self.audio.system, None);
+        true
+    }
+
     fn handoff_item_now(&mut self, target: &str, preserve_pose: bool) {
         if self.items.carry.attachments.contains_key(target) {
             return;
@@ -838,12 +907,7 @@ impl FrameLoop<'_> {
         else {
             return;
         };
-        let transferred = if loose_pickup {
-            self.items.world.remove_movable(key)
-        } else {
-            self.items.world.transfer_held(key)
-        };
-        if !transferred {
+        if !self.transfer_to_actor(key, loose_pickup) {
             return;
         }
         let item = def.item;
@@ -1242,11 +1306,16 @@ impl FrameLoop<'_> {
             self.game
                 .entities_mut()
                 .observe_carried_pose(&attachment.item, position);
-            let _moved = self.renderer.set_runtime_model_pose(
+            if self.renderer.set_runtime_model_pose(
                 attachment.key,
                 position.to_array(),
                 rotation.to_array(),
-            );
+            ) {
+                self.renderer.set_authored_grip(
+                    actor,
+                    crate::engine::scene::AuthoredGrip::Load(attachment.key),
+                );
+            }
             let Some(mut bounds) = self.renderer.character_posed_bounds(actor) else {
                 continue;
             };

@@ -162,6 +162,12 @@ impl SharedLighting {
         self.switches.get(&slot).map(|control| &control.target)
     }
 
+    pub(crate) fn switch_controls(&self, slot: u64, group: u64) -> bool {
+        self.switches
+            .get(&slot)
+            .is_some_and(|control| control.actions.iter().any(|(id, _)| *id == group))
+    }
+
     pub(crate) fn switch_targets(
         &self,
     ) -> impl Iterator<Item = (u64, &crate::engine::interact::Interactable)> {

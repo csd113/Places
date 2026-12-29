@@ -5,6 +5,7 @@ use crate::engine::loader::LoadedLevel;
 use crate::engine::physics::{ImpactAudio, ItemWorld, PlayerContext};
 use crate::engine::props::PropAssets;
 use crate::engine::render::Renderer;
+use crate::game::audio::{Handling, prop_cue};
 use crate::game::{CollisionWorld, Game};
 use glam::Vec3;
 
@@ -31,6 +32,17 @@ pub(super) fn player_context(game: &Game) -> PlayerContext {
 }
 
 impl PreparedPhysics {
+    pub(super) fn play_pickup(&self, audio: &mut AudioSystem, key: u64) {
+        let handling =
+            match placement_identity(&self.authored, key).and_then(|(_, model)| prop_cue(model)) {
+                // Keep Pool audio unchanged in editor test sessions.
+                Some("prop_duck") => return,
+                Some(cue) => Handling::Material(cue),
+                None => Handling::Grip,
+            };
+        handling.play(audio, self.world.body_center(key));
+    }
+
     pub fn prepare(
         loaded: &LoadedLevel,
         collision: &CollisionWorld,
@@ -179,6 +191,10 @@ impl PreparedPhysics {
             game.door_colliders(),
             game.airborne_velocity(),
         );
+        if self.world.stats().auto_dropped_held.is_some() {
+            game.release_gesture(crate::engine::scene::GestureKind::Drop);
+            Handling::Release.play(audio, None);
+        }
         let witness = &mut self.bottle_audio;
         renderer.sync_prop_fractures(&mut self.world, |position| {
             let played = crate::game::audio::play_bottle_shatter(audio, position);

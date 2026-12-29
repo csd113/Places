@@ -666,9 +666,12 @@ impl<'a> CollisionFrame<'a> {
             let model = &character.asset().model;
             let vertices: Vec<Vec3> = (0..model.vertices.len())
                 .filter_map(|i| {
-                    u16::try_from(i)
-                        .ok()
-                        .and_then(|slot| character.posed_vertex(slot))
+                    let index = u16::try_from(i).ok()?;
+                    if shot.is_some() {
+                        character.strike_vertex(index)
+                    } else {
+                        character.posed_vertex(index)
+                    }
                 })
                 .collect();
             let mut bounds = Aabb::EMPTY;
@@ -691,20 +694,20 @@ impl<'a> CollisionFrame<'a> {
                     .collect(),
             });
         }
-        for object in dynamic
+        for (object, transform, bounds) in dynamic
             .objects()
             .iter()
-            .filter(|o| o.visible())
-            .filter(|object| {
-                shot.is_none_or(|(origin, segment, _)| {
-                    segment_bounds(origin, segment, object.world_bounds())
-                })
+            .filter_map(|object| {
+                let (transform, bounds) = object.impact_geometry()?;
+                Some((object, transform, bounds))
+            })
+            .filter(|(_, _, bounds)| {
+                shot.is_none_or(|(origin, segment, _)| segment_bounds(origin, segment, *bounds))
             })
         {
-            let transform = object.transform();
             receivers.push(Receiver {
                 owner: Owner::Dynamic(object.id()),
-                bounds: object.world_bounds(),
+                bounds,
                 vertices: object
                     .mesh()
                     .vertices

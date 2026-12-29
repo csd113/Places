@@ -80,6 +80,9 @@ impl Caster {
 
 #[derive(Clone, Copy)]
 struct CasterPose {
+    // Cosmetic tools cast drawn shadows without blocking the flashlight
+    // observation sent to AI or changing the light's placement.
+    display_only: bool,
     matrix: [[u32; 4]; 4],
     inverse: Mat4,
     bounds: Aabb,
@@ -126,6 +129,7 @@ impl CasterPose {
             inverse,
             bounds,
             tint: object.albedo_tint(),
+            display_only: object.is_display_only(),
             rounding_scale: placement_rounding_scale(transform, object.mesh().bounds),
         })
     }
@@ -262,7 +266,9 @@ impl DynamicVisibility {
             }
             let transform = object.transform();
             let matrix = matrix_bits(transform);
-            if matrix != previous.pose.matrix {
+            if matrix != previous.pose.matrix
+                || previous.pose.display_only != object.is_display_only()
+            {
                 movement = true;
                 self.pending_poses
                     .push((slot, CasterPose::prepare(object, transform, matrix)?));
@@ -325,7 +331,11 @@ impl DynamicVisibility {
             if let Some(previous) = previous_slots
                 .get(&id)
                 .and_then(|slot| self.casters.get(*slot))
-                .filter(|caster| caster.mesh == mesh && caster.pose.matrix == matrix)
+                .filter(|caster| {
+                    caster.mesh == mesh
+                        && caster.pose.matrix == matrix
+                        && caster.pose.display_only == object.is_display_only()
+                })
             {
                 let mut caster = previous.clone();
                 if let Some(pose) = previous.pose.retinted(object.albedo_tint(), &mut retinted) {
@@ -382,7 +392,7 @@ impl DynamicVisibility {
         self.scene_revision = scene_revision;
     }
 
-    /// Visibility uses the drawn mesh/UV/alpha in its current world transform.
+    /// Gameplay visibility uses each physical mesh/UV/alpha in its current world transform.
     /// Self exclusion is an object identity, independent of shared mesh names.
     #[must_use]
     pub fn transmittance(&self, from: [f32; 3], to: [f32; 3], excluded: Option<DynamicId>) -> f32 {
@@ -410,7 +420,8 @@ impl DynamicVisibility {
         let mut throughput = 1.0_f32;
         let segment = REFINE.then(|| VisibilitySegment::new(from, to));
         for caster in &self.casters {
-            if excluded == Some(caster.id)
+            if caster.pose.display_only
+                || excluded == Some(caster.id)
                 || !segment_bounds_overlap(from, to, caster.pose.bounds)
                 || segment.as_ref().is_some_and(|query| {
                     !query.overlaps(caster.pose.bounds, caster.pose.rounding_scale)

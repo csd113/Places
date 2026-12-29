@@ -321,6 +321,16 @@ struct Teammate {
     name: super::PlayerName,
     colour: crate::game::player_colour::PlayerColour,
     pose: Option<super::Pose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wave: Option<u32>,
+}
+
+/// Local hit retained until the host confirms the buying guest's request.
+pub(in crate::game) struct PendingDoor {
+    pub request: NonZeroU64,
+    pub sent: Instant,
+    pub slot: usize,
+    pub point: Vec3,
 }
 
 /// One complete projection of the lived-in Horde map, independent of the
@@ -328,6 +338,11 @@ struct Teammate {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::game) struct Scene {
+    // Consecutive draws of the same relay snapshot do not refresh its poses.
+    #[serde(skip, default = "Instant::now")]
+    received: Instant,
+    #[serde(skip)]
+    robot_shot: Option<Instant>,
     pub(in crate::game) state: State,
     pub(in crate::game) peer: PeerStatus,
     actors: Vec<Actor>,
@@ -380,6 +395,8 @@ impl Scene {
             })
             .collect();
         Self {
+            received: Instant::now(),
+            robot_shot: None,
             state,
             peer,
             actors,
@@ -388,18 +405,19 @@ impl Scene {
                 .filter(|link| link.delivery.guest.as_deref() == Some(member))
                 .filter_map(|link| {
                     let teammate = link.presence.peer.as_ref()?;
+                    let current = link
+                        .session
+                        .as_ref()?
+                        .peer_pose(member)
+                        .filter(|pose| pose.received.elapsed() < Duration::from_millis(750));
                     Some(Teammate {
                         connection: link.delivery.connection,
                         name: teammate.name.clone(),
                         colour: teammate.remote_colour,
-                        pose: link
-                            .session
-                            .as_ref()?
-                            .peer_pose(member)
-                            .filter(|current| {
-                                current.received.elapsed() < Duration::from_millis(750)
-                            })
-                            .map(|p| p.pose),
+                        wave: current
+                            .as_ref()
+                            .and_then(|pose| link.presence.wave_to_relay(pose)),
+                        pose: current.map(|p| p.pose),
                     })
                 })
                 .collect(),
@@ -433,10 +451,13 @@ impl Scene {
             && self.peer.ammo.loaded <= crate::engine::rules::pistol::MAGAZINE
             && self.peer.ammo.reserve <= crate::engine::rules::pistol::HORDE_RESERVE
             && self.teammates.len() <= 2
-            && self
-                .teammates
-                .iter()
-                .all(|peer| peer.connection != 0 && peer.pose.is_none_or(super::Pose::valid))
+            && self.teammates.iter().all(|peer| {
+                peer.connection != 0
+                    && peer.pose.is_none_or(super::Pose::valid)
+                    && peer
+                        .wave
+                        .is_none_or(|serial| serial != 0 && peer.pose.is_some())
+            })
             && self
                 .teammates
                 .windows(2)
@@ -461,7 +482,8 @@ impl Scene {
         host: &super::play::Peer,
         links: &mut [super::GuestLink],
         renderer: &mut Renderer,
-        reset: u64,
+        game: &crate::game::Game,
+        waves_active: bool,
         delta: f32,
     ) {
         for (index, link) in links.iter_mut().enumerate() {
@@ -484,22 +506,31 @@ impl Scene {
             let pose = guest.pose.map(|pose| super::PeerPose {
                 member: String::new(),
                 pose,
-                received: Instant::now(),
+                received: self.received,
                 actor: super::wave::Actor {
                     visit: 0,
                     reset: guest.connection,
                 },
             });
-            link.presence
-                .sync_avatar(renderer, pose, None, reset, false, delta);
+            link.presence.sync_avatar(
+                renderer,
+                pose,
+                super::WaveSource::Relayed(guest.wave),
+                game,
+                waves_active,
+                delta,
+            );
         }
     }
 
-    pub(in crate::game) fn active_robot(&self) -> Option<&str> {
-        self.actors
-            .iter()
-            .find(|actor| actor.rounds.is_some())
-            .map(|actor| actor.id.as_str())
+    pub(in crate::game) fn active_robot(&self) -> Option<(&str, f32)> {
+        let actor = self.actors.iter().find(|actor| actor.rounds.is_some())?;
+        let age = self
+            .robot_shot
+            .map_or(crate::engine::rules::pistol::CYCLE_SECONDS, |shot| {
+                shot.elapsed().as_secs_f32()
+            });
+        Some((&actor.id, age))
     }
 
     pub(in crate::game) fn append_frames(&self, frames: &mut Vec<EntityFrame>) {
@@ -519,7 +550,7 @@ impl Scene {
     }
 
     pub(in crate::game) fn apply(
-        &self,
+        &mut self,
         previous: Option<&Self>,
         game: &mut Game,
         items: &mut ItemWorld,
@@ -542,9 +573,18 @@ impl Scene {
             }
         }
         for actor in &self.actors {
-            if previous.is_some_and(|old| {
-                old.state.run() == self.state.run() && old.actor(&actor.id).is_some()
-            }) {
+            if let Some(old) = previous.filter(|old| old.state.run() == self.state.run())
+                && let Some(prior) = old.actor(&actor.id)
+            {
+                // The host has already spent the round. Keep its first arrival
+                // across snapshots without replaying a shot on join or reset.
+                if let (Some(rounds), Some(last)) = (actor.rounds, prior.rounds) {
+                    self.robot_shot = if rounds < last {
+                        Some(self.received)
+                    } else {
+                        old.robot_shot
+                    };
+                }
                 continue;
             }
             renderer.spawn_runtime_character(

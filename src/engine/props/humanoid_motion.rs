@@ -1,8 +1,28 @@
 //! Explicit clip supplements for the reviewed humanoid rigs.
-use crate::engine::gltf::{PropModel, parse_animation_supplement};
+use crate::engine::gltf::{
+    AnimationPath, PropAnimation, PropModel, PropNode, parse_animation_supplement,
+};
 
 const MANNEQUIN: &str = "entities/mannequin/model/mannequin.glb";
 const MANNEQUIN_WAVE: &str = "entities/mannequin/model/mannequin_wave_motion.glb";
+const MANNEQUIN_HANDS: &str = "entities/mannequin/model/mannequin_hand_motion.glb";
+pub const FINGER_CLIPS: [&str; 15] = [
+    "hc_cup",
+    "hc_lift",
+    "hc_rest",
+    "hc_handle",
+    "hc_trigger",
+    "hc_press",
+    "hc_brace",
+    "hc_round",
+    "hc_rail",
+    "hc_offer",
+    "hc_toss",
+    "hc_wave",
+    "hc_point",
+    "hc_beckon",
+    "hc_pinch",
+];
 pub const TWO_ARM_WAVE: &str = "Waving_Both_Arms";
 const SKELETON: &str = "entities/skeleton/model/skeleton.glb";
 const COLLECTION: &str = "entities/skeleton/model/collection_skeleton.glb";
@@ -15,6 +35,7 @@ enum Group {
     Interaction,
     Pistol,
     TwoArmWave,
+    Hands,
     WindowTraversal,
 }
 
@@ -25,6 +46,7 @@ pub(super) fn optional_supplements(model_path: &str) -> impl Iterator<Item = Sup
         .then_some([
             (crate::engine::rules::pistol::NPC_MOTION, Group::Pistol),
             (MANNEQUIN_WAVE, Group::TwoArmWave),
+            (MANNEQUIN_HANDS, Group::Hands),
             (
                 crate::engine::level::zombie_horde::CLAMBER_MOTION,
                 Group::WindowTraversal,
@@ -245,6 +267,7 @@ impl Supplement {
                 &[],
             ],
             Group::TwoArmWave => [&[TWO_ARM_WAVE], &[], &[], &[], &[]],
+            Group::Hands => [&FINGER_CLIPS, &[], &[], &[], &[]],
         }
     }
 
@@ -277,6 +300,12 @@ impl Supplement {
             return Err(format!("{}: duplicate supplemental clips", self.path));
         }
         for clip in &mut clips {
+            if matches!(self.group, Group::Hands) && !finger_mask(&base.nodes, clip) {
+                return Err(format!(
+                    "{}: invalid finger mask for {}",
+                    self.path, clip.name
+                ));
+            }
             clip.looped = matches!(
                 clip.name.as_str(),
                 "idle_relaxed"
@@ -310,4 +339,32 @@ impl Supplement {
         base.animations.extend(clips);
         Ok(())
     }
+}
+
+/// Exactly one local rotation per named phalanx. Twenty channels alone
+/// would also admit duplicates, translations or a misplaced wrist key.
+fn finger_mask(nodes: &[PropNode], clip: &PropAnimation) -> bool {
+    const FINGERS: [&str; 10] = [
+        "index.01",
+        "index.02",
+        "middle.01",
+        "middle.02",
+        "ring.01",
+        "ring.02",
+        "pinky.01",
+        "pinky.02",
+        "thumb.01",
+        "thumb.02",
+    ];
+    clip.channels.len() == 20
+        && [".L", ".R"].into_iter().all(|side| {
+            FINGERS.into_iter().all(|finger| {
+                clip.channels.iter().any(|channel| {
+                    channel.path == AnimationPath::Rotation
+                        && nodes
+                            .get(usize::from(channel.node))
+                            .is_some_and(|node| node.name.strip_suffix(side) == Some(finger))
+                })
+            })
+        })
 }

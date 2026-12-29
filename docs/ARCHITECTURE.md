@@ -284,9 +284,13 @@ interaction messages to the initiator. The game owns visit lifetimes,
 prop versions and linked travel deadlines. During package
 transfer the [transport](../src/game/multiplayer/transport.rs) bounds idle
 waits within the [package worker's](../src/game/multiplayer/package.rs)
-stream deadline. The game sends wave
-requests and airborne stance to the [character animator](ENGINE.md#runtime-systems)
-for the player mannequins.
+stream deadline. The game shares wave requests, stance and
+[interaction state](GAME.md#lan-play). The [character animator](ENGINE.md#runtime-systems)
+fits visible hands to the displayed item after gameplay resolves sockets.
+The [R2 export guide](../assets/entities/mannequin/README.md#hand-animation-source-and-export)
+describes the source, bone mapping and supported actions.
+[Quick Test](EDITOR.md#quick-test) shares the player's hand and
+[interaction sound](../assets/audio/README.md#player-interactions) paths.
 
 The Map Compiler prepares source and publishes packages outside the player.
 The editor consumes progress, cache decisions and errors without adding

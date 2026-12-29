@@ -131,6 +131,27 @@ the renderer and collider share the resulting pose.
 Switch clicks use the position selected by the original press, so a delayed
 light change still sounds at the correct switch after the player turns away.
 
+[Player gestures](../src/game/player_model/gesture.rs) start at interaction
+dispatch. An accepted pickup follows the held item's visual identity.
+Successful drops, passes and throws continue from the last grip. An
+obstructed automatic release uses the same drop feedback. A blocked manual
+release leaves the grip in place. A tool action or a new pickup can take
+over immediately without waiting for the previous gesture to finish.
+
+At load time, [ladder contact](../src/game/player_model/ladder.rs) pairs
+a climb area with aligned fixed geometry when a prop has upright rails
+and regular treads. Rung height, setback and rail spacing follow the
+placement, including uniform scale. Otherwise the hands use the climb
+area’s bounds and facing. Climbing speed, attachment and landing still
+come from the controller.
+
+A held tool leaves the other hand free to operate controls. A two-handed
+load or magazine change keeps both contacts while the control still works.
+The [cue table](../assets/audio/README.md#player-interactions) separates
+handling from later physics contact. Native light toggles or explicit
+sound actions supply their own click. A lever or switch falls back to
+one click when its successful dispatch has neither.
+
 Settings are the player's persisted preferences. The game's Settings screen
 writes them to `settings.json`, and the game applies changes to the running
 window, renderer and audio. Graphics changes use a non-blocking renderer
@@ -289,10 +310,38 @@ The [peer pose](../src/game/multiplayer/play.rs) carries airborne stance even
 at zero horizontal speed. Standing jumps and running jumps use the same
 takeoff and landing clips. The game still controls height and ground contact.
 
-Press Wave (default **K**) to raise the mannequin's right arm while standing
+Both peers need the same LAN protocol (11). The existing pose message
+carries [hand state](../src/game/player_model/hands.rs) with a held item key,
+a short gesture and progress, travel state and tool phase. Ladder indices
+resolve against each client's loaded level. A pistol slide, magazine and
+trigger track the owner's cycle, lock and reload state. A guest sees the
+Horde robot's trigger pull when its replicated round count falls. The
+receiver fits to the displayed item using its own joint transforms.
+Ordinary host scenes identify actors holding crowbars or pistols and
+carry the elapsed part of each pistol cycle. A guest fits these models
+to its sampled sockets without advancing AI, firing or applying damage.
+For a handoff the host sends the carried item's key, socket name and
+relative pose, including the initial lift. The guest places the existing
+movable model on the sampled hand, including for actors spawned in play.
+The normal physics pose becomes visible again on release. Retiring a
+hidden pair keeps both meshes hidden while the host retains the item.
+Ownership, attack traces and inventory still use their existing authorities.
+An ordinary guest request has no individual reply, so a successfully
+queued button attempt gives local feedback. Shared light controls wait
+for their versioned acknowledgement. A priced door waits for the host's
+purchase notice and the unlocked leaf. Both retain the original hit if
+the guest turns before the response arrives.
+
+Press Wave (default **K**) to raise the mannequin’s `hand.R` while standing
 or walking. Press again to restart from the visible arm pose. The local and
 remote mannequins use the same 2.4-second gesture. A fresh peer wave can
-finish while the receiving game is in the background.
+finish while the receiving game is in the background. A host sends its wave
+to each direct visitor. Horde snapshots relay fresh, accepted guest waves
+once per connection sequence, even while the host is down or in the
+pause menu. A paused or reset view consumes the gesture without replay
+when the player returns. At a shared spawn, the first-person camera
+omits an overlapping peer body and tool until the eyes separate. The
+actor remains available for collision and hit queries.
 
 The package carries the authored level, including map locks. A guest does not
 need a separate "map settings" message: it reads the same validated member from

@@ -399,7 +399,7 @@ impl DoorCollider {
 
     /// Local `(u, v)` of a world point: `u` along the leaf, `v` across it.
     #[must_use]
-    fn local(&self, x: f32, z: f32) -> (f32, f32) {
+    pub(crate) fn local(&self, x: f32, z: f32) -> (f32, f32) {
         let dx = x - self.hinge_x;
         let dz = z - self.hinge_z;
         (
@@ -410,7 +410,7 @@ impl DoorCollider {
 
     /// World `(x, z)` of a local `(u, v)` point.
     #[must_use]
-    fn world(&self, u: f32, v: f32) -> (f32, f32) {
+    pub(crate) fn world(&self, u: f32, v: f32) -> (f32, f32) {
         (
             (-self.dir_z).mul_add(v, self.dir_x.mul_add(u, self.hinge_x)),
             self.dir_x.mul_add(v, self.dir_z.mul_add(u, self.hinge_z)),

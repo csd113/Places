@@ -31,6 +31,24 @@ pub(super) struct CircuitPower {
 }
 
 impl EntityWorld {
+    /// A physical wall switch retains its press feedback when wired to a
+    /// script, physics reset or another action independent of room lighting.
+    pub(crate) fn is_wall_switch(&self, index: usize) -> bool {
+        self.interactables
+            .get(index)
+            .and_then(|item| self.handle_of(&item.id))
+            .and_then(|handle| self.components.renderables.get(handle))
+            .is_some_and(|prop| {
+                matches!(
+                    prop.model.as_str(),
+                    "home:wall_switch"
+                        | "collection:fountain_switch_blue"
+                        | "collection:fountain_switch_white"
+                        | "collection:fountain_switch_lime"
+                )
+            })
+    }
+
     /// A native circuit control or an authored Interact binding that directly
     /// controls a switchable light. A cabinet door is separate from its lever.
     #[must_use]

@@ -9,6 +9,7 @@ mod console_input;
 pub(super) mod elevator_cargo;
 mod elevator_runtime;
 pub(super) mod flashlight;
+mod hands;
 mod item_input;
 mod item_runtime;
 mod loading;
@@ -1428,22 +1429,7 @@ impl FrameLoop<'_> {
             self.settings.fov_degrees,
             external_player_view,
         );
-        if let Err(problem) = crate::game::companion_tool::sync(self.game.entities(), self.renderer)
-        {
-            crate::engine::logging::warn_once("companion-tool", problem);
-        }
-        self.multiplayer.presence.sync_tool(self.renderer);
-        for link in &mut self.multiplayer.others {
-            link.presence.sync_tool(self.renderer);
-        }
-        self.items.pistol.sync_npcs(
-            self.game.entities(),
-            self.renderer,
-            self.multiplayer
-                .horde_scene
-                .as_ref()
-                .and_then(crate::game::multiplayer::horde::Scene::active_robot),
-        );
+        self.sync_world_tools(remote_frames_active);
         self.update_carry_contacts(visual_delta);
         self.update_carry_attachments(visual_delta);
         // Publish every final pose once. Water, props and characters observe
@@ -1587,7 +1573,7 @@ impl FrameLoop<'_> {
         if self.dispatch_item_interaction() {
             return;
         }
-        let Some(item_runtime::InteractionTarget::World { index, distance: _ }) = self.items.target
+        let Some(item_runtime::InteractionTarget::World { index, distance }) = self.items.target
         else {
             return;
         };
@@ -1599,6 +1585,8 @@ impl FrameLoop<'_> {
             return;
         }
         if self.game.try_horde_purchase(index) {
+            self.game.reward_gesture(index, distance);
+            game::audio::Handling::reward_switch(&mut self.audio.system, self.game, index);
             self.multiplayer.publish_action();
             self.trace_world("horde_purchase");
             return;
@@ -1619,6 +1607,7 @@ impl FrameLoop<'_> {
                 .push("Interact".into(), &["Busy. Try again in a moment.".into()]);
             return;
         }
+        game::audio::Handling::authored_switch(&mut self.audio.system, self.game, index, &report);
         if report.actions_run > 0 {
             self.multiplayer.publish_action();
         }
@@ -6350,7 +6339,7 @@ impl FrameLoop<'_> {
         if !skip_render {
             let mut camera = self.prepare_flashlight(render_position, render_yaw, render_pitch);
             camera.up = frame_camera.up;
-            self.publish_tool_view(camera);
+            self.publish_tool_view();
             self.renderer.set_blood_enabled(self.settings.blood);
             self.renderer.render_scene(camera);
         }

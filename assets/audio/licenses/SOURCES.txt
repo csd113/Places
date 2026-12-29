@@ -1,4 +1,12 @@
-Places sound sources — all selected recordings CC0-1.0
+Places sound sources
+
+Places hand, prop and mechanism foley — Places contributors
+Original interaction sounds under the repository MIT license.
+The places_interaction_foley_015 source in ../authoring.json records the
+take digests, layer selections, mix offsets and offline level targets.
+See ../provenance.json for the finished PCM hashes.
+
+Imported recordings — CC0-1.0
 License: https://creativecommons.org/publicdomain/zero/1.0/
 Verified primary source pages: 2026-10-16
 Exact per-file mappings and hashes: ../provenance.json
@@ -6,16 +14,16 @@ Exact per-file mappings and hashes: ../provenance.json
 Impact Sounds 1.0 — Kenney
 https://kenney.nl/assets/impact-sounds
 
-Interface Sounds 1.0 — Kenney
+Interface Sounds 1.0 — Kenney (historical credit)
 https://kenney.nl/assets/interface-sounds
 
-RPG Audio 1.0 — Kenney
+RPG Audio 1.0 — Kenney (historical credit)
 https://kenney.nl/assets/rpg-audio
 
 100 CC0 SFX #2 — rubberduck
 https://opengameart.org/content/100-cc0-sfx-2
 
-202 More Sound Effects — OwlishMedia
+202 More Sound Effects — OwlishMedia (historical credit)
 https://opengameart.org/content/202-more-sound-effects
 
 Different steps on wood, stone, leaves, gravel and mud — TinyWorlds

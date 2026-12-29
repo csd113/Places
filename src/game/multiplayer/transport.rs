@@ -15,7 +15,9 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 10;
+// Older peers reject the extra field in a pose. Detect the mismatch during
+// the handshake, before transferring a map.
+pub(super) const VERSION: u16 = 11;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 // A full scene can contain both the maximum rendered actor count and every

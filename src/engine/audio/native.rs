@@ -549,9 +549,23 @@ impl NativeAudio {
             return self.reject();
         }
         self.reap();
-        let Some(cue_index) = self.cues.iter().position(|cue| cue.id == id) else {
+        let Some((cue_index, cue)) = self.cues.iter().enumerate().find(|(_, cue)| cue.id == id)
+        else {
             return self.reject();
         };
+        let looping = request.looping.unwrap_or(cue.looping);
+        // Distant replicated gestures and mechanisms need no mixer voice.
+        if request.perception == super::PerceptionOwner::Presentation
+            && request.source.is_none()
+            && request.spatial.unwrap_or(cue.spatial)
+            && !looping
+            && let Some(point) = request.position
+        {
+            let far = request.attenuation.map_or(cue.max_distance, |[_, far]| far);
+            if point.distance_squared(self.mix.listener.position) >= far * far {
+                return false;
+            }
+        }
         if let Some(source) = request.source {
             if request.replacement_fade > 0.0 {
                 self.stop_source_with_fade(source, request.replacement_fade);
@@ -574,9 +588,6 @@ impl NativeAudio {
         }
         // A source-owned loop must survive replacement while its old voice is
         // asynchronously retiring. Short one-shot overflow is deliberately dropped.
-        let looping = request
-            .looping
-            .unwrap_or_else(|| self.cues.get(cue_index).is_some_and(|cue| cue.looping));
         if looping
             && request.source.is_some()
             && let Some(slot) = self.pending.iter_mut().find(|slot| slot.is_none())
@@ -694,6 +705,9 @@ impl NativeAudio {
 
     fn record_play(&mut self, request: PlayRequest, gain: f32, max_distance: f32, looping: bool) {
         self.stats.played = self.stats.played.saturating_add(1);
+        if request.perception == super::PerceptionOwner::Presentation {
+            return;
+        }
         if self.events.len() == 64 {
             let _oldest = self.events.pop_front();
         }

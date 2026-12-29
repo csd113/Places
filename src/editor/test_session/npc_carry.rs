@@ -236,11 +236,14 @@ impl Carry {
                             ready
                         })
                 });
-            let _moved = renderer.set_runtime_model_pose(
+            if renderer.set_runtime_model_pose(
                 held.key,
                 pose.position.to_array(),
                 pose.rotation.to_array(),
-            );
+            ) {
+                renderer
+                    .set_authored_grip(actor, crate::engine::scene::AuthoredGrip::Load(held.key));
+            }
             game.entities_mut()
                 .observe_carried_pose(&held.item, pose.position);
             if (!live || placing)

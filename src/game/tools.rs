@@ -41,6 +41,15 @@ pub(super) struct PlayerTools {
     contacts: u64,
 }
 
+/// Same visual contact fraction for the cropped view and visible avatar.
+pub(super) fn swing_amount(progress: f32) -> f32 {
+    if progress < 0.32 {
+        (progress / 0.32 * std::f32::consts::FRAC_PI_2).sin()
+    } else {
+        ((1.0 - progress) / 0.68).clamp(0.0, 1.0).powi(2)
+    }
+}
+
 impl Game {
     /// The tool is a small camera-owned view. Carried props and cinematic views
     /// hide it without changing the map inventory or the world mannequin.
@@ -61,11 +70,7 @@ impl Game {
             return None;
         }
         let progress = self.tool_progress();
-        let swing = if progress < 0.32 {
-            (progress / 0.32 * std::f32::consts::FRAC_PI_2).sin()
-        } else {
-            ((1.0 - progress) / 0.68).clamp(0.0, 1.0).powi(2)
-        };
+        let swing = swing_amount(progress);
         let forward = Vec3::new(
             camera.yaw.sin() * camera.pitch.cos(),
             camera.pitch.sin(),
@@ -79,12 +84,11 @@ impl Game {
             camera.vertical_fov_degrees,
             drawable.aspect_ratio(),
         );
-        // Keep the cropped elbow below the drawable edge across FOV/aspect
-        // changes; the grip remains just above that edge during the sweep.
+        // Leave room for the palm and curled fingers throughout the sweep.
         let lower_edge = -1.05 * (fov.to_radians() * 0.5).tan();
         let local = Vec3::new(
             (-0.25_f32).mul_add(swing, 0.47),
-            0.08_f32.mul_add(swing, lower_edge + 0.045),
+            0.08_f32.mul_add(swing, lower_edge + 0.145),
             0.1_f32.mul_add(swing, -1.05),
         );
         let offset = basis.mul_vec3(local);
@@ -307,6 +311,19 @@ fn ray_entry(bounds: Aabb, origin: Vec3, direction: Vec3, limit: f32) -> Option<
     (near <= limit && far >= 0.0).then_some(near)
 }
 
+/// Resolved once so feedback and the actual hit share a target.
+pub struct Strike {
+    pub message: String,
+    pub(crate) contact: Option<StrikeContact>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StrikeContact {
+    Rigid(Vec3),
+    // Ragdoll impulses report the body identity without a hit point.
+    Soft(Option<Vec3>),
+}
+
 /// Resolves only the nearest surface at the physical strike instant. Static
 /// scenery, fixed items and living character bounds all stop the attack.
 pub fn strike(
@@ -314,7 +331,7 @@ pub fn strike(
     world: &mut ItemWorld,
     renderer: &Renderer,
     item_identity: impl Fn(u64) -> Option<String>,
-) -> String {
+) -> Strike {
     let rules = game.tools.settings;
     let eye = game.view_position();
     let aim = game.view_direction().normalize_or(Vec3::NEG_Z);
@@ -331,10 +348,20 @@ pub fn strike(
         });
     if let Some(id) = world.strike_ragdoll(eye, aim, limit) {
         game.tools.contacts = game.tools.contacts.saturating_add(1);
-        return format!("Crowbar hit ragdoll {id}");
+        return Strike {
+            message: format!("Crowbar hit ragdoll {id}"),
+            contact: Some(StrikeContact::Soft(None)),
+        };
     }
+    let point = point_along(eye, aim, limit);
+    let contact = if character.is_some() {
+        Some(StrikeContact::Soft(Some(point)))
+    } else {
+        // An unobstructed sweep can round a few micrometres short of reach.
+        (item.is_some() || rules.reach_m - limit > 0.001).then_some(StrikeContact::Rigid(point))
+    };
     let target = if let Some((key, _)) = item {
-        let _impulse = world.strike_body(key, aim, point_along(eye, aim, limit));
+        let _impulse = world.strike_body(key, aim, point);
         item_identity(key)
     } else {
         character
@@ -353,9 +380,9 @@ pub fn strike(
                 DamageTiming::AuthoredCooldown,
             );
         }
-        return message;
+        return Strike { message, contact };
     }
-    item.map_or_else(
+    let message = item.map_or_else(
         || {
             if limit < rules.reach_m {
                 "Crowbar hit scenery".into()
@@ -364,7 +391,8 @@ pub fn strike(
             }
         },
         |(key, _)| format!("Crowbar hit physics item {key}"),
-    )
+    );
+    Strike { message, contact }
 }
 
 fn strike_reach(game: &Game, eye: Vec3, aim: Vec3, reach: f32) -> f32 {
@@ -399,17 +427,18 @@ pub(super) fn horde_crowbar_target(
     renderer: &Renderer,
     eye: Vec3,
     aim: Vec3,
-) -> Option<crate::engine::entities::id::EntityHandle> {
+) -> Option<(crate::engine::entities::id::EntityHandle, Vec3)> {
     let reach = strike_reach(game, eye, aim, game.entities().tool_settings().reach_m);
     let limit = world
         .first_body_hit(eye, aim, reach)
         .map_or(reach, |(_, distance)| distance);
     let (id, distance) = strike_character(game, world, renderer, eye, aim, limit)?;
-    world
-        .strike_ragdoll(eye, aim, distance)
-        .is_none()
-        .then(|| game.entities().horde_zombie_handle(id))
-        .flatten()
+    if world.strike_ragdoll(eye, aim, distance).is_some() {
+        return None;
+    }
+    game.entities()
+        .horde_zombie_handle(id)
+        .map(|handle| (handle, point_along(eye, aim, distance)))
 }
 
 const fn point_along(origin: Vec3, aim: Vec3, distance: f32) -> Vec3 {

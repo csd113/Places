@@ -1,6 +1,12 @@
 //! The local player's world mannequin. Controller, appearance and physical death
-//! are separate owners; no tool meshes or multiplayer camera policy live here.
+//! are separate owners. Only the rendered mannequin and its tool are posed here.
 use glam::{Mat4, Quat, Vec3};
+
+pub(crate) mod gesture;
+mod hands;
+pub(super) mod ladder;
+pub(super) mod world_tool;
+pub(crate) use hands::HandAction;
 
 use super::{AppState, Game, player_colour::PlayerColour};
 use crate::engine::{
@@ -9,7 +15,7 @@ use crate::engine::{
     scene::PlayerWave,
 };
 
-/// Reserved local visual identity; future held-tool rendering can use its sockets.
+/// Reserved local visual identity shared by the camera and the world view.
 pub const PLAYER_MODEL_ID: &str = "player:avatar:local";
 
 #[derive(Clone, Copy)]
@@ -51,6 +57,8 @@ enum Life {
 
 #[derive(Default)]
 pub struct PlayerModel {
+    tool: world_tool::WorldTool,
+    view_tool: Option<crate::engine::tools::ToolViewPose>,
     serial: Option<(u64, u64)>,
     wave_request: Option<(u64, u64)>,
     spawned: bool,
@@ -145,6 +153,7 @@ impl PlayerModel {
     }
 
     pub fn reset(&mut self, renderer: &mut Renderer, world: &mut ItemWorld) {
+        self.tool.clear(renderer);
         if self.spawned {
             renderer.cancel_ragdoll(PLAYER_MODEL_ID, world);
             let _removed = renderer.despawn_runtime_character(PLAYER_MODEL_ID);
@@ -240,6 +249,11 @@ impl PlayerModel {
             (Life::Alive | Life::Unavailable, _) | (Life::Ragdoll(_), None) => None,
         };
         let _visibility = renderer.set_runtime_character_visible(PLAYER_MODEL_ID, external_view);
+        if external_view && matches!(self.life, Life::Alive) {
+            self.tool.sync(renderer, PLAYER_MODEL_ID, None);
+        } else {
+            self.tool.hide(renderer);
+        }
     }
 
     #[must_use]

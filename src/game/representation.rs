@@ -140,6 +140,13 @@ pub struct PlayerRepresentation {
 }
 
 impl PlayerRepresentation {
+    pub(super) fn mannequin_id(&self) -> Option<&'static str> {
+        self.selected
+            .as_ref()
+            .filter(|model| model.id == "mannequin")
+            .map(SelectedModel::instance_id)
+    }
+
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.selected.is_some()

@@ -3,7 +3,9 @@
 use super::{AppState, Event, FrameLoop, Keycode, LoadIntent, loading};
 use crate::engine::render::{DrawableSize, RenderCamera};
 use crate::game::input::{Control, pressed_key};
-use crate::game::multiplayer::{CHAT_KEY, ChatText, Command, Pose, RegroupRequest, Session};
+use crate::game::multiplayer::{
+    CHAT_KEY, ChatText, Command, Pose, RegroupRequest, Session, WaveSource,
+};
 use sdl3::keyboard::Mod;
 
 impl FrameLoop<'_> {
@@ -46,16 +48,26 @@ impl FrameLoop<'_> {
         } else if wave_available
             && wave_requested
             && model.start_wave(self.renderer)
-            && self.multiplayer.presence.peer.is_some()
-            && let (Some(session), Some(loaded)) =
-                (&self.multiplayer.session, self.current_level.as_ref())
+            && let Some(loaded) = self.current_level.as_ref()
         {
-            session.share_wave(&loaded.entry.id, self.game.reset_count());
+            let links = self
+                .multiplayer
+                .others
+                .iter()
+                .filter_map(|link| link.session.as_ref());
+            for session in self.multiplayer.session.iter().chain(links) {
+                session.share_wave(&loaded.entry.id, self.game.reset_count());
+            }
         }
     }
 
     pub(super) fn sync_local_avatar(&mut self, delta: f32) {
-        self.for_each_link(|app| app.sync_link_avatar(delta));
+        // Sample and advance once, even when hosting multiple visitors.
+        let tool = self.game.equipped_tool();
+        let hands = self.sync_player_hands(tool, delta);
+        let local_pose = Pose::from_game(self.game, tool, self.flashlight_is_lit(), hands);
+        self.for_each_link(|app| app.sync_link_avatar(delta, local_pose));
+        let waves_active = self.local_play_overlay_available();
         if let Some(scene) = &self.multiplayer.horde_scene
             && let Some(host) = self.multiplayer.presence.peer.as_ref()
         {
@@ -63,20 +75,21 @@ impl FrameLoop<'_> {
                 host,
                 &mut self.multiplayer.others,
                 self.renderer,
-                self.game.reset_count(),
+                self.game,
+                waves_active,
                 delta,
             );
         }
     }
-    fn sync_link_avatar(&mut self, delta: f32) {
+    fn sync_link_avatar(&mut self, delta: f32, local_pose: Pose) {
         let waves_active =
             self.multiplayer.presence.peer.is_some() && self.local_play_overlay_available();
         if let Some(session) = &self.multiplayer.session {
-            session.set_wave_receiving(waves_active);
+            // A downed or paused host still relays gestures between living
+            // guests. Its own view observes the ordinary cancellation rules.
+            session.set_wave_receiving(waves_active || self.hosted_horde_clock_active());
         }
         let reset = self.game.reset_count();
-        let tool = self.game.equipped_tool();
-        let flashlight = self.flashlight_is_lit();
         let (pose, wave) = if self.load_intent.is_none()
             && self.multiplayer.presence.peer.is_some()
             && let (Some(session), Some(loaded), Some(revision)) = (
@@ -97,7 +110,7 @@ impl FrameLoop<'_> {
                 return;
             }
             let member = &loaded.entry.id;
-            session.share_pose(member, Pose::from_game(self.game, tool, flashlight), reset);
+            session.share_pose(member, local_pose, reset);
             let wave = session.take_peer_wave(member, reset);
             (session.peer_pose(member), wave)
         } else {
@@ -106,8 +119,8 @@ impl FrameLoop<'_> {
         self.multiplayer.presence.sync_avatar(
             self.renderer,
             pose,
-            wave,
-            reset,
+            WaveSource::Direct(wave),
+            self.game,
             waves_active,
             delta,
         );

@@ -119,6 +119,11 @@ door identities and prices against the editable source. A Horde build also
 requires the mannequin's `mannequin_window_motion.glb` supplement, which
 must match the installed rig and supply the non-looping window clip.
 
+The [R2 hand supplement](../assets/entities/mannequin/README.md#action-mapping)
+is installed with the desktop assets. It adds no authored clip selector,
+member dependency, package capability or per-map hand geometry. The runtime
+resolves interaction sounds from the installed [audio catalogue](../assets/audio/README.md).
+
 A complete project export adds `project.json`, shared records and exact editable
 sources. [`ProjectPackage`](../src/engine/package/project.rs) describes that
 form. Member packages still carry ordinary `manifest.json` records, so the game

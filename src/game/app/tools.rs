@@ -1,6 +1,6 @@
 //! Native input and physics adapters over the shared map tool state.
 use super::{AppState, FrameLoop};
-use crate::game::{input::Control, multiplayer::horde::Action as HordeAction};
+use crate::game::{audio::Handling, input::Control, multiplayer::horde::Action as HordeAction};
 use crate::{
     engine::rules::pistol::Trigger,
     game::pistol::{self, Cue, ToolInput},
@@ -38,19 +38,12 @@ impl FrameLoop<'_> {
         true
     }
 
-    pub(super) fn publish_tool_view(&mut self, camera: crate::engine::render::RenderCamera) {
-        let allowed = self.game.app_state() == AppState::Playing
-            && !self.cinematic_controls_blocked()
-            && self.bench.camera_position_override().is_none()
-            && self.items.world.held().is_none()
-            && !self.console.is_open();
-        let pose = self.game.tool_view_pose(
-            camera,
-            self.settings.player_colour,
-            allowed,
-            self.renderer.drawable_size(),
-        );
-        if let Err(problem) = self.renderer.set_tool_view(pose) {
+    pub(super) fn publish_tool_view(&mut self) {
+        if let Err(problem) = self
+            .console_runtime
+            .player_model
+            .publish_tool(self.renderer)
+        {
             crate::engine::logging::warn_once("tool-view", format!("Tool view: {problem}"));
         }
     }
@@ -65,25 +58,35 @@ impl FrameLoop<'_> {
             self.items.input.push_tool_key(action);
             return true;
         }
-        key == sdl3::keyboard::Keycode::_1 && self.game.toggle_tool()
+        let toggled = key == sdl3::keyboard::Keycode::_1 && self.game.toggle_tool();
+        if toggled {
+            self.game.cancel_hand_gesture();
+            Handling::Tool.play(&mut self.audio.system, None);
+        }
+        toggled
     }
 
     pub(super) fn dispatch_tool_click(&mut self, allowed: bool) {
         let mut crowbar_claimed = false;
         while let Some(action) = self.items.input.take_tool_action(allowed) {
             match action {
-                ToolInput::ToggleCrowbar => {
-                    if self.game.toggle_tool() && self.game.is_horde_guest() {
-                        self.send_local_horde_action(HordeAction::CancelReload);
-                    }
-                }
-                ToolInput::TogglePistol => {
-                    if self.game.toggle_pistol() && self.game.is_horde_guest() {
-                        self.send_local_horde_action(HordeAction::CancelReload);
+                ToolInput::ToggleCrowbar | ToolInput::TogglePistol => {
+                    let toggled = if action == ToolInput::ToggleCrowbar {
+                        self.game.toggle_tool()
+                    } else {
+                        self.game.toggle_pistol()
+                    };
+                    if toggled {
+                        self.game.cancel_hand_gesture();
+                        Handling::Tool.play(&mut self.audio.system, None);
+                        if self.game.is_horde_guest() {
+                            self.send_local_horde_action(HordeAction::CancelReload);
+                        }
                     }
                 }
                 ToolInput::Reload => {
                     if self.items.world.held().is_none() && self.game.begin_pistol_reload() {
+                        self.game.cancel_hand_gesture();
                         if self.game.is_horde_guest() {
                             self.send_local_horde_action(HordeAction::Reload);
                         }
@@ -148,8 +151,15 @@ impl FrameLoop<'_> {
 
     fn dispatch_crowbar_click(&mut self) {
         self.synchronize_physical_player();
+        let carrying = self.items.world.held().is_some();
         match crate::game::tools::begin_swing(self.game, &mut self.items.world) {
-            Ok(true) => self.trace_world("tool_swing"),
+            Ok(true) => {
+                self.game.cancel_hand_gesture();
+                if carrying {
+                    Handling::Release.play(&mut self.audio.system, None);
+                }
+                self.trace_world("tool_swing");
+            }
             Ok(false) => {}
             Err(problem) => {
                 self.console.write(problem);
@@ -195,6 +205,7 @@ impl FrameLoop<'_> {
         if !self.game.advance_tool_frame() {
             return;
         }
+        Handling::Swing.play(&mut self.audio.system, None);
         if self.game.is_horde_guest() {
             self.send_local_horde_action(HordeAction::Crowbar);
             return;
@@ -209,7 +220,8 @@ impl FrameLoop<'_> {
                     .map(|(_, id, _)| id.clone())
                     .or_else(|| runtime.given_identity(key).map(|(id, _)| id.to_string()))
             });
+        Handling::play_strike(&mut self.audio.system, result.contact);
         self.trace
-            .record("tool_contact", self.load_generation, &result);
+            .record("tool_contact", self.load_generation, &result.message);
     }
 }

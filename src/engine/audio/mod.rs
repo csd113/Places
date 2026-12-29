@@ -47,7 +47,7 @@ impl Drop for RealtimeGuard {
 /// Maximum simultaneously live mixer voices, including loops.
 pub const MAX_VOICES: usize = 64;
 /// Maximum decoded sample memory retained across every cue and variant.
-pub const MAX_DECODED_BYTES: usize = (64 * 1024 + 256) * 1024;
+pub const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 
 /// Which simulation clock controls a sound's speed and pitch.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -85,6 +85,8 @@ pub enum PerceptionOwner {
     Playback,
     /// Gameplay has already published the semantic event, even if playback fails.
     Gameplay { event: u64 },
+    /// Pure presentation has no gameplay stimulus or event queue slot.
+    Presentation,
 }
 
 /// One preloaded cue playback request. No paths are accepted at playback time.

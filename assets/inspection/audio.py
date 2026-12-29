@@ -14,9 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIO = ROOT / "assets/audio"
 
 RATE = 44_100
-# Keep the shipped-bank check aligned with the native loader's MAX_CUES.
-MAX_CUES = 72
-MAX_DECODED_BYTES = (64 * 1024 + 256) * 1024
+# Match the native loader's catalog and decoded storage limits.
+MAX_CUES = 256
+MAX_FILES = 512
+MAX_DECODED_BYTES = 128 * 1024 * 1024
 
 
 def digest(data):
@@ -50,7 +51,7 @@ def wav_record(data, clip, original):
 
 
 def preflight_bank(records):
-    if len({r["file"] for r in records}) != len(records) or len(records) > 128:
+    if len({r["file"] for r in records}) != len(records) or len(records) > MAX_FILES:
         raise ValueError("duplicate or over-budget audio bank WAV records")
     if sum(r["frames"] * 8 for r in records) > MAX_DECODED_BYTES:
         raise ValueError("runtime audio catalog decoded budget exceeded")
@@ -70,6 +71,26 @@ def waveform_rms(name, audio_root=AUDIO, *, full_scale=32768):
     if sys.byteorder != "little":
         values.byteswap()
     return math.sqrt(sum(value * value for value in values) / max(1, len(values))) / full_scale
+
+
+def check_layers(recipe, record, takes):
+    name = record["file"]
+    layers = recipe.get("layers")
+    if not isinstance(takes, dict) or not isinstance(layers, list) or not layers:
+        raise ValueError(f"missing WAV takes or layers: {name}")
+    for layer in layers:
+        if (not isinstance(layer, list) or len(layer) != 6 or not isinstance(layer[0], str)
+                or not all(type(x) in (float, int) and math.isfinite(x) for x in layer[1:])):
+            raise ValueError(f"invalid WAV layer: {name}")
+        stem, start, end, speed, _, offset = layer
+        identity = takes.get(f"{stem}.wav")
+        if (not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity)
+                or not 0 <= start < end or speed <= 0 or offset < 0):
+            raise ValueError(f"invalid source take or layer timing: {name}")
+    if (f"{layers[0][0]}.wav" != record["source_file"]
+            or takes.get(record["source_file"]) != record["source_file_sha256"]
+            or recipe.get("expected_sha256") != record["sha256"]):
+        raise ValueError(f"layered WAV take or output identity mismatch: {name}")
 
 
 def audit(authoring, *, root=ROOT, audio_root=AUDIO):
@@ -93,6 +114,9 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
         cues.add(cue["id"])
         if not math.isfinite(cue["gain"]) or not 0 <= cue["gain"] <= 1:
             raise ValueError(f"invalid cue gain: {cue['id']}")
+        reference = cue.get("hearing_rms", 0)
+        if type(reference) not in (int, float) or not math.isfinite(reference) or not 0 <= reference <= 1:
+            raise ValueError(f"invalid cue hearing reference: {cue['id']}")
         if not cue["files"] or len(cue["files"]) > 8:
             raise ValueError(f"cue needs 1..8 variants: {cue['id']}")
         rms_values = []
@@ -109,8 +133,9 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
                 raise ValueError(f"invalid PCM16 RMS reference: {name}")
             rms_values.append(waveform_rms(name, audio_root, full_scale=full_scale))
         measured = max(rms_values)
-        if abs(cue.get("rms_amplitude", -1) - measured) > 1e-6:
-            raise ValueError(f"cue hearing RMS differs from WAVs: {cue['id']}")
+        rms = cue.get("rms_amplitude", -1)
+        if type(rms) not in (int, float) or not math.isfinite(rms) or abs(rms - measured) > 1e-6:
+            raise ValueError(f"cue RMS differs from WAVs: {cue['id']}")
     if used != set(records) or used != {p.relative_to(audio_root).as_posix() for p in audio_root.rglob("*.wav")}:
         raise ValueError("unreferenced WAV asset or provenance record")
     encoded_bytes = frames_total = 0
@@ -122,6 +147,8 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
         if record["source"] != recipe["source"] or record["source_file"] != recipe["source_file"]:
             raise ValueError(f"WAV source recipe mismatch: {name}")
         source = sources[record["source"]]
+        if "takes" in source or "layers" in recipe:
+            check_layers(recipe, record, source.get("takes"))
         if source.get("archive") == "git" and not (
                 re.fullmatch(r"[0-9a-f]{40}", source.get("commit", ""))
                 and recipe["source_file"] == f"assets/audio/{name}"
@@ -154,6 +181,8 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
         frames_total += record["frames"]
     if len(cues) > MAX_CUES:
         raise ValueError("runtime audio catalog cue budget exceeded")
+    if sum(len(cue["files"]) for cue in catalog["cues"]) > MAX_FILES:
+        raise ValueError("runtime audio catalog file reference budget exceeded")
     preflight_bank(records.values())
     # Catch map typos without requiring any map bake or a decoder dependency.
     def inspect(value, source):
