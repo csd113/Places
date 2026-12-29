@@ -22,7 +22,10 @@ https://creativecommons.org/licenses/by/4.0/
 Places selected model variants, fitted meshes to existing placements and
 collision dimensions, normalized textures and material response, and
 retained existing switch motion, shelf heights and signage or screen art
-where needed for compatibility.
+where needed for compatibility. The speaker, passive fluorescent housing,
+wet floor sign and both cardboard boxes use scalar surface finishes in
+the exported GLBs. The grille and vent details are fitted to the speaker
+colour sheet. The original material maps remain with the source artwork.
 
 Low-Poly Vent Grilles by alterbotcreations (https://sketchfab.com/alterbotcreations)
 Source: https://sketchfab.com/3d-models/low-poly-vent-grilles-b4af8f4a8be04afb86a4a1503bc3a65b
@@ -79,6 +82,25 @@ Prior source artwork: assets/environments/office/props/office_noticeboard_sketch
 Low Poly Exit Sign – Emergency Light 3D Model by KenVeel (https://sketchfab.com/KenVeel)
 Source: https://sketchfab.com/3d-models/low-poly-exit-sign-emergency-light-3d-model-fdbada9b16c4448c9fc6377a8e6b271d
 Prior source artwork: assets/shared/props/exit_sign_sketchfab_*.webp
+
+========================================================================
+Places Backrooms fluorescent housings
+fluorescent_damaged.glb and fluorescent_missing_diffuser.glb
+
+The Places Blender housings share a new 1024 x 1024
+GIMP colour atlas. The fitted enamel tray, brushed rails, socket details,
+equipment label, darkened tube ends and fractured acrylic retain the
+Places utility palette. The lamp and lens keep their authored UVs.
+Chipped enamel, abrasion and oxidation use the Peeling Painted Wall,
+Scuffed Cement and Rusty Metal 03 masks listed below.
+
+Peeling Painted Wall by Dimitrios Savva
+https://polyhaven.com/a/peeling_painted_wall
+Scuffed Cement by Dimitrios Savva and Dario Barresi
+https://polyhaven.com/a/scuffed_cement
+Rusty Metal 03 by Amal Kumar
+https://polyhaven.com/a/rusty_metal_03
+All three textures are CC0 1.0. https://polyhaven.com/license
 
 ========================================================================
 Text ID: 861399f8c21c042b

@@ -6950,7 +6950,7 @@
     ]
   },
   "environments/janitor_closet/models/cardboard_supply_box.glb": {
-    "sha256": "030b3fb1431b69cb330fb91009f5a875616c3864ff6e40150fb7fb801cd88901",
+    "sha256": "ef70434e92fa4f55dcc046dfe8ea242e16d7b48634429df18cf18b27217e3217",
     "triangles": 44,
     "texture_edge": 512,
     "identities": [
@@ -7203,7 +7203,7 @@
     ]
   },
   "environments/janitor_closet/models/wet_floor_sign.glb": {
-    "sha256": "c6e833494f013972224e5d5c6b5fddf940124d320c7f8435375c2d75db491459",
+    "sha256": "10753ccafe00112d2bc02674b376eb64bd1c4f5ff9f244c5254a9f733f06b8fb",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -7275,7 +7275,7 @@
     ]
   },
   "shared/props/cardboard_box.glb": {
-    "sha256": "e9a34e0016a85f58166caf42e8c7505466ea856899235b8c691ecd7733479002",
+    "sha256": "6db29d89b2dba2bf38b77345e4e43b9474d00639287e3000fcbed8dca6ed742f",
     "triangles": 44,
     "texture_edge": 512,
     "identities": [
@@ -7743,9 +7743,9 @@
     ]
   },
   "environments/backrooms/props/fluorescent_damaged.glb": {
-    "sha256": "2e5b08234f7379974d764e1992ff00198ca3b2fad0f960b74e913f81e1c2e9f6",
+    "sha256": "be863331aa16ed9be1e5c1c6d75bb1916b769975236839bb2157c00973534c6b",
     "triangles": 428,
-    "texture_edge": 256,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:fluorescent_damaged"
     ],
@@ -7779,9 +7779,9 @@
     ]
   },
   "environments/backrooms/props/fluorescent_missing_diffuser.glb": {
-    "sha256": "12cb881114c03eba2e1e66a2fd6fe09be236b058c28e8cda5dc284b2022e20b6",
+    "sha256": "4cb903c7df4b61528564eb2fd7bf915e653d158a82d472d2f34c00418a77c5aa",
     "triangles": 404,
-    "texture_edge": 256,
+    "texture_edge": 1024,
     "identities": [
       "backrooms:fluorescent_missing_diffuser"
     ],
@@ -7833,7 +7833,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_surface_passive.glb": {
-    "sha256": "79cd79504e553546821d432d282851453706c1f41e803714e7d673047f7e284e",
+    "sha256": "b76ad814aa9ab8e67a5bb260793d085fc54ad60f109851e537b5ead576f9d2ce",
     "triangles": 164,
     "texture_edge": 512,
     "identities": [
@@ -8049,7 +8049,7 @@
     ]
   },
   "environments/backrooms/props/wall_speaker_institutional.glb": {
-    "sha256": "d81acbc2683bc7f29c1a7afdc55b5a5a68487f58e8a786ec5b219dd6bf31d91a",
+    "sha256": "8a983a789e2473777ec15ca9b526249ca3addfe1e3135298668e94d7f450a318",
     "triangles": 160,
     "texture_edge": 512,
     "identities": [

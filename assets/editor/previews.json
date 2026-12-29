@@ -1045,7 +1045,7 @@
   },
   "core:cardboard_box": {
     "path": "editor/previews/ec94c865a5e8a8531ad1f728.webp",
-    "sha256": "e9a34e0016a85f58166caf42e8c7505466ea856899235b8c691ecd7733479002",
+    "sha256": "6db29d89b2dba2bf38b77345e4e43b9474d00639287e3000fcbed8dca6ed742f",
     "source": "shared/props/cardboard_box.glb"
   },
   "core:carpet_beige_01": {
@@ -1994,7 +1994,7 @@
   },
   "janitor:cardboard_supply_box": {
     "path": "editor/previews/2ff5b6b0278f8bd8eb728c47.webp",
-    "sha256": "030b3fb1431b69cb330fb91009f5a875616c3864ff6e40150fb7fb801cd88901",
+    "sha256": "ef70434e92fa4f55dcc046dfe8ea242e16d7b48634429df18cf18b27217e3217",
     "source": "environments/janitor_closet/models/cardboard_supply_box.glb"
   },
   "janitor:cleaner_jug": {
@@ -2069,7 +2069,7 @@
   },
   "janitor:wet_floor_sign": {
     "path": "editor/previews/f12a7b1b402846503a470b9a.webp",
-    "sha256": "c6e833494f013972224e5d5c6b5fddf940124d320c7f8435375c2d75db491459",
+    "sha256": "10753ccafe00112d2bc02674b376eb64bd1c4f5ff9f244c5254a9f733f06b8fb",
     "source": "environments/janitor_closet/models/wet_floor_sign.glb"
   },
   "mall:escalator": {
@@ -3189,7 +3189,7 @@
   },
   "laboratory:arrow": {
     "path": "editor/previews/0cc2d60a3b782fb686bdb7bb.webp",
-    "sha256": "bc57a4d699e79504f4b2ada1aa752578185ecb4ca9cedb8b0e50eb1d95ca3b5c",
+    "sha256": "ceec666b254969ad9a4f034142c42a0aca7079b6f92ba2e66edbc44f257c56c9",
     "source": "environments/laboratory/decals/arrow.webp"
   },
   "laboratory:beaker": {
@@ -3249,7 +3249,7 @@
   },
   "laboratory:chamber": {
     "path": "editor/previews/25eb27235b66a0fa9953ee1d.webp",
-    "sha256": "575eb348080c595dc067eef9a3f7aede34c90a3430d149896ff4bd8449660d5b",
+    "sha256": "76033e1c411d5ca21309f320078a53f9ee0e80517bfb665a8cad6307c0738e1a",
     "source": "environments/laboratory/decals/chamber.webp"
   },
   "laboratory:chamber_door": {
@@ -3416,5 +3416,225 @@
     "path": "editor/previews/9029e9456a7d5cfd3fc9cb88.webp",
     "sha256": "fa3cf404e261696ca669113107fc148084235a384c218d70f5afd0892383c2e9",
     "source": "environments/maintenance/props/electrical_panel_body.glb"
+  },
+  "core:starter_pistol_magazine": {
+    "path": "editor/previews/77c45e8f8e9470e3cf622e26.webp",
+    "sha256": "0a602de865c374c50bd0f8e4192ce9c0dca9e1a2d1c4bfe61d46bb99f69b5841",
+    "source": "shared/tools/starter_pistol_magazine.glb"
+  },
+  "core:horde_barricade_plank": {
+    "path": "editor/previews/9aa9c5fff81f9cc4a081aafd.webp",
+    "sha256": "8b1f78fa80ddf732fd128bf54f5cd688615b9634b72098e2c8bad78e5c1eeff3",
+    "source": "shared/props/horde_barricade_plank.glb"
+  },
+  "core:detail_floor_grime_01": {
+    "path": "editor/previews/29121f1482762a01b6b861ca.webp",
+    "sha256": "d9b69292137b5695e6431049cfa58bc5f99b18f5533151bffe5bacde31d4b704",
+    "source": "shared/decals/detail_floor_grime_01.webp"
+  },
+  "core:detail_vent_stain_01": {
+    "path": "editor/previews/3c5db92c7d2719525e542252.webp",
+    "sha256": "ec8347eebffa8090d858cf120f3749137bb52b635cf14cabafd00582c8cb280e",
+    "source": "shared/decals/detail_vent_stain_01.webp"
+  },
+  "core:detail_door_wear_01": {
+    "path": "editor/previews/e4f37f9498fd8dab49c47293.webp",
+    "sha256": "6f2efa95906755714378341b8d7a69828058ed91687bf341d8b1ff81f1676ac7",
+    "source": "shared/decals/detail_door_wear_01.webp"
+  },
+  "core:glass_window_ribbed_01": {
+    "path": "editor/previews/7df4a4c34d599984c1f5fa75.webp",
+    "sha256": "038506a5449149998fe40b3db37d652ac040028812a24108c97a3f9fb42b845c",
+    "source": "shared/textures/glass/glass_tinted_01.webp"
+  },
+  "home:display_shelving_empty": {
+    "path": "editor/previews/085ffcdacb7a709a1ed435fe.webp",
+    "sha256": "5d0a3899619edd6b3b61bd5bb9c70f55ff62ab7d2d3448bcf938ae3c78ca6224",
+    "source": "environments/home/props/display_shelving_empty.glb"
+  },
+  "home:extractor_hood": {
+    "path": "editor/previews/ed5f88f17a73150a6eb5f164.webp",
+    "sha256": "173fca3eb3292613df384f03e061222eac7ebc61b56228055e7942eed3356929",
+    "source": "environments/home/props/extractor_hood.glb"
+  },
+  "backrooms:ladder_chair": {
+    "path": "editor/previews/9419351fcbf98411ab6af076.webp",
+    "sha256": "b98082fe4938b46829b5757affa915b3da12ee256a8ff7027421c453808ae3f3",
+    "source": "environments/backrooms/props/ladder_chair.glb"
+  },
+  "backrooms:round_stool": {
+    "path": "editor/previews/23e49b082ef31d66ee043ad8.webp",
+    "sha256": "0c04fe9e6df3f1ee7dada6698873eca80b1b7a3f6d7f04f89109502e667c4a42",
+    "source": "environments/backrooms/props/round_stool.glb"
+  },
+  "backrooms:ceiling_vent": {
+    "path": "editor/previews/e3078a2d00ae3fb92be5f374.webp",
+    "sha256": "260b16788bca6a8d9bdd13bf430e195c2a5a1002deaf0cb4be423fa00eb07cbf",
+    "source": "environments/backrooms/props/ceiling_vent.glb"
+  },
+  "backrooms:breaker_panel_closed": {
+    "path": "editor/previews/ae9aa5778b8bd18d57635e3a.webp",
+    "sha256": "05fd96c6c3545026b9a688c71b79c6220bc1458ed30eb5ec26927f07caf1f93b",
+    "source": "environments/backrooms/props/breaker_panel_closed.glb"
+  },
+  "backrooms:breaker_panel_open": {
+    "path": "editor/previews/853c962056d159964d2af465.webp",
+    "sha256": "bf406ca1ce6157e29bd95f6bf10b0f5565726b22bc368880654d1b56a81b2f84",
+    "source": "environments/backrooms/props/breaker_panel_open.glb"
+  },
+  "backrooms:electrical_cabinet_closed": {
+    "path": "editor/previews/6807e07a41372260d23502d2.webp",
+    "sha256": "ba11612e2c1465fae8fe4b7527da1b17bb9000fa2c5ef50e587fc65c0bfef7b6",
+    "source": "environments/backrooms/props/electrical_cabinet_closed.glb"
+  },
+  "backrooms:electrical_cabinet_open": {
+    "path": "editor/previews/3f06d919e64d84e6d14ae403.webp",
+    "sha256": "d3575f69e05e1bc274f3d6e77ad511da9a56f92efb7f03fa6a89577110b65f98",
+    "source": "environments/backrooms/props/electrical_cabinet_open.glb"
+  },
+  "backrooms:fluorescent_damaged": {
+    "path": "editor/previews/e041eee2820c95d3434ff468.webp",
+    "sha256": "be863331aa16ed9be1e5c1c6d75bb1916b769975236839bb2157c00973534c6b",
+    "source": "environments/backrooms/props/fluorescent_damaged.glb"
+  },
+  "backrooms:fluorescent_hanging": {
+    "path": "editor/previews/75fc59d1202a68611207704c.webp",
+    "sha256": "1030ff4f5438d0be41c1a9a759c3ce23e799dc319899f641376f61ca91157ef6",
+    "source": "environments/backrooms/props/fluorescent_hanging.glb"
+  },
+  "backrooms:fluorescent_missing_diffuser": {
+    "path": "editor/previews/78d397b13286c46239b69124.webp",
+    "sha256": "4cb903c7df4b61528564eb2fd7bf915e653d158a82d472d2f34c00418a77c5aa",
+    "source": "environments/backrooms/props/fluorescent_missing_diffuser.glb"
+  },
+  "backrooms:fluorescent_recessed": {
+    "path": "editor/previews/a946f0b995784755af16f315.webp",
+    "sha256": "40787ae01149547d6b2fff5d4e1e4800374c417919c0e6a2eb37676f6079772f",
+    "source": "environments/backrooms/props/fluorescent_recessed.glb"
+  },
+  "backrooms:fluorescent_surface": {
+    "path": "editor/previews/2d304642f7077effb6db4a8e.webp",
+    "sha256": "b76ad814aa9ab8e67a5bb260793d085fc54ad60f109851e537b5ead576f9d2ce",
+    "source": "environments/backrooms/props/fluorescent_surface_passive.glb"
+  },
+  "backrooms:fluorescent_surface_active_housing": {
+    "path": "editor/previews/e6db8233499a76afd29e6782.webp",
+    "sha256": "0f88f4e29a90438c034a313dda157847bcd1b7a0767d71692be01e304cfa9652",
+    "source": "environments/backrooms/props/fluorescent_surface.glb"
+  },
+  "backrooms:folding_table_institutional": {
+    "path": "editor/previews/13589f0a3befe76fb1e8b739.webp",
+    "sha256": "b88140fec4ed96103a8c0b25d38d16956365d9c3fdb247ea39f66f0e304cc7dd",
+    "source": "environments/backrooms/props/folding_table_institutional.glb"
+  },
+  "backrooms:hvac_duct_short": {
+    "path": "editor/previews/c870675d3a5f8b3e853d30db.webp",
+    "sha256": "c7d9429574d5a28839f4e63d8ac4a15fbaeb6ead9f3f5ef592a920b3e89dbd20",
+    "source": "environments/backrooms/props/hvac_duct_short.glb"
+  },
+  "backrooms:hvac_duct_straight": {
+    "path": "editor/previews/d5716d76bf18809e6c91d310.webp",
+    "sha256": "e4db4094d5740b3f6cbd3c1eba0ca6d47fe0b9823ba7b04f42bd5136b94bc776",
+    "source": "environments/backrooms/props/hvac_duct_straight.glb"
+  },
+  "backrooms:hvac_duct_vertical": {
+    "path": "editor/previews/e16da4cca5f58968b0d4e09c.webp",
+    "sha256": "268f59a01f7df5f88215cc7413efe953c655c5742424ff815f6fc23df49f0f10",
+    "source": "environments/backrooms/props/hvac_duct_vertical.glb"
+  },
+  "backrooms:hvac_elbow_down": {
+    "path": "editor/previews/f4fc04913351867fdaf3c631.webp",
+    "sha256": "a5f9eb91d6b416215b6839c624969cdc9e2e5ca4577e1eec7428055cee3edbdb",
+    "source": "environments/backrooms/props/hvac_elbow_down.glb"
+  },
+  "backrooms:hvac_elbow_horizontal": {
+    "path": "editor/previews/12f81af6fdb50e9dcb0eba77.webp",
+    "sha256": "a2e85e97b2d5660cb77f0f3f865ee0043aed907d15f92b9898cf1b647a6e6e18",
+    "source": "environments/backrooms/props/hvac_elbow_horizontal.glb"
+  },
+  "backrooms:hvac_elbow_up": {
+    "path": "editor/previews/705524d586481b60aa956c5e.webp",
+    "sha256": "0f5cd318a1d4cc5ea822689ba89c618ebaa77c9dfc4afb78b3d1203eb71f7381",
+    "source": "environments/backrooms/props/hvac_elbow_up.glb"
+  },
+  "backrooms:stackable_chair_institutional": {
+    "path": "editor/previews/a3b6895013268deab6214b81.webp",
+    "sha256": "261da354baee3fb3bed79af3a293d5edd78c9e3d56d46aebbc114dea037abe6b",
+    "source": "environments/backrooms/props/stackable_chair_institutional.glb"
+  },
+  "backrooms:utility_door": {
+    "path": "editor/previews/24d1f890ad7349e634d7a526.webp",
+    "sha256": "87806a179056430ef1d2c3e236b1cf78d4299d743e580562624b0181fad30a67",
+    "source": "environments/backrooms/props/utility_door.glb"
+  },
+  "backrooms:utility_double_door_wired": {
+    "path": "editor/previews/97b24ff5187757c5867d0985.webp",
+    "sha256": "a0c344d0f4220cc6ec330dff71596567ac68c56a4656e350546539840d6ed5fb",
+    "source": "environments/backrooms/props/utility_double_door_wired.glb"
+  },
+  "backrooms:wall_speaker_institutional": {
+    "path": "editor/previews/3b91a9efd901ebb61dbde535.webp",
+    "sha256": "8a983a789e2473777ec15ca9b526249ca3addfe1e3135298668e94d7f450a318",
+    "source": "environments/backrooms/props/wall_speaker_institutional.glb"
+  },
+  "backrooms:light_fluorescent_recessed": {
+    "path": "editor/previews/789903fce611d40376caba6d.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_recessed.webp"
+  },
+  "backrooms:light_fluorescent_surface": {
+    "path": "editor/previews/3c9eb6c2475f21014c1c8d75.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_surface.webp"
+  },
+  "backrooms:light_fluorescent_hanging": {
+    "path": "editor/previews/c09f7471fdf5199c601f3b02.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_hanging.webp"
+  },
+  "backrooms:light_fluorescent_damaged": {
+    "path": "editor/previews/e089eb7eb5e7b4cebf05bce7.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_damaged.webp"
+  },
+  "backrooms:light_fluorescent_missing_diffuser": {
+    "path": "editor/previews/a3f5d38f06f4de09f9466bc7.webp",
+    "sha256": "cb808fdb92d6c3f8e4a0beeb0a335238c5beb1de28b1ec20a94f978c2c2552b2",
+    "source": "environments/backrooms/textures/lights/light_fluorescent_missing_diffuser.webp"
+  },
+  "collection:fountain_switch_blue": {
+    "path": "editor/previews/aaba5746f3fa81a7d82e6f5d.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "collection:fountain_switch_white": {
+    "path": "editor/previews/16f004876c830a7526e588f6.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "collection:fountain_switch_lime": {
+    "path": "editor/previews/69279088939a7577f8f5eba8.webp",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
+    "source": "environments/home/props/wall_switch.glb"
+  },
+  "tall-guest": {
+    "path": "editor/previews/23c0dfccbe203a70f74912cb.webp",
+    "sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
+    "source": "entities/tall_guest/model/tall_guest.glb"
+  },
+  "feltling": {
+    "path": "editor/previews/9047c696b5013fef036cb293.webp",
+    "sha256": "29899d966c8fa1b1d793ecd342964300fd5a6cb483b65a22f301ea56404b7042",
+    "source": "entities/feltling/model/feltling.glb"
+  },
+  "core:pocketchip_upright": {
+    "path": "editor/previews/c8c18804c069282940731c18.webp",
+    "sha256": "058b8bbc83ca7675c5a2c609dd33e610dbaf0bc875a3c62f774e1666eff4616d",
+    "source": "shared/props/pocketchip/pocketchip_upright.glb"
+  },
+  "core:pocketchip": {
+    "path": "editor/previews/37e850b9169d95050167afc7.webp",
+    "sha256": "132440eb2780371df17f772ab160a44efa36d3bdc36195466acb91aa973f45fc",
+    "source": "shared/props/pocketchip/pocketchip.glb"
   }
 }

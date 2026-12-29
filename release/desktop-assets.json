@@ -437,9 +437,7 @@
       "environments/backrooms/props/breaker_panel_open.glb",
       "environments/backrooms/props/electrical_cabinet_closed.glb",
       "environments/backrooms/props/electrical_cabinet_open.glb",
-      "environments/backrooms/props/fluorescent_damaged.glb",
       "environments/backrooms/props/fluorescent_hanging.glb",
-      "environments/backrooms/props/fluorescent_missing_diffuser.glb",
       "environments/backrooms/props/fluorescent_recessed.glb",
       "environments/backrooms/props/fluorescent_surface.glb",
       "environments/backrooms/props/hvac_duct_short.glb",
@@ -509,6 +507,14 @@
     "e52fd48111c20beea5b38c238d5d5651eddf93fffb4648caba50076dc43cdd1d": [
       "environments/home/props/bookshelf.glb",
       "environments/home/props/display_shelving_empty.glb"
+    ],
+    "e6b3b0cccad4081ab50c57a4ffdb61a2cd4af18bd793bc156b2e70abb8b8a8a5": [
+      "environments/backrooms/props/fluorescent_damaged.glb",
+      "environments/backrooms/props/fluorescent_missing_diffuser.glb"
+    ],
+    "b3a773f0099fe4d4432a1ce6096f28c71ea188b2aaf93540c9c01fe94d919100": [
+      "environments/janitor_closet/models/cardboard_supply_box.glb",
+      "shared/props/cardboard_box.glb"
     ]
   },
   "identical_sheets": [
