@@ -113,6 +113,13 @@ navigation, entity commands, camera math and rendering; the game supplies the
 player controller, interaction rules, menus, checkpoints, console and session
 policy.
 
+The [world label layout](../src/game/world_labels.rs) projects visible
+interaction names onto the same viewport as the camera. A name that
+would cover another keeps its horizontal anchor and moves up to clear
+the other plate. If the upper edge leaves too little room, the layout
+tries below the anchor. It omits a name only when neither side fits.
+The interaction prompt and targeting still use the original world point.
+
 The controller tests step clearance against real treads and follows the
 walking pitch when grounded. Point queries include shared endpoints. Hull
 support needs positive area on the carrier. A clipped flight keeps its

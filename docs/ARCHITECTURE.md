@@ -230,6 +230,8 @@ The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
+The [game](GAME.md#the-play-loop) separates overlapping interaction
+names in the HUD after testing visibility in the world.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
 surface across mesh boundaries during geometry preparation.
 [Real-time lighting](ENGINE.md#real-time-lighting) owns placement, visibility,
