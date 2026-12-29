@@ -55,10 +55,18 @@ wins on a shared face. At a crossing, the first group of collinear
 sections owns the cap. Reveals between roofs follow both planes across
 the full wall thickness. Floors and ceilings are clipped against the same
 solids after merging coplanar cells. Within each material grid, adjoining
-pieces share the same cuts along their common edges. Cuts at prism
-corners use the original footprint coordinates, including those of
-round columns. This keeps raster rounding from exposing pinholes where
-a short edge meets a longer one or a floor meets a post.
+pieces share the same cuts along their common edges. When two cuts
+round differently, the grid reuses one position only if the corners
+coincide within the contact tolerance and their edges overlap. Cuts at
+prism corners use the original footprint coordinates, including those of
+round columns.
+
+Wall emission records the upper edges of vertical faces after resolving
+openings, finish runs and contact cuts. A longer ceiling edge splits at
+the endpoints of those wall edges on the same line. Each new vertex
+takes the exact wall position and interpolates its UV and tint on the
+ceiling. This gives the opaque and receiver passes the same continuous
+boundary without covering openings or extending a wall into a gap.
 Flat ceilings keep the 1 mm wall cap fit tolerance. A sloping roof keeps
 its true plane. If rounding at a cut would reverse a triangle, the renderer
 tries another corner of the clipped polygon as the fan origin. The boundary

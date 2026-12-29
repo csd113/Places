@@ -67,7 +67,9 @@ The public entry point is [`map_compiler::build`](../src/map_compiler/mod.rs) wi
    missing or changed installed dependencies and `verify --require-current` to
    check a newly prepared release package.
 3. **Prepare one world.** Build navigation and collision, emit neutral
-   geometry and factor reusable prop streams. Collision keeps floor changes
+   geometry and factor reusable prop streams. The shared [mesh builder](../src/engine/render/common/geometry.rs)
+   resolves wall faces before ceilings so the package stores matching
+   edge splits at wall tops. Collision keeps floor changes
    on each affected storey. Routes use the supporting room even for a
    partially supported stair. Navigation samples the winning walking
    surface. Water stays in the floor family with separate ranges for

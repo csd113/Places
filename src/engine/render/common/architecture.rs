@@ -817,7 +817,7 @@ fn emit_ramp(
             SurfaceGrid {
                 tint: context.materials.tint(key),
                 y_at,
-                ceiling: false,
+                ceiling: None,
                 region: None,
             },
             |x, z| tiled_uv(x, z, tile),

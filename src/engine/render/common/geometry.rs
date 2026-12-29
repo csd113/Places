@@ -6,7 +6,7 @@
 
 use super::architecture::{ArchitectureFace, emit_face};
 
-use super::contact::PatchKind;
+use super::contact::{PatchKind, WallTops};
 use super::{
     DECAL_EXTERNAL_BASE, LevelDef, LevelMesh, LevelSurfaces, MaterialIndex, MaterialLookup,
     MaterialSlot, MaterialTable, PropDef, SurfaceGrid, SurfaceKey, SurfaceKind, Vertex,
@@ -92,16 +92,21 @@ pub(super) fn build_level_geometry_mesh_with_fixture_models(
     let mut buckets = SpatialBuckets::<SurfaceKey>::with_grid(grid);
     let mut water = SpatialBuckets::with_grid(grid);
 
-    // 1. Floors (and the water surfaces that share their family), 2. ceilings,
-    //    3. walls, 4. fixtures, 5. prop fallbacks and 6. decals, in the order
-    //    they are drawn.
+    // Buckets determine draw order. Build the walls before ceilings so their
+    // final, clipped top edges participate in ceiling triangulation.
     emit_floors(&context, &mut buckets, &mut scratch, surfaces.rooms());
     super::structure::emit(&context, &mut buckets, &mut scratch);
     // A water draw can bind only one plane. Keep the plane separate from
     // dry geometry even if a deck uses the very same floor material.
     super::water::emit_water(&context, &mut water, &mut scratch);
-    emit_ceilings(&context, &mut buckets, &mut scratch, surfaces.rooms());
-    emit_walls(&context, &walls.units, &mut buckets, &mut scratch);
+    let tops = emit_walls(&context, &walls.units, &mut buckets, &mut scratch);
+    emit_ceilings(
+        &context,
+        &mut buckets,
+        &mut scratch,
+        surfaces.rooms(),
+        &tops,
+    );
     super::architecture::emit_architecture(&context, &mut buckets, &mut scratch);
     emit_glass_panes(&context, &mut buckets, &mut scratch);
     emit_fixtures(&context, &mut buckets, &mut scratch, fixture_controls);
@@ -192,7 +197,7 @@ fn emit_floors(
                     SurfaceGrid {
                         tint,
                         y_at: |_, _| y,
-                        ceiling: false,
+                        ceiling: None,
                         region: Some((u32::try_from(label).unwrap_or(u32::MAX), &labels)),
                     },
                     |x, z| tiled_uv(x, z, tile),
@@ -216,6 +221,7 @@ fn emit_ceilings(
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
     rooms: &[RoomDef],
+    tops: &WallTops,
 ) {
     for room in rooms {
         if !room_is_tessellatable(room) {
@@ -246,7 +252,7 @@ fn emit_ceilings(
             SurfaceGrid {
                 tint: context.materials.tint(ceiling_key),
                 y_at: ceiling_at,
-                ceiling: true,
+                ceiling: Some(tops),
                 region: None,
             },
             // The ceiling tiles in the room's own tile frame (world origin at
@@ -263,7 +269,7 @@ fn emit_ceilings(
     }
 }
 
-/// Step 3: the walls batch, one resolved wall unit at a time.
+/// The walls batch, one resolved wall unit at a time.
 ///
 /// Each length face draws with its own material: the `faces` override for its
 /// direction, else the wall's own `material`, else the level default. Sills,
@@ -279,10 +285,13 @@ fn emit_walls(
     units: &[WallUnit<'_>],
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-) {
+) -> WallTops {
+    let mut tops = WallTops::default();
     for unit in units {
         emit_wall_unit(context, buckets, scratch, unit);
+        tops.add(scratch);
     }
+    tops
 }
 
 /// The resolved constants of one wall unit, shared by its sub-emitters.
