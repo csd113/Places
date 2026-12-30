@@ -7,31 +7,20 @@ they are not playable.
 ## Counting
 
 Count Git-tracked JSON documents with `schema: "places-level"`, once per
-source path. In `projects/`, use the members declared by each tracked
-`places.project.json`. Exclude the release allowlist, bundled menu,
-`places-mall`, `underground-mall` and archives. In `tests/fixtures/`, count
-level sources recursively in `levels/`, `native/` and `feltling/`, not project
-or camera manifests, action scripts, generated packages or untracked content.
+source path. In `tests/fixtures/`, count level sources recursively in
+`levels/`, `native/` and `feltling/`, not project or camera
+manifests, action scripts, generated packages or untracked content.
+The existing inventory is 54 fixture levels (43 engine, 10 native,
+one Feltling).
 
-This gives **16 levels in 11 dedicated projects and 54 fixture levels**
-(43 engine, 10 native, one Feltling). The ten projects in the older inventory
-contain 15 levels by these rules. Encounter Lab adds the sixteenth.
+## Developer playtest projects
 
-## Dedicated projects
-
-| Project | Levels | Distinct check |
-| --- | ---: | --- |
-| [Celestial Placement](../../../maps/projects/celestial-placement) | 3 | East/west sun and moon direction and shadow controls |
-| [Elevator Lab](../../../maps/projects/elevator-lab) | 2 | Physical shaft, stacked landings and in-transit checkpoint rollback |
-| [Elevator Links](../../../maps/projects/elevator-links) | 2 | Same-height logical destinations, annex returns, passenger and item custody, door safety and cancellation |
-| [Encounter Lab](../../../maps/projects/encounter-lab) | 1 | Two zombie spawn zones, optional companion and death/reset |
-| [Janitor Supplies / Maintenance](../../../maps/projects/janitor-supplies) | 2 | Static asset preview and switch, pickup and physics reset controls |
-| [Mannequin Appearances](../../../maps/projects/mannequin-appearances) | 1 | Appearance presets across animation, spawning and ragdolls |
-| [Mannequin R2 Review](../../../maps/projects/mannequin-r2-review) | 1 | Ordered clips, loop policies, socket offsets and authored handling/locomotion comparisons |
-| [Movement Gym](../../../maps/projects/movement-gym) | 1 | Stairs, slopes, steps, acceleration and blocked unduck |
-| [Performance Lab](../../../maps/projects/performance-lab) | 1 | Repeatable contact groups, actor/spawn/lifetime load and timing views |
-| [Ragdoll Lab](../../../maps/projects/ragdoll-lab) | 1 | Wall/stair/prop contacts, eight-body load, socket release and reset |
-| [Shadow Gallery](../../../maps/projects/shadow-only-review) | 1 | Placed and spawned hidden meshes casting shadows, range, mirrors, occlusion and interaction |
+Older dedicated projects have been consolidated into the
+[pre-0.15.0 historical archive](../../../maps/archive/projects/pre-0.15.0-test-projects.zip).
+Do not use them as the default inputs for new feature validation.
+Author a fresh current-version project in the native editor instead
+([#157](https://github.com/csd113/Places/issues/157)).
+The automated fixture sources below remain unchanged.
 
 ## Fixtures
 

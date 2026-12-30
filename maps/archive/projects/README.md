@@ -18,6 +18,7 @@ levels, and any Luau files, thumbnails or original documentation.
 | Utility and HVAC Kit Showcase | [hvac-utility-showcase.zip](hvac-utility-showcase.zip) |
 | Editor guide example | [editor-guide-example.zip](editor-guide-example.zip) |
 | Places menu scene | [menu.zip](menu.zip) |
+| Pre-0.15.0 developer test projects (12) | [pre-0.15.0-test-projects.zip](pre-0.15.0-test-projects.zip) |
 
 These are editable source archives, not playable packages or release inputs.
 The active [release inventory](../../../release/release-projects.json) and
@@ -43,24 +44,27 @@ continue to work. Open the source directly in Places Editor. To restore a
 project to release rotation, first extract it into the maintained project
 location and explicitly update the release inventory and archive exclusions.
 
-## Development/review spaces retained
+## Historical developer test projects
 
-None of the ten current spaces is demonstrably obsolete. Each has distinct
-editable input or an active diagnostic use, so none was discarded. They stay
-outside the release inventory. Routine CI works without full-map builds.
+The single [pre-0.15.0 test project archive](pre-0.15.0-test-projects.zip)
+preserves the full editable folders for these twelve older developer maps:
 
-| Folder under `projects/` | Current purpose and reference |
-| --- | --- |
-| `celestial-placement` | West/east sun and moon direction/shadow controls; [map guide](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/MAP_AUTHORING_GUIDE.md), 0.13.0 native acceptance. |
-| `elevator-lab` | Fixed vertical landings, cargo/checkpoint travel and rollback. |
-| `elevator-links` | Place/link, same-height and cross-level travel, door safety and NPC/held-item custody. |
-| `janitor-supplies` | Static 15-model preview and portable-physics closet. |
-| `mannequin-appearances` | Five appearance presets, spawn templates, animation and ragdoll comparison; current [map guide](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/MAP_AUTHORING_GUIDE.md). |
-| `mannequin-r2-review` | Ordered 19-clip playback plus door/carry/chair sequences, sockets and locomotion speeds; [asset specification](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/ASSET_SPECIFICATION.md). |
-| `movement-gym` | Stairs, slopes, step thresholds, acceleration and blocked unduck; [map guide](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/MAP_AUTHORING_GUIDE.md). |
-| `performance-lab` | Bounded contact groups, actor/spawn/lifetime load and repeatable timing views; 0.13.1 acceptance. |
-| `ragdoll-lab` | Wall/stair/prop contacts, eight-ragdoll stress, socket release and lifecycle/reset; [scripting guide](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/SCRIPTING.md). |
-| `shadow-only-review` | Hidden/visible placed and spawned shadows, >24 m range, occlusion, mirror and interaction controls. |
+- `celestial-placement`
+- `elevator-lab`
+- `elevator-links`
+- `encounter-lab`
+- `janitor-supplies`
+- `lan-backrooms`
+- `mannequin-appearances`
+- `mannequin-r2-review`
+- `movement-gym`
+- `performance-lab`
+- `ragdoll-lab`
+- `shadow-only-review`
 
-CI and source tests primarily use the smaller `tests/fixtures/` controls; those
-fixtures and all ten projects are outside release discovery.
+These are preserved for historical reference, not current playtesting or
+release input. For new feature validation, author a fresh version-specific
+project using the current native editor (0.15.0 tracked in
+[#157](https://github.com/csd113/Places/issues/157)). Existing explicit
+automated fixtures under `tests/fixtures/` remain unchanged and are not
+replacements for the version-specific native playtest project.

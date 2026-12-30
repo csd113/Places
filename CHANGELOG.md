@@ -128,7 +128,7 @@ and linked reports retain historical implementation and validation details.
   ragdoll’s head. Respawn and level changes clean up the previous body.
 - Round the shared mannequin’s head, shoulders and joints, shape its torso and
   taper its limbs while keeping the existing player colours, NPC skins and animations.
-- Add the opt-in [Backrooms encounter lab](maps/projects/encounter-lab) with
+- Add the opt-in [Backrooms encounter lab](maps/archive/projects/pre-0.15.0-test-projects.zip) with
   independently timed zombie spawn zones and up to five crowbar-wielding robot
   companions that follow the player and fight zombies. Fallen combatants stay as
   ragdolls that the crowbar can still strike. The bound Interact key respawns the
@@ -178,7 +178,7 @@ and linked reports retain historical implementation and validation details.
   Ceiling Fan with Opal Light. Add movable PocketCHIP and PocketCHIP (upright)
   variants to the shared catalog.
 - Expand the existing Janitor / Supplies theme and project as
-  [Maintenance](maps/projects/janitor-supplies), with a concrete service hall, stairs
+  [Maintenance](maps/archive/projects/pre-0.15.0-test-projects.zip), with a concrete service hall, stairs
   and unfinished basement linked back to the original closet. Add modular
   concrete surfaces, including spalled concrete, and retain existing Janitor
   asset IDs so authored maps still load.
