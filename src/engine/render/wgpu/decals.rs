@@ -53,6 +53,7 @@ pub const DECAL_SHADER_SRC: &str = concat!(
     include_str!("decals.wgsl"),
     include_str!("lighting/lights.wgsl"),
     include_str!("lighting/emitter.wgsl"),
+    include_str!("lighting/shadow_blockers.wgsl"),
     include_str!("lighting/direct.wgsl"),
     include_str!("../../lighting/probe_grid.wgsl"),
     include_str!("lighting/indirect.wgsl"),

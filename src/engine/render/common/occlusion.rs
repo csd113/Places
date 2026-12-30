@@ -9,6 +9,10 @@ use glam::{Mat4, Vec3, Vec4};
 
 use crate::engine::spatial::Aabb;
 
+#[cfg(test)]
+#[path = "../../tests/shadow_occlusion.rs"]
+mod tests;
+
 const MAX_OCCLUDERS: usize = 512;
 const MAX_VIEW_OCCLUDERS: usize = 24;
 const MAX_REFRACTION_OCCLUDERS: usize = 8;
@@ -18,6 +22,7 @@ const MARGIN: f32 = 0.01;
 struct Triangle {
     points: [Vec3; 3],
     area: f32,
+    casts_shadow: bool,
 }
 
 /// Immutable, level-owned subset of solid architectural triangles.
@@ -26,6 +31,9 @@ pub struct Occluders {
     triangles: Vec<Triangle>,
     refraction_quads: Vec<[Vec3; 4]>,
     refraction_enabled: bool,
+    // Camera-independent architectural depth only. Level replacement
+    // drops this bounded cache along with the contributing triangles.
+    shadows: std::collections::VecDeque<(Mat4, u32, OcclusionView)>,
 }
 
 #[expect(
@@ -34,11 +42,11 @@ pub struct Occluders {
 )]
 impl Occluders {
     /// The caller supplies only triangles that always write opaque depth.
-    pub fn new(triangles: impl Iterator<Item = [[f32; 3]; 3]>) -> Self {
+    pub fn new(triangles: impl Iterator<Item = ([[f32; 3]; 3], bool)>) -> Self {
         let mut selected = Vec::new();
         let mut refraction_quads = Vec::new();
         let mut previous: Option<[Vec3; 3]> = None;
-        for vertices in triangles {
+        for (vertices, casts_shadow) in triangles {
             let points = vertices.map(Vec3::from_array);
             let [a, b, c] = points;
             let area = (b - a).cross(c - a).length();
@@ -59,7 +67,11 @@ impl Occluders {
                 }
             }
             previous = Some(points);
-            selected.push(Triangle { points, area });
+            selected.push(Triangle {
+                points,
+                area,
+                casts_shadow,
+            });
             // Bound temporary storage too. Retain the largest useful surfaces;
             // stable ties preserve the mesh's deterministic order.
             if selected.len() == MAX_OCCLUDERS.saturating_mul(2) {
@@ -73,6 +85,7 @@ impl Occluders {
             triangles: selected,
             refraction_quads,
             refraction_enabled: false,
+            shadows: std::collections::VecDeque::new(),
         }
     }
 
@@ -142,35 +155,48 @@ impl Occluders {
                 *depth = normal.extend(-normal.dot(a));
             }
             let score = triangle.area / center.distance_squared(eye).max(0.01);
-            let target = if result.count < MAX_VIEW_OCCLUDERS {
-                let next = result.count;
-                result.count = result.count.saturating_add(1);
-                next
-            } else {
-                let Some((worst, value)) = scores
-                    .iter()
-                    .enumerate()
-                    .min_by(|left, right| left.1.total_cmp(right.1))
-                else {
-                    continue;
-                };
-                if score <= *value {
-                    continue;
-                }
-                worst
-            };
-            if let (Some(slot), Some(weight)) =
-                (result.cones.get_mut(target), scores.get_mut(target))
-            {
-                *slot = planes;
-                *weight = score;
-            }
+            result.insert(&mut scores, score, planes);
         }
         if self.refraction_enabled {
             self.add_refraction_cones(&mut result, eye, matrix, clip_plane);
         }
         result
     }
+
+    /// Perspective depth views only. A cached cone depends on the complete
+    /// projection and texel pitch. A scissor never changes either.
+    pub fn shadow_view(&mut self, matrix: Mat4, edge: u32, cache: bool) -> OcclusionView {
+        if cache
+            && let Some((_, _, view)) = self
+                .shadows
+                .iter()
+                .find(|(m, e, _)| *m == matrix && *e == edge)
+        {
+            return *view;
+        }
+        let mut result = OcclusionView::EMPTY;
+        let mut scores = [0.0_f32; MAX_VIEW_OCCLUDERS];
+        let Ok(size) = u16::try_from(edge) else {
+            return result;
+        };
+        if size == 0 || matrix.row(3).truncate() == Vec3::ZERO {
+            return result;
+        }
+        for triangle in self.triangles.iter().filter(|item| item.casts_shadow) {
+            let clip = triangle.points.map(|point| matrix * point.extend(1.0));
+            if let Some((score, planes)) = shadow_cone(clip, matrix, 4.0 / f32::from(size)) {
+                result.insert(&mut scores, score, planes);
+            }
+        }
+        if cache {
+            if self.shadows.len() == 32 {
+                let _oldest = self.shadows.pop_front();
+            }
+            self.shadows.push_back((matrix, edge, result));
+        }
+        result
+    }
+
     fn add_refraction_cones(
         &self,
         result: &mut OcclusionView,
@@ -449,6 +475,47 @@ fn quad_cone(points: [Vec3; 4], eye: Vec3, matrix: Mat4) -> Option<[Vec4; 6]> {
     Some(planes)
 }
 
+/// The shadow pipeline biases depth by one texel of slope plus two
+/// depth units. Require two texels inside every projected edge, so that
+/// the one-texel slope offset stays inside the triangle. Its depth then
+/// cannot exceed the deepest vertex. Reserve extra floating-point units
+/// for constant bias and projection roundoff before testing the box.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Projected triangle edges and homogeneous planes use floating-point vectors."
+)]
+fn shadow_cone(clip: [Vec4; 3], matrix: Mat4, inset: f32) -> Option<(f32, [Vec4; 4])> {
+    if clip
+        .iter()
+        .any(|p| !p.is_finite() || p.w <= 0.0 || p.z <= MARGIN || p.z >= p.w)
+    {
+        return None;
+    }
+    let projected = clip.map(|p| p.truncate() / p.w);
+    let [first, second, third] = projected;
+    let lo = first.min(second).min(third);
+    let hi = first.max(second).max(third);
+    if lo.x >= 1.0 || lo.y >= 1.0 || hi.x <= -1.0 || hi.y <= -1.0 {
+        return None;
+    }
+    let [a, b, c] = projected.map(Vec3::truncate);
+    let area = (b - a).perp_dot(c - a);
+    let transform = matrix.transpose();
+    let mut planes = [Vec4::ZERO; 4];
+    for (plane, (start, end)) in planes.iter_mut().zip([(a, b), (b, c), (c, a)]) {
+        let side = (end - start).perp().try_normalize()? * area.signum();
+        *plane = transform * side.extend(0.0).extend(-side.dot(start) - inset);
+    }
+    *planes.last_mut()? = transform.z_axis - transform.w_axis * 64.0f32.mul_add(f32::EPSILON, hi.z);
+    for plane in &mut planes {
+        *plane /= plane.truncate().length();
+        if !plane.is_finite() {
+            return None;
+        }
+    }
+    Some((area.abs(), planes))
+}
+
 /// Small stack-owned camera state, reused by scene and emission submissions.
 #[derive(Clone, Copy, Debug)]
 pub struct OcclusionView {
@@ -465,6 +532,30 @@ impl OcclusionView {
         refraction_cones: [[Vec4::ZERO; 6]; MAX_REFRACTION_OCCLUDERS],
         refraction_count: 0,
     };
+
+    fn insert(&mut self, scores: &mut [f32; MAX_VIEW_OCCLUDERS], score: f32, planes: [Vec4; 4]) {
+        let target = if self.count < MAX_VIEW_OCCLUDERS {
+            let next = self.count;
+            self.count = self.count.saturating_add(1);
+            next
+        } else {
+            let Some((worst, value)) = scores
+                .iter()
+                .enumerate()
+                .min_by(|left, right| left.1.total_cmp(right.1))
+            else {
+                return;
+            };
+            if score <= *value {
+                return;
+            }
+            worst
+        };
+        if let (Some(slot), Some(weight)) = (self.cones.get_mut(target), scores.get_mut(target)) {
+            *slot = planes;
+            *weight = score;
+        }
+    }
 
     /// A clipped water polygon can fit a blocker cone even when its original
     /// triangle/box extends off screen. The same strict plane margin proves

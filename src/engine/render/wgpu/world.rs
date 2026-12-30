@@ -28,7 +28,7 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec4};
+use glam::{Mat4, UVec2, Vec2, Vec4};
 use wgpu::util::DeviceExt;
 
 use super::character::CharacterPass;
@@ -50,7 +50,7 @@ use crate::engine::render::common::mesh::{
 use crate::engine::render::common::view::DrawableSize;
 use crate::engine::render::common::water::WaterSheets;
 use crate::engine::render::common::{MeshChunk, MeshPacker};
-use crate::engine::spatial::{Aabb, Frustum};
+use crate::engine::spatial::{Aabb, DepthRange, Frustum};
 
 /// The assembled world shader, including lighting-owned surface optics.
 pub const WORLD_SHADER_SRC: &str = concat!(
@@ -69,6 +69,8 @@ pub const WORLD_SHADER_SRC: &str = concat!(
     include_str!("world.wgsl"),
     include_str!("lighting/lights.wgsl"),
     include_str!("lighting/emitter.wgsl"),
+    include_str!("lighting/shadow_blockers.wgsl"),
+    include_str!("lighting/shadow_memo.wgsl"),
     include_str!("lighting/direct.wgsl"),
     include_str!("../../lighting/probe_grid.wgsl"),
     include_str!("lighting/indirect.wgsl"),
@@ -235,25 +237,37 @@ pub(super) fn projected_region(
     bounds: Aabb,
     padding: f32,
 ) -> ([u32; 2], DrawableSize) {
+    let corners = [bounds.min[0], bounds.max[0]]
+        .into_iter()
+        .flat_map(move |x| {
+            [bounds.min[1], bounds.max[1]]
+                .into_iter()
+                .flat_map(move |y| [bounds.min[2], bounds.max[2]].map(|z| glam::Vec3::new(x, y, z)))
+        });
+    projected_points(matrix, size, corners, padding)
+}
+
+pub(super) fn projected_points(
+    matrix: Mat4,
+    size: DrawableSize,
+    points: impl IntoIterator<Item = glam::Vec3>,
+    padding: f32,
+) -> ([u32; 2], DrawableSize) {
     let full = ([0, 0], size);
     let mut minimum = [1.0_f32; 2];
     let mut maximum = [0.0_f32; 2];
-    for x in [bounds.min[0], bounds.max[0]] {
-        for y in [bounds.min[1], bounds.max[1]] {
-            for z in [bounds.min[2], bounds.max[2]] {
-                let clip = matrix.mul_vec4(glam::Vec4::new(x, y, z, 1.0));
-                if !clip.is_finite() || clip.w <= 0.0001 {
-                    return full;
-                }
-                let uv = [
-                    (clip.x / clip.w).mul_add(0.5, 0.5),
-                    (clip.y / clip.w).mul_add(-0.5, 0.5),
-                ];
-                for ((low, high), value) in minimum.iter_mut().zip(&mut maximum).zip(uv) {
-                    *low = low.min(value);
-                    *high = high.max(value);
-                }
-            }
+    for point in points {
+        let clip = matrix.mul_vec4(point.extend(1.0));
+        if !clip.is_finite() || clip.w <= 0.0001 {
+            return full;
+        }
+        let uv = [
+            (clip.x / clip.w).mul_add(0.5, 0.5),
+            (clip.y / clip.w).mul_add(-0.5, 0.5),
+        ];
+        for ((low, high), value) in minimum.iter_mut().zip(&mut maximum).zip(uv) {
+            *low = low.min(value);
+            *high = high.max(value);
         }
     }
     // GPU texture dimensions fit exact f32 integers. Conversion back is
@@ -315,6 +329,40 @@ fn retained_by_clip_plane(bounds: &Aabb, coefficients: [f32; 4]) -> bool {
 }
 
 impl WorldFrame {
+    /// Cull to a scissored region of an existing wgpu projection. Keep the
+    /// original matrix for rasterization, occlusion, clustering and sampling.
+    /// The two extra pixels per side guard against rounding at the boundary.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "The scissor is inside a nonempty target, with two pixels of guard per edge."
+    )]
+    pub(super) fn restrict_culling(
+        &mut self,
+        size: DrawableSize,
+        (origin, extent): super::refraction::CopyRegion,
+    ) {
+        if extent == size || size.is_empty() {
+            return;
+        }
+        let dims = UVec2::new(size.width, size.height).as_vec2();
+        let pixels = UVec2::new(extent.width, extent.height).as_vec2();
+        let center = (UVec2::from_array(origin).as_vec2() * 2.0 + pixels) / dims - Vec2::ONE;
+        let scale = dims / (pixels + Vec2::splat(4.0));
+        let shift = Vec2::new(-center.x, center.y) * scale;
+        let mut crop = Mat4::from_scale(scale.extend(1.0));
+        crop.w_axis = shift.extend(0.0).extend(1.0);
+        self.frustum =
+            Frustum::from_view_projection(&(crop * self.view_projection), DepthRange::ZeroToOne);
+    }
+
+    pub(super) fn occlusion_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var("PLACES_BENCH").as_deref() != Ok("1")
+                || std::env::var("PLACES_BENCH_OCCLUSION").as_deref() != Ok("off")
+        })
+    }
+
     pub fn with_occlusion(self, world: Option<&WgpuWorldGeometry>, enabled: bool) -> Self {
         self.with_clipped_occlusion(world, enabled, [0.0; 4])
     }
@@ -326,14 +374,9 @@ impl WorldFrame {
         enabled: bool,
         clip_plane: [f32; 4],
     ) -> Self {
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         self.clip_plane = clip_plane;
-        let diagnostic_disabled = *DISABLED.get_or_init(|| {
-            std::env::var("PLACES_BENCH").as_deref() == Ok("1")
-                && std::env::var("PLACES_BENCH_OCCLUSION").as_deref() == Ok("off")
-        });
         if enabled
-            && !diagnostic_disabled
+            && Self::occlusion_enabled()
             && let Some(geometry) = world
         {
             self.occlusion = if clip_plane.map(f32::to_bits) == [0; 4] {
@@ -714,7 +757,7 @@ impl BeamUniform {
 /// Bytes one dynamic-lights uniform occupies.
 pub const BEAM_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<BeamUniform>();
 
-fn world_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+fn world_camera_bind_group_layout(device: &wgpu::Device, shadow: bool) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("places-wgpu-world-camera-layout"),
         entries: &[
@@ -725,7 +768,7 @@ fn world_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: shadow,
                     min_binding_size: wgpu::BufferSize::new(CAMERA_UNIFORM_SIZE),
                 },
                 count: None,
@@ -789,6 +832,18 @@ fn world_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(
+                        super::lighting::receiver_history::RECORD_BYTES,
+                    ),
                 },
                 count: None,
             },
@@ -1118,6 +1173,8 @@ pub struct WorldDraw {
     pub range: usize,
     /// First triangle of the original range in this placement.
     first_triangle: usize,
+    /// All indexed corners use forward-shaded water. This range alone needs no receiver pass.
+    water_only: bool,
     /// The material-defined pass this range draws in.
     pub pass: BatchPass,
 }
@@ -1235,6 +1292,7 @@ fn append_world_draws(
             occludes: range.key.occludes,
             range: range_index,
             first_triangle,
+            water_only: false,
             pass,
         });
     }
@@ -1323,11 +1381,14 @@ impl WorldUpload {
                         .0
                         .iter()
                         .filter_map(|&[a, b, c]| {
-                            Some([
-                                range.vertices.get(usize::from(a))?.pos,
-                                range.vertices.get(usize::from(b))?.pos,
-                                range.vertices.get(usize::from(c))?.pos,
-                            ])
+                            Some((
+                                [
+                                    range.vertices.get(usize::from(a))?.pos,
+                                    range.vertices.get(usize::from(b))?.pos,
+                                    range.vertices.get(usize::from(c))?.pos,
+                                ],
+                                range.key.casts_shadow(),
+                            ))
                         })
                 }),
         );
@@ -1384,7 +1445,7 @@ impl WorldUpload {
         mark_water_surfaces(
             &mut self.vertices,
             chunk,
-            &self.world.draws,
+            &mut self.world.draws,
             self.cursor,
             self.water_hints.as_deref().unwrap_or_default(),
             &self.water,
@@ -1811,13 +1872,13 @@ pub(super) fn write_index_slice(
 fn mark_water_surfaces(
     vertices: &mut [WorldVertex],
     chunk: &MeshChunk,
-    draws: &[WorldDraw],
+    draws: &mut [WorldDraw],
     chunk_index: usize,
     hints: &[u16],
     water: &WaterSheets,
     surfaces: &mut Vec<super::water::WaterSurface>,
 ) {
-    for draw in draws.iter().filter(|draw| {
+    for draw in draws.iter_mut().filter(|draw| {
         draw.chunk == chunk_index
             && draw.kind == SurfaceKind::Floor
             && draw.pass == BatchPass::Translucent
@@ -1849,6 +1910,14 @@ fn mark_water_surfaces(
                 }
             }
         }
+        // The same material range can contain dry and wet triangles, and
+        // the packer can split a range between multiple chunks.
+        draw.water_only = !indices.is_empty()
+            && indices.iter().all(|&index| {
+                vertices
+                    .get(usize::from(index))
+                    .is_some_and(|vertex| vertex.water_surface > 0.5)
+            });
         surfaces.extend(super::water::surface_bounds(vertices, indices, draw.range));
     }
 }
@@ -2259,7 +2328,7 @@ fn world_fragment_entry(
     front_face: wgpu::FrontFace,
     raw_target: bool,
     variant: WorldPipelineVariant,
-) -> (&'static str, bool, bool) {
+) -> (Option<&'static str>, bool, bool) {
     let shadow = format == DEPTH_FORMAT;
     // Only the main opaque pass produces screen-space inputs. Reflected
     // projections reverse winding, and transparent draws use forward shading.
@@ -2284,7 +2353,8 @@ fn world_fragment_entry(
         } else if variant.fragment_entry.contains("cutout") {
             "fs_shadow_cutout"
         } else {
-            "fs_shadow"
+            // The only per-instance opacity is checked on the CPU.
+            return (None, false, false);
         }
     } else if raw_target && front_face == wgpu::FrontFace::Cw && variant.depth_write {
         if variant.fragment_entry == WORLD_CUTOUT_FRAGMENT_ENTRY {
@@ -2297,7 +2367,7 @@ fn world_fragment_entry(
     } else {
         variant.fragment_entry
     };
-    (fragment_entry, receiver, beam)
+    (Some(fragment_entry), receiver, beam)
 }
 
 fn build_world_pipeline(
@@ -2383,9 +2453,9 @@ fn build_world_pipeline(
         },
         depth_stencil: Some(world_depth_state(shadow, variant)),
         multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: fragment_entry.map(|entry| wgpu::FragmentState {
             module: shader,
-            entry_point: Some(fragment_entry),
+            entry_point: Some(entry),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &fragment_constants,
                 ..Default::default()
@@ -2535,7 +2605,7 @@ fn visible_rigid_instances(
             .filter(|index| {
                 dynamic
                     .world_bounds(**index)
-                    .is_some_and(|bounds| !inputs.cull || inputs.frame.visible(&bounds))
+                    .is_some_and(|bounds| inputs.visible(&bounds, |v| v.dynamic.get(**index)))
             })
             .count()
     })
@@ -2565,11 +2635,11 @@ fn encode_rigid_runs(
 ) -> WorldDrawTotals {
     let mut totals = WorldDrawTotals::default();
     let visible = |slot: usize| {
-        group
-            .objects
-            .get(slot)
-            .and_then(|object| dynamic.world_bounds(*object))
-            .is_some_and(|bounds| !inputs.cull || inputs.frame.visible(&bounds))
+        group.objects.get(slot).is_some_and(|&object| {
+            dynamic
+                .world_bounds(object)
+                .is_some_and(|bounds| inputs.visible(&bounds, |v| v.dynamic.get(object)))
+        })
     };
     let mut cursor = 0;
     while cursor < group.objects.len() {
@@ -2830,6 +2900,8 @@ pub struct WorldPipeline {
     water_buffer: wgpu::Buffer,
     refraction_fallback: super::refraction::Snapshot,
     path_fallback: wgpu::TextureView,
+    shadow_memo: wgpu::Buffer,
+    memo_empty: wgpu::Buffer,
     path_views: [wgpu::TextureView; 3],
     refraction_binding: Option<wgpu::BindGroup>,
     refraction_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
@@ -2882,7 +2954,7 @@ impl WorldPipeline {
         cull_opaque: bool,
         raw_target: bool,
     ) -> Self {
-        let bind_group_layout = world_camera_bind_group_layout(device);
+        let bind_group_layout = world_camera_bind_group_layout(device, format == DEPTH_FORMAT);
         // Group 4 is the frame's attached-light array: created with the
         // pipeline set and shared by every variant, so binding it is one call
         // per pass.
@@ -2985,6 +3057,12 @@ impl WorldPipeline {
             zero.clone(),
             refraction_fallback.color_view.clone(),
         ];
+        let shadow_memo = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("empty-receiver-shadow-history"),
+            size: super::lighting::receiver_history::RECORD_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let bind_group = Self::camera_binding(
             device,
             &programs.camera_layout,
@@ -2992,6 +3070,7 @@ impl WorldPipeline {
             &water_buffer,
             &refraction_fallback,
             &path_views,
+            &shadow_memo,
         );
         // Zero-initialized capture buffers see no attached lights.
         let (lights_buffer, lights_bind_group, lights_sampler) =
@@ -3003,6 +3082,8 @@ impl WorldPipeline {
             water_buffer,
             refraction_fallback,
             path_fallback: zero,
+            memo_empty: shadow_memo.clone(),
+            shadow_memo,
             path_views,
             refraction_binding: None,
             refraction_views: None,
@@ -3075,13 +3156,20 @@ impl WorldPipeline {
         }
     }
 
-    pub(super) fn copy_camera(
+    pub(super) fn shadow_cameras(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::Buffer,
-        offset: u64,
-    ) {
-        encoder.copy_buffer_to_buffer(source, offset, &self.camera_buffer, 0, CAMERA_UNIFORM_SIZE);
+        device: &wgpu::Device,
+        cameras: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        Self::camera_binding(
+            device,
+            &self.programs.camera_layout,
+            cameras,
+            &self.water_buffer,
+            &self.refraction_fallback,
+            &self.path_views,
+            &self.shadow_memo,
+        )
     }
 
     fn camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -3100,6 +3188,7 @@ impl WorldPipeline {
         water: &wgpu::Buffer,
         snapshot: &super::refraction::Snapshot,
         [positions, directions, answers]: &[wgpu::TextureView; 3],
+        shadow_memo: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("places-world-refraction-camera"),
@@ -3107,7 +3196,11 @@ impl WorldPipeline {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: camera.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: camera,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(CAMERA_UNIFORM_SIZE),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -3133,6 +3226,10 @@ impl WorldPipeline {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(answers),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: shadow_memo.as_entire_binding(),
+                },
             ],
         })
     }
@@ -3141,6 +3238,7 @@ impl WorldPipeline {
         &mut self,
         device: &wgpu::Device,
         paths: Option<&super::lighting::receivers::Receivers>,
+        history: Option<&wgpu::Buffer>,
     ) {
         let [input, normals, answers] = paths.map_or(
             [
@@ -3150,10 +3248,12 @@ impl WorldPipeline {
             ],
             |image| [&image.input, &image.normals, &image.answers],
         );
-        if &self.path_views[0] == input {
+        let shadows = history.unwrap_or(&self.memo_empty);
+        if &self.path_views[0] == input && shadows == &self.shadow_memo {
             return;
         }
         self.path_views = [input.clone(), normals.clone(), answers.clone()];
+        self.shadow_memo = shadows.clone();
         self.refraction_binding = None;
         self.refraction_views = None;
         self.bind_group = Self::camera_binding(
@@ -3163,6 +3263,7 @@ impl WorldPipeline {
             &self.water_buffer,
             &self.refraction_fallback,
             &self.path_views,
+            &self.shadow_memo,
         );
     }
 
@@ -3190,6 +3291,7 @@ impl WorldPipeline {
                 &self.water_buffer,
                 image,
                 &self.path_views,
+                &self.shadow_memo,
             )
         });
         self.refraction_views =
@@ -3198,11 +3300,15 @@ impl WorldPipeline {
 
     /// Opaque draws never bind the scene depth as an SRV. The shared view is
     /// selected only in the explicitly read-only transparency pass.
-    fn camera_binding_for(&self, refraction: bool) -> &wgpu::BindGroup {
-        if refraction {
-            self.refraction_binding.as_ref().unwrap_or(&self.bind_group)
-        } else {
-            &self.bind_group
+    fn bind_camera<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, refraction: bool) {
+        // A shadow face binds its dynamic offset once for every draw class.
+        if self.programs.format != DEPTH_FORMAT {
+            let binding = if refraction {
+                self.refraction_binding.as_ref().unwrap_or(&self.bind_group)
+            } else {
+                &self.bind_group
+            };
+            pass.set_bind_group(0, binding, &[]);
         }
     }
 
@@ -3511,6 +3617,64 @@ pub(super) fn dynamic_lights_binding(
     })
 }
 
+/// Scratch rebuilt before each view's first pass, including captures.
+/// Record only box visibility. Materials, opacity, exclusions and ordering
+/// are still decided by each draw pass. Shadows and tools bypass this list.
+#[derive(Default)]
+pub(super) struct ViewVisibility {
+    world: Vec<bool>,
+    props: Vec<bool>,
+    dynamic: Vec<bool>,
+    characters: Vec<bool>,
+}
+
+impl ViewVisibility {
+    pub(super) fn prepare(
+        &mut self,
+        frame: &WorldFrame,
+        world: Option<&WgpuWorldGeometry>,
+        props: Option<&super::props::WgpuProps>,
+        dynamic: Option<&super::dynamic::WgpuDynamic>,
+        characters: Option<&super::character::WgpuCharacters>,
+    ) {
+        self.world.clear();
+        self.props.clear();
+        self.dynamic.clear();
+        self.characters.clear();
+        if let Some(geometry) = world {
+            self.world.extend(
+                geometry
+                    .draws
+                    .iter()
+                    .map(|draw| frame.visible(&draw.bounds)),
+            );
+        }
+        if let Some(models) = props {
+            self.props.extend(
+                models
+                    .draws()
+                    .iter()
+                    .map(|draw| frame.visible(&draw.bounds)),
+            );
+        }
+        if let Some(objects) = dynamic {
+            self.dynamic.extend((0..objects.object_count()).map(|i| {
+                objects
+                    .world_bounds(i)
+                    .is_some_and(|bounds| frame.visible(&bounds))
+            }));
+        }
+        if let Some(actors) = characters {
+            self.characters
+                .extend((0..actors.character_count()).map(|i| {
+                    actors
+                        .world_bounds(i)
+                        .is_some_and(|bounds| frame.visible(&bounds))
+                }));
+        }
+    }
+}
+
 /// The resources and frame state one world submission needs.
 ///
 /// Grouped so the encode entry point stays small and the caller cannot pass the
@@ -3545,8 +3709,24 @@ pub struct WorldEncodeInputs<'a> {
     pub frame: &'a WorldFrame,
     /// Whether the CPU frustum test runs.
     pub cull: bool,
+    pub(super) visibility: Option<&'a ViewVisibility>,
     /// True only for the refraction transparency pass with a read-only depth attachment.
     pub refraction: bool,
+}
+
+impl WorldEncodeInputs<'_> {
+    fn visible(
+        &self,
+        bounds: &Aabb,
+        cached: impl FnOnce(&ViewVisibility) -> Option<&bool>,
+    ) -> bool {
+        !self.cull
+            || self
+                .visibility
+                .and_then(cached)
+                .copied()
+                .unwrap_or_else(|| self.frame.visible(bounds))
+    }
 }
 
 /// Keep the exact view and geometry with their draw order. Borrowing the
@@ -3554,6 +3734,24 @@ pub struct WorldEncodeInputs<'a> {
 pub(super) struct PreparedTransparency<'a> {
     inputs: WorldEncodeInputs<'a>,
     items: std::cell::RefMut<'a, Vec<TransparentEntry>>,
+}
+
+impl PreparedTransparency<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub(super) fn has_non_water(&self) -> bool {
+        self.items.iter().any(|entry| match entry.item {
+            TransparentItem::World(index) => usize::try_from(index)
+                .ok()
+                .and_then(|i| self.inputs.geometry.draws.get(i))
+                .is_none_or(|draw| !draw.water_only),
+            TransparentItem::Prop(_)
+            | TransparentItem::Dynamic(_)
+            | TransparentItem::Character(_) => true,
+        })
+    }
 }
 
 impl WorldPipeline {
@@ -3565,6 +3763,28 @@ impl WorldPipeline {
     /// texture and the material bind group are rebound only when a run of draws
     /// changes them. No reordering for batching.
     pub fn encode<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        inputs: WorldEncodeInputs<'a>,
+    ) -> WorldDrawTotals {
+        if self.programs.format == DEPTH_FORMAT {
+            pass.set_bind_group(0, &self.bind_group, &[0]);
+        }
+        self.encode_all(pass, inputs)
+    }
+
+    pub(super) fn encode_shadow_face<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        inputs: WorldEncodeInputs<'a>,
+        cameras: &'a wgpu::BindGroup,
+        offset: u32,
+    ) -> WorldDrawTotals {
+        pass.set_bind_group(0, cameras, &[offset]);
+        self.encode_all(pass, inputs)
+    }
+
+    fn encode_all<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         inputs: WorldEncodeInputs<'a>,
@@ -3587,7 +3807,6 @@ impl WorldPipeline {
             let class = self.encode_class(
                 pass,
                 inputs,
-                &inputs.frame.frustum,
                 inputs
                     .geometry
                     .pass_indices
@@ -3688,7 +3907,6 @@ impl WorldPipeline {
                 TransparentItem::World(_) => totals.absorb(self.encode_class(
                     pass,
                     inputs,
-                    &inputs.frame.frustum,
                     run.iter().filter_map(|entry| {
                         if let TransparentItem::World(index) = entry.item {
                             Some(index)
@@ -3771,21 +3989,26 @@ impl WorldPipeline {
             .pass_indices
             .for_pass(BatchPass::Translucent)
         {
-            if let Some(draw) = usize::try_from(*index)
-                .ok()
-                .and_then(|slot| inputs.geometry.draws.get(slot))
-                .filter(|draw| {
-                    draw.index_count > 0 && (!inputs.cull || inputs.frame.visible(&draw.bounds))
+            if let Ok(slot) = usize::try_from(*index)
+                && let Some(draw) = inputs.geometry.draws.get(slot)
+                && draw.index_count > 0
+                && inputs.visible(&draw.bounds, |v| v.world.get(slot))
+                && !inputs.capture_plane.is_some_and(|plane| {
+                    inputs
+                        .materials
+                        .slot_for_draw(slot)
+                        .and_then(|material| inputs.materials.material_plane(material))
+                        == Some(plane)
                 })
             {
                 push(items, TransparentItem::World(*index), draw.bounds.centre());
             }
         }
         if let Some(props) = inputs.props {
-            for (index, draw) in props.draws().iter().enumerate().filter(|(_, draw)| {
+            for (index, draw) in props.draws().iter().enumerate().filter(|(index, draw)| {
                 draw.pass == BatchPass::Translucent
                     && draw.index_count > 0
-                    && (!inputs.cull || inputs.frame.visible(&draw.bounds))
+                    && inputs.visible(&draw.bounds, |v| v.props.get(*index))
             }) {
                 push(items, TransparentItem::Prop(index), draw.bounds.centre());
             }
@@ -3795,7 +4018,7 @@ impl WorldPipeline {
                 if (0..dynamic.submesh_count(index)).any(|submesh| {
                     dynamic.submesh_pass(index, submesh) == Some(BatchPass::Translucent)
                 }) && let Some(bounds) = dynamic.world_bounds(index)
-                    && (!inputs.cull || inputs.frame.visible(&bounds))
+                    && inputs.visible(&bounds, |v| v.dynamic.get(index))
                 {
                     push(items, TransparentItem::Dynamic(index), bounds.centre());
                 }
@@ -3806,7 +4029,7 @@ impl WorldPipeline {
                 .filter(|index| characters.has_submesh_pass(*index, BatchPass::Translucent))
             {
                 if let Some(bounds) = characters.world_bounds(index)
-                    && (!inputs.cull || inputs.frame.visible(&bounds))
+                    && inputs.visible(&bounds, |v| v.characters.get(index))
                 {
                     if shadow {
                         items.push(TransparentEntry {
@@ -3968,7 +4191,7 @@ impl WorldPipeline {
         } else {
             pass.set_pipeline(self.pipeline_for(wanted));
         }
-        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
+        self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let mut bound_texture = None;
         let mut bound_material = None;
@@ -3981,7 +4204,7 @@ impl WorldPipeline {
                 continue;
             }
             let group = submission.group;
-            if group.is_none() && inputs.cull && !inputs.frame.visible(&submission.bounds) {
+            if group.is_none() && !inputs.visible(&submission.bounds, |v| v.dynamic.get(object)) {
                 continue;
             }
             pass.set_bind_group(3, submission.environment, &[]);
@@ -4118,7 +4341,7 @@ impl WorldPipeline {
         } else {
             pass.set_pipeline(self.pipeline_for(wanted));
         }
-        pass.set_bind_group(0, self.camera_binding_for(water), &[]);
+        self.bind_camera(pass, water);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
     }
 
@@ -4163,7 +4386,7 @@ impl WorldPipeline {
         let Some(bounds) = characters.world_bounds(character) else {
             return totals;
         };
-        if inputs.cull && !inputs.frame.visible(&bounds) {
+        if !inputs.visible(&bounds, |v| v.characters.get(character)) {
             return totals;
         }
         let Some(environment) = characters.environment(character) else {
@@ -4283,7 +4506,7 @@ impl WorldPipeline {
             return totals;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
+        self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(1, texture.bind_group(inputs.filtering), &[]);
         pass.set_bind_group(2, material.bind_group(inputs.filtering), &[]);
         pass.set_bind_group(3, &batch.binding, &[]);
@@ -4317,7 +4540,6 @@ impl WorldPipeline {
             let class = self.encode_class(
                 pass,
                 inputs,
-                &inputs.frame.frustum,
                 inputs
                     .geometry
                     .pass_indices
@@ -4364,7 +4586,7 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         let mut bound_pipeline: Option<(BatchPass, bool)> = None;
-        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
+        self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(3, inputs.environment, &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let mut bound_chunk: Option<usize> = None;
@@ -4372,9 +4594,9 @@ impl WorldPipeline {
         let mut bound_material: Option<usize> = None;
         let draws = props.draws();
         let slots = selected_slots(selected, draws.len());
-        for draw in slots
-            .filter_map(|index| draws.get(index))
-            .filter(|draw| draw.pass == wanted)
+        for (index, draw) in slots
+            .filter_map(|index| draws.get(index).map(|draw| (index, draw)))
+            .filter(|(_, draw)| draw.pass == wanted)
         {
             if draw.index_count == 0 {
                 continue;
@@ -4388,7 +4610,7 @@ impl WorldPipeline {
             if emission_only && wanted != BatchPass::Translucent && !emissive {
                 continue;
             }
-            if inputs.cull && !inputs.frame.visible(&draw.bounds) {
+            if !inputs.visible(&draw.bounds, |v| v.props.get(index)) {
                 continue;
             }
             let Some(chunk) = props.chunk(draw.chunk) else {
@@ -4446,7 +4668,6 @@ impl WorldPipeline {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         inputs: WorldEncodeInputs<'a>,
-        frustum: &Frustum,
         indices: impl Iterator<Item = u32>,
         pass_kind: BatchPass,
         emission_only: bool,
@@ -4469,7 +4690,7 @@ impl WorldPipeline {
         } else {
             pass.set_pipeline(self.pipeline_for(pass_kind));
         }
-        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
+        self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(3, inputs.environment, &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let mut bound_chunk: Option<usize> = None;
@@ -4487,11 +4708,7 @@ impl WorldPipeline {
             {
                 continue;
             }
-            if inputs.cull
-                && (!frustum.intersects_aabb(&draw.bounds)
-                    || inputs.frame.occlusion.hides(&draw.bounds)
-                    || !retained_by_clip_plane(&draw.bounds, inputs.frame.clip_plane))
-            {
+            if !inputs.visible(&draw.bounds, |v| v.world.get(vertex_index)) {
                 continue;
             }
             let Some(material_slot) = materials.slot_for_draw(vertex_index) else {

@@ -2,10 +2,18 @@
 @group(0) @binding(1) var<storage, read> lights: Lights;
 @group(0) @binding(2) var<storage, read_write> membership: array<u32>;
 
-// Extrude the sphere downwards for a ceiling pool. Its falloff measures
-// distance in the horizontal plane, so a sphere alone would miss lower floors.
+// Ceiling attenuation is bounded by a horizontal disc swept down a
+// finite interval. Project its radius into each plane's horizontal
+// component, retaining the existing numerical padding on all axes.
+fn plane_extent(plane: vec3<f32>, radius: f32, drop: f32) -> f32 {
+    if drop > 0.0 {
+        return radius * length(plane.xz) + 0.001 * abs(plane.y);
+    }
+    return radius * length(plane);
+}
+
 fn inside_plane(plane: vec4<f32>, center: vec4<f32>, radius: f32, drop: f32) -> bool {
-    return dot(plane, center) + max(0.0, -drop * plane.y) >= -radius * length(plane.xyz);
+    return dot(plane, center) + max(0.0, -drop * plane.y) >= -plane_extent(plane.xyz,radius,drop);
 }
 
 @compute @workgroup_size(64)
@@ -38,7 +46,7 @@ fn assign(@builtin(global_invocation_id) thread: vec3<u32>) {
         let radius = light.position_range.w + light.radiance_extent.w + 0.001;
         let drop = select(0.0,light.axis_v.w,(light.flags.z & 255u)==1u);
         let depth = dot(rows[3], center);
-        let extent = radius * length(rows[3].xyz);
+        let extent = plane_extent(rows[3].xyz,radius,drop);
         let down = -drop * rows[3].y;
         if slice > 0u && depth + max(0.0, down) + extent < zmin { continue; }
         if slice + 1u < grid.z && depth + min(0.0, down) - extent > zmax { continue; }

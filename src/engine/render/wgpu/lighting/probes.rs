@@ -1,6 +1,7 @@
 //! Installed-world diffuse transport. Off-screen light assignment, tracing
 //! and history publication are ordered on the same queue as shadow raster.
 
+use crate::engine::spatial::Aabb;
 use bytemuck::{Pod, Zeroable};
 
 use super::super::compute::{group, pipeline};
@@ -47,8 +48,17 @@ struct View {
     size_frame: [u32; 4],
     outer_size: [u32; 4],
     support: [[[f32; 4]; 2]; 2],
-    near_min: [i32; 4],
-    far_min: [i32; 4],
+    sites: [[f32; 4]; 2],
+    near_min: [i32; 3],
+    fixed_locals: u32,
+    far_min: [i32; 3],
+    clustered: u32,
+    geometry_version: u32,
+    lamp_version: u32,
+    binary_mobile: u32,
+    switch_pages: u32,
+    pose_sweep: [[f32; 4]; 2],
+    dirty_faces: [[u32; 4]; 4],
     spacing: [f32; 4],
     sky: [f32; 4],
     region: [f32; 4],
@@ -59,10 +69,14 @@ struct View {
 }
 // Each probe has room for all four interleaved sets of 8² visibility
 // directions, followed by four rows of metadata and lobe coefficients.
-// 4,096 motion pages also cover all 512 switched jobs × eight phases.
-// Each direction has one immutable hit and separate, same-frame switch
-// scratch for the complete hit, primary RGB and bounce transmission.
-pub(super) const INTERSECTION_BYTES: u64 = 4096 * (32 + 64 * (32 + 32 + 16));
+// The same 20.125 MiB budget fits 6,784 32-byte headers with 64 hits
+// and path records each. A multiple of 128 keeps odd probe strides
+// distinct. A simultaneous switch uses at most 512 × 8 pages.
+const HIT_PAGES: u64 = 6_784;
+// Last word of page zero's 32-byte header. Both probe passes share
+// this field-wide dependency stamp, independently of page ownership.
+const CHANGE_OFFSET: u64 = 28;
+pub(super) const INTERSECTION_BYTES: u64 = HIT_PAGES * (32 + 64 * (32 + 16));
 pub(super) const SCRATCH: [u32; 2] = [16 * 32, 20 * 16];
 pub(super) fn job_bytes() -> u64 {
     VIEW_BYTES.saturating_add(
@@ -196,6 +210,20 @@ impl Motion {
         self.header[0] == 0
     }
 
+    // The refit callback includes both old and new leaf bounds. An empty
+    // list or the overflow/invalid sentinel cannot certify a changed tree.
+    fn sweep(&self) -> Option<Aabb> {
+        let count = usize::try_from(self.header[0]).ok()?;
+        self.regions
+            .get(..count)?
+            .iter()
+            .map(|&[low, high]| Aabb {
+                min: glam::Vec4::from_array(low).truncate().to_array(),
+                max: glam::Vec4::from_array(high).truncate().to_array(),
+            })
+            .reduce(|a, b| a.union(&b))
+    }
+
     pub(super) fn bytes(&self) -> &[u8] {
         // Both unknown motion and an idle frame need only the header.
         let count = usize::try_from(self.header[0]).unwrap_or_default();
@@ -229,8 +257,157 @@ impl Motion {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Endpoints {
+    #[default]
+    Moving,
+    Replace,
+    Ready,
+}
+
+// Zero is invalid. After overflow a generation stays disabled until
+// the field, its textures and all intersection pages are replaced.
+#[derive(Default)]
+struct Generations {
+    geometry: u32,
+    lamps: u32,
+    last_geometry: u32,
+    projection: Option<glam::Mat4>,
+    endpoints: Endpoints,
+    // Union since this geometry version began. A page can be many
+    // submissions old when its site is selected again.
+    sweep: Option<Aabb>,
+    dirty_faces: [[u32; 4]; 4],
+    pose_revision: Option<u64>,
+    inputs_changed: bool,
+    exhausted: bool,
+}
+
+impl Generations {
+    fn sync_projection(&mut self, projection: glam::Mat4) {
+        if self.projection.replace(projection) != Some(projection) {
+            self.endpoints = Endpoints::Moving;
+        } else if self.endpoints == Endpoints::Moving {
+            self.endpoints = Endpoints::Replace;
+        }
+    }
+
+    // A skipped drawable cannot warm endpoint records. A steady view
+    // must actually replace the old keys before any later view can read.
+    const fn finish_receivers(&mut self) {
+        if matches!(self.endpoints, Endpoints::Replace) {
+            self.endpoints = Endpoints::Ready;
+        }
+    }
+
+    const fn endpoint_mode(&self) -> i32 {
+        if self.exhausted {
+            return -1;
+        }
+        match self.endpoints {
+            Endpoints::Moving => 0,
+            Endpoints::Replace => 1,
+            Endpoints::Ready => 2,
+        }
+    }
+
+    const fn reset_geometry(&mut self) {
+        self.sweep = None;
+        self.inputs_changed = true;
+        Self::advance(&mut self.geometry);
+    }
+
+    fn refit(&mut self, region: Aabb) {
+        self.inputs_changed = true;
+        self.sweep = Some(self.sweep.map_or(region, |old| old.union(&region)));
+    }
+
+    fn sync_geometry(
+        &mut self,
+        revision: u64,
+        motion: Option<Aabb>,
+        rigid: Option<Aabb>,
+        replaced: bool,
+    ) {
+        let previous = self.pose_revision.replace(revision);
+        if replaced || revision == u64::MAX {
+            self.reset_geometry();
+            return;
+        }
+        if previous != Some(revision) {
+            // Only consecutive refits have a complete record of occupied
+            // and vacated space. Membership, repaint or gaps reset all hits.
+            if previous.is_some()
+                && previous == revision.checked_sub(1)
+                && let Some(bounds) = motion
+                && !bounds.is_empty()
+                && bounds.min.into_iter().chain(bounds.max).all(f32::is_finite)
+            {
+                self.refit(bounds);
+            } else {
+                self.reset_geometry();
+                return;
+            }
+        } else if rigid.is_none() && self.sweep.is_some() {
+            // Motion stopped. Begin a fresh version without spatial exclusions.
+            self.reset_geometry();
+        }
+        if let Some(bounds) = rigid {
+            self.refit(bounds);
+        }
+    }
+
+    fn sync_depth(&mut self, updated: impl Iterator<Item = (usize, u8)>) {
+        // The epoch fixes the set of volatile faces. Folding higher light
+        // indices onto the first 64 can only rule out extra cache hits.
+        let mut faces = [[0_u32; 4]; 4];
+        for (source, mask) in updated {
+            let index = source & 63;
+            if let Some(word) = faces
+                .get_mut(index >> 4_u32)
+                .and_then(|group| group.get_mut((index >> 2_u32) & 3))
+            {
+                *word |= u32::from(mask) << ((index & 3) << 3_u32);
+            }
+        }
+        if self.dirty_faces != faces {
+            self.dirty_faces = faces;
+            Self::advance(&mut self.lamps);
+        }
+    }
+
+    fn pose_bounds(&self) -> [[f32; 4]; 2] {
+        self.sweep.map_or([[0.0; 4]; 2], |bounds| {
+            [
+                glam::Vec3::from_array(bounds.min).extend(1.0).to_array(),
+                glam::Vec3::from_array(bounds.max).extend(1.0).to_array(),
+            ]
+        })
+    }
+
+    const fn advance(value: &mut u32) {
+        if *value != 0 {
+            *value = value.wrapping_add(1);
+        }
+    }
+}
+
+// A short attachment tail is cheaper to test in order at the hit than
+// to rebuild the full grid as a beam moves. Retain the grid for crowds.
+const fn clustered_count(fixed: u32, locals: u32) -> u32 {
+    if locals.saturating_sub(fixed) <= 4 {
+        fixed
+    } else {
+        locals
+    }
+}
+
 pub struct Probes {
     motion: Motion,
+    generations: Generations,
+
+    fixed_locals: u32,
+    clustered: u32,
     pub field: Field,
     pub reflections: [[f32; 4]; 2],
     pub(in crate::engine::render::wgpu) scene: wgpu::Buffer,
@@ -246,7 +423,6 @@ pub struct Probes {
     region: Option<[f32; 4]>,
     surface_response: f32,
     assign: bool,
-    words: u32,
     assignment: Pass,
     trace: wgpu::ComputePipeline,
     trace_group: Option<wgpu::BindGroup>,
@@ -273,6 +449,7 @@ impl Probes {
         device: &wgpu::Device,
         pool: &Volume,
         scratch: &wgpu::TextureView,
+        hits: &wgpu::Buffer,
         programs: &Programs,
     ) -> Pass {
         let publisher = programs.publish.clone();
@@ -284,6 +461,7 @@ impl Probes {
                     pool.info.as_entire_binding(),
                     wgpu::BindingResource::TextureView(scratch),
                     wgpu::BindingResource::TextureView(&pool.pool),
+                    hits.as_entire_binding(),
                 ],
             ),
             program: publisher,
@@ -313,7 +491,7 @@ impl Probes {
         plan: super::Plan,
         programs: &Programs,
     ) -> Self {
-        let words = plan.header.grid[3];
+        let fixed_locals = plan.fixed_locals;
         let bytes = plan.masks;
         let limit = plan.limit;
         let start = std::time::Instant::now();
@@ -333,7 +511,8 @@ impl Probes {
             program,
         };
         let scratch = texture(device, "lighting-probe-updates", SCRATCH);
-        let publish = Self::publish_pass(device, pool, &scratch, programs);
+        let visible_hits = storage(device, "probe-first-hit", INTERSECTION_BYTES);
+        let publish = Self::publish_pass(device, pool, &scratch, &visible_hits, programs);
         let trace = programs.trace.clone();
         let [width, height] = field.profile.texture_size();
         #[cfg(feature = "visual-diagnostics")]
@@ -374,11 +553,18 @@ impl Probes {
             pose_generation: None,
             scratch,
             masks,
-            visible_hits: storage(device, "probe-first-hit", INTERSECTION_BYTES),
+            visible_hits,
             region: None,
             surface_response: f32::from(plan.quality.draws_surface_response()),
             assign: true,
-            words,
+            fixed_locals,
+            clustered: clustered_count(fixed_locals, plan.header.counts[0]),
+            generations: Generations {
+                geometry: 1,
+                lamps: 1,
+                inputs_changed: true,
+                ..Generations::default()
+            },
             assignment,
             trace,
             trace_group: None,
@@ -414,7 +600,9 @@ impl Probes {
         available: u64,
     ) -> Result<(), String> {
         let retinted = self.albedo_revision != dynamic.albedo_revision();
-        if self.revision != Some(dynamic.revision()) || retinted {
+        let rigid_changed = self.revision != Some(dynamic.revision()) || retinted;
+        let mut refit = None;
+        if rigid_changed {
             use super::super::lighting_visibility::{bytes, capacity};
             let meshes = self
                 .tree
@@ -457,6 +645,12 @@ impl Probes {
                     .is_none()
             {
                 self.motion.invalidate(None);
+            } else if !retinted
+                && self.revision.and_then(|v| v.checked_add(1)) == Some(dynamic.revision())
+            {
+                // Only in-place refits keep the same mesh and branch addresses.
+                // Use the whole sweep, independent of the scheduler's local halo.
+                refit = self.motion.sweep();
             }
             if let Some(rows) = meshes
                 && upload(
@@ -477,6 +671,12 @@ impl Probes {
             }
             self.revision = Some(dynamic.revision());
         }
+        self.generations.sync_geometry(
+            posed.revision,
+            posed.motion,
+            refit,
+            (rigid_changed && refit.is_none()) || self.pose_generation != Some(posed.generation),
+        );
         if let Some(error) = &posed.error {
             return Err(format!("Unable to prepare posed ray geometry: {error}"));
         }
@@ -489,26 +689,78 @@ impl Probes {
 
     pub(super) fn geometry_changed(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
         self.motion.invalidate(bounds);
+        self.generations.reset_geometry();
         self.field.changed(Change::Geometry(bounds));
     }
 
-    pub(in crate::engine::render::wgpu) fn take_motion(&mut self) -> Motion {
-        std::mem::replace(&mut self.motion, Motion::zeroed())
+    pub(in crate::engine::render::wgpu) const fn moving_view(&self) -> bool {
+        matches!(self.generations.endpoints, Endpoints::Moving)
     }
 
-    pub(super) const fn invalidate_membership(&mut self, words: u32) {
-        self.words = words;
-        self.region = None;
+    pub(in crate::engine::render::wgpu) const fn motion(&self) -> &Motion {
+        &self.motion
     }
 
-    pub fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        bindings: &Bindings,
-        frame: &WorldFrame,
-        posed: &PosedVisibility,
-    ) -> Result<bool, String> {
+    pub(in crate::engine::render::wgpu) fn clear_motion(&mut self) {
+        self.motion = Motion::zeroed();
+        self.generations.finish_receivers();
+    }
+
+    pub(super) const fn wake(&mut self) {
+        self.generations.inputs_changed = true;
+    }
+
+    pub(super) const fn sync_locals(&mut self, locals: u32) {
+        let clustered = clustered_count(self.fixed_locals, locals);
+        if self.clustered != clustered {
+            self.clustered = clustered;
+            self.region = None;
+        }
+    }
+
+    pub(super) fn invalidate_membership(&mut self, index: usize) {
+        if u32::try_from(index).is_ok_and(|slot| slot < self.clustered) {
+            self.region = None;
+        }
+    }
+
+    pub(super) fn sync_depth(&mut self, updated: impl Iterator<Item = (usize, u8)>) {
+        self.generations.sync_depth(updated);
+    }
+
+    pub(in crate::engine::render::wgpu) const fn receiver_epoch(&self) -> u32 {
+        if self.mode == 0 {
+            self.generations.lamps
+        } else {
+            0
+        }
+    }
+
+    pub(super) const fn lamps_changed(&mut self) {
+        Generations::advance(&mut self.generations.lamps);
+    }
+
+    fn wake_dependents(&mut self, queue: &wgpu::Queue) {
+        // A newly installed field starts with empty history. After a frame
+        // counter wrap keep tracing normally instead of accepting an old tag.
+        if !self.generations.exhausted
+            && (self.generations.inputs_changed
+                || self.scrolled
+                || self.assign
+                || self.field.frame == u32::MAX)
+        {
+            let stamp = self.field.frame;
+            queue.write_buffer(
+                &self.visible_hits,
+                CHANGE_OFFSET,
+                bytemuck::bytes_of(&stamp),
+            );
+            self.generations.exhausted = stamp == u32::MAX;
+            self.generations.inputs_changed = false;
+        }
+    }
+
+    fn bind_trace(&mut self, device: &wgpu::Device, bindings: &Bindings, posed: &PosedVisibility) {
         if self.trace_group.is_none() {
             self.trace_group = Some(group(
                 device,
@@ -531,6 +783,18 @@ impl Probes {
                 ],
             ));
         }
+    }
+
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bindings: &Bindings,
+        frame: &WorldFrame,
+        posed: &PosedVisibility,
+    ) -> Result<bool, String> {
+        self.bind_trace(device, bindings, posed);
+        let previous_support = self.field.support;
         let previous = self.field.lower;
         let initialized = self.field.initialized();
         self.seed = None;
@@ -544,14 +808,29 @@ impl Probes {
         let [offset, _] = self.field.profile.cells();
         let lower = self.field.lower;
         let [sx, sy, sz] = REGION;
-        let [cx, cy, cz] = frame.eye.to_array().map(|v| (v / CELL).floor() * CELL);
-        let region = [
-            12.0_f32.mul_add(-CELL, cx),
-            6.0_f32.mul_add(-CELL, cy),
-            12.0_f32.mul_add(-CELL, cz),
-            CELL,
-        ];
+        let region = self
+            .field
+            .light_grid_origin(frame.eye, REGION, CELL)
+            .extend(CELL)
+            .to_array();
+        let [switched, phases] = self.field.switch_groups();
         self.assign = self.region != Some(region);
+        self.wake_dependents(queue);
+        // The job list covers both publications of a switched site. During
+        // priming, scrolls, support fades or geometry changes it cannot prove
+        // that an old receiver answer is still current.
+        self.generations.sync_projection(frame.view_projection);
+        let stable = !self.moving_view()
+            && initialized
+            && !self.scrolled
+            && self.motion.is_empty()
+            && self.mode == 0
+            && !self.generations.exhausted
+            && previous_support == self.field.support
+            && self.generations.geometry != 0
+            && self.generations.geometry == self.generations.last_geometry
+            && self.field.jobs.len() <= MAX_UPDATES;
+        self.generations.last_geometry = self.generations.geometry;
         let view = View {
             size_frame: near.extend(self.field.frame).to_array(),
             outer_size: far.extend(offset).to_array(),
@@ -559,8 +838,19 @@ impl Probes {
                 .field
                 .support
                 .map(|ends| ends.map(|p| p.extend(0.0).to_array())),
-            near_min: lower[0].extend(0).to_array(),
-            far_min: lower[1].extend(0).to_array(),
+            sites: self.field.site_bounds.map(|p| p.extend(0.0).to_array()),
+            near_min: lower[0].to_array(),
+            fixed_locals: self.fixed_locals,
+            far_min: lower[1].to_array(),
+            clustered: self.clustered,
+            geometry_version: self.generations.geometry,
+            lamp_version: self.generations.lamps,
+            binary_mobile: u32::from(
+                !self.tree.has_blend && (posed.node_count == 0 || !posed.has_blend),
+            ),
+            switch_pages: switched.saturating_mul(phases),
+            pose_sweep: self.generations.pose_bounds(),
+            dirty_faces: self.generations.dirty_faces,
             spacing: self.field.profile.spacing,
             sky: glam::Vec3::from_array(self.field.sky)
                 .extend(self.surface_response)
@@ -574,7 +864,12 @@ impl Probes {
             ],
             controls: [self.mode, sx, sy, sz],
             reflections: self.reflections,
-            previous: previous.map(|low| low.extend(0).to_array()),
+            previous: [
+                previous[0].extend(i32::from(stable)).to_array(),
+                previous[1]
+                    .extend(self.generations.endpoint_mode())
+                    .to_array(),
+            ],
         };
         queue.write_buffer(&bindings.volume.info, 0, bytemuck::bytes_of(&view));
         if self.mode == 1 || self.field.jobs.is_empty() {
@@ -635,7 +930,7 @@ impl Probes {
         if self.field.jobs.is_empty() || self.mode == 1 {
             return;
         }
-        if self.assign && self.words != 0 {
+        if self.assign && self.clustered != 0 {
             dispatch(
                 encoder,
                 labelled("world-clusters"),
@@ -645,7 +940,7 @@ impl Probes {
                     .into_iter()
                     .fold(1_u32, u32::saturating_mul)
                     .div_ceil(64),
-                self.words,
+                self.clustered.div_ceil(32),
             );
         }
         let update =
@@ -731,3 +1026,7 @@ fn dispatch(
 fn count(value: usize) -> Result<u32, String> {
     u32::try_from(value).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/probe_reuse.rs"]
+mod tests;

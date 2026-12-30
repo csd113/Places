@@ -38,6 +38,8 @@ const PHASES: u16 = 8;
 const MOTION_FRAMES: u16 = 3;
 pub const INITIAL_PASSES: u16 = 3;
 const CONVERGED: u16 = INITIAL_PASSES * PHASES;
+const NEAR_REFRESH: u32 = 20;
+const BACKGROUND_REFRESH: u32 = 80;
 
 #[derive(Clone, Copy)]
 pub enum Change {
@@ -175,6 +177,16 @@ struct Site {
 }
 
 impl Site {
+    // A site just outside the view can support visible surfaces.
+    fn supports_view(&self, frustum: &Frustum, step: Vec3) -> bool {
+        let [dx, dy, dz] = step.to_array();
+        let [x, y, z] = self.point.to_array();
+        frustum.intersects_aabb(&Aabb {
+            min: [x - dx, y - dy, z - dz],
+            max: [x + dx, y + dy, z + dz],
+        })
+    }
+
     // A switch can reach many more cells than fit in a burst. Give
     // priority to the light's core over the halo of later bounces.
     fn switch(&mut self, region: Aabb) {
@@ -272,6 +284,7 @@ pub struct Field {
     pub profile: Profile,
     pub lower: [IVec3; 2],
     pub support: [[Vec3; 2]; 2],
+    pub site_bounds: [Vec3; 2],
     pub frame: u32,
     pub jobs: Vec<[i32; 4]>,
     pub sky: [f32; 3],
@@ -295,6 +308,7 @@ impl Field {
             profile,
             lower: [IVec3::splat(i32::MIN); 2],
             support: [[Vec3::ZERO; 2]; 2],
+            site_bounds: [Vec3::ZERO; 2],
             frame: 0,
             active: 0,
             sky: super::sky_radiance(level),
@@ -309,6 +323,21 @@ impl Field {
             complete: 0,
             switched: 0,
         }
+    }
+
+    /// Keep the light grid stationary on each axis where all rooms fit,
+    /// with one cell spare for snapping. Larger axes still follow the eye.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Grid extents and positions are bounded floating-point vectors with a positive cell size."
+    )]
+    pub(crate) fn light_grid_origin(&self, eye: Vec3, grid: [u32; 3], pitch: f32) -> Vec3 {
+        let span = glam::UVec3::from_array(grid).as_vec3() * pitch;
+        let lo = Vec3::from_array(self.bounds.min);
+        let hi = Vec3::from_array(self.bounds.max);
+        let fits = (hi - lo + Vec3::splat(pitch)).cmple(span);
+        let center = Vec3::select(fits, (hi + lo) * 0.5, eye);
+        (center / pitch).floor() * pitch - span * 0.5
     }
 
     /// Only fixed fixtures use the circuit prepass. A moving source can
@@ -428,6 +457,7 @@ impl Field {
         reason = "Admitted profiles contain at most 50,336 cells and positions are clamped before signed vector arithmetic."
     )]
     fn scroll(&mut self, eye: Vec3) {
+        let previous = self.lower;
         let [near, _] = self.profile.cells();
         let grids = self
             .lower
@@ -495,6 +525,23 @@ impl Field {
                     last: self.frame,
                     ..Site::default()
                 };
+            }
+        }
+        if self.lower != previous {
+            let extent = self
+                .slots
+                .iter()
+                .filter(|s| s.active)
+                .fold(Aabb::EMPTY, |bounds, s| bounds.expanded(s.point.to_array()));
+            if !extent.is_empty() {
+                let lo = Vec3::from_array(extent.min);
+                let hi = Vec3::from_array(extent.max);
+                // The GPU also forms an offset as (base - point) + tap * step.
+                // Allow for the two-cell extension, rounding the site on both
+                // devices and cancellation of the two terms at the receiver.
+                let scale = lo.abs().max(hi.abs()) + self.profile.step(1) * 3.0;
+                let guard = scale * (16.0 * f32::EPSILON);
+                self.site_bounds = [lo - guard, hi + guard];
             }
         }
     }
@@ -585,14 +632,17 @@ impl Field {
             self.active = self.active.saturating_add(1);
             let age = self.frame.wrapping_sub(site.last);
             let near = site.flags & COARSE == 0;
-            // A site just outside the view can support visible surfaces.
-            let [dx, dy, dz] = self.profile.step(usize::from(!near)).to_array();
-            let [x, y, z] = site.point.to_array();
-            let seen = frustum.intersects_aabb(&Aabb {
-                min: [x - dx, y - dy, z - dz],
-                max: [x + dx, y + dy, z + dz],
-            });
             let changed = site.flags & (RESET | MOVED) != 0;
+            // Even a visible, important site cannot qualify before this age.
+            let earliest = if near {
+                NEAR_REFRESH
+            } else {
+                BACKGROUND_REFRESH
+            };
+            if !changed && site.samples >= CONVERGED && age < earliest {
+                continue;
+            }
+            let seen = site.supports_view(frustum, self.profile.step(usize::from(!near)));
             // Nearby sites also feed the later bounce from surfaces just
             // outside the frustum. Give them time to exchange radiance
             // before the camera moves through their interpolation cells.
@@ -600,7 +650,8 @@ impl Field {
             let proximity = (1.0 - range / (8.0 * self.profile.spacing[0])).max(0.0);
             let important = seen || proximity > 0.0;
             let refining = site.samples < if important { CONVERGED } else { PHASES };
-            if !changed && !refining && age < if near && seen { 20 } else { 80 } {
+            let refresh = if seen { earliest } else { BACKGROUND_REFRESH };
+            if !changed && !refining && age < refresh {
                 continue;
             }
             if seen && site.influence >= 0.5 {
@@ -630,6 +681,7 @@ impl Field {
                 // of the frustum, so preserve their proximity priority.
                 let mut influence = site.influence;
                 if influence > 0.0 && axis != Vec3::ZERO && range > 0.0 {
+                    let [x, y, z] = site.point.to_array();
                     let relative = Vec3::new(x - eye.x, y - eye.y, z - eye.z);
                     let cosine = (axis.dot(relative) / range).clamp(0.0, 1.0);
                     let projected = cosine * cosine * cosine;

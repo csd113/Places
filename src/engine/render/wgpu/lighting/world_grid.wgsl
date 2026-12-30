@@ -9,14 +9,15 @@
 fn assign_world(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = view.controls.yzw;
     let offset = id.x;
-    if offset >= size.x*size.y*size.z || id.y >= sources.grid.w {return;}
+    let words = (view.clustered+31u)/32u;
+    if offset >= size.x*size.y*size.z || id.y >= words {return;}
     let cell = vec3<u32>(offset%size.x,(offset/size.x)%size.y,offset/(size.x*size.y));
     let low = view.region.xyz + vec3<f32>(cell)*view.region.w;
     let high = low + view.region.w;
     var mask = 0u;
     for (var bit = 0u; bit<32u; bit++) {
         let index = id.y*32u+bit;
-        if index>=sources.counts.x {break;}
+        if index>=view.clustered {break;}
         let light = sources.items[index];
         if light.flags.w==0u {continue;}
         let point = light.position_range.xyz;
@@ -25,5 +26,5 @@ fn assign_world(@builtin(global_invocation_id) id: vec3<u32>) {
         let distance_to_cell = point-clamp(point,low,high+vec3<f32>(0.0,drop,0.0));
         if dot(distance_to_cell,distance_to_cell)<=radius*radius {mask |= 1u<<bit;}
     }
-    membership[offset*sources.grid.w + id.y]=mask;
+    membership[offset*words + id.y]=mask;
 }

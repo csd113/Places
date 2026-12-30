@@ -634,7 +634,6 @@ pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {
         "fs_emission",
         "fs_emission_cutout",
         "fs_emission_blend",
-        "fs_shadow",
         "fs_shadow_cutout",
         "fs_shadow_blend",
     ] {

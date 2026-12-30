@@ -12,6 +12,15 @@ const LOCAL_PROBES: u32 = 1u<<22u;
 // Close-up geometry can cover many pixels with a single small patch.
 // This hint affects list subdivision only, never probe selection.
 const DENSE_PATHS: u32 = 1u<<24u;
+const EMPTY_HEMISPHERE: u32 = 1u<<25u;
+const FORWARD_PATHS: u32 = 1u<<26u;
+
+// Reject only if every component of every possible facing dot product
+// is non-positive. The box includes both tori and all support bands.
+fn outside_sites(p: vec3<f32>, n: vec3<f32>) -> bool {
+    let behind = select((p < probe_view.sites[0].xyz), (p > probe_view.sites[1].xyz), n > vec3<f32>(0.0));
+    return all(behind | (n==vec3<f32>(0.0)));
+}
 
 fn fine_support(local_only: bool) -> f32 {
     // The fine interpolation reaches full energy at weight 0.014.
@@ -27,11 +36,16 @@ fn receiver_code(point: vec3<f32>, cell: vec3<i32>) -> u32 {
 // Preserve the signed offset of the biased footprint so the compute
 // shader can recover the same cells even at a cell boundary.
 fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
-    if probe_view.size_frame.x==0u || probe_view.controls.x==1u || probe_coverage(p,false)<=0.0 {return 0u;}
+    if probe_view.size_frame.x==0u || probe_view.controls.x==1u {return 0u;}
+    if outside_sites(p,normal) {return EMPTY_HEMISPHERE;}
+    if probe_coverage(p,false)<=0.0 {return 0u;}
     let step = probe_step(probe_view,false);
     let biased = p+normal*step*0.56;
     let q = biased/step-PROBE_CENTER;
     let base = vec3<i32>(floor(q));
+    let candidates = support_taps(base,step,0u,false);
+    var taps = candidates & 255u;
+    if taps==0u {return 0u;}
     let blend = fract(q);
     let origin = (vec3<f32>(base)+PROBE_CENTER)*step - p;
     let start = probe_minimum(probe_view,false);
@@ -42,7 +56,9 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
     let next = select(first+1,vec3<i32>(0),first+1==size);
     let inv_extent = 1.0/vec2<f32>(textureDimensions(irradiance));
     var flags = receiver_code(p,base)<<16u;
-    for (var i=0u; i<8u; i++) {
+    while taps!=0u {
+        let i=firstTrailingBit(taps);
+        taps &= taps-1u;
         let side = vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
         let cell = base+side;
         let dist = origin+vec3<f32>(side)*step;
@@ -54,8 +70,10 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
         if weight<0.00001 {continue;}
         let slot = select(first,next,side==vec3<i32>(1));
         let tile = probe_tile_at(size,slot,0);
-        let tag = textureLoad(irradiance,tile+vec2<i32>(3,0),0);
-        if tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {continue;}
+        if candidates<256u {
+            let tag = textureLoad(irradiance,tile+vec2<i32>(3,0),0);
+            if tag.w<=0.0 || any(tag.xyz!=probe_tag(cell)) {continue;}
+        }
         let delta = -receiver_to_probe(dist);
         let texel = probe_oct(delta)*16.0;
         let uv = (vec2<f32>(tile+PLANE_START)+floor(texel-0.5)+1.0)*inv_extent;
@@ -273,9 +291,30 @@ fn finish_support(coarse: Indirect, local: Indirect, missing: f32) -> Indirect {
     return result;
 }
 
-fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, outer: bool, reach: f32, local_only: bool) -> Indirect {
+// Forward water uses its animated shading normal and the unperturbed
+// surface for visibility. The fine footprint never needs a guide or an
+// extended tap. Keep it separate from the sparse outer-grid search.
+fn interpolate_fine(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>) -> Indirect {
+    let grid = footprint_at(point,geometric,false,0.56);
     var result: Indirect;
-    let grid = footprint_at(point,geometric,outer,reach);
+    var taps = support_taps(grid.base,grid.step,0u,false)&255u;
+    while taps!=0u {
+        let i=firstTrailingBit(taps);
+        taps &= taps-1u;
+        let corner = probe_corner(point,geometric,normal,false,grid,i,vec3<f32>(0.0),1.0);
+        result.failures = max(result.failures,corner.failures);
+        result = accumulate_corner(result,corner);
+    }
+    return finish_support(result,Indirect(),0.0);
+}
+
+// Only the serial receiver stores this dependency for the next frame.
+// Other entry points have no reader and need no history allocation.
+var<private> sampled_guide: vec4<i32>;
+
+fn interpolate_outer(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, local_only: bool) -> Indirect {
+    var result: Indirect;
+    let grid = footprint_at(point,geometric,true,0.28);
     // A narrow opening can fall between all four plane samples. When
     // neither footprint covers the receiver, test rejected neighbours
     // and extend each face by one cell. Every extra path must be clear.
@@ -284,44 +323,48 @@ fn interpolate_level(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, 
     var local: Indirect;
     var rejected = 0u;
     var coverage = 1.0;
-    for (var i = 0u; i < 72u; i++) {
-        if i==8u {
-            // Small models and characters use just the two neighbouring
-            // footprints. Keep the tag, plane and live segment checks on
-            // every contributing corner, including on the outer grid.
-            if local_only || !outer || result.weight>=0.014 {break;}
+    for (var band=0u; band<9u; band++) {
+        if band==1u {
+            // Small models stop at the first eight outer taps.
+            if local_only || result.weight>=0.014 {break;}
+            if rejected==0u {continue;}
             coverage = 1.0-smoothstep(0.0,0.014,result.weight);
         }
-        if i>=8u && i<16u && (rejected & (1u<<(i&7u)))==0u {continue;}
-        if i==16u {
+        if band==2u {
             if result.weight>=0.014 {break;}
             missing = 1.0-smoothstep(0.0,0.014,result.weight);
             coverage = missing/3.0;
         }
-        if i==40u {
-            if result.weight>0.0 {
-                guide = (point+(2.0/3.0)*guide/result.weight)/probe_step(probe_view,false)-PROBE_CENTER;
-            } else {
-                i = 48u;
-            }
+        if band==5u {
+            if result.weight==0.0 {continue;}
+            guide = (point+(2.0/3.0)*guide/result.weight)/probe_step(probe_view,false)-PROBE_CENTER;
+            sampled_guide = vec4<i32>(vec3<i32>(floor(guide)),1);
         }
-        if i==48u {
-            // A small overhang can hide both central footprints and all
-            // distant guides. Check the next fine neighbours just outside
-            // the footprint, with the same exact segment test.
+        if band==6u {
+            // An overhang can hide both central footprints and all guides.
             let available = result.weight + local.weight;
             if available>=0.014 {break;}
             coverage = (1.0-smoothstep(0.0,0.014,available))/3.0;
             guide = point/probe_step(probe_view,false)+geometric*0.56-PROBE_CENTER;
         }
-        let corner = probe_corner(point,geometric,normal,outer,grid,i,guide,coverage);
-        result.failures = max(result.failures,corner.failures);
-        rejected |= corner.rejected;
-        if i>=40u {
-            local = accumulate_corner(local,corner);
-        } else {
-            guide += corner.offset;
-            result = accumulate_corner(result,corner);
+        var taps = rejected;
+        if band>=5u {
+            taps = support_taps(vec3<i32>(floor(guide)),probe_step(probe_view,false),band-4u,false)&255u;
+        } else if band!=1u {
+            taps = support_taps(grid.base,grid.step,band,true)&255u;
+        }
+        while taps!=0u {
+            let i = band*8u+firstTrailingBit(taps);
+            taps &= taps-1u;
+            let corner = probe_corner(point,geometric,normal,true,grid,i,guide,coverage);
+            result.failures = max(result.failures,corner.failures);
+            rejected |= corner.rejected;
+            if band>=5u {
+                local = accumulate_corner(local,corner);
+            } else {
+                guide += corner.offset;
+                result = accumulate_corner(result,corner);
+            }
         }
     }
     return finish_support(result,local,missing);
@@ -338,7 +381,7 @@ fn outer_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, loc
     let coverage = probe_coverage(point,true);
     var result: Indirect;
     if coverage>0.0 {
-        result = interpolate_level(point,geometric,normal,true,0.28,local_only);
+        result = interpolate_outer(point,geometric,normal,local_only);
         result.energy *= coverage;
         result.weight *= coverage;
     }
@@ -347,7 +390,7 @@ fn outer_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, loc
 
 fn masked_indirect(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, mask: u32, local_only: bool) -> Indirect {
     var empty: Indirect;
-    if probe_view.size_frame.x==0u || probe_view.controls.x==1u {return empty;}
+    if probe_view.size_frame.x==0u || probe_view.controls.x==1u || outside_sites(point,geometric) {return empty;}
     let inner = probe_coverage(point,false);
 
     var fine: Indirect;
@@ -355,7 +398,7 @@ fn masked_indirect(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, ma
         if mask < 256u {
             fine = near_lighting(point,geometric,normal,mask);
         } else {
-            fine = interpolate_level(point,geometric,normal,false,0.56,local_only);
+            fine = interpolate_fine(point,geometric,normal);
         }
     }
     // Short circuit only a fully converged blend. A threshold inside the

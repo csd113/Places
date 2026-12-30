@@ -1,7 +1,3 @@
-struct Updates {
-    view: ProbeView,
-    jobs: array<vec4<i32>,512>,
-};
 @group(0) @binding(5) var<storage,read> sources: Lights;
 @group(0) @binding(6) var<storage,read> world_membership: array<u32>;
 @group(0) @binding(7) var shadow_maps: texture_depth_2d_array;

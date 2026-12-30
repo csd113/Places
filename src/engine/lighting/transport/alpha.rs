@@ -204,11 +204,10 @@ impl TransportScene {
                 let start = usize::try_from(node.first).ok()?;
                 let end = start.checked_add(usize::try_from(node.count).ok()?)?;
                 self.ray_triangles.get(start..end)?.iter().any(|triangle| {
-                    !triangle.transmissive
-                        && surfaces
-                            .get(usize::try_from(triangle.surface).unwrap_or(usize::MAX))
-                            .and_then(Option::as_ref)
-                            .is_some_and(|surface| surface.alpha.mode == AlphaMode::Blend)
+                    surfaces
+                        .get(usize::try_from(triangle.surface).unwrap_or(usize::MAX))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|surface| surface.alpha.mode == AlphaMode::Blend)
                 })
             } else {
                 self.blend_nodes
@@ -293,9 +292,6 @@ impl TransportScene {
             let first = usize::try_from(node.first).unwrap_or(usize::MAX);
             let end = first.saturating_add(usize::try_from(node.count).unwrap_or(0));
             for triangle in self.ray_triangles.get(first..end).unwrap_or_default() {
-                if triangle.transmissive {
-                    continue;
-                }
                 let Some(surface) = self
                     .surface_alpha
                     .get(usize::try_from(triangle.surface).unwrap_or(usize::MAX))

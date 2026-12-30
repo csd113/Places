@@ -52,6 +52,7 @@ struct ShadowReceiver {
     reference: f32,
     pitch: f32,
     tile: vec2<f32>,
+    face: u32,
 };
 
 // Project the receiver plane as well as its position. Perspective depth
@@ -87,6 +88,12 @@ fn local_shadow(light: LiveLight, point: vec3<f32>, normal: vec3<f32>, atlas_edg
         axis = vec2<f32>(-normal.x * sign_axis.z, -normal.y);
         face = select(5, 4, offset.z >= 0.0);
     }
+    // A missing face follows the nonresident ray path in both readers.
+    // At the smallest packed edge (128), GUARD leaves >2 centre texels
+    // on each side. Wider taps are clamped to this tile’s texel centres.
+    if ((light.flags.z >> 16u) & (1u << u32(face))) != 0u {
+        return ShadowReceiver(vec2<f32>(-1.0),SHADOW_NEAR,-1,vec2<f32>(0.0),0.0,0.0,vec2<f32>(0.0),0u);
+    }
     let far = light.direction_far.w;
     let scale = far/(far-SHADOW_NEAR);
     let depth = max(z,SHADOW_NEAR);
@@ -97,7 +104,7 @@ fn local_shadow(light: LiveLight, point: vec3<f32>, normal: vec3<f32>, atlas_edg
     let layer = base+select(face,face>>2u,compact);
     let tile = select(vec2<i32>(0),vec2<i32>(face&1,(face>>1u)&1),compact);
     return ShadowReceiver(0.5+0.5*plane/(depth*half),z,layer,axis*(pitch*rate),reference,pitch,
-        vec2<f32>(tile)*f32(light.flags.y));
+        vec2<f32>(tile)*f32(light.flags.y),u32(face));
 }
 
 fn sun_gradient(light: LiveLight, n: vec3<f32>, texel: f32) -> vec2<f32> {
@@ -164,12 +171,12 @@ fn emitter_sample(light: LiveLight, position: vec3<f32>, cabin: Cabin) -> LightS
             }
             return LightSample(incoming,attenuation,solid_angle/d);
         }
-        let d = delta - aperture_offset(delta, light.axis_u.xyz) - aperture_offset(delta, light.axis_v.xyz);
-        let distance_sq = dot(d, d);
         let ceiling = kind == 1u;
-        let reach = select(distance_sq, dot(d.xz, d.xz), ceiling);
+        if ceiling && (delta.y <= 0.0 || delta.y > light.axis_v.w) { return result; }
+        let d = delta - aperture_offset(delta, light.axis_u.xyz) - aperture_offset(delta, light.axis_v.xyz);
+        let reach = select(dot(d,d), dot(d.xz, d.xz), ceiling);
         let range = light.position_range.w;
-        if reach >= range * range || (ceiling && (delta.y <= 0.0 || delta.y > light.axis_v.w)) { return result; }
+        if reach >= range * range { return result; }
         let t = sqrt(reach) / range;
         let falloff = (light.flags.z >> 8u) & 255u;
         if falloff == 0u { attenuation = (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t); }

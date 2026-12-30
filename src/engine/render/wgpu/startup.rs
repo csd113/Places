@@ -437,7 +437,10 @@ impl WgpuRenderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.draw_startup_target(&view, &frame.texture);
-        self.pending_frame = Some(frame);
+        self.pending_frame = Some(super::PendingFrame {
+            surface: frame,
+            resolve: None,
+        });
     }
 
     fn draw_startup_target(&mut self, view: &wgpu::TextureView, target: &wgpu::Texture) {

@@ -282,6 +282,35 @@ impl UiRenderer {
         vertices: &[Vertex],
         timer: Option<&GpuTimer>,
     ) -> UiStats {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("places-wgpu-ui"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    // The scene is already there: the HUD blends over it.
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: timer.and_then(|value| value.pass_writes("ui")),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.draw(device, queue, &mut pass, drawable, vertices)
+    }
+
+    /// Draw over an already populated display-space attachment.
+    pub(super) fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        drawable: DrawableSize,
+        vertices: &[Vertex],
+    ) -> UiStats {
         if self.camera_drawable != drawable {
             let uniform = CameraUniform::new(ui_view_projection(drawable), Vec3::ZERO);
             queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -303,47 +332,27 @@ impl UiRenderer {
         }
 
         let count = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("places-wgpu-ui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        // The scene is already there: the HUD blends over it.
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: timer.and_then(|value| value.pass_writes("ui")),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            // Projection retains the inner UI scale/origin while the full
-            // drawable viewport lets extended backdrops reach the screen edge.
-            pass.set_viewport(
-                0.0,
-                0.0,
-                dimension_f32(drawable.width),
-                dimension_f32(drawable.height),
-                0.0,
-                1.0,
-            );
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_bind_group(1, &self.font_bind_group, &[]);
-            if let Some(buffer) = self.vertex_buffer.as_ref() {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-            }
-            pass.draw(0..count, 0..1);
-            for (index, picture) in self.pictures.iter().enumerate() {
-                let first =
-                    count.saturating_add(u32::try_from(index).unwrap_or(0).saturating_mul(6));
-                pass.set_bind_group(1, &picture.binding, &[]);
-                pass.draw(first..first.saturating_add(6), 0..1);
-            }
+        // Projection retains the inner UI scale/origin while the full
+        // drawable viewport lets extended backdrops reach the screen edge.
+        pass.set_viewport(
+            0.0,
+            0.0,
+            dimension_f32(drawable.width),
+            dimension_f32(drawable.height),
+            0.0,
+            1.0,
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, &self.font_bind_group, &[]);
+        if let Some(buffer) = self.vertex_buffer.as_ref() {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+        }
+        pass.draw(0..count, 0..1);
+        for (index, picture) in self.pictures.iter().enumerate() {
+            let first = count.saturating_add(u32::try_from(index).unwrap_or(0).saturating_mul(6));
+            pass.set_bind_group(1, &picture.binding, &[]);
+            pass.draw(first..first.saturating_add(6), 0..1);
         }
         UiStats {
             draw_calls: 1_usize.saturating_add(self.pictures.len()),

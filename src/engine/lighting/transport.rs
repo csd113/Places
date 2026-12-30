@@ -7,6 +7,10 @@ mod alpha;
 mod bvh;
 pub(in crate::engine) mod tracing;
 
+#[cfg(test)]
+#[path = "../tests/transport_rays.rs"]
+mod tests;
+
 pub use alpha::{TransportAlphaSurface, TransportTextureAddress};
 
 /// Minimum normal offset, equal to four single-precision rounding steps at
@@ -142,7 +146,6 @@ impl std::fmt::Debug for TransportScene {
 struct RayTriangle {
     corners: [[f32; 3]; 3],
     surface: u32,
-    transmissive: bool,
 }
 
 /// One BVH node: a bounds box and either a leaf range or a child index.
@@ -194,7 +197,6 @@ impl TransportScene {
                 Some(RayTriangle {
                     corners: [triangle.p0, triangle.p1, triangle.p2],
                     surface: index,
-                    transmissive: triangle.transmissive,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -271,9 +273,6 @@ impl TransportScene {
                 let start = usize::try_from(node.first).unwrap_or(usize::MAX);
                 let end = start.saturating_add(usize::try_from(node.count).unwrap_or(usize::MAX));
                 for triangle in self.ray_triangles.get(start..end).unwrap_or_default() {
-                    if triangle.transmissive {
-                        continue;
-                    }
                     if let Some(t) = ray.corners(triangle.corners)
                         && t > RAY_EPS_M
                         && t < max_t
@@ -369,9 +368,6 @@ impl TransportScene {
                 let start = usize::try_from(node.first).unwrap_or(usize::MAX);
                 let end = start.saturating_add(usize::try_from(node.count).unwrap_or(usize::MAX));
                 for triangle in triangles.get(start..end).unwrap_or_default() {
-                    if triangle.transmissive {
-                        continue;
-                    }
                     if let Some(t) = ray.corners(triangle.corners)
                         && t > RAY_EPS_M
                         && alpha::blocks(surface_alpha, triangle.surface, triangle.corners, || {

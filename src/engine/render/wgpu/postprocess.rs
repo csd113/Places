@@ -248,12 +248,12 @@ const RESOLVE_VARIANTS: [PostSettings; 2] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResolvePath {
+pub(super) enum ResolvePath {
     PresentCopy,
     Resolve(usize),
 }
 
-fn resolve_path(settings: PostSettings, bloom_enabled: bool) -> ResolvePath {
+pub(super) fn resolve_path(settings: PostSettings, bloom_enabled: bool) -> ResolvePath {
     if settings.is_identity() {
         ResolvePath::PresentCopy
     } else {
@@ -980,52 +980,37 @@ impl PostProcess {
         );
     }
 
-    /// Records the resolve, or the plain present copy, into `target`, which
-    /// must be the raw presented image (see [`Self::presented_view`]).
-    ///
-    /// The choice is [`PostSettings::is_identity`], exactly like the
-    /// reference's `post.settings().is_identity()` branch: the identity path
-    /// encodes the linear scene into the presented image without grading.
-    /// Otherwise the resolve adds the bloom image when `bloom_enabled` and the
-    /// settings bloom, then applies exposure, the tone shoulder and the grade —
-    /// in linear light, then encodes and applies the display grade. The final
-    /// surface copy preserves those encoded values.
-    pub fn encode_resolve(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        settings: PostSettings,
-        bloom_enabled: bool,
+    /// Draw the linear copy or graded resolve into the raw presented
+    /// image. Leave its pass open so the HUD can blend in display space
+    /// before the attachment is stored. The sRGB transfer stays separate.
+    pub(super) fn resolve_begin<'a>(
+        &'a self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        path: ResolvePath,
         timer: Option<&GpuTimer>,
-    ) {
-        let Some(targets) = self.targets.as_ref() else {
-            return;
-        };
-        match resolve_path(settings, bloom_enabled) {
-            ResolvePath::PresentCopy => encode_fullscreen(
-                encoder,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        let targets = self.targets.as_ref()?;
+        let (label, pipeline, bind) = match path {
+            ResolvePath::PresentCopy => (
                 "places-wgpu-present",
-                target,
                 &self.pipelines.linear_present_raw,
                 &targets.present_bind,
-                &self.quad_buffer,
-                timer,
             ),
-            ResolvePath::Resolve(slot) => {
-                let Some(bind) = targets.resolve_binds.get(slot) else {
-                    return;
-                };
-                encode_fullscreen(
-                    encoder,
-                    "places-wgpu-resolve",
-                    target,
-                    &self.pipelines.resolve_raw,
-                    bind,
-                    &self.quad_buffer,
-                    timer,
-                );
-            }
-        }
+            ResolvePath::Resolve(slot) => (
+                "places-wgpu-resolve",
+                &self.pipelines.resolve_raw,
+                targets.resolve_binds.get(slot)?,
+            ),
+        };
+        Some(begin_fullscreen(
+            encoder,
+            label,
+            &targets.presented_view,
+            pipeline,
+            bind,
+            &self.quad_buffer,
+            timer,
+        ))
     }
 
     #[must_use]
@@ -1498,6 +1483,20 @@ fn encode_fullscreen(
     quad: &wgpu::Buffer,
     timer: Option<&GpuTimer>,
 ) {
+    drop(begin_fullscreen(
+        encoder, label, view, pipeline, bind, quad, timer,
+    ));
+}
+
+fn begin_fullscreen<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &'static str,
+    view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bind: &wgpu::BindGroup,
+    quad: &wgpu::Buffer,
+    timer: Option<&GpuTimer>,
+) -> wgpu::RenderPass<'a> {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1520,6 +1519,7 @@ fn encode_fullscreen(
     pass.set_bind_group(0, bind, &[]);
     pass.set_vertex_buffer(0, quad.slice(..));
     pass.draw(0..QUAD_VERTEX_COUNT, 0..1);
+    pass
 }
 
 /// Creates one colour or depth target texture and its default view.

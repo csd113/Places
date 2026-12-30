@@ -29,6 +29,7 @@ use super::dynamic::{DynamicUploadContext, GeometryUpload, WgpuDynamic};
 use super::effects::{EffectsPipeline, WgpuEffects};
 use super::environment::{EnvironmentBindings, fallback_planar, fallback_probe};
 use super::gpu_timing::{self, GpuTimer};
+use super::lighting::receiver_history;
 use super::material::{WorldMaterialInputs, WorldMaterials, material_bind_group_layout};
 use super::postprocess::{EMISSIVE_FORMAT, PRESENTED_FORMAT, PostProcess, SCENE_FORMAT};
 use super::props::{PropUpload, WgpuProps};
@@ -501,9 +502,42 @@ struct PreparedDynamic {
 #[derive(Clone, Copy)]
 enum PathLayer<'a> {
     Opaque,
-    Cube,
-    Plane(usize),
+    Cube(Option<&'a PreparedTransparency<'a>>),
+    Plane(usize, Option<&'a PreparedTransparency<'a>>),
     Blend(&'a PreparedTransparency<'a>),
+}
+
+impl<'a> PathLayer<'a> {
+    const fn blend(self) -> Option<&'a PreparedTransparency<'a>> {
+        match self {
+            Self::Plane(_, order) | Self::Cube(order) => order,
+            Self::Blend(order) => Some(order),
+            Self::Opaque => None,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Cube(None) => "cube-receivers",
+            Self::Cube(Some(_)) => "cube-translucent-receivers",
+            Self::Plane(_, None) => "plane-receivers",
+            Self::Plane(_, Some(_)) => "plane-translucent-receivers",
+            Self::Opaque => "receivers",
+            Self::Blend(_) => "transparent-receivers",
+        }
+    }
+
+    fn lighting(self, post: Option<&PostProcess>) -> super::lighting::receivers::Layer<'_> {
+        use super::lighting::receivers::Layer;
+        match self {
+            PathLayer::Cube(_) | PathLayer::Plane(_, Some(_)) => {
+                Layer::Capture(post.and_then(PostProcess::paths))
+            }
+            PathLayer::Plane(_, None) => Layer::Mirror(post.and_then(PostProcess::paths)),
+            PathLayer::Opaque => Layer::Opaque,
+            PathLayer::Blend(_) => Layer::Blend,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -696,6 +730,13 @@ fn emission_time(seconds: f32) -> f32 {
         .unwrap_or(seconds)
 }
 
+/// Only a normal post-processed scene has a deferred display-space pass.
+/// Its resolve belongs to this exact acquired surface, even on skipped swaps.
+struct PendingFrame {
+    surface: wgpu::SurfaceTexture,
+    resolve: Option<super::postprocess::ResolvePath>,
+}
+
 /// The wgpu implementation of the renderer facade.
 ///
 /// It owns the device/surface lifecycle and the world material passes.
@@ -719,7 +760,7 @@ pub struct WgpuRenderer {
     /// from is destroyed (its drop reaches back into the surface's swapchain).
     /// Rust drops fields in declaration order, so this releases the frame first
     /// on an unclean shutdown (`PLACES_BENCH_NOSWAP`, a mid-frame fatal error).
-    pending_frame: Option<wgpu::SurfaceTexture>,
+    pending_frame: Option<PendingFrame>,
     surface: Option<wgpu::Surface<'static>>,
     capabilities: Option<wgpu::SurfaceCapabilities>,
     config: wgpu::SurfaceConfiguration,
@@ -756,6 +797,8 @@ pub struct WgpuRenderer {
     world: Option<WgpuWorldGeometry>,
     /// The loaded level's uploaded prop batches, if any.
     world_props: Option<WgpuProps>,
+    visibility: super::world::ViewVisibility,
+    receiver_history: receiver_history::History,
     /// The loaded level's per-draw GPU textures, resolved at upload.
     world_textures: Option<WorldTextures>,
     /// The loaded level's per-draw GPU materials, resolved at upload.
@@ -798,6 +841,7 @@ pub struct WgpuRenderer {
     post_retiring: bool,
     retiring_frozen_bytes: u64,
     retiring_planar_bytes: u64,
+    retiring_history_bytes: u64,
     striped_submissions: u8,
     publishing_world: bool,
     map_gpu_charge: u64,
@@ -1288,6 +1332,8 @@ impl WgpuRenderer {
             flashlight_characters: PosedVisibilityCache::default(),
             world: None,
             world_props: None,
+            visibility: super::world::ViewVisibility::default(),
+            receiver_history: receiver_history::History::default(),
             world_textures: None,
             world_materials: None,
             material_layout,
@@ -1313,6 +1359,7 @@ impl WgpuRenderer {
             post_retiring: false,
             retiring_frozen_bytes: 0,
             retiring_planar_bytes: 0,
+            retiring_history_bytes: 0,
             striped_submissions: 0,
             publishing_world: false,
             map_gpu_charge: 0,
@@ -1586,6 +1633,10 @@ impl WgpuRenderer {
             .as_ref()
             .map_or(self.quality, |pending| pending.graphics.quality);
         let post_charge = charge_for(self.quality).max(charge_for(pending_quality));
+        let evictable = self
+            .receiver_history
+            .bytes()
+            .saturating_add(self.retiring_history_bytes);
         let current_mirror = self
             .live_planar_bytes()
             .saturating_add(self.retiring_planar_bytes);
@@ -1598,6 +1649,7 @@ impl WgpuRenderer {
         };
         let total = self
             .resident_world_charge()
+            .saturating_sub(evictable)
             .saturating_add(self.pending_world_charge())
             .saturating_add(post_charge)
             .saturating_add(self.retained_frozen_bytes())
@@ -1616,6 +1668,7 @@ impl WgpuRenderer {
         if self.drawable_size == size {
             return false;
         }
+        self.release_receiver_history();
         self.drawable_size = size;
         self.needs_configure = true;
         self.invalidate_frame();
@@ -1945,6 +1998,11 @@ impl WgpuRenderer {
         ) {
             return false;
         }
+        if super::world::WorldFrame::occlusion_enabled()
+            && let Some(world) = &mut self.world
+        {
+            live.atlas.cull(&mut world.occluders);
+        }
         if self.shadow_pipeline.is_none() {
             self.shadow_pipeline = Some(
                 self.flashlight_pipeline
@@ -1991,6 +2049,7 @@ impl WgpuRenderer {
         };
         let inputs = super::world::WorldEncodeInputs {
             handheld: false,
+            visibility: None,
             refraction: false,
             geometry,
             textures,
@@ -2006,9 +2065,10 @@ impl WgpuRenderer {
         };
         let _draws = live
             .atlas
-            .encode(encoder, &self.gpu_timer, pipeline, inputs);
+            .encode(&self.device, encoder, &self.gpu_timer, pipeline, inputs);
         if let Some(next) = live.next_atlas() {
-            let _prefill_draws = next.encode(encoder, &self.gpu_timer, pipeline, inputs);
+            let _prefill_draws =
+                next.encode(&self.device, encoder, &self.gpu_timer, pipeline, inputs);
         }
     }
 
@@ -2047,7 +2107,11 @@ impl WgpuRenderer {
     /// Receiver targets can outlive the world or a lighting preset. Release
     /// every pass's bindings as soon as its backing storage changes.
     fn visibility_replaced(&mut self) {
+        self.release_receiver_history();
         self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+    }
+
+    fn release_receiver_bindings(&self) {
         for paths in [
             self.post.as_ref().and_then(PostProcess::paths),
             self.reflection_targets.paths.as_ref(),
@@ -2102,13 +2166,19 @@ impl WgpuRenderer {
     fn encode_flashlight_shadow(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (Some(shadow), Some(world), Some(textures), Some(materials), Some(environment)) = (
             self.flashlight_shadow.as_mut(),
-            self.world.as_ref(),
+            self.world.as_mut(),
             self.world_textures.as_ref(),
             self.world_materials.as_ref(),
             self.environment.as_ref(),
         ) else {
             return;
         };
+        if super::world::WorldFrame::occlusion_enabled() {
+            shadow.frame.occlusion =
+                world
+                    .occluders
+                    .shadow_view(shadow.frame.view_projection, shadow.edge, false);
+        }
         let checkpoint = self.gpu_timer.pass_checkpoint();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("places-flashlight-visibility"),
@@ -2129,6 +2199,7 @@ impl WgpuRenderer {
             &mut pass,
             super::world::WorldEncodeInputs {
                 handheld: true,
+                visibility: None,
                 refraction: false,
                 geometry: world,
                 textures,
@@ -2333,6 +2404,9 @@ impl WgpuRenderer {
                 return false;
             }
         };
+        if upload {
+            self.release_receiver_history();
+        }
         let total = self.runtime_geometry_total(&plan);
         let limit = crate::engine::resources::gpu_budget();
         if total > limit && plan.destination_bytes() != 0 {
@@ -2348,7 +2422,13 @@ impl WgpuRenderer {
             ));
             return false;
         }
-        let base = total.saturating_sub(self.textures.runtime_extra_bytes());
+        let now = self
+            .resident_world_charge()
+            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.pending_world_charge());
+        let base = total
+            .max(now)
+            .saturating_sub(self.textures.runtime_extra_bytes());
         let sources = Self::model_texture_sources(&asset.model, self.quality, &mut self.textures);
         if let Err(error) = self.prepare_runtime_sources_with_base(&sources, base) {
             self.refresh_runtime_image_admission();
@@ -3288,7 +3368,7 @@ impl WgpuRenderer {
         self.runtime_dynamic = Some(plan);
     }
 
-    fn runtime_geometry_total(&self, plan: &GeometryUpload) -> u64 {
+    fn runtime_geometry_total(&mut self, plan: &GeometryUpload) -> u64 {
         let destination = plan.destination_bytes();
         let abandoned = self
             .runtime_dynamic
@@ -3296,9 +3376,19 @@ impl WgpuRenderer {
             .map_or(0, |old| old.abandoned_bytes(plan));
         let retiring_copy = self.retiring_runtime_dynamic_copy
             || (abandoned != 0 && self.upload_complete.is_some());
-        self.world_charge_with_dynamic(destination, abandoned, retiring_copy)
+        let total = self
+            .world_charge_with_dynamic(destination, abandoned, retiring_copy)
             .saturating_add(self.transition_attachment_bytes(self.quality))
-            .saturating_add(self.pending_world_charge())
+            .saturating_add(self.pending_world_charge());
+        // New geometry waits for the upload window. Immediate texture
+        // uploads still account for all live and retiring buffers below.
+        let planned = total.saturating_sub(self.retiring_history_bytes);
+        if planned > crate::engine::resources::gpu_budget() {
+            let required = planned.saturating_sub(self.receiver_history.bytes());
+            self.release_receiver_history();
+            return required;
+        }
+        planned
     }
 
     fn retire_dynamic_bytes(&mut self, bytes: u64) {
@@ -3372,6 +3462,9 @@ impl WgpuRenderer {
                     }
                 }
             }
+        }
+        if self.retiring_history_bytes != 0 {
+            return;
         }
         let Some(mut upload) = self.runtime_dynamic.take() else {
             self.runtime_dynamic_dirty = false;
@@ -4122,6 +4215,10 @@ impl WgpuRenderer {
         if self.graphics_applied.lighting_quality != self.graphics_requested.lighting_quality
             || self.graphics_applied.reflections != self.graphics_requested.reflections
         {
+            self.release_receiver_history();
+            if self.retiring_history_bytes != 0 && !self.upload_window_available()? {
+                return Ok(false);
+            }
             if !self.replace_light_targets()? {
                 return Ok(false);
             }
@@ -4165,9 +4262,14 @@ impl WgpuRenderer {
             setup,
         );
         plan.geometry = plan.geometry.saturating_add(decal_bytes);
+        self.release_receiver_history();
         let attachments = self.transition_attachment_bytes(self.graphics_requested.quality);
         let next = plan.peak(attachments);
-        let old = self.resident_world_charge();
+        // Prepared uploads cannot enter the transfer window until the
+        // retirement fence completes. This checks the subsequent peak.
+        let old = self
+            .resident_world_charge()
+            .saturating_sub(self.retiring_history_bytes);
         let limit = crate::engine::resources::gpu_budget();
         let total = old.saturating_add(next);
         let cached = self.textures.retained_texel_bytes();
@@ -4463,7 +4565,9 @@ impl WgpuRenderer {
     ) {
         let quality = self.graphics_requested.quality;
         let attachments = self.transition_attachment_bytes(quality);
-        let resident = self.resident_world_charge();
+        let resident = self
+            .resident_world_charge()
+            .saturating_sub(self.retiring_history_bytes);
         if let Some(pending) = &mut self.prepared_install {
             pending.incoming_peak = plan.peak(0);
             pending.incoming_resident = Some(plan.resident().saturating_sub(plan.setup.resident()));
@@ -4590,6 +4694,7 @@ impl WgpuRenderer {
             self.upload_complete = None;
             self.retiring_frozen_bytes = 0;
             self.retiring_planar_bytes = 0;
+            self.retiring_history_bytes = 0;
             self.retiring_dynamic_bytes = 0;
             self.retiring_world_bytes = 0;
             self.retiring_runtime_dynamic_copy = false;
@@ -5876,6 +5981,7 @@ impl WgpuRenderer {
             }
             self.check_attachment_admission(size, mode)
                 .map_err(|error| format!("Could not change anti-aliasing to {mode:?}: {error}"))?;
+            self.release_receiver_history();
             self.anti_aliasing_requested = mode;
             self.graphics_requested.anti_aliasing = mode;
         }
@@ -5966,6 +6072,8 @@ impl WgpuRenderer {
     /// one clip-space correction.
     /// Retains exactly the last presented game view, independently of world uploads.
     pub fn freeze_transition(&mut self) {
+        self.release_receiver_history();
+        self.finish_pending_resolve();
         if self.frozen_transition.is_none()
             && self.retiring_frozen_bytes == 0
             && let Some(post) = self.post.as_ref()
@@ -6107,7 +6215,15 @@ impl WgpuRenderer {
             && self.reflections.planar_pool_enabled()
             && self.water_optics_enabled())
         .then_some(&self.reflections.routing);
-        let (water_bounds, visible_pool) = self.water_interactions.visible_water(&frame, pools);
+        // A staged installation can keep the previous target through a
+        // resize. Project both the scissor and the depth mask in its pixels.
+        let capture_size = self
+            .reflection_targets
+            .planar()
+            .map_or_else(|| planar_size_for(self.drawable_size), |target| target.size);
+        let (water_bounds, visible_pool) =
+            self.water_interactions
+                .visible_water(&frame, pools, capture_size);
         let mut plane_index = if self.reflections.planar_wanted() {
             nearest_visible_reflection_plane(
                 &self.reflections.routing,
@@ -6133,7 +6249,16 @@ impl WgpuRenderer {
         } else {
             0
         };
-        let face = self.reflection_targets.next_face(self.active_probe);
+        let face = if self.reflections_enabled
+            && self
+                .world_materials
+                .as_ref()
+                .is_some_and(WorldMaterials::uses_cubes)
+        {
+            self.reflection_targets.next_face(self.active_probe)
+        } else {
+            None
+        };
         // Pending receiver work survives skipped views. A later visible frame
         // consumes the latest uploaded pose before its first draw. Any active
         // planar capture conservatively requests all receivers; a flashlight
@@ -6207,6 +6332,8 @@ impl WgpuRenderer {
             self.visibility_replaced();
         }
         self.bind_lighting_visibility();
+        self.update_receiver_motion();
+        self.prepare_receiver_history(&frame);
         let beam_work = self.flashlight.is_some_and(|light| light.intensity > 0.0)
             && self
                 .flashlight_shadow
@@ -6365,9 +6492,8 @@ impl WgpuRenderer {
         let trace_acquired = trace_started.map(|_| std::time::Instant::now());
         match acquired {
             Acquired::Frame(texture) => {
-                self.update_receiver_motion();
                 let mut encoder = self.view_encoder("places-wgpu-frame", &frame);
-                let totals = self.encode_frame_into(
+                let (totals, resolve) = self.encode_frame_into(
                     &mut encoder,
                     || {
                         texture
@@ -6380,8 +6506,11 @@ impl WgpuRenderer {
                 );
                 let commands = encoder.finish();
                 let trace_encoded = trace_started.map(|_| std::time::Instant::now());
-                let _submission = self.queue.submit([commands]);
+                let submitted = self.queue.submit([commands]).is_some();
                 let trace_submitted = trace_started.map(|_| std::time::Instant::now());
+                if submitted {
+                    self.finish_receiver_motion();
+                }
                 render_trace_finish([
                     trace_started,
                     trace_polled,
@@ -6390,7 +6519,10 @@ impl WgpuRenderer {
                     trace_encoded,
                     trace_submitted,
                 ]);
-                self.pending_frame = Some(texture);
+                self.pending_frame = Some(PendingFrame {
+                    surface: texture,
+                    resolve,
+                });
                 if self.collect_render_stats {
                     self.record_render_stats(totals, &frame);
                 }
@@ -6415,7 +6547,7 @@ impl WgpuRenderer {
             pipeline.upload_camera(&self.queue, camera);
             if let Some(world) = self.scene_pipeline.as_mut() {
                 let paths = self.post.as_ref().and_then(PostProcess::paths);
-                world.bind_receivers(&self.device, paths);
+                world.bind_receivers(&self.device, paths, self.receiver_history.eye());
             }
         }
         let emission = offscreen && self.bloom_requested && self.presentation_settings().blooms();
@@ -6564,6 +6696,77 @@ impl WgpuRenderer {
         self.refraction_region = region;
     }
 
+    // Histories are optional and live outside the mandatory attachment
+    // plan. Only acquire them for an already admitted, stationary view.
+    fn prepare_receiver_history(&mut self, frame: &super::world::WorldFrame) {
+        let (Some(live), Some(post)) = (self.live.as_ref(), self.post.as_ref()) else {
+            return;
+        };
+        // A replacement can take several submissions to retire and
+        // allocate. Don't spend the first stable frame on an absent target.
+        if self.prepared_install.is_some()
+            || self.post_retiring
+            || self.publishing_world
+            || self.retiring_history_bytes != 0
+            || self.runtime_dynamic_dirty
+            || self.graphics_requested.lighting_quality != self.graphics_applied.lighting_quality
+            || self.graphics_requested.reflections != self.graphics_applied.reflections
+            || !post.is_ready()
+            || post.needs_retirement(
+                self.quality,
+                self.drawable_size,
+                self.anti_aliasing_requested,
+            )
+            || !self.receiver_history.begin(
+                frame.view_projection,
+                live.probes.receiver_epoch(),
+                self.active_plane,
+            )
+        {
+            return;
+        }
+        let mirror = self
+            .active_plane
+            .and_then(|_| self.reflection_targets.planar());
+        let used = self
+            .resident_world_charge()
+            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.textures.retained_texel_bytes());
+        let spare = crate::engine::resources::gpu_budget().saturating_sub(used);
+        let previous = self.receiver_history.bytes();
+        self.receiver_history.reserve(
+            &self.device,
+            post.paths(),
+            mirror.and_then(|target| target.paths.as_ref()),
+            spare,
+            self.water_interactions.has_surfaces(),
+        );
+        if self.receiver_history.bytes() != previous {
+            self.refresh_runtime_image_admission();
+        }
+    }
+
+    fn release_receiver_history(&mut self) {
+        self.release_receiver_bindings();
+        let bytes = self.receiver_history.bytes();
+        if bytes != 0 {
+            // Both ordinary and refractive camera groups can own the buffer.
+            for pipeline in [&mut self.scene_pipeline, &mut self.capture_pipeline]
+                .into_iter()
+                .flatten()
+            {
+                pipeline.bind_receivers(&self.device, None, None);
+            }
+        }
+        self.receiver_history = receiver_history::History::default();
+        if bytes != 0 {
+            // Submitted draws may still own the old groups. As for a retired
+            // planar target, only reclaim the charge at the queue fence.
+            self.retiring_history_bytes = self.retiring_history_bytes.saturating_add(bytes);
+            self.fence_upload();
+        }
+    }
+
     fn live_planar_bytes(&self) -> u64 {
         self.reflection_targets
             .planar()
@@ -6591,6 +6794,8 @@ impl WgpuRenderer {
             0
         };
         self.map_gpu_charge
+            .saturating_add(self.receiver_history.bytes())
+            .saturating_add(self.retiring_history_bytes)
             .saturating_add(self.retiring_world_bytes)
             .saturating_add(self.light_bytes())
             .saturating_add(self.charge_dynamic_bytes(live_dynamic.saturating_add(destination)))
@@ -6622,11 +6827,12 @@ impl WgpuRenderer {
 
     fn release_capture_receivers(&mut self) {
         if let Some(pipeline) = self.capture_pipeline.as_mut() {
-            pipeline.bind_receivers(&self.device, None);
+            pipeline.bind_receivers(&self.device, None, None);
         }
     }
 
     fn retire_planar(&mut self) {
+        self.release_receiver_history();
         self.release_capture_receivers();
         if let Some(target) = self.reflection_targets.take_planar() {
             self.retiring_planar_bytes = self
@@ -6662,12 +6868,16 @@ impl WgpuRenderer {
         if self.prepared_install.is_some() {
             return false;
         }
+        self.release_receiver_history();
         let bytes = super::reflections::planar_bytes(size);
         let total = self
             .resident_world_charge()
             .saturating_add(self.live_frame_bytes())
             .saturating_add(bytes.saturating_sub(PLANAR_RESERVE));
         if total > crate::engine::resources::gpu_budget() {
+            if self.retiring_history_bytes != 0 {
+                return false;
+            }
             logging::warn_once(
                 format!("planar-gpu-budget:{}x{}", size.width, size.height),
                 format!(
@@ -6723,6 +6933,7 @@ impl WgpuRenderer {
         &mut self,
         sources: &[super::texture::TextureSource],
     ) -> Result<(), String> {
+        self.release_receiver_history();
         self.refresh_runtime_image_admission();
         self.upload_runtime_sources(sources)
     }
@@ -6780,13 +6991,14 @@ impl WgpuRenderer {
     }
 
     fn retire_post_targets(&mut self) {
+        self.release_receiver_history();
         self.invalidate_frame();
         self.tool_depth = None;
         self.refraction_snapshot = None;
         self.refraction_region = None;
         if let Some(pipeline) = self.scene_pipeline.as_mut() {
             pipeline.bind_refraction(&self.device, None);
-            pipeline.bind_receivers(&self.device, None);
+            pipeline.bind_receivers(&self.device, None, None);
         }
         if let Some(post) = self.post.as_mut() {
             post.retire_targets();
@@ -6927,6 +7139,13 @@ impl WgpuRenderer {
         );
         let ready = post.is_ready();
         if stats.created {
+            if let Some(paths) = self
+                .reflection_targets
+                .planar()
+                .and_then(|p| p.paths.as_ref())
+            {
+                paths.release_bindings();
+            }
             logging::info(format!(
                 "[wgpu] post targets: scene {}x{}, bloom {}x{}, presented {}x{}",
                 stats.scene.width,
@@ -6985,19 +7204,43 @@ impl WgpuRenderer {
         }
     }
 
-    // A capture can be the first submission after a skipped acquisition.
-    // Consume the pending bounds only when the main target can refresh.
-    fn update_receiver_motion(&mut self) {
-        if let Some(paths) = self
+    // A reflection can be the first reader of the main path index. Keep
+    // all movement pending until an acquired frame also renews pixel history.
+    fn update_receiver_motion(&self) {
+        if let Some(paths) = self.post.as_ref().and_then(PostProcess::paths)
+            && let Some(live) = &self.live
+        {
+            paths.update(&self.queue, live.probes.motion());
+        }
+    }
+
+    fn finish_receiver_motion(&mut self) {
+        if self
             .post
             .as_ref()
-            .filter(|post| post.is_ready())
-            .and_then(PostProcess::paths)
+            .is_some_and(|p| p.is_ready() && p.paths().is_some())
             && self.receiver_pipeline.is_some()
             && self.environment.is_some()
             && let Some(live) = self.live.as_mut()
         {
-            paths.update(&self.queue, &live.probes.take_motion());
+            live.probes.clear_motion();
+        }
+    }
+
+    // The prepass and colour pass must cover exactly the same mirror texels.
+    fn capture_scissor(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        capture_plane: Option<usize>,
+        frame: &super::world::WorldFrame,
+    ) {
+        if let Some(plane) = capture_plane.and_then(|i| self.reflections.routing.planes.get(i))
+            && let Some(planar) = self.reflection_targets.planar()
+        {
+            let ([x, y], extent) =
+                self.water_interactions
+                    .capture_region(frame.view_projection, planar.size, plane);
+            pass.set_scissor_rect(x, y, extent.width, extent.height);
         }
     }
 
@@ -7006,11 +7249,11 @@ impl WgpuRenderer {
         layer: PathLayer<'_>,
     ) -> Option<(&super::lighting::receivers::Receivers, &WorldPipeline)> {
         match layer {
-            PathLayer::Cube => Some((
+            PathLayer::Cube(_) => Some((
                 self.reflection_targets.paths.as_ref()?,
                 self.capture_receiver_pipeline.as_ref()?,
             )),
-            PathLayer::Plane(_) => Some((
+            PathLayer::Plane(_, _) => Some((
                 self.reflection_targets.planar()?.paths.as_ref()?,
                 self.capture_receiver_pipeline.as_ref()?,
             )),
@@ -7032,30 +7275,48 @@ impl WgpuRenderer {
         timer: Option<&GpuTimer>,
         layer: PathLayer<'_>,
     ) -> wgpu::LoadOp<f32> {
-        let capture_plane = if let PathLayer::Plane(index) = layer {
-            Some(index)
-        } else {
-            None
+        let scene = match layer {
+            PathLayer::Plane(index, _) => self.capture_inputs(frame, Some(index)),
+            PathLayer::Cube(_) => self.capture_inputs(frame, None),
+            PathLayer::Opaque | PathLayer::Blend(_) => self.scene_inputs(frame),
         };
-        let reflected = matches!(layer, PathLayer::Cube | PathLayer::Plane(_));
-        let blend = matches!(layer, PathLayer::Blend(_));
-        let (
-            Some((paths, pipeline)),
-            Some(programs),
-            Some(world),
-            Some(textures),
-            Some(materials),
-            Some(environment),
-        ) = (
+        let (Some((paths, pipeline)), Some(programs), Some(inputs)) = (
             self.receiver_pass(layer),
             self.lighting_programs.get(),
-            self.world.as_ref(),
-            self.world_textures.as_ref(),
-            self.world_materials.as_ref(),
-            self.environment.as_ref(),
-        )
-        else {
+            scene,
+        ) else {
             return wgpu::LoadOp::Clear(1.0);
+        };
+        let blend = layer.blend().is_some();
+        let depth_load = if let PathLayer::Plane(index, None) = layer
+            && self
+                .reflections
+                .routing
+                .planes
+                .get(index)
+                .is_some_and(|p| p.pool)
+            && let Some(strips) = self.water_interactions.pool.strips()
+        {
+            let mut mask = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("planar-water-coverage"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            mask.set_pipeline(&programs.tile_clear);
+            for ([x, y], size) in strips {
+                mask.set_scissor_rect(x, y, size.width, size.height);
+                mask.draw(0..3, 0..1);
+            }
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(1.0)
         };
         let checkpoint = timer.map(GpuTimer::pass_checkpoint);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -7067,49 +7328,19 @@ impl WgpuRenderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: (!blend).then_some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: depth_load,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: timer.and_then(|t| {
-                t.pass_writes(match layer {
-                    PathLayer::Cube => "cube-receivers",
-                    PathLayer::Plane(_) => "plane-receivers",
-                    PathLayer::Opaque => "receivers",
-                    PathLayer::Blend(_) => "transparent-receivers",
-                })
-            }),
+            timestamp_writes: timer.and_then(|t| t.pass_writes(layer.label())),
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some(plane) = capture_plane.and_then(|i| self.reflections.routing.planes.get(i)) {
-            let ([x, y], extent) =
-                super::refraction::planar_capture_region(frame.view_projection, paths.size, plane);
-            pass.set_scissor_rect(x, y, extent.width, extent.height);
-        }
-        let submitted = if let PathLayer::Blend(prepared) = layer {
+        self.capture_scissor(&mut pass, inputs.capture_plane, frame);
+        let submitted = if let Some(prepared) = layer.blend() {
             pipeline.encode_prepared_transparency(&mut pass, prepared, false)
         } else {
-            let inputs = super::world::WorldEncodeInputs {
-                handheld: false,
-                refraction: false,
-                geometry: world,
-                textures,
-                materials,
-                environment: if reflected {
-                    environment.capture_bind_group()
-                } else {
-                    environment.bind_group()
-                },
-                props: self.world_props.as_ref(),
-                dynamic: self.world_dynamic.as_ref(),
-                characters: self.world_characters.as_ref(),
-                capture_plane,
-                filtering: self.filtering,
-                frame,
-                cull: self.culling,
-            };
             pipeline.encode_opaque(&mut pass, inputs)
         };
         drop(pass);
@@ -7120,10 +7351,17 @@ impl WgpuRenderer {
             paths.encode(
                 &self.device,
                 encoder,
-                &programs.receivers,
-                &self.static_visibility,
+                programs,
+                &super::lighting::receivers::Inputs {
+                    scene: &self.static_visibility,
+                    history: &self.receiver_history,
+                    moving: self
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.probes.moving_view()),
+                    layer: layer.lighting(self.post.as_ref()),
+                },
                 timer,
-                blend,
             );
         }
         wgpu::LoadOp::Load
@@ -7212,9 +7450,8 @@ impl WgpuRenderer {
         Some(scene_totals)
     }
 
-    /// Encodes one complete frame into `target`: the offscreen scene pass with
-    /// the full body, the emissive pass and blur when a bloom frame needs them,
-    /// then the resolve (or the plain copy) into the target.
+    /// Encode the scene, overlays and any bloom. Return the last display
+    /// operation for the caller to combine with the HUD or run for capture.
     ///
     /// Falls back to a direct-to-target scene pass when the post chain is not
     /// ready (an empty drawable or a first frame before `ensure`), which is the
@@ -7226,14 +7463,17 @@ impl WgpuRenderer {
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         workspace: Option<[f32; 4]>,
-    ) -> WorldDrawTotals {
+    ) -> (WorldDrawTotals, Option<super::postprocess::ResolvePath>) {
         let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) else {
-            return self.encode_direct(encoder, &direct_target(), frame, timer);
+            return (
+                self.encode_direct(encoder, &direct_target(), frame, timer),
+                None,
+            );
         };
         let settings = self.presentation_settings();
         let Some(mut totals) = self.encode_opaque_scene(encoder, post, frame, timer, workspace)
         else {
-            return WorldDrawTotals::default();
+            return (WorldDrawTotals::default(), None);
         };
         if let Some(environment) = &self.environment
             && let Some(size) = post.scene_size()
@@ -7296,10 +7536,10 @@ impl WgpuRenderer {
         if !diagnostic {
             totals.absorb(self.encode_tool_view(encoder, post, frame));
         }
-        if let Some(presented) = post.presented_view() {
-            post.encode_resolve(encoder, presented, settings, blooms, timer);
-        }
-        totals
+        (
+            totals,
+            Some(super::postprocess::resolve_path(settings, blooms)),
+        )
     }
 
     fn encode_scene_overlays<'a>(
@@ -7327,7 +7567,13 @@ impl WgpuRenderer {
                 .or(self.receiver_pipeline.as_ref())
                 .zip(self.scene_inputs(frame))
                 .map(|(pipeline, inputs)| pipeline.prepare_transparency(inputs));
-            if let Some(order) = &prepared {
+            // A stationary water sheet can populate real shadow and
+            // visibility history. During motion or without a cache, the
+            // water-only draw goes directly to the forward pass.
+            let water_history = self.water_active && self.receiver_history.eye().is_some();
+            if let Some(order) = &prepared
+                && (order.has_non_water() || (water_history && !order.is_empty()))
+            {
                 let _ = self.encode_receiver_visibility(
                     encoder,
                     depth,
@@ -7393,6 +7639,7 @@ impl WgpuRenderer {
     ) -> Option<super::world::WorldEncodeInputs<'a>> {
         Some(super::world::WorldEncodeInputs {
             handheld: false,
+            visibility: Some(&self.visibility),
             refraction: false,
             geometry: self.world.as_ref()?,
             textures: self.world_textures.as_ref()?,
@@ -7405,6 +7652,18 @@ impl WgpuRenderer {
             filtering: self.filtering,
             frame,
             cull: self.culling,
+        })
+    }
+
+    fn capture_inputs<'a>(
+        &'a self,
+        frame: &'a super::world::WorldFrame,
+        capture_plane: Option<usize>,
+    ) -> Option<super::world::WorldEncodeInputs<'a>> {
+        Some(super::world::WorldEncodeInputs {
+            capture_plane,
+            environment: self.environment.as_ref()?.capture_bind_group(),
+            ..self.scene_inputs(frame)?
         })
     }
 
@@ -7624,6 +7883,7 @@ impl WgpuRenderer {
             }
             let inputs = super::world::WorldEncodeInputs {
                 handheld: false,
+                visibility: Some(&self.visibility),
                 refraction: false,
                 geometry: world,
                 textures,
@@ -7730,7 +7990,7 @@ impl WgpuRenderer {
     /// The 480x272 logical HUD, drawn after
     /// the scene resolve, with depth testing off and straight-alpha blending.
     /// The caller must run it between `render_scene` and `present`; with no
-    /// acquired frame or no vertices it is a no-op.
+    /// acquired frame it is a no-op. Empty lists still finish the resolve.
     pub fn render_ui(&mut self, ui_vertices: &[Vertex]) {
         if self.check_device_lost() {
             return;
@@ -7766,21 +8026,34 @@ impl WgpuRenderer {
             .unwrap_or(self.drawable_size)
     }
 
-    /// The post path's UI: the HUD blends into the raw presented target, then
-    /// the whole presented image is encoded to the sRGB surface.
-    fn render_ui_into_presented(&mut self, ui_vertices: &[Vertex]) {
-        let Some(presented) = self
-            .post
+    fn finish_pending_resolve(&mut self) {
+        if self
+            .pending_frame
             .as_ref()
-            .and_then(PostProcess::presented_view)
-            .cloned()
-        else {
+            .is_some_and(|frame| frame.resolve.is_some())
+        {
+            self.render_ui_into_presented(&[]);
+        }
+    }
+
+    /// A normal resolve and HUD share one pass. A restored frozen frame
+    /// or an additional overlay must load its existing presented pixels.
+    fn render_ui_into_presented(&mut self, ui_vertices: &[Vertex]) {
+        if self.pending_frame.is_none() {
             return;
-        };
-        let Some(frame) = self.pending_frame.as_ref() else {
+        }
+        if !ui_vertices.is_empty() {
+            self.ensure_ui_pipeline(PRESENTED_FORMAT);
+            if self.fatal.is_some() {
+                return;
+            }
+        }
+        let drawable = self.presented_drawable();
+        let (Some(post), Some(frame)) = (&self.post, &mut self.pending_frame) else {
             return;
         };
         let surface = frame
+            .surface
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -7788,28 +8061,27 @@ impl WgpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("places-wgpu-presented"),
             });
-        if !ui_vertices.is_empty() {
-            self.ensure_ui_pipeline(PRESENTED_FORMAT);
-            if self.fatal.is_some() {
+        let timer = Some(&self.gpu_timer);
+        let overlay = self.ui.as_mut().filter(|_| !ui_vertices.is_empty());
+        if let Some(path) = frame.resolve.take() {
+            let Some(mut pass) = post.resolve_begin(&mut encoder, path, timer) else {
                 return;
+            };
+            if let Some(ui) = overlay {
+                let _stats = ui.draw(&self.device, &self.queue, &mut pass, drawable, ui_vertices);
             }
-            let presented_drawable = self.presented_drawable();
-            if let Some(ui) = self.ui.as_mut() {
-                let _draw_stats = ui.encode(
-                    &self.device,
-                    &self.queue,
-                    &mut encoder,
-                    (&presented, presented_drawable),
-                    ui_vertices,
-                    Some(&self.gpu_timer),
-                );
-            }
+        } else if let Some(ui) = overlay
+            && let Some(presented) = post.presented_view()
+        {
+            let _stats = ui.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                (presented, drawable),
+                ui_vertices,
+                timer,
+            );
         }
-        let Some(post) = self.post.as_ref() else {
-            return;
-        };
-        // The HUD and copy target different attachments, but the GPU can
-        // execute both passes in order within one submission.
         post.encode_present_to(&mut encoder, &surface, Some(&self.gpu_timer));
         let _submission = self.queue.submit([encoder.finish()]);
         self.gpu_timer.finish_frame_submitted(&self.queue);
@@ -7829,7 +8101,10 @@ impl WgpuRenderer {
             Acquired::Frame(frame) => frame,
             Acquired::Skip => return,
         };
-        self.pending_frame = Some(frame);
+        self.pending_frame = Some(PendingFrame {
+            surface: frame,
+            resolve: None,
+        });
         if let (Some(post), Some(frozen)) = (&self.post, &self.frozen_transition) {
             let mut encoder = self
                 .device
@@ -7855,6 +8130,7 @@ impl WgpuRenderer {
             return;
         };
         let view = frame
+            .surface
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let _draw_stats = ui.render(
@@ -7908,11 +8184,23 @@ impl WgpuRenderer {
         if let (Some(sky), Some(pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_mut()) {
             pipeline.upload_camera_with_storm(&self.queue, capture.view_projection, sky, [0.0; 4]);
         }
-        let capture_frame = capture.world_frame().with_clipped_occlusion(
+        let mut capture_frame = capture.world_frame().with_clipped_occlusion(
             self.world.as_ref(),
             self.culling,
             capture.clip_plane,
         );
+        // Reuse the padded sampling footprint before preparing visibility
+        // and transparency. Keep the actual camera and full mirror target.
+        if self.culling
+            && let ReflectionView::Plane(index) = view
+            && let Some(plane) = self.reflections.routing.planes.get(index)
+            && let Some(planar) = self.reflection_targets.planar()
+        {
+            let region =
+                self.water_interactions
+                    .capture_region(capture.view_projection, planar.size, plane);
+            capture_frame.restrict_culling(planar.size, region);
+        }
         if let Some(characters) = self.world_characters.as_mut() {
             characters.prepare_transparency(
                 &self.queue,
@@ -7925,9 +8213,11 @@ impl WgpuRenderer {
             ReflectionView::Cube(_) => self.reflection_targets.paths.as_ref(),
             ReflectionView::Plane(_) => self.reflection_targets.planar()?.paths.as_ref(),
         };
-        self.capture_pipeline
-            .as_mut()?
-            .bind_receivers(&self.device, paths);
+        self.capture_pipeline.as_mut()?.bind_receivers(
+            &self.device,
+            paths,
+            view.plane().and_then(|_| self.receiver_history.mirror()),
+        );
         self.capture_receiver_pipeline.as_mut()?.upload_camera(
             &self.queue,
             super::world::CameraUniform::new(capture.view_projection, capture.eye)
@@ -7947,11 +8237,24 @@ impl WgpuRenderer {
         Some(capture_frame)
     }
 
+    fn prepare_visibility(&mut self, frame: &super::world::WorldFrame) {
+        if self.culling {
+            self.visibility.prepare(
+                frame,
+                self.world.as_ref(),
+                self.world_props.as_ref(),
+                self.world_dynamic.as_ref(),
+                self.world_characters.as_ref(),
+            );
+        }
+    }
+
     fn view_encoder(
         &mut self,
         label: &'static str,
         frame: &super::world::WorldFrame,
     ) -> wgpu::CommandEncoder {
+        self.prepare_visibility(frame);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
@@ -7974,15 +8277,30 @@ impl WgpuRenderer {
         encoder: &'a mut wgpu::CommandEncoder,
         view: ReflectionView,
         depth_load: wgpu::LoadOp<f32>,
+        resume: bool,
     ) -> Option<wgpu::RenderPass<'a>> {
         let (color, depth, label, clear) = match view {
             ReflectionView::Plane(_) => {
                 let planar = self.reflection_targets.planar()?;
-                (planar.view(), planar.depth_view(), "planar", CLEAR_COLOR)
+                (
+                    planar.view(),
+                    planar.depth_view(),
+                    if resume { "plane-blend" } else { "planar" },
+                    CLEAR_COLOR,
+                )
             }
             ReflectionView::Cube(face) => {
                 let (color, depth) = self.reflection_targets.face_views(face)?;
-                (color, depth, "reflection-face", wgpu::Color::BLACK)
+                (
+                    color,
+                    depth,
+                    if resume {
+                        "cube-blend"
+                    } else {
+                        "reflection-face"
+                    },
+                    wgpu::Color::BLACK,
+                )
             }
         };
         Some(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -7992,7 +8310,11 @@ impl WgpuRenderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load: if resume {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(clear)
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -8020,33 +8342,22 @@ impl WgpuRenderer {
             return false;
         };
         let mut encoder = self.view_encoder("places-wgpu-reflection", &capture_frame);
-        let (
-            Some(capture_pipeline),
-            Some(capture_decal_pipeline),
-            Some(environment),
-            Some(capture_materials),
-            Some(world),
-            Some(textures),
-        ) = (
+        let (Some(capture_pipeline), Some(capture_decal_pipeline), Some(inputs)) = (
             self.capture_pipeline.as_ref(),
             self.decal_reflection_pipeline.as_ref(),
-            self.environment.as_ref(),
-            self.world_materials.as_ref(),
-            self.world.as_ref(),
-            self.world_textures.as_ref(),
-        )
-        else {
+            self.capture_inputs(&capture_frame, view.plane()),
+        ) else {
             return false;
         };
         let receivers = match view {
             ReflectionView::Cube(job) => self
                 .reflection_targets
                 .face_views(job)
-                .map(|(_, depth)| (depth, PathLayer::Cube)),
+                .map(|(_, depth)| (depth, PathLayer::Cube(None))),
             ReflectionView::Plane(index) => self
                 .reflection_targets
                 .planar()
-                .map(|p| (p.depth_view(), PathLayer::Plane(index))),
+                .map(|p| (p.depth_view(), PathLayer::Plane(index, None))),
         };
         let Some((depth, layer)) = receivers else {
             return false;
@@ -8058,40 +8369,17 @@ impl WgpuRenderer {
             Some(&self.gpu_timer),
             layer,
         );
-        let checkpoint = self.gpu_timer.pass_checkpoint();
+        let mut checkpoint = self.gpu_timer.pass_checkpoint();
         let pass_draws;
         {
-            let Some(mut pass) = self.reflection_pass(&mut encoder, view, depth_load) else {
+            let Some(mut pass) = self.reflection_pass(&mut encoder, view, depth_load, false) else {
                 return false;
             };
-            if let ReflectionView::Plane(plane_index) = view
-                && let Some(plane) = self.reflections.routing.planes.get(plane_index)
-                && let Some(planar) = self.reflection_targets.planar()
-            {
-                let matrix = capture_frame.view_projection;
-                let ([x, y], extent) =
-                    super::refraction::planar_capture_region(matrix, planar.size, plane);
-                pass.set_scissor_rect(x, y, extent.width, extent.height);
-            }
+            self.capture_scissor(&mut pass, view.plane(), &capture_frame);
             if let (Some(sky), Some(sky_pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_ref())
             {
                 sky_pipeline.encode_capture(&mut pass, sky, self.filtering);
             }
-            let inputs = super::world::WorldEncodeInputs {
-                handheld: false,
-                refraction: false,
-                geometry: world,
-                textures,
-                materials: capture_materials,
-                environment: environment.capture_bind_group(),
-                props: self.world_props.as_ref(),
-                dynamic: self.world_dynamic.as_ref(),
-                characters: self.world_characters.as_ref(),
-                capture_plane: view.plane(),
-                filtering: self.filtering,
-                frame: &capture_frame,
-                cull: self.culling,
-            };
             let mut capture_draws = capture_pipeline.encode_opaque(&mut pass, inputs);
             self.encode_decals(
                 &mut pass,
@@ -8099,10 +8387,46 @@ impl WgpuRenderer {
                 &capture_frame,
                 &mut capture_draws,
             );
-            capture_draws.absorb(capture_pipeline.encode_transparency(&mut pass, inputs));
-            pass_draws = capture_draws
+            let order = capture_pipeline.prepare_transparency(inputs);
+            let opaque = capture_draws
                 .draw_calls
                 .saturating_add(usize::from(self.sky.is_some()));
+            // Once opaque colour has consumed its answers, use the same
+            // attachments for reflected transparency. Unlike the main eye,
+            // a cube sees water from many directions and shares the index.
+            let prefix = if matches!(depth_load, wgpu::LoadOp::Load)
+                && match view {
+                    ReflectionView::Plane(_) => order.has_non_water(),
+                    ReflectionView::Cube(_) => !order.is_empty(),
+                } {
+                drop(pass);
+                self.gpu_timer.record_pass_draws(checkpoint, opaque);
+                let _load = self.encode_receiver_visibility(
+                    &mut encoder,
+                    depth,
+                    &capture_frame,
+                    Some(&self.gpu_timer),
+                    match view {
+                        ReflectionView::Plane(index) => PathLayer::Plane(index, Some(&order)),
+                        ReflectionView::Cube(_) => PathLayer::Cube(Some(&order)),
+                    },
+                );
+                checkpoint = self.gpu_timer.pass_checkpoint();
+                let Some(next) = self.reflection_pass(&mut encoder, view, wgpu::LoadOp::Load, true)
+                else {
+                    return false;
+                };
+                pass = next;
+                self.capture_scissor(&mut pass, view.plane(), &capture_frame);
+                0_usize
+            } else {
+                opaque
+            };
+            pass_draws = prefix.saturating_add(
+                capture_pipeline
+                    .encode_prepared_transparency(&mut pass, &order, false)
+                    .draw_calls,
+            );
         }
         self.gpu_timer.record_pass_draws(checkpoint, pass_draws);
         if let ReflectionView::Cube(job) = view {
@@ -8206,9 +8530,10 @@ impl WgpuRenderer {
         if self.surface_lost {
             self.recreate_surface();
         }
-        if let Some(texture) = self.pending_frame.take() {
+        self.finish_pending_resolve();
+        if let Some(frame) = self.pending_frame.take() {
             let trace_started = render_trace_start(self.animation_seconds);
-            self.queue.present(texture);
+            self.queue.present(frame.surface);
             let trace_presented = trace_started.map(|_| std::time::Instant::now());
             self.poll_device();
             present_trace_finish(trace_started, trace_presented);
@@ -8606,6 +8931,7 @@ impl WgpuRenderer {
 
     /// Submits the capture's scene and then receipts the exact encoded totals.
     fn submit_capture_scene(&mut self, view: &wgpu::TextureView, frame: &super::world::WorldFrame) {
+        self.prepare_visibility(frame);
         self.update_receiver_motion();
         let mut encoder = self
             .device
@@ -8629,9 +8955,14 @@ impl WgpuRenderer {
             );
         }
         let timer = timing.then_some(&self.gpu_timer);
-        let capture_totals =
+        let (capture_totals, resolve) =
             self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None);
-        let _submission = self.queue.submit([encoder.finish()]);
+        if let (Some(path), Some(post)) = (resolve, &self.post) {
+            drop(post.resolve_begin(&mut encoder, path, timer));
+        }
+        if self.queue.submit([encoder.finish()]).is_some() {
+            self.finish_receiver_motion();
+        }
         if timing {
             self.gpu_timer.finish_frame_submitted(&self.queue);
             let mut completed = true;
@@ -8948,6 +9279,8 @@ impl WgpuRenderer {
             "runtime_item_sheet_holds": self.runtime_item_sheets.len(),
             "pending_item_sheet_holds": self.prepared_install.as_ref().and_then(|pending|pending.item_sheets.as_ref()).map_or(0,Vec::len),
             "pending_texture_cache": self.prepared_install.as_ref().map(|pending| pending.textures.diagnostic_retention()),
+            "receiver_history_bytes": self.receiver_history.bytes(),
+            "retiring_history_bytes": self.retiring_history_bytes,
             "post_attachment_texel_bytes": self.post.as_ref().map_or(0, PostProcess::attachment_bytes),
             "tool_depth_texel_bytes": self.retained_tool_depth_bytes(),
             "frozen_frame_texel_bytes": self.retained_frozen_bytes(),

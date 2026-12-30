@@ -10,6 +10,24 @@ var<private> receiver_answer: vec4<f32>;
 @group(0) @binding(4) var path_positions: texture_2d<u32>;
 @group(0) @binding(5) var path_directions: texture_2d<u32>;
 @group(0) @binding(6) var path_answers: texture_2d<f32>;
+@group(0) @binding(7) var<storage,read> saved_shadows: array<ShadowRecord>;
+
+fn lookup_shadows(pixel: vec2<f32>, p: vec3<f32>, n: vec3<f32>) -> ShadowMask {
+    // Body exclusions and diagnostics need the original live visibility,
+    // including the weight of fully occluded lights.
+    if arrayLength(&saved_shadows)<=1u || excluded_root()!=0u || camera.view_mode!=0.0 {
+        return ShadowMask();
+    }
+    let size = textureDimensions(path_positions);
+    let at = vec2<u32>(pixel);
+    let index = at.x+(at.y+select(0u,size.y,water_blend_pass))*size.x;
+    let key = shadow_key(n,probe_view.lamp_version);
+    if key!=0u && size.x>1u && index<arrayLength(&saved_shadows) {
+        let prior = saved_shadows[index];
+        if prior.epoch_axis==key && all(prior.point==bitcast<vec3<u32>>(p)) {return prior.mask;}
+    }
+    return ShadowMask();
+}
 
 fn local_probes() -> bool {
     return environment.local_probes!=0u || (material.flags & MATERIAL_FLAG_LOCAL_PROBES)!=0u;
@@ -35,14 +53,13 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     let pos_dx = dpdx(in.world_position.xz); let pos_dy = dpdy(in.world_position.xz);
     // Select the authored plane once; normals, advection and optics share it.
     var selected_water = 0u;
-    if (water_blend_pass && in.water_surface > 0.5) { selected_water = water_surface_node_hinted(in.world_position, in.water_node_hint); }
     var uv = in.uv;
     if (water_blend_pass && in.water_surface > 0.5) {
-        let selected = selected_water;
-        if (selected > 0u) {
-            let motion = caustics.nodes[selected - 1u].motion;
+        selected_water = water_surface_node_hinted(in.world_position, in.water_node_hint);
+        if (selected_water > 0u) {
+            let motion = caustics.nodes[selected_water - 1u].motion;
             let determinant = pos_dx.x * pos_dy.y - pos_dy.x * pos_dx.y;
-            if (abs(determinant) > 1.0e-12) {
+            if any(motion.zw != vec2<f32>(0.0)) && abs(determinant) > 1.0e-12 {
                 let travel = motion.zw * caustics.seconds;
                 let coefficients = vec2<f32>(travel.x * pos_dy.y - travel.y * pos_dy.x, pos_dx.x * travel.y - pos_dx.y * travel.x) / determinant;
                 uv -= uv_dx * coefficients.x + uv_dy * coefficients.y;
@@ -76,21 +93,31 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         studio.color = base_linear * material.albedo_tint.rgb * tint * inspection_light(normal,view);
         return studio;
     }
-    if water_blend_pass && in.water_surface<=0.5 && textureDimensions(path_positions).x>1u {
+    var visibility_mask=256u;
+    if water_blend_pass && textureDimensions(path_positions).x>1u {
         let pixel=vec2<i32>(in.clip.xy);
         let key=textureLoad(path_positions,pixel,0);
         let direction=textureLoad(path_directions,pixel,0);
-        if all(key.xyz==bitcast<vec3<u32>>(in.world_position)) && all(direction==pack_direction(normals))
-            && ((key.w & LOCAL_PROBES)!=0u)==local_probes() {
-            receiver_answer=textureLoad(path_answers,pixel,0);
-        } else if key.w==0x00800000u {
+        let same=all(key.xyz==bitcast<vec3<u32>>(in.world_position));
+        if key.w==0x00800000u && probe_view.controls.x==0u {
             // The identical prepass left this sample uncovered. A helper
             // lane outside the visible primitive has no path to evaluate.
             // Other transparent layers over a covered pixel still trace.
             receiver_answer=vec4<f32>(0.0,0.0,0.0,-1.0);
+        } else if in.water_surface>0.5 || reflection_capture {
+            if same && (key.w & FORWARD_PATHS)!=0u && all(direction.xyz==bitcast<vec3<u32>>(normals.receiver)) {
+                // Forward water and reflected panes only share visibility.
+                // Evaluate current radiance with the full shading normal.
+                let mask=textureLoad(path_answers,pixel,0).w;
+                if mask>0.0 {visibility_mask=u32(mask)-1u;}
+            }
+        } else if same && (key.w & FORWARD_PATHS)==0u && all(direction==pack_direction(normals))
+            && ((key.w & LOCAL_PROBES)!=0u)==local_probes() {
+            receiver_answer=textureLoad(path_answers,pixel,0);
         }
     }
-    let direct = direct_lighting(in.world_position, normals.receiver, normal, view);
+    let shadows = lookup_shadows(in.clip.xy,in.world_position,normals.receiver);
+    let direct = direct_lighting(in.world_position, normals.receiver, normal, view, shadows);
     var indirect: Indirect;
     if receiver_answer.w<0.0 {
         indirect.energy = receiver_answer.xyz;
@@ -99,7 +126,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         indirect.failures = receiver_answer.z;
         indirect.weight = -1.0-receiver_answer.w;
     } else if !screen || (!resolved_indirect && textureDimensions(path_answers).x<=1u) {
-        indirect = masked_indirect(in.world_position,normals.receiver,normal,256u,local_probes());
+        indirect = masked_indirect(in.world_position,normals.receiver,normal,visibility_mask,local_probes());
     }
     let back = dot(normal, in.world_normal) < 0.0;
     let access = select(in.self_ambient.xz, in.self_ambient.yw, back);
@@ -173,19 +200,19 @@ struct ProbeOutput {
 };
 fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> ProbeOutput {
     let normals = surface_normals(in,front_facing,0u);
-    let normal = normals.receiver;
-    let direction=pack_direction(normals);
+    let direction = pack_direction(normals);
     // Match shade's explicit gradients for the same cutout coverage.
     let color = textureSampleGrad(base_texture,base_sampler,in.uv,dpdx(in.uv),dpdy(in.uv));
     let alpha = color.a * in.color.a * material.opacity * environment.opacity;
-    if water_blend_pass && in.water_surface>0.5 {discard;}
+    let forward = water_blend_pass && (in.water_surface>0.5 || reflection_capture);
+    if forward && probe_view.controls.x!=0u {discard;}
     if clip && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}
     if cutout && alpha < material.alpha_cutoff {discard;}
     if editor_ceiling_hidden(in) {discard;}
     let p = in.world_position;
     let local = local_probes();
-    let mask = receiver_mask(p,normal) | select(0u,LOCAL_PROBES,local)
-        | select(0u,DENSE_PATHS,local && in.clip.w>2.0);
+    let mask = select(0u,LOCAL_PROBES,local)
+        | select(0u,DENSE_PATHS,local && in.clip.w>2.0) | select(0u,FORWARD_PATHS,forward) | select(0u,BLEND_RECEIVER,water_blend_pass);
     let data = vec4<u32>(bitcast<vec3<u32>>(p),mask);
     return ProbeOutput(data,direction);
 }
@@ -332,11 +359,6 @@ fn target_color(color: vec3<f32>) -> vec3<f32> {
 
 // Visibility-only entries use the same vertices, model matrices, texture UVs,
 // material opacity and authored cutout threshold as the ordinary world pass.
-@fragment
-fn fs_shadow(in: VsOut) {
-    if (flashlight_discard_opaque(environment.opacity)) { discard; }
-}
-
 @fragment
 fn fs_shadow_cutout(in: VsOut) {
     let alpha = textureSample(base_texture, base_sampler, in.uv).a * in.color.a * material.opacity * environment.opacity;

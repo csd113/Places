@@ -72,7 +72,7 @@ pub(super) const LIGHT_BYTES: u64 = buffer_element_bytes::<Light>();
 pub(super) const HEADER: u64 = buffer_element_bytes::<Header>();
 pub const MIN_BYTES: u64 = HEADER + LIGHT_BYTES;
 
-/// Exact inputs to the sphere and downward extrusion in both cluster shaders.
+/// Exact inputs to the local influence bounds in both cluster shaders.
 #[derive(PartialEq)]
 pub(super) struct Bounds {
     position_range: [f32; 4],
@@ -134,7 +134,7 @@ impl Light {
         };
         let [r, g, b] = input.focus_radiance().map(|v| v * strength);
         let focus = [r, g, b, f32::from(input.affects_water())];
-        match input.emitter {
+        let mut record = match input.emitter {
             Emitter::Local(local) => {
                 let source = local.source;
                 let rgb = if input.active() {
@@ -166,9 +166,9 @@ impl Light {
                     flags: [
                         layer,
                         edge,
-                        u32::from(local.ceiling) | (falloff << 8),
+                        u32::from(local.ceiling) | (falloff << 8_u32),
                         if input.active() {
-                            1 | (input.owner_tag() << 2)
+                            1 | (input.owner_tag() << 2_u32)
                         } else {
                             0
                         },
@@ -213,6 +213,10 @@ impl Light {
                     flags: [layer, edge, 2, if sun.cast_shadows { 1 } else { 2 }],
                 }
             }
-        }
+        };
+        // Low bytes are emitter kind and falloff. The next six bits
+        // invalidate individual cube faces without losing clean neighbours.
+        record.flags[2] |= resident.map_or(0, |entry| u32::from(entry.pending) << 16_u32);
+        record
     }
 }

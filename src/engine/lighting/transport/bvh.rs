@@ -82,20 +82,18 @@ pub(super) fn build(
             )
         })
         .collect();
-    let mut order: Vec<_> = (0..triangles.len())
-        .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
+    // A fully transmissive sheet contributes neither coverage nor a bounce.
+    // Keep the source indices so ties, alpha and emission retain their identity.
+    let mut order: Vec<_> = triangles
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| !face.transmissive)
+        .map(|(index, _)| u32::try_from(index).unwrap_or(u32::MAX))
         .collect();
-    let mut nodes = Vec::with_capacity(triangles.len().saturating_mul(2));
+    let count = order.len();
+    let mut nodes = Vec::with_capacity(count.saturating_mul(2));
     if !order.is_empty() {
-        let _len_status = build_node(
-            &bounds,
-            centroids,
-            &mut order,
-            &mut nodes,
-            0,
-            triangles.len(),
-            0,
-        );
+        let _len_status = build_node(&bounds, centroids, &mut order, &mut nodes, 0, count, 0);
     }
     (nodes, order)
 }

@@ -17,6 +17,7 @@ use crate::engine::spatial::Aabb;
 struct GeometryCache {
     key: GeometryKey,
     geometry: super::posed_topology::Geometry,
+    bounds: Option<Aabb>,
 }
 
 /// A contiguous span of posed actors. A stationary actor between spans
@@ -32,6 +33,7 @@ struct GeometryWrite {
 #[derive(Default)]
 struct PreparedGeometry {
     writes: Vec<GeometryWrite>,
+    motion: Option<Aabb>,
     node_count: usize,
     triangle_count: usize,
     materials: Option<Vec<[u32; 4]>>,
@@ -66,6 +68,11 @@ pub struct PosedVisibility {
     pub materials: wgpu::Buffer,
     self_shadows: bool,
     pub generation: u64,
+    // Unlike buffer generation, changes for in-place writes and departures.
+    pub(super) revision: u64,
+    // Changed world-space roots for a single refit. None requires invalidation.
+    pub(super) motion: Option<Aabb>,
+    pub(super) has_blend: bool,
     pub error: Option<String>,
     pub node_count: usize,
     pub triangle_count: usize,
@@ -111,6 +118,9 @@ impl PosedVisibility {
             materials: buffer("places-posed-materials"),
             self_shadows: false,
             generation: 0,
+            revision: 0,
+            motion: None,
+            has_blend: false,
             error: None,
             node_count: 0,
             triangle_count: 0,
@@ -190,6 +200,11 @@ impl PosedVisibility {
         available: u64,
     ) {
         if diagnostic_mode() == "disabled" {
+            if self.node_count != 0 {
+                self.revision = self.revision.saturating_add(1);
+            }
+            self.has_blend = false;
+            self.motion = None;
             self.keys.clear();
             self.geometry.clear();
             self.node_count = 0;
@@ -222,6 +237,8 @@ impl PosedVisibility {
         if self.error.is_none() && self.keys == keys && self.self_shadows == self_shadows {
             return;
         }
+        self.revision = self.revision.saturating_add(1);
+        self.motion = None;
         // Pure translation changes world occlusion, but not the actor's
         // self-occlusion. Pending work still needs the latest world inputs.
         let refresh_ambient = self.error.is_some()
@@ -267,6 +284,9 @@ impl PosedVisibility {
             self.ambient.clear();
             return;
         }
+        if !paint {
+            self.motion = frame.motion;
+        }
         self.publish_frame(device, queue, frame, refresh_ambient);
     }
 
@@ -281,6 +301,7 @@ impl PosedVisibility {
             writes,
             node_count,
             triangle_count,
+            motion: _,
             ambient: ambient_vertices,
             materials,
         } = frame;
@@ -395,6 +416,21 @@ impl PosedVisibility {
                 &mut frame,
                 dirty,
             )?;
+            if dirty {
+                let new = topology.nodes.first().filter(|_| root > 0.0).map(|node| {
+                    crate::engine::render::common::props::transform_bounds(
+                        &Aabb {
+                            min: node.minimum,
+                            max: node.maximum,
+                        },
+                        &character.transform(),
+                    )
+                });
+                for region in cached.bounds.into_iter().chain(new) {
+                    frame.motion = Some(frame.motion.map_or(region, |old| old.union(&region)));
+                }
+                cached.bounds = new;
+            }
             let _previous_root = self.roots.insert(identity, root);
             if root > 0.0 && refresh_ambient {
                 let _previous_base = self
@@ -410,7 +446,10 @@ impl PosedVisibility {
                 append_ambient(character, &cached.geometry.points, root, &mut frame.ambient)?;
             }
         }
-        frame.materials = materials.map(PoseMaterials::finish);
+        if let Some(data) = materials {
+            self.has_blend = data.has_blend();
+            frame.materials = Some(data.finish());
+        }
         Ok(frame)
     }
 
@@ -438,10 +477,14 @@ impl PosedVisibility {
                     .find(|cached| cached.key.asset == key.asset)
                     .map(|cached| &cached.geometry.topology);
                 let geometry = super::posed_topology::Geometry::new(character, layout)?;
-                drop(
-                    self.geometry
-                        .insert(identity, GeometryCache { key, geometry }),
-                );
+                drop(self.geometry.insert(
+                    identity,
+                    GeometryCache {
+                        key,
+                        geometry,
+                        bounds: None,
+                    },
+                ));
             }
         }
         Ok(())

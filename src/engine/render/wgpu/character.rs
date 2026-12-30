@@ -1330,6 +1330,16 @@ impl WgpuCharacters {
         }
         let mesh = self.meshes.get(entry.mesh)?;
         let mesh_part = mesh.submeshes.get(submesh)?;
+        // Opaque shadows have no fragment stage. Apply its uniform fade
+        // threshold here, using the exact opacity uploaded for this pose.
+        if matches!(
+            pass,
+            CharacterPass::FlashlightShadow | CharacterPass::Shadow
+        ) && mesh_part.pass == BatchPass::Opaque
+            && entry.environment.uploaded_uniform().opacity < 0.5
+        {
+            return None;
+        }
         let (first_index, index_count) = if pass == CharacterPass::FirstPerson {
             mesh_part.arm_range(entry.arms?)?
         } else {

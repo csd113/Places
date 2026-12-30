@@ -1,8 +1,63 @@
 const PRIMARY_LOOKUP = true;
 @group(0) @binding(10) var<storage,read_write> jobs: Queue;
 
+fn band_changed(base: vec3<i32>, outer: bool, extended: bool) -> bool {
+    let cell = support_cell(base,outer);
+    if cell>=CELL_CAPACITY {return true;}
+    let mask = select(1u,15u,extended);
+    return (diffuse_history[cell].x & mask)!=0u;
+}
+
+// The guide is selected from visible coarse contributors. Their inputs
+// are unchanged at this point. Check the fine sites and the segment from
+// this actual receiver, which can be outside the guided cell.
+fn guide_changed(p: vec3<f32>, index: u32) -> bool {
+    if (diffuse_history[index].x&16u)!=0u {return true;}
+    let low = probe_view.pose_sweep[0];
+    if low.w==0.0 {return false;}
+    let cell = domain_origin(probe_view,index,false);
+    let a = probe_position(probe_view,cell,false);
+    let guard = max(vec3<f32>(0.001),max(abs(a),abs(p))*0.00001);
+    return all(max(p,a+probe_step(probe_view,false))+guard>=low.xyz)
+        && all(min(p,a)-guard<=probe_view.pose_sweep[1].xyz);
+}
+
+// This is a one-frame handoff. The endpoint record supplies the exact
+// position, axis and flags. The extra two words hold the material normal,
+// frame and previously stored answer. Never carry it over a missed frame.
+fn reuse_energy(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, sample: vec4<u32>,
+                material: u32, index: u32, area: u32, offset: u32) -> bool {
+    if has_history(arrayLength(&jobs.pixels),area) {
+        let previous = jobs.pixels[index+1u];
+        if any(vec3<u32>(jobs.pixels[index],previous.x)!=sample.xyz)
+                || (previous.y>>22u)!=(sample.w>>22u) {return false;}
+    } else if any(vec4<u32>(diffuse_history[offset+2u],diffuse_history[offset+3u])!=sample) {
+        return false;
+    }
+    let stamp = diffuse_history[offset];
+    if stamp.y!=material || stamp.x==0u || stamp.x+1u!=probe_view.size_frame.w {return false;}
+    let saved = diffuse_history[offset+1u];
+    let guide = saved.y>>16u;
+    let inner = probe_step(probe_view,false);
+    let base = vec3<i32>(floor((p+n*inner*0.56)/inner-PROBE_CENTER));
+    if band_changed(base,false,false) {return false;}
+    if guide!=0u {
+        let far = probe_step(probe_view,true);
+        let outer = vec3<i32>(floor((p+n*far*0.28)/far-PROBE_CENTER));
+        if band_changed(outer,true,true) {return false;}
+        if guide>1u && guide_changed(p,guide-2u) {return false;}
+        // Match the extended search's arithmetic at cell boundaries.
+        let alt = vec3<i32>(floor(p/inner+n*0.56-PROBE_CENTER));
+        if band_changed(alt,false,true) {return false;}
+    }
+    diffuse_history[offset].x = probe_view.size_frame.w;
+    let energy = vec3<f32>(unpack2x16float(saved.x),unpack2x16float(saved.y&65535u).x);
+    textureStore(answers,at,vec4<f32>(energy,-1.0));
+    return true;
+}
+
 fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
-                   visible: u32, missed: u32, eligible: u32, local_only: bool) {
+                   visible: u32, missed: u32, eligible: u32, local_only: bool, record: u32) {
     // Missing paths, coarse support and diagnostics go through the same
     // general sampling code as the forward pass. Return here only where
     // the fine grid is sufficient on its own.
@@ -11,6 +66,7 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
         let material = select(material_axis(code),n,code==0u);
         let fine = near_lighting(p,n,material,visible);
         if fine.weight>=fine_support(local_only) {
+            if record!=0u {save_energy(record,fine.energy,code,0u);}
             textureStore(answers,at,vec4<f32>(fine.energy,-1.0));
             return;
         }
@@ -47,22 +103,60 @@ override receiver_edge: u32 = 16u;
 fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy>=textureDimensions(receivers)) {return;}
     let at = vec2<i32>(id.xy);
-    let sample = textureLoad(receivers,at,0);
+    var sample = textureLoad(receivers,at,0);
     dense_paths = (sample.w & DENSE_PATHS)!=0u;
     let dims = textureDimensions(receivers);
     let area = dims.x*dims.y;
     let capacity = arrayLength(&jobs.pixels);
     let size = probe_view.size_frame.xyz;
-    let history = capacity>=area*3u+size.x*size.y*size.z;
+    let steady = probe_view.previous[1].w;
+    let history = !transient_view && steady>0 && has_history(capacity,area);
     let index = area+2u*(id.x+id.y*dims.x);
+    // The blend pass tests the same clear sentinel before it can
+    // read an answer. Opaque holes must still clear their screen slot.
+    if sample.w==0x00800000u && probe_view.controls.x==0u {return;}
     let axes = textureLoad(directions,at,0);
-    let n = bitcast<vec3<f32>>(axes.xyz);
-    if probe_view.size_frame.x==0u || all(n==vec3<f32>(0.0)) || probe_view.controls.x==1u {
+    if all(axes.xyz==vec3<u32>(0u)) {
         if history {jobs.pixels[index+1u] = vec2<u32>(0u);}
         textureStore(answers,at,vec4<f32>(0.0));
         return;
     }
+    let n = bitcast<vec3<f32>>(axes.xyz);
     let p = bitcast<vec3<f32>>(sample.xyz);
+    if (sample.w & FORWARD_PATHS)!=0u {
+        let offset = water_record(at,n);
+        if offset!=0u {
+            let frame = diffuse_history[offset+2u].x;
+            let saved = diffuse_history[offset+1u];
+            let step = probe_step(probe_view,false);
+            let base = vec3<i32>(floor((p+n*step*0.56)/step-PROBE_CENTER));
+            if frame!=0u && frame+1u==probe_view.size_frame.w && (saved.y>>8u)==exact_axis(n)
+                && all(vec3<u32>(diffuse_history[offset],saved.x)==sample.xyz) && !band_changed(base,false,false) {
+                diffuse_history[offset+2u].x = probe_view.size_frame.w;
+                textureStore(answers,at,vec4<f32>(0.0,0.0,0.0,f32((saved.y&255u)+1u)));
+                return;
+            }
+        }
+    }
+    let record = energy_slot(at,sample.w);
+    if record!=0u {
+        let axis = exact_axis(n);
+        sample.w |= axis<<28u;
+        if axis!=0u && reuse_energy(at,p,n,sample,axes.w,index,area,record) {return;}
+        if !history {
+            diffuse_history[record].x = 0u;
+            diffuse_history[record+2u] = sample.xy;
+            diffuse_history[record+3u] = sample.zw;
+        }
+    }
+    if any(n!=vec3<f32>(0.0)) {sample.w |= receiver_mask(p,n);}
+    let empty = (sample.w & EMPTY_HEMISPHERE)!=0u;
+    if empty || probe_view.size_frame.x==0u || all(n==vec3<f32>(0.0)) || probe_view.controls.x==1u {
+        if history {jobs.pixels[index+1u] = vec2<u32>(0u);}
+        // A known empty result is resolved, unlike an uncovered sample.
+        textureStore(answers,at,vec4<f32>(0.0,0.0,0.0,select(0.0,-1.0,empty)));
+        return;
+    }
     let step = probe_step(probe_view,false);
     let code = sample.w >> 16u;
     let bias = vec3<i32>((vec3<u32>(code)>>vec3<u32>(0u,2u,4u)) & vec3<u32>(3u))-1;
@@ -71,8 +165,8 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     var visible = sample.w & 255u;
     var todo = (sample.w >> 8u) & 255u;
     var missed = 0u;
-    // Only exact triangle tests are reusable. Plane decisions, tags and
-    // current lighting come from this frame, including for a fixed eye.
+    // An invalidated answer can still have reusable exact segments.
+    // Recheck the plane decisions, tags and radiance for this footprint.
     var eligible = 0u;
     let rel = base-probe_minimum(probe_view,false);
     if history && todo!=0u && all(rel>=vec3<i32>(0)) && all(rel<vec3<i32>(size)) {
@@ -81,7 +175,7 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         let status = jobs.pixels[capacity-1u-cell];
         let center = probe_position(probe_view,base,false)+step*0.5;
         eligible = todo & octant_taps(status,p,center);
-        if eligible!=0u {
+        if eligible!=0u && steady>1 {
             let xy = jobs.pixels[index];
             let prior = jobs.pixels[index+1u];
             if all(vec3<u32>(xy,prior.x)==sample.xyz) && (prior.y>>16u)==code {
@@ -118,5 +212,9 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         jobs.pixels[index] = sample.xy;
         jobs.pixels[index+1u] = vec2<u32>(sample.z,(code<<16u) | (solved<<8u) | (visible & solved));
     }
-    resolve_support(at,p,n,axes.w,visible,missed,eligible,(sample.w & LOCAL_PROBES)!=0u);
+    if (sample.w & FORWARD_PATHS)!=0u && missed==0u {
+        publish_visibility(at,sample.xyz,n,visible);
+        return;
+    }
+    resolve_support(at,p,n,axes.w,visible,missed,eligible,(sample.w & LOCAL_PROBES)!=0u,record);
 }

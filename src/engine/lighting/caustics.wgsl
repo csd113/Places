@@ -22,6 +22,12 @@ fn caustic_volume(position: vec3<f32>, geometric_normal: vec3<f32>) -> u32 {
             cursor = node.links.x;
         }
     }
+    // Resolve overlap priority first. At the surface the depth fade is
+    // exactly zero, so no lamp needs an entry point or a mask sample.
+    if selected!=0u {
+        let body = caustics.nodes[selected-1u];
+        if body.min.w-position.y<=0.01 || body.params.x<=0.0 {return 0u;}
+    }
     return selected;
 }
 
@@ -32,7 +38,7 @@ fn caustic_modulation(position: vec3<f32>, selected: u32, dx: vec2<f32>, dy: vec
     if selected == 0u { return vec3<f32>(0.0); }
     let node = caustics.nodes[selected - 1u];
     let depth = node.min.w - position.y;
-    if (all(supported <= vec3<f32>(0.0)) || node.params.x <= 0.0) { return vec3<f32>(0.0); }
+    if (all(supported <= vec3<f32>(0.0))) { return vec3<f32>(0.0); }
     let edge_box = min(position.xz - node.min.xz, node.max.xz - position.xz);
     var edge = min(edge_box.x, edge_box.y);
     if (node.max.w > 0.0) { edge = node.max.w - distance(position.xz, (node.min.xz + node.max.xz) * 0.5); }

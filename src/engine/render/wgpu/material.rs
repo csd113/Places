@@ -533,6 +533,7 @@ pub struct WorldMaterials {
     per_draw: Vec<usize>,
     /// Only these materials can change reflection mode after installation.
     reflection_slots: Vec<usize>,
+    uses_cubes: bool,
     reflection_state: Option<(Option<usize>, bool, bool)>,
     animations: Vec<(
         usize,
@@ -800,6 +801,9 @@ impl WorldMaterials {
         }
         stats.materials = entries.len();
         Self {
+            uses_cubes: entries
+                .iter()
+                .any(|entry| entry.authored_reflection_mode == 1),
             entries,
             per_draw,
             reflection_slots,
@@ -807,6 +811,15 @@ impl WorldMaterials {
             animations,
             stats,
         }
+    }
+
+    /// Routing precedes material response. A routed probe can have no
+    /// actual consumer after eligibility is resolved. Include pool fallback
+    /// and off-camera surfaces to keep history ready on sudden re-entry.
+    /// GLB props, moving models and characters all use the plain reflection
+    /// mode in `GpuMaterial::model_with_fluorescence`.
+    pub(super) const fn uses_cubes(&self) -> bool {
+        self.uses_cubes
     }
 
     /// Capture shaders suppress reflections independently. Only a change to

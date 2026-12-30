@@ -7,6 +7,10 @@ use super::sources::{Emitter, LightId, LiveLight, Spotlight};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
 
+#[cfg(test)]
+#[path = "../tests/shadow_residency.rs"]
+mod tests;
+
 pub const FACES: u32 = 6;
 // A half-resolution cube packs its first four faces into one layer
 // and the remaining pair into another. Each layer has exactly one owner.
@@ -255,7 +259,7 @@ impl Projection {
 struct Entry {
     id: LightId,
     projection: Projection,
-    /// A pending set must never sample depth from the previous occupant.
+    /// Pending faces must never sample depth from the previous occupant.
     pending: u8,
     // A pending face without bounds requires an unconditional refresh.
     regions: [Option<Aabb>; 6],
@@ -267,9 +271,21 @@ struct Entry {
 pub struct Resident {
     pub layer: u32,
     pub projection: Projection,
+    /// Dirty faces withheld from both raster and probe sampling.
+    pub pending: u8,
+}
+
+impl Resident {
+    const fn readable(self) -> bool {
+        // Directional filters cross cascade boundaries. Cube projection
+        // selects exactly one guarded face before all its filtered taps.
+        self.pending == 0
+            || (self.projection.sun.is_none() && self.projection.faces() & !self.pending != 0)
+    }
 }
 
 pub struct Update {
+    pub source: usize,
     pub resident: Resident,
     pub mask: u8,
     pub regions: [Option<Aabb>; 6],
@@ -294,6 +310,71 @@ fn uses_atlas(light: &LiveLight) -> bool {
     light.id != LightId::Beam(Spotlight::Local)
         && !matches!(light.emitter, Emitter::Global(sun) if !sun.cast_shadows)
         && light.casts()
+}
+
+type DirtyArea = fn(Projection, u32, Aabb) -> u32;
+
+/// Charge a full attachment for pass overhead and the actual dirty area
+/// for depth work. Even tiny scissored updates therefore have a bounded
+/// cost in camera uploads and draw submissions.
+struct Refresh {
+    faces: u32,
+    work: u64,
+    layer: u64,
+    area: Option<DirtyArea>,
+}
+
+impl Refresh {
+    fn new(budget: Budget, limit: usize, area: Option<DirtyArea>) -> Self {
+        let count = u32::try_from(limit.min(budget.sets))
+            .unwrap_or_default()
+            .saturating_mul(FACES);
+        let layer = u64::from(budget.edge).pow(2);
+        Self {
+            faces: if area.is_some() {
+                budget.layers()
+            } else {
+                count
+            },
+            work: layer.saturating_mul(2).saturating_mul(u64::from(count)),
+            layer,
+            area,
+        }
+    }
+
+    fn reserve(&mut self, entry: &Entry) -> bool {
+        let count = entry.pending.count_ones();
+        let Some(left) = self.faces.checked_sub(count) else {
+            return false;
+        };
+        let overhead = self.layer.saturating_mul(u64::from(count));
+        if overhead > self.work {
+            return false;
+        }
+        let full = entry.projection.edge.saturating_pow(2);
+        let pixels = entry
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| entry.pending & (1 << index) != 0)
+            .map(|(index, region)| {
+                let cost = self.area.zip(*region).map_or(full, |(area, bounds)| {
+                    area(
+                        entry.projection,
+                        u32::try_from(index).unwrap_or_default(),
+                        bounds,
+                    )
+                });
+                u64::from(cost.min(full))
+            })
+            .sum::<u64>();
+        let Some(work) = self.work.checked_sub(overhead.saturating_add(pixels)) else {
+            return false;
+        };
+        self.faces = left;
+        self.work = work;
+        true
+    }
 }
 
 struct Candidate {
@@ -553,6 +634,7 @@ impl ShadowCache {
         eye: Vec3,
         frustum: &Frustum,
         changed: bool,
+        dirty_area: DirtyArea,
     ) -> bool {
         // With every requested set resident the camera can change only
         // directional projections. Under pressure keep ranking every frame.
@@ -565,23 +647,31 @@ impl ShadowCache {
         } else {
             self.budget.sets
         };
-        self.schedule(lights, eye, frustum, limit);
+        // Keep the original hard ceiling for the first fill and warm-up.
+        let area = self.initialized.then_some(dirty_area);
+        self.schedule(lights, eye, frustum, Refresh::new(self.budget, limit, area));
         true
     }
 
     /// Fill at most twelve faces per frame behind the visible atlas. Use the same
     /// invalidation and fairness rules so motion cannot resurrect stale depth.
     pub fn prefill(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum) -> bool {
-        self.schedule(lights, eye, frustum, 2);
-        self.assignments.iter().flatten().count() == self.candidates.len()
+        self.schedule(lights, eye, frustum, Refresh::new(self.budget, 2, None));
+        self.assignments
+            .iter()
+            .flatten()
+            .filter(|set| set.pending == 0)
+            .count()
+            == self.candidates.len()
     }
 
-    fn schedule(&mut self, lights: &[LiveLight], eye: Vec3, frustum: &Frustum, limit: usize) {
-        // One camera per drawn face. Several disjoint partial updates can
-        // share the cost of a full refresh without exceeding the upload.
-        let mut remaining = u32::try_from(limit.min(self.budget.sets))
-            .unwrap_or_default()
-            .saturating_mul(FACES);
+    fn schedule(
+        &mut self,
+        lights: &[LiveLight],
+        eye: Vec3,
+        frustum: &Frustum,
+        mut remaining: Refresh,
+    ) {
         self.assignments.clear();
         self.assignments.resize(lights.len(), None);
         self.updates.clear();
@@ -620,7 +710,7 @@ impl ShadowCache {
                 entry.pending = candidate.projection.faces();
                 entry.regions = [None; 6];
             }
-            let record = Resident {
+            let mut record = Resident {
                 layer: if compact {
                     self.budget
                         .layers()
@@ -629,20 +719,24 @@ impl ShadowCache {
                     slot.saturating_mul(FACES)
                 },
                 projection: entry.projection,
+                pending: 0,
             };
-            if entry.pending != 0 {
-                let Some(left) = remaining.checked_sub(entry.pending.count_ones()) else {
-                    entry.age = entry.age.saturating_add(1);
-                    continue;
-                };
-                remaining = left;
+            if entry.pending != 0 && remaining.reserve(entry) {
                 self.updates.push(Update {
+                    source: candidate.index,
                     resident: record,
                     mask: entry.pending,
                     regions: std::mem::take(&mut entry.regions),
                 });
                 entry.pending = 0;
                 entry.age = 0;
+            } else if entry.pending != 0 {
+                self.settled = false;
+                entry.age = entry.age.saturating_add(1);
+                record.pending = entry.pending;
+                if !record.readable() {
+                    continue;
+                }
             }
             if let Some(assignment) = self.assignments.get_mut(candidate.index) {
                 *assignment = Some(record);

@@ -15,6 +15,7 @@ pub struct Plan {
     pub(super) masks: u64,
     pub(super) header: Header,
     pub(super) capacity: usize,
+    pub(super) fixed_locals: u32,
     pub(super) limit: u64,
     /// Fixed world and alpha/emission tables can be shared by multiple presets.
     pub geometry: u64,
@@ -78,7 +79,7 @@ impl Plan {
             });
         let jobs = probes::job_bytes();
         let layers = u64::from(shadows.layers());
-        let cameras = layers.saturating_mul(super::super::world::CAMERA_UNIFORM_SIZE);
+        let cameras = camera_bytes(limits, layers)?;
         let profile = Profile::new(quality, rooms);
         let pool = profile.texture_size();
         let [near, far] = profile.cells();
@@ -147,6 +148,7 @@ impl Plan {
             masks,
             header,
             capacity,
+            fixed_locals: u32::try_from(local).map_err(|e| e.to_string())?,
             limit,
             geometry,
             targets,
@@ -159,4 +161,15 @@ impl Plan {
             .saturating_add(self.geometry)
             .saturating_add(self.staging)
     }
+}
+
+fn camera_bytes(limits: &wgpu::Limits, layers: u64) -> Result<u64, String> {
+    let stride = u64::from(super::shadows::CAMERA_STRIDE);
+    let cameras = layers.saturating_mul(stride);
+    if !stride.is_multiple_of(u64::from(limits.min_uniform_buffer_offset_alignment))
+        || cameras > u64::from(u32::MAX)
+    {
+        return Err("Shadow cameras exceed the dynamic uniform limits".into());
+    }
+    Ok(cameras)
 }

@@ -30,7 +30,6 @@ fn trace_mesh(ray: Ray, mesh: u32, instance: u32, blocker: bool) -> Hit {
         for (var i = 0u; i < a.w; i++) {
             let face = mesh + header.y + 4u * (b.w + i);
             let corner = trace_word(instance, face);
-            if corner.w == 1u { continue; }
             let e0 = trace_word(instance, face + 1u);
             let e1 = trace_word(instance, face + 2u);
             let tvw = ray_triangle(ray, bitcast<vec3<f32>>(corner.xyz),
@@ -59,8 +58,34 @@ struct RayBranch {
     tint: vec4<f32>,
 };
 
-fn closest_surface(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool) -> Hit {
-    return closest_mobile(ray,counts,skip_root,blocker,trace_mesh(ray,0u,0u,blocker));
+// Visibility links use a fixed interval and need no nearest-hit payload.
+// Keep the static walk independent of mesh selection and candidate writes.
+// Use exactly the same slab, barycentric and coverage predicates as trace_mesh.
+fn world_blocked(ray: Ray) -> bool {
+    if !ray_valid(ray) { return true; }
+    let parallel = abs(ray.direction) < vec3<f32>(1.0e-12);
+    let inv = 1.0 / select(ray.direction, vec3<f32>(1.0), parallel);
+    let header = world_geometry[0u];
+    var index = 0u;
+    while index < header.x {
+        let a = world_geometry[1u + index*2u];
+        let b = world_geometry[2u + index*2u];
+        let overlap = ray_box(bitcast<vec3<f32>>(a.xyz), bitcast<vec3<f32>>(b.xyz), ray, inv, parallel, ray.end);
+        let next = select(b.w, index + 1u, overlap || a.w != 0u);
+        if next <= index || next > header.x { return true; }
+        index = next;
+        if !overlap || a.w == 0u { continue; }
+        if b.w > header.z || a.w > header.z - b.w { return true; }
+        for (var i = 0u; i < a.w; i++) {
+            let face = header.y + 4u*(b.w + i);
+            let corner = world_geometry[face];
+            let hit = ray_triangle(ray, bitcast<vec3<f32>>(corner.xyz),
+                bitcast<vec3<f32>>(world_geometry[face + 1u].xyz),
+                bitcast<vec3<f32>>(world_geometry[face + 2u].xyz), ray.end);
+            if hit.x > 0.0 && ray_transmission(0u, 0u, corner.w, hit.yz, 1.0) <= 0.05 { return true; }
+        }
+    }
+    return false;
 }
 
 fn closest_mobile(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool, fixed: Hit) -> Hit {
@@ -91,17 +116,21 @@ fn closest_mobile(ray: Ray, counts: vec3<u32>, skip_root: u32, blocker: bool, fi
 
 // Blend transmission is evaluated in distance order; multiplying hits
 // encountered during traversal would also attenuate panes behind the surface.
-fn trace_scene(ray: Ray, counts: vec3<u32>, skip_root: u32) -> Hit {
-    return trace_with_first(ray,counts,skip_root,trace_mesh(ray,0u,0u,false));
-}
-
-fn trace_with_first(ray: Ray, counts: vec3<u32>, skip_root: u32, fixed: Hit) -> Hit {
+fn trace_with_first(ray: Ray, counts: vec3<u32>, fixed: Hit, opaque_ends_path: bool) -> Hit {
     var segment = ray;
     var transmission = 1.0;
     for (var layer = 0u; layer < 16u; layer++) {
         var static_hit=fixed;
         if layer>0u {static_hit=trace_mesh(segment,0u,0u,false);}
-        var hit = closest_mobile(segment,counts,skip_root,false,static_hit);
+        // Only a transmission query can ignore the identity of the nearest
+        // surface. When all mobile coverage is binary, an intervening hit
+        // can only leave this first static blocker in place or replace it
+        // with another fully opaque blocker. Never skip a partial layer.
+        if opaque_ends_path && static_hit.params.w==0.0 {return static_hit;}
+        // Beyond the final static layer, any opaque mobile blocker ends
+        // the transmission query. Keep full ordering through every pane.
+        let any_blocker = opaque_ends_path && static_hit.key.x==RAY_MISS;
+        var hit = closest_mobile(segment,counts,0u,any_blocker,static_hit);
         if hit.key.x == RAY_INVALID { return hit; }
         if hit.key.x == RAY_MISS || hit.params.w <= 0.0 {
             hit.params.w = transmission;

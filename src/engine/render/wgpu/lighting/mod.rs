@@ -5,6 +5,7 @@ mod clusters;
 mod plan;
 pub use plan::Plan;
 pub(super) mod probes;
+pub(super) mod receiver_history;
 pub(super) mod receivers;
 mod records;
 pub use probes::VIEW_BYTES;
@@ -26,10 +27,11 @@ use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 /// Pipelines outlive map-sized buffers. Cloning a wgpu handle keeps the
 /// native program and its inferred layout, without recompiling WGSL.
 pub struct Programs {
-    tile_clear: wgpu::RenderPipeline,
+    pub(super) tile_clear: wgpu::RenderPipeline,
     clusters: wgpu::ComputePipeline,
     probes: probes::Programs,
     pub(super) receivers: receivers::Programs,
+    pub(super) classify: wgpu::ComputePipeline,
 }
 
 impl Programs {
@@ -43,6 +45,7 @@ impl Programs {
             ),
             probes: probes::Programs::new(device),
             receivers: receivers::Programs::new(device),
+            classify: receiver_history::pipeline(device),
         }
     }
 }
@@ -93,7 +96,7 @@ pub struct Staged {
     clusters: clusters::Clusters,
     atlas: shadows::Atlas,
     cache: ShadowCache,
-    probes: probes::Probes,
+    probes: Box<probes::Probes>,
     plan: Plan,
 }
 
@@ -118,8 +121,15 @@ impl Staged {
             plan.grid.bytes,
             field.profile.texture_size(),
         );
-        let probes =
-            probes::Probes::new(device, field, geometry, &bindings, plan, &programs.probes);
+        // Keep the level's probe and motion state off the renderer's stack.
+        let probes = Box::new(probes::Probes::new(
+            device,
+            field,
+            geometry,
+            &bindings,
+            plan,
+            &programs.probes,
+        ));
         let atlas = shadows::Atlas::new(device, budget, &depth, &programs.tile_clear);
         let clusters = clusters::Clusters::new(
             device,
@@ -185,7 +195,7 @@ pub struct Lighting {
     pub bindings: Bindings,
     pub clusters: clusters::Clusters,
     pub atlas: shadows::Atlas,
-    pub probes: probes::Probes,
+    pub probes: Box<probes::Probes>,
     cache: ShadowCache,
     casters: shadows::Casters,
     warmup: Option<Warmup>,
@@ -439,7 +449,8 @@ impl Lighting {
             // A count change can remove the last member of a word or shift
             // the stride of every cell, even if the retained prefix is identical.
             self.clusters.invalidate(self.header.grid[3]);
-            self.probes.invalidate_membership(self.header.grid[3]);
+            self.probes.wake();
+            self.probes.sync_locals(self.header.counts[0]);
             queue.write_buffer(&self.bindings.lights, 0, bytemuck::bytes_of(&self.header));
         }
         Ok(())
@@ -497,6 +508,7 @@ impl Lighting {
             frame.eye,
             &frame.frustum,
             self.changed,
+            shadows::dirty_area,
         );
         // Probe hits sample the peer atlas, whose shadow-only actors are
         // absent from the fallback ray tree. A deferred draw changes that
@@ -508,6 +520,17 @@ impl Lighting {
             }
         }
         self.atlas.prepare(queue, &self.cache);
+        let fixed = self.sources.installed_counts().0;
+        self.probes.sync_depth(
+            self.cache
+                .updates
+                .iter()
+                .filter(|update| update.source < fixed)
+                .map(|update| (update.source, update.mask)),
+        );
+        if self.changed || !self.cache.updates.is_empty() {
+            self.probes.wake();
+        }
         let bytes = if scheduled || self.changed {
             self.changed = false;
             self.upload_records(queue)
@@ -525,6 +548,7 @@ impl Lighting {
 
     fn upload_records(&mut self, queue: &wgpu::Queue) -> u64 {
         let locals = self.sources.local_count();
+        let fixed = self.sources.installed_counts().0;
         let words = self.header.grid[3];
         let inputs = self
             .sources
@@ -539,12 +563,16 @@ impl Lighting {
             &mut self.records,
             inputs,
             |index, previous, next| {
+                self.probes.wake();
+                if index < fixed {
+                    self.probes.lamps_changed();
+                }
                 if index < locals {
                     if previous.screen_bounds() != next.screen_bounds() {
                         self.clusters.invalidate(words);
                     }
                     if previous.probe_bounds() != next.probe_bounds() {
-                        self.probes.invalidate_membership(words);
+                        self.probes.invalidate_membership(index);
                     }
                 }
             },

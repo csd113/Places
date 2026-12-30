@@ -1,10 +1,33 @@
-struct Updates {
-    view: ProbeView,
-    jobs: array<vec4<i32>,512>,
-};
 @group(0) @binding(0) var<uniform> updates: Updates;
 @group(0) @binding(1) var results: texture_2d<f32>;
 @group(0) @binding(2) var pool: texture_storage_2d<rgba16float,write>;
+
+// Last word of the first intersection page header. Only publication
+// writes this stamp. Every trace group in a dispatch sees the same value.
+struct Dependency { reserved: vec4<u32>, versions: vec3<u32>, changed: atomic<u32> };
+@group(0) @binding(3) var<storage,read_write> dependency: Dependency;
+
+fn publish_stability(tile: vec2<i32>, work: vec2<i32>, status: vec4<f32>, complete: bool) {
+    var stable = vec4<f32>(0.0);
+    var changed = complete;
+    if !complete {
+        stable = textureLoad(results,work+vec2<i32>(5,16),0);
+        let previous = textureLoad(results,work+vec2<i32>(6,16),0).x;
+        changed = previous!=status.x;
+        let phase = i32(max(0.0,status.w));
+        for (var c=0; c<3; c++) {
+            let old = textureLoad(results,work+vec2<i32>(8+c,17),0);
+            let current = textureLoad(results,work+vec2<i32>(c,16),0);
+            changed = changed || any(old!=current);
+            let prior = textureLoad(results,work+vec2<i32>(11+c,17),0);
+            let sample = textureLoad(results,work+vec2<i32>(phase,17+c),0);
+            if any(prior!=sample) {stable.w=0.0;}
+        }
+        if status.y!=0.0 || changed {stable.w=0.0;}
+    }
+    if changed {atomicMax(&dependency.changed,updates.view.size_frame.w);}
+    textureStore(pool,tile+vec2<i32>(5,0),stable);
+}
 
 // Each edge of the octahedron folds back on itself in reverse order.
 // Populate the guard texels here so a gather can cross a fold continuously.
@@ -29,6 +52,16 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>,@builtin(local_invocation_id)
     let status = textureLoad(results,work+vec2<i32>(4,16),0);
     let phase = u32(max(status.w,0.0));
     let complete = complete_probe(job.w);
+    if status.w == -2.0 {
+        if id.y==8u && id.x==3u {
+            let tag = textureLoad(results,work+vec2<i32>(3,16),0);
+            let phase_stamp = textureLoad(results,work+vec2<i32>(5,16),0).x;
+            textureStore(pool,tile+vec2<i32>(3,0),tag);
+            textureStore(pool,tile+vec2<i32>(4,0),vec4<f32>(status.xyz,phase_stamp));
+        }
+        return;
+    }
+    if id.y==8u && id.x==5u {publish_stability(tile,work,status,complete);}
     if id.y==8u && complete {
         // A caster or switch cannot use the old angular strata or a single
         // phase as a replacement. Publish the eight new strata together.

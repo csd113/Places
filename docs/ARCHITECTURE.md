@@ -286,7 +286,13 @@ resolution. The [local beam](../src/engine/render/wgpu/flashlight.rs)
 reuses depth while the projection and caster coverage hold.
 The peer beam also supplies depth to diffuse probes. Changes in that
 depth can refresh the beam's bounce while preserving visibility planes.
-Both probe grids retain world-space samples as the view moves.
+Both probe grids retain world-space samples as the view moves. The
+[lighting field](ENGINE.md#real-time-lighting) prioritizes jobs, and
+the GPU checks stored radiance and dependency changes before resting a
+site. The [probe shader](../src/engine/lighting/probe_radiance.wgsl)
+checks primary and bounce segments independently against accumulated
+rigid and posed motion. It sums installed lights in source order and
+can reuse the sum up to the first changing contribution.
 [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Characters and
 small props use the nearest probe neighbourhood on each grid. Structural
@@ -295,11 +301,18 @@ surfaces can seek additional support through openings. The
 static triangle searches and track the [rigid tree slots](../src/engine/lighting/transport/tracing/bodies.rs)
 referenced by cached paths. The
 [visibility cache](../src/engine/lighting/probe_paths.wgsl) tracks which
-individual paths can safely reuse an exact result. The main view and
-reflection captures can [evaluate neighbouring probes together](../src/engine/render/wgpu/lighting/receiver_support.wgsl).
-The main view reuses request storage. Captures reserve a bounded list
-without retaining history. Opaque shading reuses the receiver depth
-when the passes have matching coverage. The main eye shares its
+individual paths can safely reuse an exact result. Planar and cube
+captures consult the refreshed main triangle index. The
+[ray hierarchy](../src/engine/lighting/transport/bvh.rs) omits fully
+transmissive sheets while preserving the original surface indices.
+The main opaque pass records individual fine-grid paths once the
+view settles. Moving views still share triangle lists and can skip
+absent probe sites using a current mask for the cell. With spare
+memory on Apple silicon, the eye and planar capture can each reuse their
+own previous indirect result when the sampling footprint is unchanged.
+Water can retain fine-grid visibility while shading the current waves.
+Each view shares visibility decisions and depth between passes with
+matching coverage. The main eye shares its
 [transparent draw order](ENGINE.md#prepared-world-installation) across receiver,
 colour and emission passes. On Apple silicon, Metal can use
 a larger main-view index, smaller workgroups for the first pass and a
@@ -310,7 +323,11 @@ Shared geometry code matches [clipped grid edges](../src/engine/render/common/co
 splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)
 for drawing and lighting. The [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl)
 checks live geometry when smoothing conflicts with full shadow coverage
-at a contact.
+at a contact. The [receiver shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
+reuses only definitive outcomes for identical stationary receivers and
+stable light faces. The [shadow renderer](../src/engine/render/wgpu/lighting/shadows.rs)
+groups faces by layer and draws only within the dirty tiles. A pending
+cube face uses live geometry while its clean neighbours retain depth.
 The scheduler reserves capacity for overdue motion so that vacated areas
 recover during continuous activity. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
@@ -319,9 +336,12 @@ share the planar capture with mirrors and can use live environment probes.
 Common geometry groups water by height and recovers triangle membership
 from the prepared volume definitions and indexed mesh. The GPU upload
 keeps distinct wet and dry corners even on a shared edge. The renderer
-checks individual sheet bounds when choosing a visible reflection plane.
+checks individual sheet bounds when choosing a visible reflection plane
+and uses its padded footprint to cull draws in the reflected view.
 [Reflection routing](../src/engine/render/common/reflections.rs) keeps
 fixture and decal sheet indices separate from level material indices.
+The [post-processing pipeline](../src/engine/render/wgpu/postprocess.rs)
+can resolve the scene and composite the HUD in one pass before presentation.
 
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The

@@ -1,18 +1,65 @@
-// CPU alignment: seventeen 16-byte rows followed by a bounded list of updates.
+const BLEND_RECEIVER = 1u<<27u;
+
+// CPU alignment: twenty-six 16-byte rows followed by a bounded list of updates.
 struct ProbeView {
     size_frame: vec4<u32>,
     outer_size: vec4<u32>,
     support: array<array<vec4<f32>,2>,2>,
-    near_min: vec4<i32>,
-    far_min: vec4<i32>,
+    sites: array<vec4<f32>,2>,
+    near_min: vec3<i32>,
+    fixed_locals: u32,
+    far_min: vec3<i32>,
+    clustered: u32,
+    geometry_version: u32,
+    lamp_version: u32,
+    binary_mobile: u32,
+    switch_pages: u32,
+    pose_sweep: array<vec4<f32>,2>,
+    dirty_faces: array<vec4<u32>,4>,
     spacing: vec4<f32>,
     sky: vec4<f32>,
     region: vec4<f32>,
     counts: vec4<u32>,
     controls: vec4<u32>,
     reflections: array<vec4<f32>, 2>,
+    // Previous origins. Near w permits diffuse validation. Far w selects
+    // moving (0), replace endpoints (1) or validate exact keys (2).
+    // A wrapped frame stamp disables these caches (-1).
     previous: array<vec4<i32>, 2>,
 };
+
+struct Updates {
+    view: ProbeView,
+    jobs: array<vec4<i32>,512>,
+};
+
+// Bits follow probe_corner's x/y/z ordering. A band has exactly two
+// choices on each axis, including when it extends one cell on both sides.
+fn active_corners(probe_view: ProbeView, base: vec3<i32>, step: vec3<f32>, group: u32) -> u32 {
+    let extended = vec3<u32>(group)==vec3<u32>(2u,3u,4u);
+    let shift = select(vec3<i32>(0),vec3<i32>(1),extended);
+    let a = (vec3<f32>(base-shift)+PROBE_CENTER)*step;
+    let b = (vec3<f32>(base+1+shift)+PROBE_CENTER)*step;
+    let low = probe_view.sites[0].xyz;
+    let high = probe_view.sites[1].xyz;
+    let first = select(vec3<u32>(0u),vec3<u32>(0x55u,0x33u,0x0fu),(a>=low)&(a<=high));
+    let last = select(vec3<u32>(0u),vec3<u32>(0xaau,0xccu,0xf0u),(b>=low)&(b<=high));
+    let axes = first | last;
+    return axes.x & axes.y & axes.z;
+}
+
+// A noncardinal receiver must use its original full-precision normal.
+fn exact_axis(n: vec3<f32>) -> u32 {
+    if abs(n.x)==1.0 && all(n.yz==vec2<f32>(0.0)) {return select(1u,2u,n.x>0.0);}
+    if abs(n.y)==1.0 && all(n.xz==vec2<f32>(0.0)) {return select(3u,4u,n.y>0.0);}
+    if abs(n.z)==1.0 && all(n.xy==vec2<f32>(0.0)) {return select(5u,6u,n.z>0.0);}
+    return 0u;
+}
+
+fn updated_faces(view: ProbeView, index: u32) -> u32 {
+    let word = view.dirty_faces[(index>>4u)&3u][(index>>2u)&3u];
+    return (word>>((index&3u)*8u))&63u;
+}
 
 const PROBE_CENTER: vec3<f32> = vec3<f32>(0.43,0.51,0.57);
 

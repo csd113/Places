@@ -54,6 +54,7 @@ impl Branch {
 
 #[derive(Default)]
 pub struct Tree {
+    pub has_blend: bool,
     pub branches: Vec<Branch>,
     leaves: Vec<(Weak<TransportScene>, usize)>,
     changed: Vec<bool>,
@@ -128,6 +129,7 @@ impl Tree {
             return Err("Rigid ray tree exceeds storage limit".into());
         }
         let mut next = Self {
+            has_blend: false,
             branches: Vec::with_capacity(nodes),
             leaves: Vec::with_capacity(instances.len()),
             changed: vec![true; nodes],
@@ -145,6 +147,7 @@ impl Tree {
                     let mesh = body.mesh.trace_mesh(limit.saturating_sub(used))?;
                     rows.try_reserve(mesh.rows.len())
                         .map_err(|error| error.to_string())?;
+                    next.has_blend |= mesh.has_blend;
                     rows.extend(mesh.rows);
                     *slot.insert(first)
                 }

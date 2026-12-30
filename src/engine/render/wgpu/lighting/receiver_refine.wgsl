@@ -1,4 +1,7 @@
 const PRIMARY_LOOKUP = false;
+// A single lane can run the same ordered sampler directly. On Apple
+// GPUs the cross-lane reductions cost more than they save on wide bands.
+override separate_support: bool = true;
 @group(0) @binding(10) var<storage,read_write> jobs: Queue;
 
 @compute @workgroup_size(64)
@@ -43,9 +46,13 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             jobs.pixels[index].y = history | (remember<<8u) | (visible & remember);
         }
     }
+    if (sample.w & FORWARD_PATHS)!=0u {
+        publish_visibility(at,sample.xyz,n,visible);
+        return;
+    }
     let local_only = (sample.w & LOCAL_PROBES)!=0u;
     let area = width*textureDimensions(receivers).y;
-    if !local_only && arrayLength(&jobs.pixels)>area && (mode<4u || mode>6u) {
+    if separate_support && !local_only && arrayLength(&jobs.pixels)>area && (mode<4u || mode>6u) {
         // Without misses the primary pass already tried this exact mask.
         // Partial coverage always needs the support pass for the blend.
         if (job.y & 0xff00u)!=0u && probe_coverage(p,false)>=1.0 {
@@ -70,6 +77,12 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     }
     // Diagnostics, overflow and other views retain the serial sampler.
     let response = masked_indirect(p,n,m,select(visible,256u,mode==6u),local_only);
+    let record = energy_slot(at,sample.w);
+    if record!=0u {
+        var guide = 1u;
+        if sampled_guide.w!=0 {guide = support_cell(sampled_guide.xyz,false)+2u;}
+        if guide<=65535u {save_energy(record,response.energy,axes.w,guide);}
+    }
     var answer = vec4<f32>(response.energy,-1.0);
     if mode>=4u && mode<=6u {
         answer = vec4<f32>(response.valid,response.age,response.failures,-1.0-response.weight);

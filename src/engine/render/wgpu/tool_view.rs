@@ -354,6 +354,7 @@ impl WgpuRenderer {
             &mut pass,
             WorldEncodeInputs {
                 handheld: false,
+                visibility: None,
                 refraction: false,
                 geometry: world,
                 textures,

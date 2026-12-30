@@ -15,32 +15,70 @@ fn probe_direction(index: vec2<u32>, jitter: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(point*inv,inv*inv*inv);
 }
 
-// Only the immutable intersection survives across frames. The switch
-// scratch is separate. It lasts just until the second pass of the same
-// submission, with identical rigid transforms, pose data and materials.
-// World hits always have mesh and instance zero. Use those two words
-// for the immutable part of the later bounce from that very surface.
-struct FixedHit {
-    params: vec4<f32>,
-    row: u32,
-    surface: u32,
-    bounce: vec2<f32>,
-};
+// Each lane keeps one full-precision hit. Store the ordered result on
+// stable links. Through refitted geometry, keep only the static hit and
+// the static part of the bounce path. Neither needs the other record.
+const FIXED_PATH = -2.0;
+// An unobstructed opaque world hit can represent both records. The
+// stored negative transmission is impossible on a ray. The mesh and
+// instance are both zero, leaving two words for the static bounce.
+const WORLD_PATH = -1.0;
 struct ProbeIntersections {
     key: vec4<i32>,
     touched: atomic<u32>,
-    hits: array<FixedHit,64>,
-    switched: array<Hit,64>,
-    // Unattenuated primary radiance and neighbour transmission. Both
-    // are invariant between the switch prepass and its second bounce.
+    geometry_version: u32,
+    lamp_version: u32,
+    last_change: atomic<u32>,
+    hits: array<Hit,64>,
+    // Fixed prefix RGB and neighbour transmission (-1 if untested), or the static
+    // bounce pair in xy with FIXED_PATH in w. Switch scratch only uses
+    // the first form and stores the whole primary radiance in RGB.
     primary_path: array<vec4<f32>,64>,
 };
 @group(0) @binding(13) var<storage,read_write> visible_hits: array<ProbeIntersections>;
+const NEW_PAGE = 1u;
+const STATIC_HIT = 2u;
+const FULL_HIT = 3u;
+const FIXED_LIGHTS = 4u;
 var<workgroup> grant: u32;
 var<workgroup> claimed_page: u32;
+var<workgroup> resting: u32;
 
-fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32,
-                      bounce: ptr<function,vec2<f32>>) -> Hit {
+// Compare actual half-float stores in publish, including the stratum
+// separately from the re-summed lobe. An unchanged lobe alone is not
+// evidence that a later phase will also be unchanged.
+fn stage_history(tile: vec2<i32>, work: vec2<i32>, phase: u32, prior: vec4<f32>,
+                 tag: vec4<f32>, job: vec4<i32>) {
+    let view = updates.view;
+    let changed = atomicLoad(&visible_hits[0].last_change);
+    // Eleven-bit integers are exact in the half-float pool.
+    let stamp = vec3<f32>(vec3<u32>(changed&2047u,(changed>>11u)&2047u,changed>>22u));
+    let before = textureLoad(history,tile+vec2<i32>(5,0),0);
+    let stationary = changed<view.size_frame.w && (job.w & ~1)==0 &&
+        all(tag.xyz==probe_tag(job.xyz)) && prior.y==0.0 && view.controls.x==0u;
+    let valid = tag.w>0.0 && prior.x>0.0 && prior.z>=8.0;
+    let embedded = tag.w==0.0 && prior.x==0.0 && prior.z==1.0;
+    let same = stationary && (valid || embedded) && all(before.xyz==stamp);
+    if same && before.w>=8.0 {
+        // Preserve diagnostic age, the rotating phase and the next update.
+        resting=1u;
+        let next = select(prior.z+1.0,8.0,prior.z>=15.0);
+        textureStore(results,work+vec2<i32>(3,16),vec4<f32>(tag.xyz,probe_stamp(view)*prior.x));
+        textureStore(results,work+vec2<i32>(4,16),vec4<f32>(prior.xy,select(next,prior.z,embedded),-2.0));
+        textureStore(results,work+vec2<i32>(5,16),vec4<f32>(select(f32(phase),prior.w,embedded)));
+        return;
+    }
+    let count = select(0.0,before.w,same);
+    let tested = select(0.0,count+1.0,stationary && (valid || embedded));
+    textureStore(results,work+vec2<i32>(5,16),vec4<f32>(stamp,tested));
+    textureStore(results,work+vec2<i32>(6,16),vec4<f32>(prior.x));
+    for (var c=0; c<3; c++) {
+        textureStore(results,work+vec2<i32>(8+c,17),textureLoad(history,tile+vec2<i32>(c,0),0));
+        textureStore(results,work+vec2<i32>(11+c,17),textureLoad(history,tile+probe_stratum(i32(phase),c),0));
+    }
+}
+
+fn claim_intersections(ray: Ray, job: vec4<i32>, phase: u32, lane: u32) {
     let key = vec4<i32>(job.xyz,i32(phase+1u) | ((job.w&1)<<4u) | select(0,32,ray.end>28.0));
     let words = vec4<u32>(key);
     let hash = (words.x*0x8da6b343u)^(words.y*0xd8163841u)^(words.z*0xcb1ab31fu)^(words.w*0x9e3779b9u);
@@ -51,12 +89,15 @@ fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32,
         // Nearby sites repeatedly compete for pages while bodies move.
         // An odd stride visits distinct pages. Prefer a possible match
         // over the oldest available page, then claim just the winner.
-        let stride = (mixed>>8u)|1u;
+        let capacity = arrayLength(&visible_hits);
+        let start = mixed % capacity;
+        let stride = (mixed>>13u)|1u;
         var oldest = 0u;
         var page = 0u;
         var before = 0u;
-        for (var j=0u; j<8u; j++) {
-            let index = ((mixed>>20u)+j*stride)&4095u;
+        for (var j=0u; j<16u; j++) {
+            let index = (start+j*stride)%capacity;
+            if index<updates.view.switch_pages {continue;}
             let old = atomicLoad(&visible_hits[index].touched);
             let age = (stamp-old)&65535u;
             if age==0u {continue;}
@@ -73,19 +114,24 @@ fn first_intersection(ray: Ray, job: vec4<i32>, phase: u32, lane: u32,
         if oldest>0u {
             let claim = atomicCompareExchangeWeak(&visible_hits[page].touched,before,hint|stamp);
             if claim.exchanged {
-                grant = select(1u,2u,all(visible_hits[page].key==key));
+                let geometry = updates.view.geometry_version;
+                let lamps = updates.view.lamp_version;
+                grant = NEW_PAGE;
+                if all(visible_hits[page].key==key) {
+                    grant = STATIC_HIT;
+                    if geometry!=0u && visible_hits[page].geometry_version==geometry {
+                        grant = FULL_HIT;
+                        if lamps!=0u && visible_hits[page].lamp_version==lamps {grant = FIXED_LIGHTS;}
+                    }
+                }
                 claimed_page = page;
                 visible_hits[page].key = key;
+                visible_hits[page].geometry_version = geometry;
+                visible_hits[page].lamp_version = lamps;
             }
         }
     }
     workgroupBarrier();
-    if grant==2u {
-        let stored=visible_hits[claimed_page].hits[lane];
-        *bounce=stored.bounce;
-        return Hit(stored.params,vec4<u32>(stored.row,0u,0u,stored.surface));
-    }
-    return trace_mesh(ray,0u,0u,false);
 }
 
 @compute @workgroup_size(64)
@@ -120,6 +166,10 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     // circuits. Converged, stationary lighting cannot drift with the frame.
     let count = select(u32(prior.z),0u,reset);
     let phase = select(select(count & 7u,1u+lane_group%7u,extra),group.y,prepass);
+    if !complete {
+        if lane==0u {stage_history(tile,work,phase,prior,tag,job);}
+        if workgroupUniformLoad(&resting)!=0u {return;}
+    }
     var jitter = (fract(vec2<f32>(0.7548777,0.5698403)*f32(phase)+0.5)-0.5)*0.72;
     if phase>=1u && phase<=4u {
         jitter = vec2<f32>(probe_subcell(phase))*0.5-0.25;
@@ -135,15 +185,64 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
     let write_plane = (phase>=1u && phase<=4u && (!complete || republish || rebuild))
         || (missing && !complete);
     var primary_path = vec4<f32>(0.0,0.0,0.0,-1.0);
+    var lamps = vec3<f32>(0.0);
+    var prefix = 0u;
     var hit: Hit;
     var fixed: Hit;
     var saved = vec2<f32>(0.0);
+    var reused = false;
+    var static_only = false;
+    var shared_hit = false;
     if switching && !prepass {
-        hit = visible_hits[page].switched[lane];
+        hit = visible_hits[page].hits[lane];
         primary_path = visible_hits[page].primary_path[lane];
     } else {
-        fixed=first_intersection(ray,job,phase,lane,&saved);
-        hit = trace_with_first(ray,view.counts.xyz,0u,fixed);
+        claim_intersections(ray,job,phase,lane);
+        var have_fixed = false;
+        if grant>=STATIC_HIT {
+            var stored = visible_hits[claimed_page].hits[lane];
+            let path = visible_hits[claimed_page].primary_path[lane];
+            // A resolved hit already accounts for every transmitting
+            // layer up to it. Changes behind that endpoint cannot affect
+            // the prefix. Misses still cover the entire ray, including sky.
+            let segment = Ray(ray.origin,ray.start,ray.direction,stored.params.x);
+            static_only = view.geometry_version==0u || crosses_refit(segment);
+            if stored.params.w==WORLD_PATH {
+                saved=bitcast<vec2<f32>>(stored.key.yz);
+                stored.key=vec4<u32>(stored.key.x,0u,0u,stored.key.w);
+                stored.params.w=1.0;
+                fixed=stored;
+                fixed.params.w=0.0;
+                // Restore the world tie-breaker only if the nearest hit
+                // must be found again using this static intersection.
+                if grant<FULL_HIT || static_only {fixed.key.w=world_geometry[stored.key.x+1u].w;}
+                have_fixed=true;
+                shared_hit=true;
+            }
+            if path.w==FIXED_PATH {
+                fixed=stored;
+                saved=path.xy;
+                have_fixed=true;
+            } else if grant>=FULL_HIT && !static_only && stored.key.x!=RAY_INVALID {
+                hit=stored;
+                primary_path.w = path.w;
+                if grant==FIXED_LIGHTS {
+                    lamps=path.xyz;
+                    prefix=stored.key.w;
+                }
+                reused=true;
+            }
+        }
+        if !reused {
+            if !have_fixed {fixed=trace_mesh(ray,0u,0u,false);}
+            hit=trace_with_first(ray,view.counts.xyz,fixed,false);
+            if grant!=0u {
+                let segment = Ray(ray.origin,ray.start,ray.direction,hit.params.x);
+                static_only = view.geometry_version==0u || crosses_refit(segment);
+            }
+            shared_hit = grant!=0u && fixed.key.z==0u && fixed.params.w==0.0 &&
+                hit.params.w==1.0 && all(hit.key==fixed.key) && all(hit.params.xyz==fixed.params.xyz);
+        }
     }
     var incoming: Incident;
     var plane = vec3<f32>(0.0);
@@ -165,27 +264,42 @@ fn trace_probes(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups
         let position = point + direction.xyz*hit.params.x;
         // Only the neighbour field changes after the switch publication.
         // Recheck its validity even if we can reuse the exact segment.
-        let same = grant!=0u && all(hit.key==fixed.key) && all(hit.params.xyz==fixed.params.xyz);
-        var bounce = select(vec2<f32>(0.0),saved,same);
+        var bounce = select(vec2<f32>(0.0),saved,shared_hit);
         if !switching || prepass {
-            primary_path = vec4<f32>(primary_radiance(surface,position),-1.0);
+            let radiance = primary_radiance(surface,position,&prefix,&lamps);
+            primary_path = vec4<f32>(radiance,primary_path.w);
         }
         incoming = Incident(primary_path.xyz,primary_path.xyz);
         if !power || complete {
             var transmission = primary_path.w;
             incoming.total += min(surface.albedo,vec3<f32>(0.86))*
-                previous_bounce(position,surface,outer,&transmission,&bounce);
+                previous_bounce(position,surface,outer,&transmission,&bounce,reused);
             primary_path.w = transmission;
         }
-        if same {saved=bounce;}
+        if shared_hit {saved=bounce;}
         incoming.primary *= hit.params.w;
         incoming.total *= hit.params.w;
     }
-    if grant!=0u {
-        visible_hits[claimed_page].hits[lane]=FixedHit(fixed.params,fixed.key.x,fixed.key.w,saved);
+    if static_only {
+        visible_hits[claimed_page].hits[lane]=fixed;
+        visible_hits[claimed_page].primary_path[lane]=vec4<f32>(saved,0.0,FIXED_PATH);
+    } else if grant!=0u {
+        var stored=hit;
+        // Surface id breaks ties during traversal only. A resolved
+        // intersection uses the word for the first live lamp instead.
+        stored.key.w=prefix;
+        if shared_hit {
+            stored.params.w=WORLD_PATH;
+            stored.key=vec4<u32>(hit.key.x,bitcast<vec2<u32>>(saved),prefix);
+        }
+        visible_hits[claimed_page].hits[lane]=stored;
+        visible_hits[claimed_page].primary_path[lane]=vec4<f32>(lamps,primary_path.w);
     }
     if switching && prepass {
-        visible_hits[page].switched[lane] = hit;
+        // Invalidate the old page key before borrowing these records.
+        // All valid keys have a nonzero phase in the fourth component.
+        if lane==0u {visible_hits[page].key=vec4<i32>(0);}
+        visible_hits[page].hits[lane] = hit;
         visible_hits[page].primary_path[lane] = primary_path;
     }
     if !all(abs(incoming.total)<vec3<f32>(1.0e6)) {

@@ -1,13 +1,12 @@
 //! Shadow layers with guarded full-size faces or 2×2 half-size tiles.
 //! Every pass uses the normal geometry, including off-camera casters.
 
-use glam::{Mat4, UVec2, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 
 use super::super::character::WgpuCharacters;
 use super::super::gpu_timing::GpuTimer;
 use super::super::world::{
-    CAMERA_UNIFORM_SIZE, CameraUniform, WorldEncodeInputs, WorldFrame, WorldPipeline,
-    clip_correction, projected_region,
+    CameraUniform, WorldEncodeInputs, WorldFrame, WorldPipeline, clip_correction, projected_region,
 };
 use crate::engine::lighting::shadows::{
     Budget, GUARD, NEAR, Projection, SUN_DEPTH, ShadowCache, sun_frame, sun_tile,
@@ -285,6 +284,15 @@ pub(super) fn tile_clear(device: &wgpu::Device) -> wgpu::RenderPipeline {
     })
 }
 
+/// Use the actual padded viewport restriction when pricing a pending
+/// update. Full redraws are priced directly by the scheduler.
+pub(super) fn dirty_area(projection: Projection, face: u32, bounds: Aabb) -> u32 {
+    let mut frame = view(projection, face);
+    let size = DrawableSize::new(projection.edge, projection.edge);
+    let extent = restrict_face(&mut frame, size, bounds).map_or(size, |(_, extent)| extent);
+    extent.width.saturating_mul(extent.height)
+}
+
 // Keep the exact same depth projection and viewport. Only the broad-phase
 // draw culling and the subrectangle cleared and written by the GPU change.
 #[expect(
@@ -307,17 +315,7 @@ fn restrict_face(
     if extent == size {
         return None;
     }
-    // Guard the cull by an additional two texels on each side. The Y
-    // axis increases down the viewport and up in clip space.
-    let dims = UVec2::new(size.width, size.height).as_vec2();
-    let pixels = UVec2::new(extent.width, extent.height).as_vec2();
-    let center = (UVec2::from_array(origin).as_vec2() * 2.0 + pixels) / dims - Vec2::ONE;
-    let scale = dims / (pixels + Vec2::splat(4.0));
-    let shift = Vec2::new(-center.x, center.y) * scale;
-    let mut crop = Mat4::from_scale(scale.extend(1.0));
-    crop.w_axis = shift.extend(0.0).extend(1.0);
-    frame.frustum =
-        Frustum::from_view_projection(&(crop * frame.view_projection), DepthRange::ZeroToOne);
+    frame.restrict_culling(size, (origin, extent));
     Some((origin, extent))
 }
 
@@ -330,11 +328,28 @@ struct Face {
     clear: Option<([u32; 2], DrawableSize)>,
 }
 
+// The device requests WebGPU's portable dynamic uniform alignment.
+// Include padding in the upload stride and in lighting admission.
+pub(super) const CAMERA_STRIDE: u32 = 256;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct CameraSlot {
+    camera: CameraUniform,
+    padding: [[u32; 4]; 10],
+}
+
+const _: () = assert!(
+    size_of::<CameraSlot>() == 256,
+    "Camera slot must match the dynamic stride"
+);
+
 pub struct Atlas {
     clear_tile: wgpu::RenderPipeline,
     views: Vec<wgpu::TextureView>,
     cameras: wgpu::Buffer,
-    uniforms: Vec<CameraUniform>,
+    uniforms: Vec<CameraSlot>,
+    camera_group: std::sync::OnceLock<wgpu::BindGroup>,
     #[cfg(feature = "visual-diagnostics")]
     pub(super) last_upload: u64,
     faces: Vec<Face>,
@@ -359,8 +374,8 @@ impl Atlas {
             .collect();
         let cameras = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lighting-shadow-cameras"),
-            size: u64::from(budget.layers()).saturating_mul(CAMERA_UNIFORM_SIZE),
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            size: u64::from(budget.layers()).saturating_mul(u64::from(CAMERA_STRIDE)),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -368,6 +383,7 @@ impl Atlas {
             views,
             cameras,
             uniforms: Vec::new(),
+            camera_group: std::sync::OnceLock::new(),
             #[cfg(feature = "visual-diagnostics")]
             last_upload: 0,
             faces: Vec::new(),
@@ -406,10 +422,10 @@ impl Atlas {
                 });
             }
         }
-        let cameras = self
-            .faces
-            .iter()
-            .map(|face| CameraUniform::new(face.frame.view_projection, face.frame.eye));
+        let cameras = self.faces.iter().map(|face| CameraSlot {
+            camera: CameraUniform::new(face.frame.view_projection, face.frame.eye),
+            padding: [[0; 4]; 10],
+        });
         let uploaded = super::sync_records(
             queue,
             &self.cameras,
@@ -426,8 +442,16 @@ impl Atlas {
         let _ = uploaded;
     }
 
+    pub fn cull(&mut self, occluders: &mut crate::engine::render::common::occlusion::Occluders) {
+        for face in &mut self.faces {
+            face.frame.occlusion =
+                occluders.shadow_view(face.frame.view_projection, face.edge, !face.handheld);
+        }
+    }
+
     pub fn encode(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         timer: &GpuTimer,
         pipeline: &WorldPipeline,
@@ -439,21 +463,28 @@ impl Atlas {
         let start = timer.pass_checkpoint();
         let writes = timer.pass_writes("shadows");
         let mut draws = 0_usize;
-        for (index, face) in self.faces.iter().enumerate() {
-            let Some(target) = usize::try_from(face.layer)
+        let camera_group = self
+            .camera_group
+            .get_or_init(|| pipeline.shadow_cameras(device, &self.cameras));
+        let mut face_index = 0_usize;
+        // The scheduler emits consecutive faces of each layer in tile
+        // order. Only the first tile can request an attachment clear.
+        for layer in self.faces.chunk_by(|a, b| a.layer == b.layer) {
+            let Some(head) = layer.first() else {
+                continue;
+            };
+            let first = face_index == 0;
+            let mut offset = u32::try_from(face_index)
+                .unwrap_or_default()
+                .saturating_mul(CAMERA_STRIDE);
+            face_index = face_index.saturating_add(layer.len());
+            let Some(target) = usize::try_from(head.layer)
                 .ok()
                 .and_then(|slot| self.views.get(slot))
             else {
                 continue;
             };
-            // Queue writes would replace every pass's camera with the last
-            // face. Copy from the upload batch in command order instead.
-            let offset = u64::try_from(index)
-                .unwrap_or_default()
-                .saturating_mul(CAMERA_UNIFORM_SIZE);
-            pipeline.copy_camera(encoder, &self.cameras, offset);
-            let first = index == 0;
-            let last = index.saturating_add(1) == self.faces.len();
+            let last = face_index == self.faces.len();
             let timestamp_writes = writes.as_ref().filter(|_| first || last).map(|pair| {
                 wgpu::RenderPassTimestampWrites {
                     query_set: pair.query_set,
@@ -469,7 +500,7 @@ impl Atlas {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: target,
                     depth_ops: Some(wgpu::Operations {
-                        load: if face.tile == 0 && face.clear.is_none() {
+                        load: if head.tile == 0 && head.clear.is_none() {
                             wgpu::LoadOp::Clear(1.0)
                         } else {
                             wgpu::LoadOp::Load
@@ -482,30 +513,39 @@ impl Atlas {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let edge = u16::try_from(face.edge).unwrap_or(1);
-            let x = if face.tile & 1 == 0 { 0 } else { edge };
-            let y = if face.tile & 2 == 0 { 0 } else { edge };
-            pass.set_viewport(x.into(), y.into(), edge.into(), edge.into(), 0.0, 1.0);
-            if let Some(([left, top], size)) = face.clear {
+            for face in layer {
+                let edge = u16::try_from(face.edge).unwrap_or(1);
+                let x = if face.tile & 1 == 0 { 0 } else { edge };
+                let y = if face.tile & 2 == 0 { 0 } else { edge };
+                pass.set_viewport(x.into(), y.into(), edge.into(), edge.into(), 0.0, 1.0);
+                // A partial tile may precede a full one in this same pass.
+                let ([left, top], size) = face
+                    .clear
+                    .unwrap_or_else(|| ([0, 0], DrawableSize::new(face.edge, face.edge)));
                 pass.set_scissor_rect(
                     u32::from(x).saturating_add(left),
                     u32::from(y).saturating_add(top),
                     size.width,
                     size.height,
                 );
-                pass.set_pipeline(&self.clear_tile);
-                pass.draw(0..3, 0..1);
-                draws = draws.saturating_add(1);
+                if face.clear.is_some() {
+                    pass.set_pipeline(&self.clear_tile);
+                    pass.draw(0..3, 0..1);
+                    draws = draws.saturating_add(1);
+                }
+                let totals = pipeline.encode_shadow_face(
+                    &mut pass,
+                    WorldEncodeInputs {
+                        frame: &face.frame,
+                        handheld: face.handheld,
+                        ..inputs
+                    },
+                    camera_group,
+                    offset,
+                );
+                offset = offset.saturating_add(CAMERA_STRIDE);
+                draws = draws.saturating_add(totals.draw_calls);
             }
-            let totals = pipeline.encode(
-                &mut pass,
-                WorldEncodeInputs {
-                    frame: &face.frame,
-                    handheld: face.handheld,
-                    ..inputs
-                },
-            );
-            draws = draws.saturating_add(totals.draw_calls);
         }
         timer.record_pass_draws(start, draws);
         draws

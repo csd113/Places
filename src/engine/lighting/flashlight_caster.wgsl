@@ -1,10 +1,5 @@
-// Material coverage for the flashlight visibility-only pass. The render entry
-// points supply opacity or sampled alpha; they do not decide who blocks.
-
-fn flashlight_discard_opaque(opacity: f32) -> bool {
-    return opacity < 0.5;
-}
-
+// Only textured coverage needs a fragment stage. Opaque character
+// fades are checked against the uploaded opacity before the draw.
 fn flashlight_discard_cutout(alpha: f32, cutoff: f32) -> bool {
     return alpha < cutoff;
 }

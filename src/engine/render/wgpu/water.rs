@@ -11,7 +11,8 @@ use crate::engine::lighting::reflections::{NearestPlane, ReflectionRouting};
 use crate::engine::render::common::dynamic::{DynamicId, WaterMotion};
 use crate::engine::spatial::Aabb;
 
-use super::refraction::Surface;
+use super::refraction::{CopyRegion, PoolFootprint, Surface, planar_capture_region};
+use crate::engine::render::DrawableSize;
 
 pub const MAX_RIPPLES: usize = 8;
 const LIFETIME: f32 = 2.8;
@@ -84,6 +85,7 @@ pub struct Interactions {
     volumes: WaterVolumes,
     surfaces: Vec<WaterSurface>,
     visible_bounds: Option<Aabb>,
+    pub(super) pool: PoolFootprint,
     tracks: HashMap<DynamicId, Track>,
     ripples: Vec<Ripple>,
     player: Option<Aabb>,
@@ -147,6 +149,11 @@ impl Interactions {
     pub(super) fn install_surfaces(&mut self, surfaces: Vec<WaterSurface>) {
         self.surfaces = surfaces;
         self.visible_bounds = None;
+        self.pool = PoolFootprint::default();
+    }
+
+    pub(super) const fn has_surfaces(&self) -> bool {
+        !self.surfaces.is_empty()
     }
 
     /// Clip each installed triangle once. All visible water contributes to
@@ -155,11 +162,13 @@ impl Interactions {
         &mut self,
         frame: &super::world::WorldFrame,
         routing: Option<&ReflectionRouting>,
+        capture_size: DrawableSize,
     ) -> (Option<Aabb>, Option<usize>) {
         let mut nearest = NearestPlane::default();
         self.visible_bounds = None;
+        self.pool = PoolFootprint::default();
         for member in &self.surfaces {
-            let Some(bounds) = member.surface.visible_bounds(frame) else {
+            let Some((bounds, clipped)) = member.surface.visible(frame) else {
                 continue;
             };
             self.visible_bounds = Some(
@@ -172,9 +181,29 @@ impl Interactions {
                 && plane.pool
             {
                 nearest.consider(index, plane, frame.eye.to_array(), bounds);
+                // Include every potential pool consumer, even when several
+                // heights compete for the one active reflection target.
+                let matrix =
+                    super::reflections::planar_view_projection(frame.view_projection, plane);
+                self.pool
+                    .include(matrix, capture_size, bounds, clipped.as_ref());
             }
         }
         (self.visible_bounds, nearest.index())
+    }
+
+    pub(super) fn capture_region(
+        &self,
+        matrix: Mat4,
+        size: DrawableSize,
+        plane: &crate::engine::lighting::reflections::ReflectionPlane,
+    ) -> CopyRegion {
+        if plane.pool
+            && let Some(region) = self.pool.bounds()
+        {
+            return region;
+        }
+        planar_capture_region(matrix, size, plane.bounds, plane.pool, None)
     }
 
     pub fn advance(

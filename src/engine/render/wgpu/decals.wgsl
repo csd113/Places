@@ -83,7 +83,7 @@ fn decal_light(in: VsOut) -> vec3<f32> {
     if camera.view_mode < 0.0 {
         return in.color.rgb * inspection_light(normal,view);
     }
-    let direct = direct_lighting(in.world_position, normal, normal, view);
+    let direct = direct_lighting(in.world_position, normal, normal, view, ShadowMask());
     let indirect = indirect_lighting(in.world_position,normal,normal);
     let focused = caustic_modulation(in.world_position, direct.water, dx.xz*0.45, dy.xz*0.45, direct.focused);
     return in.color.rgb * max(vec3<f32>(0.0),direct.diffuse + indirect.energy + focused);

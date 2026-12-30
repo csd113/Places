@@ -6,6 +6,7 @@ use crate::engine::render::DrawableSize;
 use crate::engine::render::common::{
     materials::BatchPass,
     mesh::{SurfaceKey, SurfaceKind},
+    occlusion::ClippedPolygon,
 };
 use crate::engine::spatial::Aabb;
 
@@ -79,15 +80,18 @@ impl Surface {
         clippy::arithmetic_side_effects,
         reason = "Finite vector plane clipping uses floating-point arithmetic only"
     )]
-    pub(super) fn visible_bounds(self, frame: &super::world::WorldFrame) -> Option<Aabb> {
+    pub(super) fn visible(
+        self,
+        frame: &super::world::WorldFrame,
+    ) -> Option<(Aabb, Option<ClippedPolygon>)> {
         if !frame.visible(&self.bounds) {
             return None;
         }
         if !frame.view_projection.is_finite() {
-            return Some(self.bounds);
+            return Some((self.bounds, None));
         }
         let Some(triangle) = self.triangle else {
-            return Some(self.bounds);
+            return Some((self.bounds, None));
         };
         let matrix = frame.view_projection.transpose();
         let [x, y, z, w] = matrix.to_cols_array_2d().map(glam::Vec4::from_array);
@@ -95,7 +99,7 @@ impl Surface {
             &triangle.map(Vec3::from_array),
             &[w + x, w - x, w + y, w - y, z, w - z],
         ) else {
-            return Some(self.bounds);
+            return Some((self.bounds, None));
         };
         let points = clipped.points();
         if points.is_empty() || frame.occlusion.hides_polygon(points) {
@@ -110,11 +114,12 @@ impl Surface {
                 .w
                 <= 0.0001
         }) {
-            return Some(self.bounds);
+            return Some((self.bounds, Some(clipped)));
         }
-        Some(points.iter().fold(Aabb::EMPTY, |bounds, point| {
+        let bounds = points.iter().fold(Aabb::EMPTY, |bounds, point| {
             bounds.expanded(point.to_array())
-        }))
+        });
+        Some((bounds, Some(clipped)))
     }
 }
 
@@ -135,7 +140,7 @@ pub fn visible_glass(surfaces: &[GlassSurface], frame: &WorldFrame) -> Option<Gl
         .iter()
         .filter_map(|glass| {
             Some(GlassBounds {
-                bounds: glass.surface.visible_bounds(frame)?,
+                bounds: glass.surface.visible(frame)?.0,
                 sample_radius: glass.sample_radius,
             })
         })
@@ -145,20 +150,132 @@ pub fn visible_glass(surfaces: &[GlassSurface], frame: &WorldFrame) -> Option<Gl
         })
 }
 
-/// The plane bounds include every range that can sample this capture. Match
+/// Pool ranges consist entirely of water triangles. Project each visible
+/// triangle before taking the union so a hidden coplanar pool behind the
+/// eye cannot force a full attachment. Ordinary mirrors use all ranges. Match
 /// the maximum ripple displacement or roughness blur in the reflection shaders,
 /// with two more texels for bilinear taps and projection rounding.
 pub(super) fn planar_capture_region(
     matrix: Mat4,
     size: DrawableSize,
-    plane: &crate::engine::lighting::reflections::ReflectionPlane,
+    bounds: Aabb,
+    pool: bool,
+    clipped: Option<&ClippedPolygon>,
 ) -> CopyRegion {
-    let radius = if plane.pool { 0.012 } else { 0.035 };
+    let margin = planar_padding(size, pool);
+    clipped.map_or_else(
+        || projected_region(matrix, size, bounds, margin),
+        |polygon| {
+            super::world::projected_points(matrix, size, polygon.points().iter().copied(), margin)
+        },
+    )
+}
+fn planar_padding(size: DrawableSize, pool: bool) -> f32 {
+    let radius = if pool { 0.012 } else { 0.035 };
     let edge = UVec2::new(size.width, size.height).as_vec2().max_element();
-    projected_region(matrix, size, plane.bounds, edge.mul_add(radius, 2.0))
+    edge.mul_add(radius, 2.0)
 }
 
-fn union_regions(([ax, ay], left): CopyRegion, ([bx, by], right): CopyRegion) -> CopyRegion {
+// Open only rows which the projected water can sample. Clipping against
+// a padded horizontal band before projecting also covers diagonal edges
+// and the full ripple displacement at the boundary between two bands.
+const POOL_BANDS: usize = 24;
+
+#[derive(Default)]
+pub(super) struct PoolFootprint {
+    bounds: Option<CopyRegion>,
+    rows: [Option<CopyRegion>; POOL_BANDS],
+    uncertain: bool,
+}
+
+impl PoolFootprint {
+    pub(super) fn include(
+        &mut self,
+        matrix: Mat4,
+        size: DrawableSize,
+        bounds: Aabb,
+        polygon: Option<&ClippedPolygon>,
+    ) {
+        let region = planar_capture_region(matrix, size, bounds, true, polygon);
+        self.bounds = Some(self.bounds.map_or(region, |old| union_regions(old, region)));
+        let Some(clipped) = polygon else {
+            self.uncertain = true;
+            return;
+        };
+        let points = clipped.points();
+        let row_w = matrix.row(3);
+        if self.uncertain
+            || size.is_empty()
+            || points.iter().any(|p| {
+                let w = row_w.dot(p.extend(1.0));
+                !w.is_finite() || w <= 0.0001
+            })
+        {
+            self.uncertain = true;
+            return;
+        }
+        let band = size
+            .height
+            .div_ceil(u32::try_from(self.rows.len()).unwrap_or(1));
+        let dimensions = UVec2::new(size.width, size.height).as_vec2();
+        let margin = planar_padding(size, true);
+        let y = matrix.row(1);
+        let bottom = region.0[1].saturating_add(region.1.height);
+        for (i, row) in (0_u32..).zip(&mut self.rows) {
+            let top = i.saturating_mul(band);
+            let end = top.saturating_add(band).min(size.height);
+            if top >= bottom || end <= region.0[1] || end <= top {
+                continue;
+            }
+            let limits = UVec2::new(top, end).as_vec2();
+            let upper = 1.0 - 2.0 * (limits.x - margin) / dimensions.y;
+            let lower = 1.0 - 2.0 * (limits.y + margin) / dimensions.y;
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "Homogeneous clipping planes use only floating-point vector arithmetic"
+            )]
+            let planes = [y - row_w * lower, row_w * upper - y];
+            let Some(strip) =
+                crate::engine::render::common::occlusion::clip_polygon(points, &planes)
+            else {
+                self.uncertain = true;
+                return;
+            };
+            if strip.points().is_empty() {
+                continue;
+            }
+            let ([x, _], span) = super::world::projected_points(
+                matrix,
+                size,
+                strip.points().iter().copied(),
+                margin,
+            );
+            let covered = (
+                [x, top],
+                DrawableSize::new(span.width, end.saturating_sub(top)),
+            );
+            *row = Some(row.map_or(covered, |old| union_regions(old, covered)));
+        }
+    }
+
+    pub(super) const fn bounds(&self) -> Option<CopyRegion> {
+        self.bounds
+    }
+
+    pub(super) fn strips(&self) -> Option<impl Iterator<Item = CopyRegion> + '_> {
+        let area = |(_, s): CopyRegion| u64::from(s.width).saturating_mul(u64::from(s.height));
+        let full = area(self.bounds?);
+        let strips = self.rows.iter().flatten().copied();
+        let covered = strips.clone().map(area).fold(0_u64, u64::saturating_add);
+        (!self.uncertain && covered > 0 && covered.saturating_mul(10) < full.saturating_mul(9))
+            .then_some(strips)
+    }
+}
+
+pub(super) fn union_regions(
+    ([ax, ay], left): CopyRegion,
+    ([bx, by], right): CopyRegion,
+) -> CopyRegion {
     let x = ax.min(bx);
     let y = ay.min(by);
     let end_x = ax
@@ -335,3 +452,7 @@ impl Snapshot {
         super::postprocess::target_bytes(self.size, super::postprocess::SCENE_FORMAT)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/pool_coverage.rs"]
+mod tests;

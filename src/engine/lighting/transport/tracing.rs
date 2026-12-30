@@ -21,6 +21,7 @@ pub struct Emission {
 
 pub struct Mesh {
     pub rows: Vec<Row>,
+    has_blend: bool,
     _storage: crate::engine::resources::Reservation,
 }
 
@@ -60,6 +61,7 @@ fn normal(direction: [f32; 3]) -> u32 {
 }
 
 struct Builder {
+    has_blend: bool,
     storage: crate::engine::resources::Reservation,
     rows: Vec<Row>,
     images: BTreeMap<usize, [u32; 3]>,
@@ -74,6 +76,7 @@ pub(in crate::engine) struct PoseMaterials(Builder);
 impl PoseMaterials {
     pub fn new(limit: u64) -> Result<Self, String> {
         let mut data = Builder {
+            has_blend: false,
             storage: crate::engine::resources::allocation(0)?,
             rows: Vec::new(),
             images: BTreeMap::new(),
@@ -100,6 +103,10 @@ impl PoseMaterials {
                 f32::from_bits(0x4000_0000 | tag)
             },
         ])
+    }
+
+    pub const fn has_blend(&self) -> bool {
+        self.0.has_blend
     }
 
     pub fn finish(self) -> Vec<Row> {
@@ -184,7 +191,10 @@ impl Builder {
             flags = match surface.alpha.mode {
                 AlphaMode::Opaque => 0,
                 AlphaMode::Cutout => 1,
-                AlphaMode::Blend => 2,
+                AlphaMode::Blend => {
+                    self.has_blend = true;
+                    2
+                }
             };
             if surface.address == TransportTextureAddress::Repeat {
                 flags |= 4;
@@ -221,6 +231,7 @@ impl TransportScene {
         let limit = usize::try_from((limit_bytes / ROW_BYTES).min(u64::from(u32::MAX)))
             .map_err(|error| format!("Ray storage limit overflow: {error}"))?;
         let mut builder = Builder {
+            has_blend: false,
             storage: crate::engine::resources::allocation(0)?,
             rows: Vec::new(),
             images: BTreeMap::new(),
@@ -246,14 +257,10 @@ impl TransportScene {
             let id = usize::try_from(ray.surface).map_err(|error| error.to_string())?;
             let face = self.triangles.get(id).ok_or("Missing ray surface")?;
             let material = self.surface_materials.get(id).copied().unwrap_or(0);
-            let coverage = if ray.transmissive {
-                1
-            } else {
-                builder.coverage(
-                    self.surface_alpha.get(id).and_then(Option::as_ref),
-                    self.emissions.get(&material).copied(),
-                )?
-            };
+            let coverage = builder.coverage(
+                self.surface_alpha.get(id).and_then(Option::as_ref),
+                self.emissions.get(&material).copied(),
+            )?;
             let start = index.saturating_mul(FACE_ROWS).saturating_add(first);
             let dest = builder
                 .rows
@@ -282,6 +289,7 @@ impl TransportScene {
         ];
         Ok(Mesh {
             rows: builder.rows,
+            has_blend: builder.has_blend,
             _storage: builder.storage,
         })
     }
