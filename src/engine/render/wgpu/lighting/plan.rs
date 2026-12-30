@@ -2,13 +2,17 @@
 //! world stays alive until every replacement buffer and target is valid.
 
 use super::{Cabin, Grid, HEADER, Header, LIGHT_BYTES, Sources, probes};
-use crate::engine::level::{LevelDef, RoomDef};
-use crate::engine::lighting::{indirect::Profile, shadows::Budget};
+use crate::engine::level::LevelDef;
+use crate::engine::lighting::{
+    indirect::{Coverage, Profile},
+    shadows::Budget,
+};
 use crate::engine::quality::QualityLevel;
 
 #[derive(Clone, Copy)]
 pub struct Plan {
     pub(super) quality: QualityLevel,
+    pub(super) coverage: Coverage,
     pub(super) grid: Grid,
     pub(super) shadows: Budget,
     pub(super) light_bytes: u64,
@@ -41,16 +45,23 @@ impl Plan {
             .map(|lift| lift.stops.iter().filter(|stop| stop.is_landing()).count())
             .try_fold(0_usize, usize::checked_add)
             .ok_or("Elevator light count overflow")?;
-        Self::for_sources(limits, quality, sources, geometry, cabins, &level.rooms)
+        Self::for_sources(
+            limits,
+            quality,
+            sources,
+            geometry,
+            cabins,
+            Coverage::new(level),
+        )
     }
 
-    pub(in crate::engine::render::wgpu) fn for_sources(
+    fn for_sources(
         limits: &wgpu::Limits,
         quality: QualityLevel,
         sources: &Sources,
         geometry: u64,
         cabins: usize,
-        rooms: &[RoomDef],
+        coverage: Coverage,
     ) -> Result<Self, String> {
         let (local, fixed) = sources.installed_counts();
         // Every live actor may own a glow, plus the cabin practicals and both beams.
@@ -80,7 +91,7 @@ impl Plan {
         let jobs = probes::job_bytes();
         let layers = u64::from(shadows.layers());
         let cameras = camera_bytes(limits, layers)?;
-        let profile = Profile::new(quality, rooms);
+        let profile = Profile::new(quality, coverage);
         let pool = profile.texture_size();
         let [near, far] = profile.cells();
         let first_view = u64::from(near.saturating_add(far)).saturating_mul(16);
@@ -142,6 +153,7 @@ impl Plan {
         let _initialized = header.sync_sources(sources)?;
         Ok(Self {
             quality,
+            coverage,
             grid,
             shadows,
             light_bytes,

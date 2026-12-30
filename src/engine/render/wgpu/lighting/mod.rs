@@ -113,7 +113,7 @@ impl Staged {
         let budget = plan.shadows;
         let depth =
             recycled.unwrap_or_else(|| shadows::depth(device, budget.edge, budget.layers()));
-        let field = Field::new(plan.quality, level);
+        let field = Field::new(plan.quality, plan.coverage, level);
         let bindings = Bindings::new(
             device,
             &depth,

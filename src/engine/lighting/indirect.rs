@@ -5,7 +5,8 @@
 use glam::{IVec3, UVec3, Vec3};
 
 use super::sources::{Influence, LightId, LiveLight};
-use crate::engine::level::{LevelDef, RoomDef};
+use crate::engine::collision::WallAabb;
+use crate::engine::level::{LevelDef, LevelSurfaces, RoomDef, WalkableFloor};
 use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{Aabb, Frustum};
 
@@ -69,6 +70,106 @@ fn room_bounds(room: &RoomDef) -> Aabb {
     }
 }
 
+// Only extend the lattice where the rendered floor actually drops. Clipped
+// patches account for overlapping footprints, ramps and individual treads.
+// The box is a broad phase, never proof that a site is in open space.
+fn recessed_bounds(level: &LevelDef) -> Aabb {
+    let mut bounds = Aabb::EMPTY;
+    if level
+        .floor_regions
+        .iter()
+        .all(|region| region.offset() >= 0.0)
+        && level.ramps.iter().all(|ramp| ramp.low_offset() >= 0.0)
+        && level
+            .stairs
+            .iter()
+            .all(|stair| stair.base_offset() >= 0.0 && stair.rise() >= 0.0)
+    {
+        return bounds;
+    }
+    for patch in WalkableFloor::from_level(level).structural_patches() {
+        if patch.belt.is_some() || patch.corners.iter().all(|p| p.y >= patch.room_floor_y) {
+            continue;
+        }
+        for corner in patch.corners {
+            bounds.expand([corner.x, corner.y.min(patch.room_floor_y), corner.z]);
+        }
+        bounds.max[1] = bounds.max[1].max(patch.room_floor_y);
+    }
+    bounds
+}
+
+/// Static bounds shared by GPU allocation planning and live field placement.
+#[derive(Clone, Copy)]
+pub struct Coverage {
+    rooms: Aabb,
+    recesses: Aabb,
+}
+
+impl Coverage {
+    pub fn new(level: &LevelDef) -> Self {
+        Self {
+            rooms: level
+                .rooms
+                .iter()
+                .map(room_bounds)
+                .fold(Aabb::EMPTY, |a, b| a.union(&b)),
+            recesses: recessed_bounds(level),
+        }
+    }
+
+    fn bounds(self) -> Aabb {
+        self.rooms.union(&self.recesses)
+    }
+}
+
+#[derive(Default)]
+struct Recesses {
+    floor: WalkableFloor,
+    solids: Box<[WallAabb]>,
+}
+
+impl Recesses {
+    fn new(level: &LevelDef, bounds: Aabb) -> Self {
+        if bounds.is_empty() {
+            return Self::default();
+        }
+        // Placement blockers omit artificial step barriers. Keep the exact
+        // oriented footprints and leave moving geometry to the live traces.
+        let mut solids = level.placement_collision_aabbs(&LevelSurfaces::new(level));
+        solids.retain(|wall| {
+            wall.min_y < bounds.max[1]
+                && wall.max_y > bounds.min[1]
+                && wall.min_x <= bounds.max[0]
+                && wall.max_x >= bounds.min[0]
+                && wall.min_z <= bounds.max[2]
+                && wall.max_z >= bounds.min[2]
+        });
+        Self {
+            floor: WalkableFloor::from_level(level),
+            solids: solids.into_boxed_slice(),
+        }
+    }
+
+    fn contains(&self, rooms: &[Aabb], point: Vec3) -> bool {
+        let [x, y, z] = point.to_array();
+        rooms.iter().enumerate().any(|(index, room)| {
+            y < room.min[1]
+                && x >= room.min[0]
+                && x <= room.max[0]
+                && z >= room.min[2]
+                && z <= room.max[2]
+                && self
+                    .floor
+                    .height_in_room(index, x, z)
+                    .is_some_and(|floor| y > floor)
+        }) && !self
+            .solids
+            .iter()
+            .any(|wall| y >= wall.min_y && y <= wall.max_y && wall.supports_center(x, z))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
     pub dimensions: [UVec3; 2],
@@ -79,7 +180,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn new(quality: QualityLevel, rooms: &[RoomDef]) -> Self {
+    pub fn new(quality: QualityLevel, coverage: Coverage) -> Self {
         let (side, height, step, updates, burst, scale) = match quality {
             QualityLevel::Low => (12, 5, 1.85, 24, 96, 1),
             QualityLevel::Medium => (14, 6, 1.60, 40, 144, 2),
@@ -87,16 +188,13 @@ impl Profile {
             QualityLevel::Ultra => (22, 8, 1.05, 128, 352, 3),
         };
         let minimum = UVec3::new(side, height, side);
+        let bounds = coverage.bounds();
         let mut profile = Self {
             dimensions: [minimum; 2],
             spacing: [step, 1.125, step * 3.0, 1.85],
             updates,
             burst,
         };
-        let bounds = rooms
-            .iter()
-            .map(room_bounds)
-            .fold(Aabb::EMPTY, |a, b| a.union(&b));
         if !bounds.is_empty() {
             // Preserve the spacing and minimum extent in every axis. Spend
             // unused width on length in corridors before adding extra floors.
@@ -290,7 +388,8 @@ pub struct Field {
     pub sky: [f32; 3],
     pub active: usize,
     rooms: Vec<Aabb>,
-    bounds: Aabb,
+    coverage: Coverage,
+    recesses: Recesses,
     slots: Vec<Site>,
     candidates: Vec<Candidate>,
     burst: u8,
@@ -299,8 +398,8 @@ pub struct Field {
 }
 
 impl Field {
-    pub fn new(quality: QualityLevel, level: &LevelDef) -> Self {
-        let profile = Profile::new(quality, &level.rooms);
+    pub fn new(quality: QualityLevel, coverage: Coverage, level: &LevelDef) -> Self {
+        let profile = Profile::new(quality, coverage);
         let [near, far] = profile.cells();
         let slots = near.saturating_add(far);
         let rooms: Vec<_> = level.rooms.iter().map(room_bounds).collect();
@@ -312,9 +411,8 @@ impl Field {
             frame: 0,
             active: 0,
             sky: super::sky_radiance(level),
-            bounds: rooms
-                .iter()
-                .fold(Aabb::EMPTY, |bounds, room| bounds.union(room)),
+            coverage,
+            recesses: Recesses::new(level, coverage.recesses),
             rooms,
             slots: vec![Site::default(); usize::try_from(slots).unwrap_or(0)],
             candidates: Vec::new(),
@@ -333,8 +431,8 @@ impl Field {
     )]
     pub(crate) fn light_grid_origin(&self, eye: Vec3, grid: [u32; 3], pitch: f32) -> Vec3 {
         let span = glam::UVec3::from_array(grid).as_vec3() * pitch;
-        let lo = Vec3::from_array(self.bounds.min);
-        let hi = Vec3::from_array(self.bounds.max);
+        let lo = Vec3::from_array(self.coverage.rooms.min);
+        let hi = Vec3::from_array(self.coverage.rooms.max);
         let fits = (hi - lo + Vec3::splat(pitch)).cmple(span);
         let center = Vec3::select(fits, (hi + lo) * 0.5, eye);
         (center / pitch).floor() * pitch - span * 0.5
@@ -469,7 +567,7 @@ impl Field {
             let cell_count = shape.x * shape.y * shape.z;
             let step = self.profile.step(level);
             let center = (eye / step - CENTER).clamp(Vec3::splat(-1.0e7), Vec3::splat(1.0e7));
-            let (first, last) = occupied(self.bounds, step);
+            let (first, last) = occupied(self.coverage.bounds(), step);
             let span = shape - IVec3::ONE;
             let fixed = (last - first).cmple(span);
             // Keep every occupied cell in place on axes that fit. A free
@@ -513,10 +611,13 @@ impl Field {
                     continue;
                 }
                 let point = (cell.as_vec3() + CENTER) * step;
-                let active = self.rooms.iter().any(|room| {
+                let inside = |room: &Aabb| {
                     point.cmpge(Vec3::from_array(room.min)).all()
                         && point.cmple(Vec3::from_array(room.max)).all()
-                });
+                };
+                let active = self.rooms.iter().any(inside)
+                    || (inside(&self.coverage.recesses)
+                        && self.recesses.contains(&self.rooms, point));
                 *site = Site {
                     cell,
                     point,

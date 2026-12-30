@@ -759,11 +759,23 @@ It runs the wider penumbra filter where required, even when the
 classifier can resolve other lamps at the same point.
 
 [Diffuse transport](../src/engine/lighting/indirect.rs) places two grids at
-fixed world-space pitches. Each grid can grow to cover the room bounds
-within its quality budget. Axes that fit stay anchored. On longer axes a
-toroidal window moves with the camera. Sampling fades at its moving edge
-before slots wrap. The two grids share a texture, with world-cell tags
-guarding each read.
+fixed world-space pitches. The [allocation plan](../src/engine/render/wgpu/lighting/plan.rs)
+and the live field use the same grid dimensions and bounds. A recessed
+floor can extend the vertical span of either grid within its quality
+budget. Axes that fit stay anchored. On longer axes a toroidal window
+moves with the camera. Sampling fades at its moving edge before slots
+wrap. The two grids share a texture, with world-cell tags guarding each
+read.
+
+The field finds recesses using the [structural floor patches](../src/engine/level/runtime_collision/physics.rs)
+that remain after overlapping surfaces are clipped. Below a room's
+nominal floor, a site must lie above the rendered floor of that room at
+the site's horizontal position and clear the fixed solids. The
+[room query](../src/engine/level/runtime_collision.rs) follows ramps,
+individual stair treads and floor regions. The GPU still rejects embedded
+sites and checks each receiver's path. A nearby visible site can supply
+fine support without a wider search. The separate light grid keeps its
+nominal room bounds.
 
 Before the first frame, the renderer primes the visible cells and two
 cells of neighbouring support in bounded batches. Cells outside this region

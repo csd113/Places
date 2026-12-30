@@ -287,9 +287,11 @@ reuses depth while the projection and caster coverage hold.
 The peer beam also supplies depth to diffuse probes. Changes in that
 depth can refresh the beam's bounce while preserving visibility planes.
 Both probe grids retain world-space samples as the view moves. The
-[lighting field](ENGINE.md#real-time-lighting) prioritizes jobs, and
-the GPU checks stored radiance and dependency changes before resting a
-site. The [probe shader](../src/engine/lighting/probe_radiance.wgsl)
+[lighting field](ENGINE.md#real-time-lighting) sizes the grids from
+room bounds and [recessed floor geometry](../src/engine/level/runtime_collision/physics.rs).
+It admits additional sites only in open space above the local floor.
+The field prioritizes jobs, and the GPU checks stored radiance and
+dependency changes before resting a site. The [probe shader](../src/engine/lighting/probe_radiance.wgsl)
 checks primary and bounce segments independently against accumulated
 rigid and posed motion. It sums installed lights in source order and
 can reuse the sum up to the first changing contribution.
