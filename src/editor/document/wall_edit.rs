@@ -4,9 +4,13 @@ use crate::engine::level::{
     LevelDef, LevelSurfaces, OpeningFit, OpeningShape, WallAxis, WallDef, WallOpeningDef,
     wall_point,
 };
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
-mod perimeter;
+pub(super) mod perimeter;
+pub(in crate::editor) mod segment;
+pub(in crate::editor) mod snap;
+pub(super) mod support;
 
 /// Only an edit introducing a new conflict needs repair. Compare aperture
 /// positions, not array slots, so removing an earlier wall or splitting a
@@ -122,6 +126,11 @@ pub(in crate::editor) enum WallSide {
     South,
     West,
     East,
+    Left,
+    Right,
+    Start,
+    End,
+    Top,
 }
 
 impl WallSide {
@@ -138,6 +147,11 @@ impl WallSide {
             Self::South => "south",
             Self::West => "west",
             Self::East => "east",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Top => "top",
         }
     }
 
@@ -147,6 +161,11 @@ impl WallSide {
             Self::South => "South",
             Self::West => "West",
             Self::East => "East",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Start => "Start",
+            Self::End => "End",
+            Self::Top => "Top",
         }
     }
 }
@@ -186,18 +205,14 @@ pub(in crate::editor) fn broad_wall_face(
 }
 
 pub fn endpoints(wall: &WallDef) -> [[f32; 3]; 2] {
-    let y = wall.y + 0.12;
-    match wall.axis() {
-        WallAxis::X => [
-            [wall.x, y, wall.depth.mul_add(0.5, wall.z)],
-            [wall.x + wall.width, y, wall.depth.mul_add(0.5, wall.z)],
-        ],
-        WallAxis::Z => [
-            [wall.width.mul_add(0.5, wall.x), y, wall.z],
-            [wall.width.mul_add(0.5, wall.x), y, wall.z + wall.depth],
-        ],
-    }
+    let frame = crate::engine::level::WallFrame::axis(wall);
+    [frame.start, frame.end].map(|p| [p.x, wall.y + 0.12, p.y])
 }
+
+pub fn segment_endpoints(wall: &crate::engine::level::WallSegmentDef) -> [[f32; 3]; 2] {
+    [wall.start, wall.end].map(|[x, z]| [x, wall.y + 0.12, z])
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.015
 }
@@ -329,14 +344,31 @@ fn extend_wall_to_perpendicular_joints(level: &LevelDef, wall: &mut WallDef, ski
 
 fn joint_span<'a>(wall: &WallDef, neighbours: impl Iterator<Item = &'a WallDef>) -> (f32, f32) {
     let axis = wall.axis();
-    let (mut low, mut high) = wall_length_span(wall);
+    let (start, end) = wall_length_span(wall);
+    let (mut low, mut high) = (start, end);
+    let mut limits = (f32::NEG_INFINITY, f32::INFINITY);
     let (own_low, own_high) = wall_thickness_span(wall);
     for other in neighbours {
-        if other.axis() == axis || !near(other.y, wall.y) {
+        if !near(other.y, wall.y) {
             continue;
         }
         let (other_low, other_high) = wall_length_span(other);
         let (other_thickness_low, other_thickness_high) = wall_thickness_span(other);
+        if other.axis() == axis {
+            // A neighbouring room can already cover the end of the divider.
+            // Limit only the extension, leaving actual overlaps to validation.
+            if own_high.min(other_thickness_high)
+                > own_low.max(other_thickness_low) + WALL_EDGE_EPS_M
+            {
+                if other_high <= start + WALL_EDGE_EPS_M {
+                    limits.0 = limits.0.max(other_high.min(start));
+                }
+                if other_low >= end - WALL_EDGE_EPS_M {
+                    limits.1 = limits.1.min(other_low.max(end));
+                }
+            }
+            continue;
+        }
         let reaches_other = |at: f32| {
             at >= other_thickness_low - WALL_JOINT_EPS_M
                 && at <= other_thickness_high + WALL_JOINT_EPS_M
@@ -355,7 +387,7 @@ fn joint_span<'a>(wall: &WallDef, neighbours: impl Iterator<Item = &'a WallDef>)
             high = other_thickness_high;
         }
     }
-    (low, high)
+    (low.max(limits.0), high.min(limits.1))
 }
 
 /// The rooms whose floors form one continuous run under an axis-aligned wall
@@ -477,88 +509,6 @@ pub(in crate::editor) fn snap_wall_pose_to_floor_edge(
     pose
 }
 
-/// Snaps a dragged wall endpoint to a nearby perpendicular wall endpoint. The
-/// wall keeps its other endpoint fixed; the joint extension then reaches the
-/// other wall's far face.
-pub(in crate::editor) fn snap_wall_endpoint_to_neighbour(
-    level: &LevelDef,
-    index: usize,
-    mut pose: Transform,
-    end: bool,
-    threshold: f32,
-) -> Transform {
-    let axis = WallAxis::of(pose.size[0].abs(), pose.size[2].abs());
-    let (moved, across) = match axis {
-        WallAxis::X => (
-            if end {
-                pose.position[0] + pose.size[0]
-            } else {
-                pose.position[0]
-            },
-            pose.size[2].mul_add(0.5, pose.position[2]),
-        ),
-        WallAxis::Z => (
-            if end {
-                pose.position[2] + pose.size[2]
-            } else {
-                pose.position[2]
-            },
-            pose.size[0].mul_add(0.5, pose.position[0]),
-        ),
-    };
-    let mut best: Option<(f32, f32)> = None;
-    for (other_index, wall) in level.walls.iter().enumerate() {
-        if other_index == index || !near(wall.y, pose.position[1]) {
-            continue;
-        }
-        for endpoint in endpoints(wall) {
-            let [x, _, z] = endpoint;
-            let (other_length, other_across) = match axis {
-                WallAxis::X => (x, z),
-                WallAxis::Z => (z, x),
-            };
-            let distance = (other_length - moved).hypot(other_across - across);
-            if distance <= threshold
-                && best.is_none_or(|(best_distance, _)| distance < best_distance)
-            {
-                best = Some((distance, other_length));
-            }
-        }
-    }
-    let Some((_, target)) = best else {
-        return pose;
-    };
-    match axis {
-        WallAxis::X => {
-            let fixed = if end {
-                pose.position[0]
-            } else {
-                pose.position[0] + pose.size[0]
-            };
-            let low = fixed.min(target);
-            let high = fixed.max(target);
-            if high - low > 0.5 {
-                pose.position[0] = low;
-                pose.size[0] = high - low;
-            }
-        }
-        WallAxis::Z => {
-            let fixed = if end {
-                pose.position[2]
-            } else {
-                pose.position[2] + pose.size[2]
-            };
-            let low = fixed.min(target);
-            let high = fixed.max(target);
-            if high - low > 0.5 {
-                pose.position[2] = low;
-                pose.size[2] = high - low;
-            }
-        }
-    }
-    pose
-}
-
 /// Which side of a snapped floor edge the wall body should occupy. `true`
 /// means the edge is the wall's minimum thickness face (the body extends in
 /// +X/+Z); `false` means it is the maximum face. Conflicting shared-boundary
@@ -600,6 +550,7 @@ fn attached(wall: &WallDef, x: f32, z: f32) -> bool {
         && z <= wall.z + wall.depth + 0.2
 }
 fn conflict(level: &LevelDef, wall: &WallDef, skip: Option<usize>) -> Result<(), String> {
+    let surfaces = LevelSurfaces::new(level);
     check_overlaps(
         wall,
         level
@@ -607,7 +558,11 @@ fn conflict(level: &LevelDef, wall: &WallDef, skip: Option<usize>) -> Result<(),
             .iter()
             .enumerate()
             .filter(|(index, _)| Some(*index) != skip),
-        |candidate| candidate.height.unwrap_or(3.0),
+        |candidate| {
+            candidate.height.unwrap_or_else(|| {
+                surfaces.clear_ceiling_height_along(candidate, candidate.length() * 0.5)
+            })
+        },
     )
 }
 
@@ -695,7 +650,19 @@ impl Document {
         }
         let mut raw = self.raw().clone();
         let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
+        if record.contains_key("editor_prefab") {
+            return Err("Detach this linked prefab before splitting the wall, or split its source wall and update the instance.".into());
+        }
         let mut far = record.clone();
+        // The second run is a distinct object. A later source recapture
+        // assigns it a fresh member key without duplicating the old identity.
+        for key in [
+            "editor_instance_id",
+            "editor_prefab_source",
+            "editor_surface_details",
+        ] {
+            drop(far.remove(key));
+        }
         drop(record.insert(extent_key.into(), json!(distance)));
         drop(far.insert(origin_key.into(), json!(coordinate)));
         drop(far.insert(extent_key.into(), json!(length - distance)));
@@ -740,19 +707,37 @@ impl Document {
 
     pub(in crate::editor) fn set_wall_side_material(
         &mut self,
-        index: usize,
+        id: ObjectId,
         side: WallSide,
         material: Option<&str>,
     ) -> Result<bool, String> {
-        let wall = self.level().walls.get(index).ok_or("Select a wall")?;
-        if !WallSide::length_faces(wall.axis()).contains(&side) {
-            return Err("Wall orientation changed. Select one of its two length faces.".into());
-        }
-        if wall.faces.get(side.key()).map(String::as_str) == material {
+        let materials = if let ObjectId::Wall(index) = id {
+            let wall = self.level().walls.get(index).ok_or("Select a wall")?;
+            if !WallSide::length_faces(wall.axis()).contains(&side) {
+                return Err("Wall orientation changed. Select one of its two length faces.".into());
+            }
+            &wall.faces
+        } else if let ObjectId::WallSegment(index) = id {
+            if !matches!(
+                side,
+                WallSide::Left | WallSide::Right | WallSide::Start | WallSide::End | WallSide::Top
+            ) {
+                return Err("Choose a face of the directed wall".into());
+            }
+            &self
+                .level()
+                .wall_segments
+                .get(index)
+                .ok_or("Select a wall")?
+                .faces
+        } else {
+            return Err("Select a wall first".into());
+        };
+        if materials.get(side.key()).map(String::as_str) == material {
             return Ok(false);
         }
         let mut raw = self.raw().clone();
-        let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
+        let record = objects::object_mut(&mut raw, id)?;
         let faces = record
             .entry("faces")
             .or_insert_with(|| json!({}))
@@ -780,13 +765,17 @@ impl Document {
         }
         let dx = (end[0] - start[0]).abs();
         let dz = (end[2] - start[2]).abs();
-        if dx.max(dz) < MIN_WALL_LENGTH_M {
-            return Err("Click an endpoint at least 0.50m from the start".into());
+        let length = dx.hypot(dz);
+        if length == 0.0 {
+            return Err("Move the end away from the start".into());
         }
-        if dx.max(dz) > MAX_WALL_LENGTH_M {
-            return Err("Wall segments are limited to 100m".into());
+        // The rectangular workflow deliberately fits ordinary runs to a
+        // floor edge. Free runs, including very short/long cardinal ones,
+        // use the segment validator's actual precision and clearance limits.
+        if (dx > 0.0 && dz > 0.0) || !(MIN_WALL_LENGTH_M..=MAX_WALL_LENGTH_M).contains(&length) {
+            return segment::draw(self, start, end);
         }
-        let along_x = dx >= dz;
+        let along_x = dx > 0.0;
         let floor = start[1];
         let floor_rooms = wall_floor_run(self.level(), start, end, along_x)?;
         let (length_low, length_high) = if along_x {
@@ -803,21 +792,8 @@ impl Document {
         let records = objects::array_mut(&mut raw, "walls")?;
         let id = ObjectId::Wall(records.len());
         records.push(wall_record(&wall));
-        let (level, _) = self.validate_geometry_edit(&raw)?;
-        conflict(
-            self.level(),
-            level.walls.last().ok_or("Missing wall")?,
-            None,
-        )?;
+        conflict(self.level(), &wall, None)?;
         Ok((raw, id))
-    }
-
-    pub(crate) fn wall_edit_preview(
-        &self,
-        index: usize,
-        pose: Transform,
-    ) -> Result<(Value, LevelDef), String> {
-        self.validated_preview(edit_raw(self.raw(), self.level(), index, pose)?)
     }
 
     pub(in crate::editor) fn doorway_candidate(
@@ -993,12 +969,15 @@ fn move_fittings(
                 }
             } else {
                 let door_record = objects::object_mut(raw, ObjectId::Door(i))?;
-                drop(door_record.insert("x".into(), json!(door.x + delta[0])));
-                drop(door_record.insert("z".into(), json!(door.z + delta[2])));
+                objects::shift_number(door_record, "x", delta[0]);
+                objects::shift_number(door_record, "z", delta[2]);
                 let new_floor = surfaces
                     .floor_y_at(door.x + delta[0], door.z + delta[2])
                     .ok_or("Move would leave a door outside a room")?;
-                drop(door_record.insert("y".into(), json!(base + delta[1] - new_floor)));
+                let elevation = base + delta[1] - new_floor;
+                if (door.y - elevation).abs() > f32::EPSILON {
+                    objects::set_number(door_record, "y", elevation);
+                }
             }
         }
     }
@@ -1026,9 +1005,9 @@ fn move_fittings(
             }
             if !resized {
                 let r = objects::object_mut(raw, ObjectId::Light(i))?;
-                drop(r.insert("x".into(), json!(light.x + delta[0])));
-                drop(r.insert("z".into(), json!(light.z + delta[2])));
-                drop(r.insert("y".into(), json!(light.y.unwrap_or(old.y) + delta[1])));
+                for (key, offset) in ["x", "y", "z"].into_iter().zip(delta) {
+                    objects::shift_number(r, key, offset);
+                }
             }
         }
     }
@@ -1048,12 +1027,8 @@ fn move_fittings(
                     .and_then(|r| r.get_mut(i))
                     .and_then(Value::as_object_mut)
                     .ok_or("Missing decal")?;
-                for (k, v) in [
-                    ("x", decal.x + delta[0]),
-                    ("y", decal.y + delta[1]),
-                    ("z", decal.z + delta[2]),
-                ] {
-                    drop(r.insert(k.into(), json!(v)));
+                for (key, offset) in ["x", "y", "z"].into_iter().zip(delta) {
+                    objects::shift_number(r, key, offset);
                 }
             }
         }
@@ -1169,17 +1144,85 @@ pub(super) fn edit_raw(
     index: usize,
     pose: Transform,
 ) -> Result<Value, String> {
-    let old = level.walls.get(index).ok_or("Wall no longer exists")?;
     let mut raw = source.clone();
     objects::set_transform(&mut raw, level, ObjectId::Wall(index), pose)?;
-    let mut new: WallDef = serde_json::from_value(
-        raw.get("walls")
-            .and_then(|a| a.get(index))
-            .ok_or("Missing wall")?
-            .clone(),
-    )
-    .map_err(|e| e.to_string())?;
+    let old = level.walls.get(index).ok_or("Wall no longer exists")?;
+    let original = source
+        .get("walls")
+        .and_then(|rows| rows.get(index))
+        .ok_or("Missing wall source")?;
+    let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
+    for (key, previous) in [
+        ("x", old.x),
+        ("y", old.y),
+        ("z", old.z),
+        ("width", old.width),
+        ("depth", old.depth),
+    ] {
+        if record
+            .get(key)
+            .and_then(|v| f32::deserialize(v).ok())
+            .map(f32::to_bits)
+            == Some(previous.to_bits())
+        {
+            if let Some(value) = original.get(key) {
+                drop(record.insert(key.into(), value.clone()));
+            } else {
+                drop(record.remove(key));
+            }
+        }
+    }
+    fit_record(level, index, raw)
+}
+
+/// Admit exact rectangular forms with the same join, opening and fixture
+/// treatment as a viewport edit. The input tree retains untouched fields.
+pub(in crate::editor) fn fit_record(
+    level: &LevelDef,
+    index: usize,
+    mut raw: Value,
+) -> Result<Value, String> {
+    let row = raw
+        .get("walls")
+        .and_then(|rows| rows.get(index))
+        .ok_or("Missing wall")?;
+    let mut new = WallDef::deserialize(row).map_err(|error| format!("Invalid wall: {error}"))?;
+    if let Some(old) = level.walls.get(index)
+        && [old.x, old.y, old.z, old.width, old.depth].map(f32::to_bits)
+            == [new.x, new.y, new.z, new.width, new.depth].map(f32::to_bits)
+    {
+        if new.height.map(f32::to_bits) != old.height.map(f32::to_bits) {
+            conflict(level, &new, Some(index))?;
+        }
+        return Ok(raw);
+    }
+    let sides = WallSide::length_faces(new.axis());
+    if new
+        .faces
+        .keys()
+        .chain(new.face_shine.keys())
+        .any(|key| !sides.iter().any(|side| side.key() == key.as_str()))
+    {
+        return Err("Reset side finishes and shine before changing the wall axis. Apply the footprint, then reopen to finish the new sides.".into());
+    }
+    if new.width <= 0.0 || new.depth <= 0.0 {
+        return Err("Wall width and depth must both be positive.".into());
+    }
     extend_edited_wall(level, &mut raw, index, &mut new)?;
+    let Some(old) = level.walls.get(index) else {
+        conflict(level, &new, None)?;
+        return Ok(raw);
+    };
+    fit_existing(level, index, raw, old, &new)
+}
+
+fn fit_existing(
+    level: &LevelDef,
+    index: usize,
+    mut raw: Value,
+    old: &WallDef,
+    new: &WallDef,
+) -> Result<Value, String> {
     let delta = [new.x - old.x, new.y - old.y, new.z - old.z];
     let resized = (old.width - new.width).abs() > 0.0001 || (old.depth - new.depth).abs() > 0.0001;
     if old.axis() != new.axis() {
@@ -1189,7 +1232,8 @@ pub(super) fn edit_raw(
                 "Walls with fittings keep their axis. Draw a new segment to turn a corner.".into(),
             );
         }
-        conflict(level, &new, Some(index))?;
+        require_connected_ends(level, index, old, new)?;
+        conflict(level, new, Some(index))?;
         return Ok(raw);
     }
     let origin_shift = if old.axis() == WallAxis::X {
@@ -1205,44 +1249,19 @@ pub(super) fn edit_raw(
     if resized && (perpendicular.abs() > 0.001 || delta[1].abs() > 0.001) {
         return Err("Resize the length or move the wall in separate steps".into());
     }
-    let mut proposed = old.clone();
-    proposed.x = new.x;
-    proposed.y = new.y;
-    proposed.z = new.z;
-    proposed.width = new.width;
-    proposed.depth = new.depth;
-    proposed.height = new.height;
-    if proposed.length() < 0.5 {
+    if new.length() < MIN_WALL_LENGTH_M {
         return Err("Keep at least 0.50m of wall".into());
     }
-    let new_length = proposed.length();
-    for opening in &mut proposed.openings {
-        if resized {
-            opening.offset -= origin_shift;
-        }
-        if opening.offset < 0.0 || opening.end() > new_length {
+    let shift = if resized { origin_shift } else { 0.0 };
+    for opening in &old.openings {
+        if opening.offset < shift || opening.end() - shift > new.length() {
             return Err("Resize would cut through an opening. Move the doorway or use the opposite endpoint.".into());
         }
     }
-    // Keep existing junctions closed. Unconnected partitions remain freely movable.
-    let old_ends = endpoints(old);
-    let new_ends = endpoints(&proposed);
-    for (i, other) in level.walls.iter().enumerate() {
-        if i == index || !near(old.y, other.y) {
-            continue;
-        }
-        for (before, after) in old_ends.iter().zip(new_ends) {
-            if attached(other, before[0], before[2]) && !attached(other, after[0], after[2]) {
-                return Err(format!(
-                    "This endpoint joins Wall {}. Resize the room edge to move a connected perimeter, or drag the free endpoint.",
-                    i.saturating_add(1)
-                ));
-            }
-        }
-    }
-    conflict(level, &proposed, Some(index))?;
+    require_connected_ends(level, index, old, new)?;
+    conflict(level, new, Some(index))?;
     let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
-    if resized {
+    if resized && origin_shift != 0.0 {
         for opening in record
             .get_mut("openings")
             .and_then(Value::as_array_mut)
@@ -1261,6 +1280,38 @@ pub(super) fn edit_raw(
             );
         }
     }
-    move_fittings(&mut raw, level, old, &proposed, resized, delta)?;
+    move_fittings(&mut raw, level, old, new, resized, delta)?;
     Ok(raw)
+}
+
+fn require_connected_ends(
+    level: &LevelDef,
+    index: usize,
+    old: &WallDef,
+    proposed: &WallDef,
+) -> Result<(), String> {
+    // A wall fitting can sit clear of its supporting face. Use the physical
+    // joint tolerance here so a narrow air gap cannot count as a connection.
+    let joins = |wall: &WallDef, [x, _, z]: [f32; 3]| {
+        x >= wall.x - WALL_JOINT_EPS_M
+            && x <= wall.x + wall.width + WALL_JOINT_EPS_M
+            && z >= wall.z - WALL_JOINT_EPS_M
+            && z <= wall.z + wall.depth + WALL_JOINT_EPS_M
+    };
+    let old_ends = endpoints(old);
+    let new_ends = endpoints(proposed);
+    for (i, other) in level.walls.iter().enumerate() {
+        if i == index || !near(old.y, other.y) {
+            continue;
+        }
+        for (before, after) in old_ends.into_iter().zip(new_ends) {
+            if joins(other, before) && (!near(proposed.y, other.y) || !joins(other, after)) {
+                return Err(format!(
+                    "This endpoint joins Wall {}. Resize the room edge to move a connected perimeter, or drag the free endpoint.",
+                    i.saturating_add(1)
+                ));
+            }
+        }
+    }
+    Ok(())
 }

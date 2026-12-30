@@ -90,16 +90,18 @@ impl FrameLoop<'_> {
         if matches!(intent, LoadIntent::Play)
             && let Some(role) = self.shared_role()
         {
-            if crate::engine::level::zombie_horde::enabled(level)
-                && !(role == Role::Guest
-                    && self
-                        .multiplayer
-                        .pending_join
-                        .as_ref()
-                        .is_some_and(|(request, package)| {
-                            *request == id && package.source.entry.id == level.id
-                        }))
-            {
+            let direct_join = role == Role::Guest
+                && self
+                    .multiplayer
+                    .pending_join
+                    .as_ref()
+                    .is_some_and(|(request, package)| {
+                        *request == id && package.source.entry.id == level.id
+                    });
+            if crate::engine::game_mode::prop_hunt(level).is_some() && !direct_join {
+                return Err("Join the Prop Hunt lobby directly. Linked travel into a running match is unavailable.".into());
+            }
+            if crate::engine::level::zombie_horde::enabled(level) && !direct_join {
                 return Err("Join the host directly on the Zombie Horde map. Linked travel into LAN Horde is unavailable.".into());
             }
             crate::game::zombie_horde::validate_lan_character_capacity(level, placed_characters)?;
@@ -623,7 +625,10 @@ impl FrameLoop<'_> {
     /// Samples and sends the host's live level projection when the guest is
     /// resident in the same authored level.
     pub(super) fn sync_local_level_scene(&mut self) {
-        if self.shared_role() != Some(Role::Host) || self.game.entities().has_horde() {
+        if self.shared_role() != Some(Role::Host)
+            || self.game.entities().has_horde()
+            || (self.prop_hunt_active() && !self.multiplayer.hunt.awaiting_initial_scene)
+        {
             return;
         }
         if self
@@ -656,6 +661,15 @@ impl FrameLoop<'_> {
                 }
             };
         self.multiplayer.last_scene = Some(Instant::now());
+        if self.prop_hunt_active() {
+            for link in &self.multiplayer.others {
+                if let Some(target_epoch) = link.delivery.here(&member)
+                    && let Some(session) = &link.session
+                {
+                    session.share_scene(member.clone(), target_epoch, scene.clone());
+                }
+            }
+        }
         if let Some(session) = &self.multiplayer.session {
             session.share_scene(member, epoch, scene);
         }
@@ -948,6 +962,9 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn apply_shared_intent(&mut self, member: &str, epoch: u32, intent: Intent) {
+        if self.prop_hunt_active() {
+            return;
+        }
         if self.multiplayer.world.delivery.guest.as_deref() != Some(member)
             || self.multiplayer.world.guest_epoch() != Some(epoch)
         {
@@ -1381,7 +1398,7 @@ impl FrameLoop<'_> {
         let Some(role) = self.shared_role() else {
             return;
         };
-        if self.multiplayer.world.motion_due(self.items.world.held()) {
+        if !self.prop_hunt_active() && self.multiplayer.world.motion_due(self.items.world.held()) {
             if self.shared_live_member().is_some() {
                 self.sample_shared_world(role);
             }

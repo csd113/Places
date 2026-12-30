@@ -762,9 +762,7 @@ fn occluded_before_indexed(
         if own.own_box.is_some_and(|own_box| same_box(wall, own_box)) {
             return;
         }
-        let wall_min = [wall.min_x, wall.min_y, wall.min_z];
-        let wall_max = [wall.max_x, wall.max_y, wall.max_z];
-        if let Some(wall_entry) = ray_aabb_entry(origin, direction, wall_min, wall_max)
+        if let Some(wall_entry) = wall.ray_entry(origin, direction)
             && wall_entry < limit
         {
             occluded = true;
@@ -801,9 +799,7 @@ fn occluded_before(
         if own.own_box.is_some_and(|own_box| same_box(wall, own_box)) {
             continue;
         }
-        let wall_min = [wall.min_x, wall.min_y, wall.min_z];
-        let wall_max = [wall.max_x, wall.max_y, wall.max_z];
-        if let Some(wall_entry) = ray_aabb_entry(origin, direction, wall_min, wall_max)
+        if let Some(wall_entry) = wall.ray_entry(origin, direction)
             && wall_entry < limit
         {
             return true;
@@ -820,7 +816,8 @@ fn occluded_before(
 #[must_use]
 fn same_box(a: &WallAabb, b: &WallAabb) -> bool {
     let close = |lhs: f32, rhs: f32| (lhs - rhs).abs() <= SELF_OCCLUSION_EPS_M;
-    close(a.min_x, b.min_x)
+    a.oriented == b.oriented
+        && close(a.min_x, b.min_x)
         && close(a.max_x, b.max_x)
         && close(a.min_y, b.min_y)
         && close(a.max_y, b.max_y)

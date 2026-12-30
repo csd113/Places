@@ -1,6 +1,6 @@
 //! Small, named forms expose existing engine capabilities without raw JSON panels.
 
-use crate::editor::document::components::{Field as F, Kind as K, Target as T};
+use crate::editor::document::components::{Capability as C, Field as F, Kind as K, Target as T};
 
 pub(super) fn identity() -> Vec<F> {
     vec![
@@ -164,6 +164,87 @@ pub(super) fn ai() -> Vec<F> {
     let mut fields = vec![
         F::new(
             T::Component("ai"),
+            "behavior",
+            "Behavior",
+            K::Choice(&[
+                "idler", "wanderer", "skittish", "prey", "predator", "follower",
+            ]),
+            "\"idler\"",
+        ),
+        F::new(
+            T::Component("ai"),
+            "idle_clip",
+            "Idle clip",
+            K::Text,
+            "null",
+        ),
+        F::new(
+            T::Component("ai"),
+            "move_clip",
+            "Moving clip",
+            K::Text,
+            "null",
+        ),
+        F::new(T::Component("ai"), "role", "Role tag", K::Text, "null"),
+        F::new(
+            T::Component("ai"),
+            "receive_alerts",
+            "Receive alerts",
+            K::Bool,
+            "false",
+        ),
+        F::new(
+            T::Component("ai"),
+            "sight_fov_degrees",
+            "Field of view (degrees)",
+            K::Number,
+            "200",
+        ),
+        F::new(
+            T::Component("ai"),
+            "flee_distance",
+            "Flee distance (m)",
+            K::Number,
+            "5",
+        ),
+        F::new(
+            T::Component("ai"),
+            "pursue_distance",
+            "Pursue distance (m)",
+            K::Number,
+            "12",
+        ),
+        F::new(
+            T::Component("ai"),
+            "wander_radius",
+            "Wander radius (m)",
+            K::Number,
+            "4",
+        ),
+        F::new(
+            T::Component("ai"),
+            "idle_seconds",
+            "Idle duration (s)",
+            K::Number,
+            "2.5",
+        ),
+        F::new(
+            T::Component("ai"),
+            "hide_seconds",
+            "Hide duration (s)",
+            K::Number,
+            "8",
+        ),
+    ];
+    fields.extend(movement_and_light());
+    fields.extend(nav_body());
+    fields
+}
+
+fn movement_and_light() -> Vec<F> {
+    vec![
+        F::new(
+            T::Component("ai"),
             "walk_speed",
             "Walk m/s",
             K::Number,
@@ -247,9 +328,7 @@ pub(super) fn ai() -> Vec<F> {
             K::Number,
             "0.2",
         ),
-    ];
-    fields.extend(nav_body());
-    fields
+    ]
 }
 fn nav_body() -> Vec<F> {
     vec![
@@ -295,6 +374,13 @@ pub(super) fn audio() -> Vec<F> {
     vec![
         F::new(
             T::Component("audio"),
+            "time_domain",
+            "Clock",
+            K::Choice(&["world", "real"]),
+            "\"world\"",
+        ),
+        F::new(
+            T::Component("audio"),
             "sound",
             "Installed sound cue",
             K::Text,
@@ -318,6 +404,119 @@ pub(super) fn audio() -> Vec<F> {
         ),
     ]
 }
+pub(super) fn effects(kind: C, item: &serde_json::Value) -> Vec<F> {
+    let field =
+        |key, label, input, default| F::new(T::Component(kind.key()), key, label, input, default);
+    let enabled = field("enabled", "Enabled", K::Bool, "true");
+    match kind {
+        C::Animation => vec![
+            field("clip", "Installed clip", K::Text, "null"),
+            field("speed", "Playback speed", K::Number, "1"),
+            field("looped", "Loop", K::Bool, "false"),
+            field("playing", "Play on load", K::Bool, "false"),
+        ],
+        C::Lifetime => vec![field(
+            "seconds",
+            "Lifetime (s, up to 3600)",
+            K::Number,
+            "30",
+        )],
+        C::Steam | C::Water => vec![enabled],
+        C::NavObstacle => vec![
+            field("size", "Width, height, depth in m", K::Vector, "null"),
+            field("affects_nav", "Affects navigation", K::Bool, "true"),
+        ],
+        C::Fade => {
+            let mut list = vec![
+                enabled,
+                field("min_opacity", "Minimum opacity (0 to 1)", K::Number, "0"),
+                field("max_opacity", "Maximum opacity (0 to 1)", K::Number, "1"),
+                field(
+                    "proximity",
+                    "Use proximity radii and times",
+                    K::Bool,
+                    "false",
+                ),
+            ];
+            if item
+                .get("near_radius")
+                .is_some_and(serde_json::Value::is_number)
+            {
+                list.extend([
+                    field("near_radius", "Near radius (m)", K::Number, "3"),
+                    field("far_radius", "Far radius (m)", K::Number, "6"),
+                    field("fade_out_seconds", "Fade out (s)", K::Number, "1.5"),
+                    field("fade_in_seconds", "Fade in (s)", K::Number, "3"),
+                ]);
+            } else {
+                list.extend([
+                    field("period_seconds", "Cycle period (s)", K::Number, "6"),
+                    field("phase", "Cycle phase (0 to 1)", K::Number, "null"),
+                ]);
+            }
+            list
+        }
+        C::Glow => vec![
+            enabled,
+            field("color", "Linear RGB (0 to 1)", K::Vector, "[1,0.86,0.6]"),
+            field("intensity", "Intensity (0 to 8)", K::Number, "0.5"),
+            field("range", "Range (0.05 to 64 m)", K::Number, "3"),
+            field("socket", "Animated socket", K::Text, "null"),
+            field("offset", "Local offset (m)", K::Vector, "[0,0,0]"),
+            field("fade", "Follow fade opacity", K::Bool, "true"),
+        ],
+        C::Balloon => balloon(),
+        C::Audio
+        | C::Ai
+        | C::Carry
+        | C::Health
+        | C::Interactable
+        | C::Light
+        | C::LightResponse
+        | C::Material
+        | C::NavAgent
+        | C::NpcPistol => Vec::new(),
+    }
+}
+
+fn balloon() -> Vec<F> {
+    let field =
+        |key, label, input, default| F::new(T::Component("balloon"), key, label, input, default);
+    vec![
+        field(
+            "color",
+            "Latex colour",
+            K::Choice(&[
+                "red",
+                "royal_blue",
+                "golden_yellow",
+                "grass_green",
+                "deep_purple",
+                "orange",
+                "pink",
+            ]),
+            "\"red\"",
+        ),
+        field("enabled", "Motion enabled", K::Bool, "true"),
+        field("scale", "Scale (0.25 to 2)", K::Number, "1"),
+        field(
+            "string_length",
+            "String length (0.15 to 4 m)",
+            K::Number,
+            "1.1",
+        ),
+        field("anchor", "Anchor in metres", K::Vector, "[0,0,0]"),
+        field("offset", "Rest offset (m)", K::Vector, "[0,0,0]"),
+        field("sway_amplitude", "Sway (m)", K::Number, "0.025"),
+        field("bob_amplitude", "Bob (m)", K::Number, "0.012"),
+        field("rotation_degrees", "Tilt (degrees)", K::Number, "3"),
+        field("speed_hz", "Frequency (Hz)", K::Number, "0.19"),
+        field("phase", "Phase (0 to 1)", K::Number, "null"),
+        field("shared_phase", "Shared phase (0 to 1)", K::Number, "null"),
+        field("shared_sway", "Shared sway (m)", K::Number, "0.007"),
+    ]
+}
+
 const fn falloff(target: T) -> F {
     F::new(
         target,
@@ -394,33 +593,22 @@ pub(super) fn source(
     }
     fields
 }
-pub(super) fn map() -> Vec<F> {
+pub(super) fn player() -> Vec<F> {
     vec![
-        F::new(T::Map, "name", "Level name (Pause)", K::Text, "\"\""),
-        F::new(T::Map, "saving", "Gameplay saves", K::Bool, "false"),
-        F::new(
-            T::MapPresentation,
-            "visual_style",
-            "Visual style: map lock",
-            K::Choice(&["unlocked", "standard", "crt", "legacy", "vhs"]),
-            "\"unlocked\"",
-        ),
-        F::new(
-            T::MapPresentation,
-            "texture_filtering",
-            "Texture filtering: map lock",
-            K::Choice(&["unlocked", "low", "medium", "high"]),
-            "\"unlocked\"",
-        ),
-        F::new(T::Spawn, "x", "Player spawn X", K::Number, "0.0"),
-        F::new(T::Spawn, "z", "Player spawn Z", K::Number, "0.0"),
+        F::new(T::Spawn, "x", "Player start X (m)", K::Number, "0.0"),
+        F::new(T::Spawn, "z", "Player start Z (m)", K::Number, "0.0"),
         F::new(
             T::Spawn,
             "yaw_degrees",
-            "Player facing degrees",
+            "Facing (degrees)",
             K::Number,
             "0.0",
         ),
+    ]
+}
+
+pub(super) fn finishes() -> Vec<F> {
+    vec![
         F::new(
             T::Defaults,
             "floor",
@@ -441,6 +629,48 @@ pub(super) fn map() -> Vec<F> {
             "Default ceiling material",
             K::Text,
             "\"core:ceiling_panel_01\"",
+        ),
+        F::new(
+            T::Defaults,
+            "floor_shine",
+            "Floor shine 0..1",
+            K::Number,
+            "null",
+        ),
+        F::new(
+            T::Defaults,
+            "wall_shine",
+            "Wall shine 0..1",
+            K::Number,
+            "null",
+        ),
+        F::new(
+            T::Defaults,
+            "ceiling_shine",
+            "Ceiling shine 0..1",
+            K::Number,
+            "null",
+        ),
+    ]
+}
+
+pub(super) fn map() -> Vec<F> {
+    vec![
+        F::new(T::Map, "name", "Level name (Pause)", K::Text, "\"\""),
+        F::new(T::Map, "saving", "Gameplay saves", K::Bool, "false"),
+        F::new(
+            T::MapPresentation,
+            "visual_style",
+            "Visual style: map lock",
+            K::Choice(&["unlocked", "standard", "crt", "legacy", "vhs"]),
+            "\"unlocked\"",
+        ),
+        F::new(
+            T::MapPresentation,
+            "texture_filtering",
+            "Texture filtering: map lock",
+            K::Choice(&["unlocked", "low", "medium", "high"]),
+            "\"unlocked\"",
         ),
         F::new(T::Presentation, "exposure", "Exposure", K::Number, "1.0"),
         F::new(
@@ -679,7 +909,9 @@ pub(super) const fn horde() -> [F; 7] {
 pub(super) fn horde_hint(key: &str) -> &'static str {
     match key {
         "zombies_per_round" => "Whole number from 1 to 256.",
-        "round_delay_seconds" => "0-3600 seconds after the last defeat. Default 1.25.",
+        "round_delay_seconds" => {
+            "0-3600 s. Blank keeps normal spawn spacing. 0 spawns immediately."
+        }
         "initial_speed_mps" | "speed_cap_mps" => {
             "0.1-10 m/s. Starting speed cannot exceed the cap."
         }

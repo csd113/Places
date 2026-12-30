@@ -18,18 +18,26 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         v,
         hits,
         [5.0, 52.0, 102.0, 11.0],
-        if nav.is_baking() {
-            "Baking current source"
+        if nav.cancelling() {
+            "Cancelling..."
+        } else if nav.is_baking() {
+            "Cancel navigation"
         } else {
-            "Bake current source"
+            "Prepare navigation"
         },
-        Action::NavBake,
-        !nav.is_baking(),
+        if nav.is_baking() {
+            Action::CancelNavigation
+        } else {
+            Action::NavBake
+        },
+        !nav.cancelling() && app.document.is_some(),
     );
     text(
         v,
         if nav.is_current() {
             "CURRENT / authored doors"
+        } else if nav.is_baking() {
+            "CHECKING / map unchanged"
         } else {
             "STALE / overlay hidden"
         },
@@ -63,7 +71,7 @@ fn agent(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(
         v,
         nav.selected_agent()
-            .map_or("Bake to list agents", |agent| agent.label.as_str()),
+            .map_or("Prepare to list agents", |agent| agent.label.as_str()),
         5.0,
         90.0,
         INK,

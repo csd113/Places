@@ -2,9 +2,11 @@
 use super::{
     App,
     actions::Popup,
-    document::{ObjectId, ObjectKind},
+    document::ObjectId,
     ui::{self, Action, Hit, Paint},
 };
+
+pub(super) const WALL_SWITCH: &str = "home:wall_switch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -26,8 +28,9 @@ pub(super) struct Draft {
     pub switch: Option<usize>,
     pub painting: bool,
     pub preview_off: bool,
+    prior_authored: bool,
     page: usize,
-    expected: Option<serde_json::Value>,
+    expected: Option<super::document::EditRevision>,
 }
 
 impl App {
@@ -54,12 +57,12 @@ impl App {
                 self.lighting.painting = true;
                 self.popup = None;
                 self.status =
-                    "Click fixtures to add/remove selection; Circuits returns to assignment."
+                    "Click fixtures to toggle them. Circuits returns to assignment. Esc cancels."
                         .into();
             }
             Command::Apply | Command::Unlink => {
                 let doc = self.document.as_mut().ok_or("Open a project first")?;
-                if self.lighting.expected.as_ref() != Some(doc.raw()) {
+                if self.lighting.expected != Some(doc.revision()) {
                     return Err("Scene changed; reopen Circuits to refresh selection".into());
                 }
                 if command == Command::Apply {
@@ -72,60 +75,91 @@ impl App {
                 } else {
                     doc.unlink_circuit(&self.lighting.fixtures)?;
                 }
-                self.lighting.expected = Some(doc.raw().clone());
+                self.lighting.expected = Some(doc.revision());
                 self.changed();
                 self.status =
                     "Circuit updated in one undo step. Test Map runs the switch and its lights."
                         .into();
             }
-            Command::Preview => {
-                self.lighting.preview_off = !self.lighting.preview_off;
-                let mut level = self
-                    .document
-                    .as_ref()
-                    .ok_or("Open a project first")?
-                    .level()
-                    .clone();
-                for index in &self.lighting.fixtures {
-                    if let Some(light) = level.ceiling_lights.get_mut(*index) {
-                        light.enabled &= !self.lighting.preview_off;
-                    }
-                }
-                self.viewport.set_environment_preview(true);
-                self.viewport.rebuild_draft(&level);
-                self.popup = None;
-                self.status = "Preview only. Test Map runs power and flicker controls.".into();
-            }
-            Command::NewSwitch => {
-                let doc = self.document.as_mut().ok_or("Open a project first")?;
-                let [x, _, z] = self.viewport.target();
-                let id = doc.add_with_catalog(
-                    ObjectKind::Prop,
-                    [x, 1.2, z],
-                    Some("home:wall_switch"),
-                    &self.catalog,
-                )?;
-                let ObjectId::Prop(index) = id else {
-                    return Err("Missing wall switch".into());
-                };
-                self.lighting.switch = Some(index);
-                self.lighting.expected = Some(doc.raw().clone());
-                self.selected = Some(id);
-                self.changed();
-                self.status =
-                    "Wall switch added at view centre; assign lights, then Move to mount it."
-                        .into();
-            }
+            Command::Preview => self.toggle_circuit_preview()?,
+            Command::NewSwitch => self.start_switch_placement(true)?,
         }
         Ok(true)
     }
 
-    fn open_lighting(&mut self) -> Result<(), String> {
-        let doc = self.document.as_ref().ok_or("Open a project first")?;
-        if self.lighting.preview_off {
-            self.viewport.rebuild(doc.level());
+    pub(super) fn switch_placed(&mut self, id: ObjectId) {
+        if let ObjectId::Prop(index) = id
+            && let Some(doc) = &self.document
+        {
+            self.lighting.switch = Some(index);
+            self.lighting.expected = Some(doc.revision());
+            self.popup = Some(Popup::Lighting);
+            self.status = "Switch mounted. Choose its lights and apply the circuit.".into();
         }
-        if !self.lighting.painting {
+    }
+
+    pub(super) fn reset_circuit_view(&mut self) {
+        if std::mem::take(&mut self.lighting.preview_off) {
+            self.viewport
+                .set_environment_preview(self.lighting.prior_authored);
+        }
+        self.lighting.painting = false;
+    }
+
+    pub(super) fn cancel_circuit_pick(&mut self) {
+        let previewed = self.lighting.preview_off;
+        if !previewed && !self.lighting.painting {
+            return;
+        }
+        self.reset_circuit_view();
+        self.lighting = Draft::default();
+        if previewed {
+            if let Some(document) = &self.document {
+                self.viewport.rebuild(document.level());
+            }
+            self.status = "Circuit preview closed. Original lighting restored.".into();
+        } else {
+            self.status = "Fixture selection cancelled. Circuit assignments unchanged.".into();
+        }
+    }
+
+    fn toggle_circuit_preview(&mut self) -> Result<(), String> {
+        if self.lighting.preview_off {
+            return self.open_lighting();
+        }
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        if self.lighting.expected != Some(doc.revision()) {
+            return Err("This circuit changed. Reopen it to preview.".into());
+        }
+        let mut level = doc.level().clone();
+        for index in &self.lighting.fixtures {
+            let light = level
+                .ceiling_lights
+                .get_mut(*index)
+                .ok_or("Fixture no longer exists.")?;
+            light.enabled = false;
+        }
+        self.lighting.prior_authored = self.viewport.environment_preview();
+        self.lighting.preview_off = true;
+        self.viewport.set_environment_preview(true);
+        self.viewport.rebuild_draft(&level);
+        self.popup = None;
+        self.status =
+            "Circuit preview only. Restore returns to the assignment. Esc cancels.".into();
+        Ok(())
+    }
+
+    fn open_lighting(&mut self) -> Result<(), String> {
+        let previewed = self.lighting.preview_off;
+        let keep = previewed || self.lighting.painting;
+        self.reset_circuit_view();
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        if previewed {
+            self.viewport.rebuild(doc.level());
+            self.status =
+                "Restored the original lights and view. Apply to keep the assignment.".into();
+        }
+        if !keep || self.lighting.expected != Some(doc.revision()) {
             self.lighting = Draft::default();
             let selected_group = match self.selected {
                 Some(ObjectId::Light(i)) => {
@@ -158,7 +192,7 @@ impl App {
                     .iter()
                     .position(|p| p.light_switch.as_deref() == Some(group));
             }
-            self.lighting.expected = Some(doc.raw().clone());
+            self.lighting.expected = Some(doc.revision());
         }
         self.lighting.painting = false;
         self.popup = Some(Popup::Lighting);
@@ -204,7 +238,7 @@ pub(super) fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 v,
                 hits,
                 [228.0, 214.0, 138.0, 10.0],
-                "Restore circuit on",
+                "Restore and edit circuit",
                 Action::Lighting(Command::Preview),
                 true,
             );
@@ -213,7 +247,7 @@ pub(super) fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         if app.lighting.painting {
             ui::text(
                 v,
-                "PAINT FIXTURES / Circuits to apply",
+                "PAINT FIXTURES / Circuits to apply / Esc cancels",
                 110.0,
                 188.0,
                 ui::INK,

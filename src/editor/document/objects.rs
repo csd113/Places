@@ -24,7 +24,7 @@ pub enum ObjectKind {
 
 /// A selection addresses an array entry in the current document revision.
 /// The UI clears/remaps selections after structural edits and history changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectId {
     Decal(usize),
     Column(usize),
@@ -32,6 +32,7 @@ pub enum ObjectId {
     ArcWall(usize),
     Room(usize),
     Wall(usize),
+    WallSegment(usize),
     Prop(usize),
     Ramp(usize),
     FloorRegion(usize),
@@ -53,6 +54,7 @@ impl ObjectId {
             Self::ArcWall(index) => ("arc_walls", index),
             Self::Room(index) => ("rooms", index),
             Self::Wall(index) => ("walls", index),
+            Self::WallSegment(index) => ("wall_segments", index),
             Self::Prop(index) => ("props", index),
             Self::Ramp(index) => ("ramps", index),
             Self::FloorRegion(index) => ("floor_regions", index),
@@ -69,6 +71,9 @@ impl ObjectId {
 
 /// Scalar authoring transform. Room/wall positions are minimum corners; a
 /// prop's position is its floor-relative base and size is uniform scale.
+///
+/// Directed walls use start XYZ, [length, height, thickness] and a plan
+/// heading in degrees from +X toward +Z.
 ///
 /// Ramp/region Y is room-relative offset; ramp size Y is signed rise.
 /// A region has no independent thickness, so its size Y is a fixed 1.
@@ -151,6 +156,15 @@ pub(super) fn enumerate(level: &LevelDef) -> Vec<ObjectInfo> {
         }))
         .chain(architecture)
         .chain(walls)
+        .chain(level.wall_segments.iter().enumerate().map(|(index, _)| {
+            (
+                ObjectId::WallSegment(index),
+                format!(
+                    "Wall {} / endpoints",
+                    level.walls.len().saturating_add(index).saturating_add(1)
+                ),
+            )
+        }))
         .chain(props)
         .chain(ramps)
         .chain(regions)
@@ -212,6 +226,7 @@ fn primitive_transform(level: &LevelDef, id: ObjectId) -> Result<Transform, Stri
         ObjectId::Decal(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
@@ -251,6 +266,7 @@ pub(in crate::editor) fn transform(level: &LevelDef, id: ObjectId) -> Result<Tra
             pitch_degrees: 0.0,
             roll_degrees: 0.0,
         }),
+        ObjectId::WallSegment(index) => super::wall_edit::segment::transform(level, index),
         ObjectId::Wall(index) => level.walls.get(index).map(|wall| Transform {
             position: [wall.x, wall.y, wall.z],
             size: [
@@ -265,13 +281,7 @@ pub(in crate::editor) fn transform(level: &LevelDef, id: ObjectId) -> Result<Tra
             pitch_degrees: 0.0,
             roll_degrees: 0.0,
         }),
-        ObjectId::Prop(index) => level.props.get(index).map(|prop| Transform {
-            position: [prop.x, prop.y, prop.z],
-            size: [prop.scale; 3],
-            yaw_degrees: prop.rotation_degrees,
-            pitch_degrees: prop.pitch_degrees,
-            roll_degrees: prop.roll_degrees,
-        }),
+        ObjectId::Prop(index) => level.props.get(index).map(prop_transform),
         ObjectId::Ramp(index) => level.ramps.get(index).map(|ramp| Transform {
             position: [ramp.x, ramp.offset_y, ramp.z],
             size: [ramp.width, ramp.rise, ramp.depth],
@@ -349,11 +359,10 @@ pub(super) fn set_transform(
             if (scale - scale_y).abs() > 0.0001_f32 || (scale - scale_z).abs() > 0.0001_f32 {
                 return Err("Props support uniform scale; set all scale axes equally".into());
             }
-            set_position(object, proposed.position, "y");
-            set_number(object, "scale", scale);
-            set_number(object, "rotation_degrees", proposed.yaw_degrees);
-            set_number(object, "pitch_degrees", proposed.pitch_degrees);
-            set_number(object, "roll_degrees", proposed.roll_degrees);
+            write_prop_transform(object, current, proposed);
+        }
+        ObjectId::WallSegment(index) => {
+            super::wall_edit::segment::set_transform(object, level, index, current, proposed)?;
         }
         ObjectId::Room(_) | ObjectId::Wall(_) => {
             let mut actual = proposed;
@@ -374,19 +383,17 @@ pub(super) fn set_transform(
                     actual.size = [depth, height, width];
                 }
             }
-            let vertical_key = if matches!(id, ObjectId::Room(_)) {
-                "floor_y"
-            } else {
-                "y"
-            };
-            set_position(object, actual.position, vertical_key);
+            if matches!(id, ObjectId::Room(_)) {
+                write_room_transform(object, current, actual);
+                return Ok(());
+            }
+            set_position(object, actual.position, "y");
             let [width, height, depth] = actual.size;
             set_number(object, "width", width);
             set_number(object, "depth", depth);
             // Omitted wall height follows the engine's local ceiling. A move
             // must not turn that profile into an arbitrary fixed-height wall.
-            if matches!(id, ObjectId::Room(_))
-                || object.get("height").is_some_and(|value| !value.is_null())
+            if object.get("height").is_some_and(|value| !value.is_null())
                 || (height - current.size.get(1).copied().unwrap_or(height)).abs() > 0.0001_f32
             {
                 set_number(object, "height", height);
@@ -404,6 +411,20 @@ pub(super) fn set_transform(
         | ObjectId::SpawnPoint(_) => return Err("Unsupported geometry transform".into()),
     }
     Ok(())
+}
+
+/// A room's origin, floor and eave height can be implicit. Preserve their
+/// original spelling and omission when editing a different dimension.
+fn write_room_transform(record: &mut Map<String, Value>, before: Transform, after: Transform) {
+    for ((key, old), new) in ["x", "floor_y", "z", "width", "height", "depth"]
+        .into_iter()
+        .zip(before.position.into_iter().chain(before.size))
+        .zip(after.position.into_iter().chain(after.size))
+    {
+        if old.to_bits() != new.to_bits() {
+            set_number(record, key, new);
+        }
+    }
 }
 
 fn set_primitive_transform(
@@ -461,6 +482,7 @@ fn set_primitive_transform(
         ObjectId::Decal(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
@@ -540,6 +562,7 @@ fn require_simple_rotation(object: &Map<String, Value>, id: ObjectId) -> Result<
         | ObjectId::Column(_)
         | ObjectId::Pillar(_)
         | ObjectId::ArcWall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
@@ -679,12 +702,34 @@ fn duplicate_offset(
     Ok([x + 0.5, y, z + 0.5])
 }
 
+fn independent_copy(raw: &mut Value, id: ObjectId) -> Result<Map<String, Value>, String> {
+    let mut copy = object_mut(raw, id)?.clone();
+    // A manual copy is independent. Only Reuse stamps create linked membership.
+    for key in [
+        "editor_instance_id",
+        "editor_flicker",
+        "editor_prefab",
+        "editor_prefab_source",
+        "editor_variation",
+        "editor_surface_detail",
+        "editor_surface_details",
+    ] {
+        drop(copy.remove(key));
+    }
+    if matches!(id, ObjectId::Wall(_)) {
+        super::zombie_horde::clear_copied_designations(&mut copy);
+    }
+    Ok(copy)
+}
+
 pub(super) fn duplicate(
     raw: &mut Value,
     level: &LevelDef,
     id: ObjectId,
 ) -> Result<ObjectId, String> {
-    super::gameplay::pin_gameplay_ids(raw, level)?;
+    if !matches!(id, ObjectId::WallSegment(_)) {
+        super::gameplay::pin_gameplay_ids(raw, level)?;
+    }
     if matches!(id, ObjectId::FogRegion(_) | ObjectId::GroundFog(_)) {
         return super::fog::duplicate(raw, level, id);
     }
@@ -692,17 +737,14 @@ pub(super) fn duplicate(
         let _prop = level.props.get(index).ok_or("Prop no longer exists")?;
         pin_prop_ids(raw, level)?;
     }
-    let mut object = object_mut(raw, id)?.clone();
-    drop(object.remove("editor_instance_id"));
-    drop(object.remove("editor_flicker"));
-    // A manual copy is independent; only Reuse stamps create linked membership.
-    drop(object.remove("editor_prefab"));
-    drop(object.remove("editor_prefab_source"));
-    drop(object.remove("editor_variation"));
-    drop(object.remove("editor_surface_detail"));
-    drop(object.remove("editor_surface_details"));
-    if matches!(id, ObjectId::Wall(_)) {
-        super::zombie_horde::clear_copied_designations(&mut object);
+    let mut object = independent_copy(raw, id)?;
+    if let ObjectId::WallSegment(index) = id {
+        let shift = super::wall_edit::segment::duplicate_delta(level, index)?;
+        super::wall_edit::segment::translate(&mut object, shift)?;
+        let segments = array_mut(raw, "wall_segments")?;
+        let copy = ObjectId::WallSegment(segments.len());
+        segments.push(Value::Object(object));
+        return Ok(copy);
     }
     let current = transform(level, id)?;
     let [_, y, _] = current.position;
@@ -718,6 +760,7 @@ pub(super) fn duplicate(
             | ObjectId::Pillar(_)
             | ObjectId::ArcWall(_)
             | ObjectId::Wall(_)
+            | ObjectId::WallSegment(_)
             | ObjectId::Prop(_)
             | ObjectId::Light(_)
             | ObjectId::Audio(_)
@@ -772,6 +815,7 @@ pub(super) fn duplicate(
         ObjectId::ArcWall(_) => ObjectId::ArcWall(index),
         ObjectId::Room(_) => ObjectId::Room(index),
         ObjectId::Wall(_) => ObjectId::Wall(index),
+        ObjectId::WallSegment(_) => ObjectId::WallSegment(index),
         ObjectId::Prop(_) => ObjectId::Prop(index),
         ObjectId::Ramp(_) => ObjectId::Ramp(index),
         ObjectId::FloorRegion(_) => ObjectId::FloorRegion(index),
@@ -800,6 +844,62 @@ pub(super) fn require_passive_prop(level: &LevelDef, index: usize) -> Result<(),
         return Err(
             "Duplicating or replacing active/fitted props requires later editor tools".into(),
         );
+    }
+    Ok(())
+}
+
+pub(in crate::editor) fn pin_referenced_id(
+    raw: &mut Value,
+    level: &LevelDef,
+    target: &str,
+) -> Result<(), String> {
+    pin_referenced_ids(raw, level, &std::collections::BTreeSet::from([target]))
+}
+
+/// The engine counts only anonymous siblings of the same model or fixture
+/// basename. Assigning a name shifts the suffix of that counter and no other.
+/// Trigger names use absolute positions, so a named trigger shifts nothing.
+pub(in crate::editor) fn pin_referenced_ids(
+    raw: &mut Value,
+    level: &LevelDef,
+    targets: &std::collections::BTreeSet<&str>,
+) -> Result<(), String> {
+    use crate::engine::level::authored_instance_id;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut counters = std::collections::BTreeSet::new();
+    let props = level
+        .props
+        .iter()
+        .zip(level.prop_instance_ids())
+        .enumerate()
+        .filter(|(_, (prop, _))| authored_instance_id(prop.id.as_deref()).is_none())
+        .map(|(index, (prop, id))| (ObjectId::Prop(index), prop.model.as_str(), id));
+    let lights = level
+        .ceiling_lights
+        .iter()
+        .zip(level.light_ids())
+        .enumerate()
+        .filter(|(_, (light, _))| authored_instance_id(light.id.as_deref()).is_none())
+        .map(|(index, (light, id))| (ObjectId::Light(index), light.fixture.as_str(), id));
+    for (object, model, identity) in props.chain(lights) {
+        let counter = (
+            object.collection().0,
+            model.rsplit(':').next().unwrap_or(model),
+        );
+        if targets.contains(identity.as_str()) {
+            let _changed = counters.insert(counter);
+        }
+        if counters.contains(&counter) {
+            drop(object_mut(raw, object)?.insert("id".into(), identity.into()));
+        }
+    }
+    for (index, volume) in level.volumes.iter().enumerate() {
+        let id = volume.instance_id(index);
+        if targets.contains(id.as_str()) && authored_instance_id(volume.id.as_deref()).is_none() {
+            drop(object_mut(raw, ObjectId::Trigger(index))?.insert("id".into(), id.into()));
+        }
     }
     Ok(())
 }
@@ -869,6 +969,38 @@ pub(super) fn set_prop_collision(
     Ok(())
 }
 
+pub(super) const fn prop_transform(prop: &crate::engine::level::PropDef) -> Transform {
+    Transform {
+        position: [prop.x, prop.y, prop.z],
+        size: [prop.scale; 3],
+        yaw_degrees: prop.rotation_degrees,
+        pitch_degrees: prop.pitch_degrees,
+        roll_degrees: prop.roll_degrees,
+    }
+}
+
+/// Only touch the components actually edited. A pure translation must not
+/// add absent rotation fields or round an untouched source coordinate.
+pub(super) fn write_prop_transform(
+    object: &mut Map<String, Value>,
+    original: Transform,
+    pose: Transform,
+) {
+    for (key, before, after) in [
+        ("x", original.position[0], pose.position[0]),
+        ("y", original.position[1], pose.position[1]),
+        ("z", original.position[2], pose.position[2]),
+        ("scale", original.size[0], pose.size[0]),
+        ("rotation_degrees", original.yaw_degrees, pose.yaw_degrees),
+        ("pitch_degrees", original.pitch_degrees, pose.pitch_degrees),
+        ("roll_degrees", original.roll_degrees, pose.roll_degrees),
+    ] {
+        if before.to_bits() != after.to_bits() {
+            set_number(object, key, after);
+        }
+    }
+}
+
 pub(super) fn set_position(
     object: &mut Map<String, Value>,
     position: [f32; 3],
@@ -882,6 +1014,15 @@ pub(super) fn set_position(
 
 pub(super) fn set_number(object: &mut Map<String, Value>, key: &str, value: f32) {
     drop(object.insert(key.into(), Value::from(value)));
+}
+
+/// Apply a world-space displacement to a numeric field with a zero default.
+/// Unchanged coordinates keep their original precision and presence.
+pub(super) fn shift_number(object: &mut Map<String, Value>, key: &str, delta: f32) {
+    if delta != 0.0 {
+        let value = object.get(key).and_then(Value::as_f64).unwrap_or_default();
+        drop(object.insert(key.into(), Value::from(value + f64::from(delta))));
+    }
 }
 
 pub(in crate::editor) fn object_mut(

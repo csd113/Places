@@ -37,7 +37,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          # Keep the environment JSON embedded by the engine, without the artwork.
+          # Keep embedded environment JSON, the shared frontend, docs and desktop
+          # asset policy. Only the large environment artwork is unnecessary here.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
@@ -47,6 +48,9 @@ jobs:
             !/assets/references/
             !/assets/environments/**/*.*
             /assets/environments/**/*.json
+            /assets/shared/frontend/
+            /release/desktop-assets.json
+            /docs/MAP_COMPILER.md
       - name: Require source-only map checkout
         if: runner.os == 'macOS'
         run: |
@@ -74,6 +78,6 @@ jobs:
         shell: pwsh
         run: ./release/windows-deps.ps1 -CheckOnly
       - name: Check production targets
-        run: cargo check --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler
+        run: cargo check --locked --no-default-features --lib --bin places --bin places-editor
       - name: Clippy
-        run: cargo clippy --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler -- -D warnings
+        run: cargo clippy --locked --no-default-features --lib --bin places --bin places-editor -- -D warnings

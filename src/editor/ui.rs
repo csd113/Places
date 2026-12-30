@@ -1,4 +1,4 @@
-//! Compact retained hit regions and shared-renderer font geometry.
+//! One visible workspace snapshot for drawing, focus, pointer input and inspection.
 
 use crate::engine::font::get_white_uv;
 use crate::engine::render::Vertex;
@@ -8,19 +8,22 @@ use super::document::{ObjectId, ObjectKind};
 
 mod build_progress;
 pub(super) mod components;
+mod controls;
 pub(super) mod dock;
 pub(super) mod gameplay;
 mod geometry;
 mod inspector;
 pub(super) mod library;
 mod navigation;
+pub(super) mod prop_hunt;
 mod runtime;
 pub(super) mod safety;
 mod scripts;
 mod transform;
 mod workspace;
-pub(super) use scripts::draw as scripts_popup;
+pub(super) use scripts::{draw as scripts_popup, script_context};
 pub(super) use transform::draw as transform_popup;
+pub(super) use workspace::Search;
 pub(super) use workspace::draw as workspace_popup;
 
 pub(super) use gameplay::{action_popup, choices_popup, create_popup, gameplay_popup};
@@ -39,19 +42,21 @@ pub(super) const MUTED: [f32; 4] = [0.68, 0.77, 0.85, 1.0];
 pub(super) const ERROR: [f32; 4] = [0.99, 0.74, 0.61, 1.0];
 pub(super) const ACCENT: [f32; 4] = [0.48, 0.89, 0.83, 1.0];
 pub(super) const PANEL: [f32; 4] = [0.14, 0.17, 0.21, 1.0];
-const SURFACE: [f32; 4] = [0.20, 0.24, 0.29, 1.0];
+pub(super) const SURFACE: [f32; 4] = [0.20, 0.24, 0.29, 1.0];
 const LINE: [f32; 4] = [0.235, 0.30, 0.37, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
+    PropHunt(super::prop_hunt::Command),
     Workspace,
+    CommandSearch,
+    CommandPage(bool),
     Help,
     DockTab(dock::Tab),
     DockCatalog(dock::Catalog),
     DockChoose(usize),
     Asset(super::asset_actions::Operation),
     BrowserSearch,
-    Advanced,
     Sign(super::signs::Command),
     Place(super::construction::Tool),
     ChainWalls,
@@ -84,9 +89,13 @@ pub(super) enum Action {
     Thumbnail,
     ThumbnailChoose,
     ThumbnailRemove,
+    ProjectMembers,
+    ProjectFilter,
+    ProjectPage(bool),
     ProjectSelect(usize),
     ProjectCheck,
-    ProjectMigrate,
+    PlayExport,
+    ExportFolder,
     BuildDetails,
     CopyBuildError,
     ExportBuildLog,
@@ -99,6 +108,8 @@ pub(super) enum Action {
     Template(super::templates::Command),
     ScriptNew,
     ScriptOpen(usize),
+    ScriptScope(super::scripting::Command),
+    ScriptPage(bool),
     ScriptCheck,
     ScriptDiagnostics,
     ScriptLink,
@@ -106,6 +117,7 @@ pub(super) enum Action {
     Capture,
     Navigation,
     NavBake,
+    CancelNavigation,
     NavAgent(bool),
     NavPick(bool),
     NavUseAgent,
@@ -121,7 +133,7 @@ pub(super) enum Action {
     PlacePhysicsProp,
     Gameplay,
     GameplayActions,
-    Components(usize),
+    Components(components::Page),
     SaveGameModePreset,
     ApplyGameModePreset(usize),
     NewGameMode,
@@ -150,9 +162,12 @@ pub(super) enum Action {
     },
     RemoveHordeSpawn(usize),
     ComponentField(super::document::components::Field),
+    ComponentChoose(usize),
+    ComponentChoicePage(bool),
     ComponentApply,
-    ComponentAdd(&'static str),
-    ComponentRemove(&'static str),
+    ComponentAdd(super::document::components::Capability),
+    ComponentRemove(super::document::components::Capability),
+    ComponentVariant(super::document::components::VariantCommand),
     StateAdd,
     StateRemove(usize),
     BindingSelect(bool),
@@ -166,10 +181,14 @@ pub(super) enum Action {
     GamePick(super::gameplay_actions::GameplayChoice),
     GameChoose(super::gameplay_actions::GameplayChoice, usize),
     GameSetting(super::document::GameplaySetting),
+    EmitterClock,
+    EmitterReset,
     RemoveTriggerStep(usize),
     EnvironmentPreview,
     PreviewQuality,
     MountSurface,
+    MountTarget(super::document::mounting::Target),
+    MountApply,
     ToggleFeltlingElf,
     ToggleLightMount,
     IgnoreFinding,
@@ -191,6 +210,10 @@ pub(super) enum Action {
     PlayOptions,
     PlayCamera,
     PlayFloor,
+    PlayerPick,
+    PlayerFace,
+    Spawns,
+    Spawn(super::spawns::Command),
     Cancel,
     Stop,
     Add(ObjectKind),
@@ -229,10 +252,15 @@ pub(super) enum Action {
     Snap,
     Step,
     Field(usize),
+    NumberApply,
+    NumberCancel,
     Transform,
     TransformField(usize),
+    TransformEdit,
     TransformPreview,
     TransformApply,
+    Physical(super::physical::Command),
+    Logic(super::logic::Command),
     Nudge(usize, bool),
     Assets,
     BrowserTheme,
@@ -249,16 +277,48 @@ pub(super) enum Action {
     ConfirmCancel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ControlId {
-    pub action: Action,
-    origin: [u32; 2],
+pub(super) use controls::{ControlId, FieldInfo, Region, object_target, unit};
+
+/// Positions are presentation only. A command can appear in both the inspector
+/// and a toolbar, and moves when the window or DPI changes.
+#[derive(Default)]
+pub(super) struct Chrome {
+    pub vertices: Vec<Vertex>,
+    pub controls: Vec<Hit>,
+    refresh: Refresh,
+    pub press: Press,
+    pub hover: Option<ControlId>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Refresh {
+    #[default]
+    Layout,
+    AfterMotion,
+    Current,
+}
+
+#[derive(Default)]
+pub(super) enum Press {
+    #[default]
+    Idle,
+    Control {
+        id: ControlId,
+        target: Option<String>,
+        revision: Option<super::document::EditRevision>,
+        selection: Option<ObjectId>,
+        enabled: bool,
+    },
+    Scene(Option<super::document::EditRevision>),
+    Dialog,
 }
 
 pub(super) struct Hit {
     pub id: ControlId,
-    rect: [f32; 4],
+    pub rect: [f32; 4],
     pub action: Action,
+    pub label: String,
+    pub enabled: bool,
 }
 
 impl Hit {
@@ -279,26 +339,15 @@ impl Hit {
     }
 }
 
-/// Layout always records fresh hits. Only the displayed frame supplies a
-/// vertex buffer, including for controls drawn inside popups and overlays.
-pub(super) enum Paint<'a> {
-    HitsOnly,
-    Draw(&'a mut Vec<Vertex>),
-}
+pub(super) struct Paint<'a>(pub &'a mut Vec<Vertex>);
 
 impl Paint<'_> {
     const fn mark(&self) -> usize {
-        match self {
-            Self::HitsOnly => 0,
-            Self::Draw(vertices) => vertices.len(),
-        }
+        self.0.len()
     }
 
     fn since(&mut self, start: usize) -> &mut [Vertex] {
-        match self {
-            Self::HitsOnly => &mut [],
-            Self::Draw(vertices) => vertices.get_mut(start..).unwrap_or_default(),
-        }
+        self.0.get_mut(start..).unwrap_or_default()
     }
 }
 
@@ -331,9 +380,7 @@ fn draw_rect(vertices: &mut Vec<Vertex>, bounds: [f32; 4], color: [f32; 4]) {
 }
 
 pub(super) fn rect(paint: &mut Paint<'_>, bounds: [f32; 4], color: [f32; 4]) {
-    if let Paint::Draw(vertices) = paint {
-        draw_rect(vertices, bounds, color);
-    }
+    draw_rect(paint.0, bounds, color);
 }
 
 pub(super) fn dim_window(app: &App, vertices: &mut Paint<'_>, opacity: f32) {
@@ -367,29 +414,23 @@ pub(super) fn text_px(
     color: [f32; 4],
     max_width: f32,
 ) {
-    let Paint::Draw(vertices) = paint else {
-        return;
-    };
     let clamped_width = max_width.min(475.0 - x).max(0.0);
     let fitted = crate::game::ui::fit_text(value, clamped_width, 0.5);
     let mut cursor = x;
     for character in fitted.chars() {
-        bitmap_glyph(vertices, character, cursor, y, color);
+        bitmap_glyph(paint.0, character, cursor, y, color);
         cursor += 4.0;
     }
 }
 
 /// Draw a measured detail line at the existing glyph size without ellipsizing it.
 pub(super) fn exact_text(paint: &mut Paint<'_>, value: &str, [x, y]: [f32; 2], color: [f32; 4]) {
-    let Paint::Draw(vertices) = paint else {
-        return;
-    };
     let mut cursor = x;
     for character in value.chars() {
         if character == '—' {
-            draw_rect(vertices, [cursor, y + 3.3, 4.0, 0.75], color);
+            draw_rect(paint.0, [cursor, y + 3.3, 4.0, 0.75], color);
         } else {
-            bitmap_glyph(vertices, character, cursor, y, color);
+            bitmap_glyph(paint.0, character, cursor, y, color);
         }
         cursor += 4.0;
     }
@@ -428,21 +469,15 @@ pub(super) fn button(
     active: bool,
 ) {
     let [x, y, width, height] = bounds;
-    if active {
-        hits.push(Hit {
-            id: ControlId {
-                action,
-                origin: [x.to_bits(), y.to_bits()],
-            },
-            rect: bounds,
-            action,
-        });
-    }
-    if matches!(vertices, Paint::HitsOnly) {
-        return;
-    }
+    hits.push(Hit {
+        id: ControlId::popup(action),
+        rect: bounds,
+        action,
+        label: label.to_owned(),
+        enabled: active,
+    });
     let primary = active && matches!(action, Action::Play | Action::Stop | Action::PerimeterWalls);
-    if primary {
+    if primary || (active && action == Action::New && height >= 18.0) {
         rounded_rect(vertices, bounds, [0.20, 0.43, 0.43, 1.0]);
     } else {
         rounded_rect(vertices, bounds, if active { SURFACE } else { PANEL });
@@ -480,9 +515,6 @@ pub(super) fn popup_slider(
 ) {
     let [x, y, width, height] = bounds;
     popup_button(vertices, hits, bounds, "", action);
-    if matches!(vertices, Paint::HitsOnly) {
-        return;
-    }
     let center = height.mul_add(0.5, y);
     let travel = width * fraction.clamp(0.0, 1.0);
     rect(vertices, [x, center - 0.7, width, 1.4], MUTED);
@@ -496,9 +528,7 @@ fn rounded_rect(
     [origin_x, origin_y, width, height]: [f32; 4],
     color: [f32; 4],
 ) {
-    let Paint::Draw(vertices) = paint else {
-        return;
-    };
+    let vertices = &mut *paint.0;
     // A small chamfer keeps the shared quad renderer and avoids a heavy box edge.
     let edge = 1.5_f32.min(height * 0.25).min(width * 0.25);
     draw_rect(
@@ -542,70 +572,112 @@ pub(super) fn feedback_height(app: &App) -> Option<f32> {
     app.compile.as_ref().map(build_progress::height)
 }
 
-pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
-    let mut vertices = Vec::new();
-    let hits = layout_controls(app, Paint::Draw(&mut vertices));
-    (vertices, hits)
+impl App {
+    pub(super) const fn invalidate_chrome(&mut self) {
+        self.chrome.refresh = Refresh::Layout;
+    }
+
+    /// A run of absolute pointer samples uses the same control positions.
+    /// Repaint for the next draw or input edge, preserving any stronger
+    /// invalidation caused by a resize, document change or completed job.
+    pub(super) const fn repaint_after_motion(&mut self) {
+        if matches!(self.chrome.refresh, Refresh::Current) {
+            self.chrome.refresh = Refresh::AfterMotion;
+        }
+    }
+
+    pub(super) fn refresh_motion_layout(&mut self) {
+        if matches!(self.chrome.refresh, Refresh::Layout) {
+            self.refresh_chrome();
+        }
+    }
+
+    pub(super) const fn needs_ui_tick(&self) -> bool {
+        self.browser.pending()
+    }
+
+    pub(super) fn refresh_chrome(&mut self) {
+        if matches!(self.chrome.refresh, Refresh::Current) {
+            return;
+        }
+        let mut vertices = std::mem::take(&mut self.chrome.vertices);
+        let mut hits = std::mem::take(&mut self.chrome.controls);
+        vertices.clear();
+        hits.clear();
+        background(self, &mut vertices);
+        let start = vertices.len();
+        layout_controls(self, &mut Paint(&mut vertices), &mut hits, start);
+        if let Some(message) = hits
+            .iter()
+            .find(|hit| Some(hit.id) == self.chrome.hover)
+            .and_then(|hit| hit.reason(self))
+        {
+            let layout = self.viewport.layout();
+            let [x, y] = layout.point([82.0, 18.0], true);
+            let offset = vertices.len();
+            let mut paint = Paint(&mut vertices);
+            rect(&mut paint, [0.0, 0.0, 316.0, 14.0], [0.08, 0.11, 0.15, 1.0]);
+            text(&mut paint, message, 5.0, 3.5, ERROR, 76);
+            for vertex in paint.since(offset) {
+                vertex.pos[0] = vertex.pos[0].mul_add(layout.scale, x);
+                vertex.pos[1] = vertex.pos[1].mul_add(layout.scale, y);
+            }
+        }
+        if let Some(focused) = hits.iter().find(|hit| Some(hit.id) == self.ui_focus) {
+            ring(&mut vertices, focused, self.viewport.layout().scale);
+        } else {
+            self.ui_focus = None;
+        }
+        self.chrome.vertices = vertices;
+        self.chrome.controls = hits;
+        self.chrome.refresh = Refresh::Current;
+    }
 }
 
-pub(super) fn hits(app: &App) -> Vec<Hit> {
-    layout_controls(app, Paint::HitsOnly)
-}
-
-fn layout_controls(app: &App, mut v: Paint<'_>) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    if app.runtime_active() || app.runtime_preparing() {
-        let modal_start = runtime::draw(app, &mut v, &mut hits);
-        return fit_layout(app, v, hits, modal_start, (usize::MAX, usize::MAX));
-    }
-    dock::shell(app, &mut v, &mut hits);
-    super::construction::draw(app, &mut v, &mut hits);
-    // Circuit controls remain in the workspace until a temporary preview or
-    // painting operation needs an immediately accessible return/apply control.
-    if app.lighting.painting || app.lighting.preview_off {
-        super::lighting::toolbar(app, &mut v, &mut hits);
-    }
-    let modal_start = v.mark();
-    if let Some(popup) = &app.popup {
-        popup.draw(app, &mut v, &mut hits);
-    }
-    let overlay = (v.mark(), hits.len());
-    build_progress::draw(app, &mut v, &mut hits);
-    dock::anchor_bottom(
-        app,
-        v.since(overlay.0),
-        hits.get_mut(overlay.1..).unwrap_or_default(),
-    );
-    fit_layout(app, v, hits, modal_start, overlay)
-}
-
-fn fit_layout(
-    app: &App,
-    paint: Paint<'_>,
-    mut hits: Vec<Hit>,
-    modal_start: usize,
-    overlay: (usize, usize),
-) -> Vec<Hit> {
-    let layout = app.viewport.layout();
-    for (index, hit) in hits.iter_mut().enumerate() {
-        hit.rect = layout.rect(hit.rect, app.popup.is_some() && index < overlay.1);
-    }
-    let [left, top, right, bottom] = layout.bounds;
-    if let Some(height) = feedback_height(app) {
-        let feedback_top = height.mul_add(-layout.scale, bottom);
-        hits = hits
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, hit)| {
-                (index >= overlay.1 || hit.rect[1] + hit.rect[3] <= feedback_top).then_some(hit)
-            })
-            .collect();
-    }
-    let Paint::Draw(vertices) = paint else {
-        return hits;
+fn layout_controls(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, start: usize) {
+    let testing = app.runtime_active() || app.runtime_preparing();
+    let modal_start = if testing {
+        let first = runtime::draw(app, v, hits);
+        region(hits, 0, Region::Test);
+        first
+    } else {
+        dock::shell(app, v, hits);
+        let tools = hits.len();
+        super::construction::draw(app, v, hits);
+        if app.lighting.painting || app.lighting.preview_off {
+            super::lighting::toolbar(app, v, hits);
+        }
+        region(hits, tools, Region::Placement);
+        let first = v.mark();
+        if let Some(popup) = &app.popup {
+            popup.draw(app, v, hits);
+        }
+        first
     };
+    let overlay = (v.mark(), hits.len());
+    if !testing {
+        build_progress::draw(app, v, hits);
+        region(hits, overlay.1, Region::Progress);
+        dock::anchor_bottom(
+            app,
+            v.since(overlay.0),
+            hits.get_mut(overlay.1..).unwrap_or_default(),
+        );
+    }
+    let layout = app.viewport.layout();
+    let feedback_top =
+        feedback_height(app).map(|height| height.mul_add(-layout.scale, layout.bounds[3]));
+    for (index, hit) in hits.iter_mut().enumerate() {
+        hit.rect = layout.rect(
+            hit.rect,
+            !testing && app.popup.is_some() && index < overlay.1,
+        );
+    }
+    if let Some(top) = feedback_top {
+        hits.retain(|hit| hit.id.region == Region::Progress || hit.rect[1] + hit.rect[3] <= top);
+    }
     let modal = app.popup.is_some() || app.runtime_active();
-    for (index, vertex) in vertices.iter_mut().enumerate() {
+    for (index, vertex) in v.0.iter_mut().enumerate().skip(start) {
         let [x, y] = layout.point(
             [vertex.pos[0], vertex.pos[1]],
             modal && index >= modal_start && index < overlay.0,
@@ -613,58 +685,62 @@ fn fit_layout(
         vertex.pos[0] = x;
         vertex.pos[1] = y;
     }
+}
+
+fn region(hits: &mut [Hit], start: usize, area: Region) {
+    for hit in hits.iter_mut().skip(start) {
+        hit.id.region = area;
+    }
+}
+
+fn background(app: &App, vertices: &mut Vec<Vertex>) {
+    let layout = app.viewport.layout();
+    let [left, top, right, bottom] = layout.bounds;
+    if app.document.is_none() {
+        draw_rect(
+            vertices,
+            [left, top, right - left, bottom - top],
+            [0.07, 0.09, 0.12, 1.0],
+        );
+        return;
+    }
     let [view_left, view_top, view_right, view_bottom] = layout.viewport();
-    let mut background = Vec::new();
     for bounds in [
         [left, top, right - left, view_top - top],
         [left, view_bottom, right - left, bottom - view_bottom],
     ] {
-        draw_rect(&mut background, bounds, PANEL);
+        draw_rect(vertices, bounds, PANEL);
     }
     if !app.runtime_active() && !app.runtime_preparing() {
-        draw_rect(
-            &mut background,
+        for bounds in [
             [left, view_top, view_left - left, view_bottom - view_top],
-            PANEL,
-        );
-        draw_rect(
-            &mut background,
-            [view_left - 0.4, view_top, 0.4, view_bottom - view_top],
-            LINE,
-        );
-        draw_rect(
-            &mut background,
             [
                 view_right,
                 view_top,
                 right - view_right,
                 view_bottom - view_top,
             ],
-            PANEL,
-        );
-        draw_rect(
-            &mut background,
-            [view_right, view_top, 0.4, view_bottom - view_top],
-            LINE,
-        );
-    }
-    background.append(vertices);
-    if let Some(hit) = hits.iter().find(|hit| Some(hit.id) == app.ui_focus) {
-        let [focus_left, focus_top, width, height] = hit.rect;
-        let edge = 0.5 * layout.scale;
-        for bounds in [
-            [focus_left, focus_top, width, edge],
-            [focus_left, focus_top + height - edge, width, edge],
-            [focus_left, focus_top, edge, height],
-            [focus_left + width - edge, focus_top, edge, height],
         ] {
-            draw_rect(&mut background, bounds, ACCENT);
+            draw_rect(vertices, bounds, PANEL);
+        }
+        for x in [view_left - 0.4, view_right] {
+            draw_rect(vertices, [x, view_top, 0.4, view_bottom - view_top], LINE);
         }
     }
-    *vertices = background;
-    hits
 }
 
+fn ring(vertices: &mut Vec<Vertex>, hit: &Hit, scale: f32) {
+    let [left, top, width, height] = hit.rect;
+    let edge = 0.75 * scale;
+    for bounds in [
+        [left, top, width, edge],
+        [left, top + height - edge, width, edge],
+        [left, top, edge, height],
+        [left + width - edge, top, edge, height],
+    ] {
+        draw_rect(vertices, bounds, ACCENT);
+    }
+}
 pub(super) fn popup_button(
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,

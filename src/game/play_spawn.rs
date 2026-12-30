@@ -34,6 +34,13 @@ impl Pose {
     }
 }
 impl Game {
+    pub(crate) fn standing_floor_supports(&self, feet: Vec3) -> bool {
+        let area = crate::engine::level::FloorRect::around(
+            Vec2::new(feet.x, feet.z),
+            PLAYER_RADIUS - CONTACT_EPS,
+        );
+        self.floor.fully_supports(area, feet.y)
+    }
     /// Requires the actual camera eye to be near standing height on this storey.
     /// Never substitutes a world plane or searches for a different horizontal point.
     pub(crate) fn validate_play_pose(&self, pose: Pose) -> Result<Pose, String> {

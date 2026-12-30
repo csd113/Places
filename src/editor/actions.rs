@@ -12,7 +12,7 @@ use super::document::{
     wall_edit::{DoorwayPlacement, DoorwayTarget, WallSide},
 };
 use super::operation_feedback::{self, Issue, Kind as OperationKind};
-use super::process::{BuildOutcome, CompileJob};
+use super::process::{BuildOutcome, CompileJob, PlayOutcome};
 use super::ui::{self, Action, Hit, Paint};
 use crate::engine::level::{OpeningShape, WallAxis, WallDef};
 
@@ -39,7 +39,12 @@ pub(super) enum Popup {
     DoorAssets,
     BuildStatus,
     Elevators,
-    Authoring,
+    Authoring(super::authoring::Section),
+    Logic(Box<super::logic::Draft>),
+    PropHunt(Box<super::prop_hunt::Panel>),
+    Spawns(Box<super::spawns::Draft>),
+    ScriptScope(Box<super::scripting::Scope>),
+    Physical(Box<super::physical::Draft>),
     AuthoringForm(Box<super::authoring::Draft>),
     TrimFinish {
         draft: Box<super::authoring::Draft>,
@@ -47,9 +52,11 @@ pub(super) enum Popup {
     },
     SceneSearch(String),
     Transform(Box<super::transform::Draft>),
+    Mount(Box<super::mounting::Draft>),
     Duct(Box<super::ducts::Draft>),
     Reuse(Box<super::reuse::Draft>),
     Project,
+    ProjectMembers(super::projects::Picker),
     Thumbnail,
     ProjectText {
         field: super::projects::Field,
@@ -65,6 +72,7 @@ pub(super) enum Popup {
         all: bool,
     },
     ScriptHandlers {
+        target: super::scripting::BindingTarget,
         path: String,
         names: Vec<String>,
         page: usize,
@@ -80,7 +88,7 @@ pub(super) enum Popup {
     Library {
         materials: bool,
         page: usize,
-        wall_side: Option<(usize, WallSide)>,
+        wall_side: Option<(ObjectId, WallSide)>,
     },
     Geometry,
     Arches,
@@ -95,7 +103,7 @@ pub(super) enum Popup {
     },
     GameplayActions,
     Components {
-        page: usize,
+        page: ui::components::Page,
     },
     HordeSpawnWindows {
         spawn: Option<usize>,
@@ -104,7 +112,7 @@ pub(super) enum Popup {
     ComponentText {
         field: super::document::components::Field,
         value: String,
-        page: usize,
+        page: ui::components::Page,
         error: Option<String>,
     },
     GameplayChoices {
@@ -142,84 +150,10 @@ impl Popup {
 
     pub fn draw(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         hits.clear();
-        if matches!(self, Self::Lighting) {
-            super::lighting::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Flicker) {
-            super::flicker::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Template) {
-            super::templates::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Cinematics) {
-            super::cinematics::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Behavior) {
-            super::behavior::draw(app, v, hits);
-            return;
-        }
-        if let Self::Stairs(wizard) = self {
-            super::stairs::draw(app, v, hits, wizard);
-            return;
-        }
-        if matches!(self, Self::BuildStatus) {
-            super::build_status::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Elevators) {
-            super::elevators::draw(app, v, hits);
-            return;
-        }
-        if matches!(self, Self::Authoring | Self::AuthoringForm(_)) {
-            super::authoring::draw(app, v, hits);
-            return;
-        }
-        if let Self::TrimFinish { draft, page } = self {
-            super::authoring::draw_trim_finish(app, draft, *page, v, hits);
-            return;
-        }
-        if let Self::Reuse(draft) = self {
-            super::reuse::draw(app, draft, v, hits);
-            return;
-        }
-        if let Self::Duct(draft) = self {
-            super::ducts::draw(draft, v, hits);
-            return;
-        }
-        if let Self::Transform(draft) = self {
-            ui::transform_popup(app, draft, v, hits);
-            return;
-        }
-        if self.draw_project_content(app, v, hits) {
-            return;
-        }
-        if matches!(
-            self,
-            Self::Scripts
-                | Self::ScriptEdit {
-                    path: _,
-                    cursor: _,
-                    scroll: _,
-                    all: _
-                }
-                | Self::ScriptHandlers {
-                    path: _,
-                    names: _,
-                    page: _
-                }
-                | Self::ScriptDiagnostics
-        ) {
-            ui::scripts_popup(app, v, hits);
-            return;
-        }
-        if let Self::Safety { index, preview } = self {
-            ui::safety_popup(app, v, hits, *index, *preview);
-            return;
-        }
+        self.draw_modal(app, v, hits);
+    }
+
+    fn draw_standard_panel(&self, app: &App, v: &mut Paint<'_>) {
         ui::dim_window(app, v, 0.6);
         let panel = if matches!(self, Self::PlayOptions) {
             super::play_here::PANEL
@@ -229,61 +163,90 @@ impl Popup {
             [130.0, 65.0, 260.0, 146.0]
         };
         ui::rect(v, panel, [0.105, 0.14, 0.185, 1.0]);
-        self.draw_content(app, v, hits);
     }
 
-    fn draw_project_content(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) -> bool {
-        if matches!(
+    const fn uses_standard_panel(&self) -> bool {
+        matches!(
             self,
-            Self::Project
-                | Self::Thumbnail
-                | Self::ProjectText {
+            Self::Workspace
+                | Self::Help
+                | Self::Open
+                | Self::PlayOptions
+                | Self::WallSigns
+                | Self::Layers
+                | Self::SceneSearch(_)
+                | Self::Create
+                | Self::Shape
+                | Self::Geometry
+                | Self::Arches
+                | Self::Unsaved(_)
+                | Self::DoorAssets
+                | Self::PhysicsProp {
+                    model: _,
+                    options: _,
+                    pickup_available: _
+                }
+                | Self::Gameplay { page: _ }
+                | Self::GameplayActions
+                | Self::Components { page: _ }
+                | Self::HordeSpawnWindows { spawn: _, page: _ }
+                | Self::ComponentText {
                     field: _,
                     value: _,
+                    page: _,
                     error: _
                 }
-        ) {
-            super::projects::draw(app, v, hits);
-        } else if matches!(self, Self::OperationDetails) {
-            operation_feedback::draw_details(app, v, hits);
-        } else {
-            return false;
-        }
-        true
+                | Self::GameplayChoices { choice: _, page: _ }
+                | Self::Number {
+                    value: _,
+                    field: _,
+                    touched: _,
+                    error: _
+                }
+                | Self::Library {
+                    materials: _,
+                    page: _,
+                    wall_side: _
+                }
+        )
     }
 
-    fn draw_content(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    fn draw_modal(&self, app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+        if self.uses_standard_panel() {
+            self.draw_standard_panel(app, v);
+        }
         match self {
-            Self::Workspace => ui::workspace_popup(app, v, hits),
-            Self::Help => ui::dock::help(v, hits),
-            Self::Open => super::projects::draw_open(v, hits),
-            Self::PlayOptions => super::play_here::draw(v, hits),
-            Self::WallSigns => super::signs::draw(app, v, hits),
-            Self::Layers => super::focus::draw(app, v, hits),
-            Self::SceneSearch(value) => super::selection::draw_search(app, v, hits, value),
-            Self::Lighting
-            | Self::Flicker
-            | Self::Template
-            | Self::Behavior
-            | Self::Cinematics
-            | Self::Stairs(_)
-            | Self::BuildStatus
-            | Self::Elevators
-            | Self::Authoring
-            | Self::AuthoringForm(_)
-            | Self::TrimFinish { draft: _, page: _ }
-            | Self::Transform(_)
-            | Self::Duct(_)
-            | Self::Reuse(_)
-            | Self::Project
+            Self::Lighting => super::lighting::draw(app, v, hits),
+            Self::Flicker => super::flicker::draw(app, v, hits),
+            Self::Template => super::templates::draw(app, v, hits),
+            Self::Cinematics => super::cinematics::draw(app, v, hits),
+            Self::Behavior => super::behavior::draw(app, v, hits),
+            Self::BuildStatus => super::build_status::draw(app, v, hits),
+            Self::Elevators => super::elevators::draw(app, v, hits),
+            Self::Authoring(_) | Self::AuthoringForm(_) => super::authoring::draw(app, v, hits),
+            Self::Stairs(wizard) => super::stairs::draw(app, v, hits, wizard),
+            Self::TrimFinish { draft, page } => {
+                super::authoring::draw_trim_finish(app, draft, *page, v, hits);
+            }
+            Self::Reuse(draft) => super::reuse::draw(app, draft, v, hits),
+            Self::Duct(draft) => super::ducts::draw(draft, v, hits),
+            Self::Spawns(draft) => super::spawns::draw(app, draft, v, hits),
+            Self::ScriptScope(scope) => super::scripting::draw(scope, v, hits),
+            Self::PropHunt(panel) => ui::prop_hunt::draw(app, panel, v, hits),
+            Self::Logic(draft) => super::logic::draw(app, draft, v, hits),
+            Self::Physical(draft) => super::physical::draw(app, draft, v, hits),
+            Self::Mount(draft) => super::mounting::draw(draft, v, hits),
+            Self::Transform(draft) => ui::transform_popup(app, draft, v, hits),
+            Self::Project
+            | Self::ProjectMembers(_)
             | Self::Thumbnail
             | Self::ProjectText {
                 field: _,
                 value: _,
                 error: _,
-            }
-            | Self::OperationDetails
-            | Self::Scripts
+            } => super::projects::draw(app, v, hits),
+            Self::OperationDetails => operation_feedback::draw_details(app, v, hits),
+            Self::Scripts
             | Self::ScriptEdit {
                 path: _,
                 cursor: _,
@@ -291,15 +254,20 @@ impl Popup {
                 all: _,
             }
             | Self::ScriptHandlers {
+                target: _,
                 path: _,
                 names: _,
                 page: _,
             }
-            | Self::ScriptDiagnostics
-            | Self::Safety {
-                index: _,
-                preview: _,
-            } => {}
+            | Self::ScriptDiagnostics => ui::scripts_popup(app, v, hits),
+            Self::Safety { index, preview } => ui::safety_popup(app, v, hits, *index, *preview),
+            Self::Workspace => ui::workspace_popup(app, v, hits),
+            Self::Help => ui::dock::help(v, hits),
+            Self::Open => super::projects::draw_open(v, hits),
+            Self::PlayOptions => super::play_here::draw(v, hits),
+            Self::WallSigns => super::signs::draw(app, v, hits),
+            Self::Layers => super::focus::draw(app, v, hits),
+            Self::SceneSearch(value) => super::selection::draw_search(app, v, hits, value),
             Self::Create => ui::create_popup(v, hits),
             Self::PhysicsProp {
                 model,
@@ -315,10 +283,10 @@ impl Popup {
             Self::ComponentText {
                 field,
                 value,
-                page: _,
+                page,
                 error,
             } => {
-                ui::components::draw_text(v, hits, *field, value, error.as_deref());
+                ui::components::draw_text(v, hits, *field, value, error.as_deref(), *page);
             }
             Self::GameplayChoices { choice, page } => {
                 ui::choices_popup(app, v, hits, *choice, *page);
@@ -332,7 +300,7 @@ impl Popup {
                 field,
                 touched: _,
                 error,
-            } => draw_number(app, v, value, *field, error.as_deref()),
+            } => draw_number(app, v, hits, value, *field, error.as_deref()),
             Self::DoorAssets => ui::library::draw_grid(app, v, hits, &app.door_choices(), 0, None),
             Self::Library {
                 materials,
@@ -372,6 +340,7 @@ fn draw_unsaved_prompt(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
 fn draw_number(
     app: &App,
     vertices: &mut Paint<'_>,
+    hits: &mut Vec<Hit>,
     value: &str,
     field: usize,
     error: Option<&str>,
@@ -407,6 +376,20 @@ fn draw_number(
     } else {
         draw_numeric_hint(vertices);
     }
+    ui::popup_button(
+        vertices,
+        hits,
+        [140.0, 187.0, 114.0, 15.0],
+        "Cancel",
+        Action::NumberCancel,
+    );
+    ui::popup_button(
+        vertices,
+        hits,
+        [262.0, 187.0, 118.0, 15.0],
+        "Apply",
+        Action::NumberApply,
+    );
 }
 
 impl App {
@@ -420,11 +403,7 @@ impl App {
         );
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let document = Document::create(path, &id, &name)?;
-        self.document = Some(document);
-        self.package_session = None;
-        self.focus = super::focus::Focus::default();
-        self.reset_map_selection();
-        self.changed();
+        self.install_document(document);
         self.viewport.frame_all();
         self.status = format!("Created {name}. Add geometry or props; click values to edit.");
         Ok(())
@@ -432,8 +411,17 @@ impl App {
 
     pub(super) fn request(&mut self, pending: Pending) {
         self.stop_runtime();
-        if self.compile.is_some() {
-            self.status = "Cancel the build before switching projects or closing.".into();
+        if let Some(job) = &self.compile {
+            if matches!(pending, Pending::Close) {
+                job.cancel();
+                self.close_after_job = true;
+                self.status = "Waiting for publication to finish safely before closing.".into();
+            } else {
+                self.status =
+                    "Wait for the current operation or cancel it before switching projects.".into();
+            }
+        } else if self.player.is_some() && !matches!(pending, Pending::Close) {
+            self.status = "Stop the player in Project before switching projects.".into();
         } else if self.has_unsaved_changes() {
             self.popup = Some(Popup::Unsaved(pending));
         } else {
@@ -446,7 +434,7 @@ impl App {
             Pending::Close => self.closing = true,
             Pending::Open => self.popup = Some(Popup::Open),
             Pending::New(parent, level) => match self
-                .new_project_parent(&parent)
+                .outside_package_work(&parent)
                 .and_then(|resolved| level.create(&resolved))
             {
                 Ok(document) => {
@@ -470,7 +458,7 @@ impl App {
         let start = self
             .document
             .as_ref()
-            .filter(|_| new.is_none() || self.package_session.is_none())
+            .filter(|_| self.package_session.is_none())
             .map(|document| document.root().to_path_buf())
             .or_else(|| paths::user().ok().map(paths::UserPaths::projects));
         sdl3::dialog::show_open_folder_dialog(
@@ -515,7 +503,7 @@ impl App {
         if let Some(Popup::Unsaved(next)) = &self.popup {
             let pending = next.clone();
             if let Pending::New(path, level) = &pending {
-                level.check_folder(&self.new_project_parent(path)?)?;
+                level.check_folder(&self.outside_package_work(path)?)?;
             }
             if action == Action::ConfirmSave {
                 if self.package_session.is_some() {
@@ -529,31 +517,244 @@ impl App {
         Ok(())
     }
 
-    fn contextual_action(&mut self, action: Action, window: &Window) -> Result<bool, String> {
-        Ok(self.game_mode_action(action)?
-            || self.sign_action(action)?
-            || self.reuse_action(action)?
-            || self.lighting_action(action)?
-            || self.focus_action(action)?
-            || self.flicker_action(action)?
-            || self.template_action(action)?
-            || self.behavior_action(action)?
-            || self.cinematic_action(action)?
-            || self.stair_action(action)?
-            || self.elevator_action(action)?
-            || self.escalator_action(action)?
-            || self.authoring_action(action)?
-            || self.project_action(action, window)?
-            || self.script_action(action)?
-            || self.navigation_action(action)?
-            || self.build_action(action)?
-            || self.geometry_action(action)?
-            || self.safety_action(action)?
-            || self.component_action(action)?
-            || self.transform_action(action)?
-            || self.duct_action(action)?
-            || self.selection_ui_action(action)?
-            || self.gameplay_action(action)?)
+    // Send commands straight to the owning tool. Hidden panels never receive a
+    // command just because they were registered before the visible one.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One exhaustive routing table keeps new commands compiler-checked. Most rows are alternate names for one target."
+    )]
+    fn route_action(&mut self, action: Action, window: &Window) -> Result<bool, String> {
+        match action {
+            Action::SaveGameModePreset
+            | Action::ApplyGameModePreset(_)
+            | Action::SetZombieHorde(_)
+            | Action::SetHordeWindow {
+                wall: _,
+                opening: _,
+                exterior: _,
+            }
+            | Action::SetHordeBoardCount {
+                wall: _,
+                opening: _,
+                count: _,
+            }
+            | Action::NewGameMode
+            | Action::AddHordeRewardSwitch
+            | Action::SetHordeReward(_)
+            | Action::SelectHordeRewardSwitch(_)
+            | Action::HordeSpawnWindows { spawn: _, page: _ }
+            | Action::LinkHordeSpawn {
+                spawn: _,
+                wall: _,
+                opening: _,
+            }
+            | Action::PropHunt(_)
+            | Action::RemoveHordeSpawn(_) => self.game_mode_action(action),
+            Action::NumberApply | Action::NumberCancel => self.number_action(action),
+            Action::Logic(_) => self.logic_action(action),
+            Action::Spawns => self.open_spawns(),
+            Action::Spawn(command) => self.spawn_action(command),
+            Action::Physical(_) => self.physical_action(action),
+            Action::Sign(_) => self.sign_action(action),
+            Action::Reuse(_) => self.reuse_action(action),
+            Action::Lighting(_) => self.lighting_action(action),
+            Action::Layers
+            | Action::Layer(_)
+            | Action::Isolate
+            | Action::ShowAll
+            | Action::Lock => self.focus_action(action),
+            Action::Flicker(_) => self.flicker_action(action),
+            Action::Template(_) => self.template_action(action),
+            Action::Behavior(_) => self.behavior_action(action),
+            Action::Cinematic(_) => self.cinematic_action(action),
+            Action::StairWizard
+            | Action::StairAddUpper
+            | Action::StairFloor(_)
+            | Action::StairPreview
+            | Action::StairApply => self.stair_action(action),
+            Action::Elevator(_) => self.elevator_action(action),
+            Action::Escalator(_) => self.escalator_action(action),
+            Action::Author(_) | Action::TrimFinish(_) => self.authoring_action(action),
+            Action::OpenProjectFolder
+            | Action::OpenMapFile
+            | Action::OpenMapFolder
+            | Action::Thumbnail
+            | Action::ThumbnailChoose
+            | Action::ThumbnailRemove
+            | Action::MapSaving
+            | Action::MapCrosshair
+            | Action::Project
+            | Action::ProjectField(_)
+            | Action::ProjectInput
+            | Action::ProjectApply
+            | Action::ProjectEntry
+            | Action::ProjectMenuEntryOnly
+            | Action::ProjectMembers
+            | Action::ProjectFilter
+            | Action::ProjectPage(_)
+            | Action::ProjectSelect(_)
+            | Action::ProjectCheck => self.project_action(action, window),
+            Action::ScriptPage(forward) => {
+                self.page_scripts(forward);
+                Ok(true)
+            }
+            Action::Scripts
+            | Action::ScriptScope(_)
+            | Action::ScriptNew
+            | Action::ScriptOpen(_)
+            | Action::ScriptDiagnostics
+            | Action::ScriptCheck
+            | Action::ScriptLink
+            | Action::ScriptHandler(_) => self.script_action(action),
+            Action::Navigation
+            | Action::NavBake
+            | Action::CancelNavigation
+            | Action::NavAgent(_)
+            | Action::NavPick(_)
+            | Action::NavUseAgent
+            | Action::NavCoverage
+            | Action::NavAllFloors
+            | Action::NavSlice(_)
+            | Action::NavClear => self.navigation_action(action),
+            Action::PlayerPick
+            | Action::PlayerFace
+            | Action::PlayExport
+            | Action::ExportFolder
+            | Action::Build
+            | Action::Play
+            | Action::PlayOptions
+            | Action::PlayCamera
+            | Action::PlayFloor
+            | Action::Cancel => self.build_action(action),
+            Action::Geometry
+            | Action::Arches
+            | Action::Shape
+            | Action::UpperFloor
+            | Action::CutOpening => self.geometry_action(action),
+            Action::Safety
+            | Action::Finding(_)
+            | Action::IgnoreFinding
+            | Action::ClearFindingIgnore
+            | Action::IgnoredFindings
+            | Action::CancelSafety
+            | Action::ChooseFix
+            | Action::PreviewFix
+            | Action::PreviewGroup
+            | Action::ApplyFix
+            | Action::CancelFix
+            | Action::InspectFinding => self.safety_action(action),
+            Action::ComponentField(_)
+            | Action::ComponentChoose(_)
+            | Action::ComponentChoicePage(_)
+            | Action::ComponentApply
+            | Action::BindingSelect(_)
+            | Action::BindingNew
+            | Action::BindingRemove
+            | Action::ComponentAdd(_)
+            | Action::ComponentRemove(_)
+            | Action::ComponentVariant(_)
+            | Action::CatalogFixedShape
+            | Action::AttachedLightAdd
+            | Action::AttachedLightRemove(_)
+            | Action::StateAdd
+            | Action::StateRemove(_)
+            | Action::ConditionChoose(_)
+            | Action::ConditionRemove(_) => self.component_action(action),
+            Action::Transform
+            | Action::TransformField(_)
+            | Action::TransformEdit
+            | Action::TransformPreview
+            | Action::TransformApply => self.transform_action(action),
+            Action::Duct(_) => self.duct_action(action),
+            Action::AddCheckpoint
+            | Action::TriggerCheckpoint
+            | Action::ToggleFeltlingElf
+            | Action::MountSurface
+            | Action::MountApply
+            | Action::MountTarget(_)
+            | Action::ToggleLightMount
+            | Action::Create
+            | Action::Gameplay
+            | Action::GameplayActions
+            | Action::GamePick(_)
+            | Action::GameChoose(_, _)
+            | Action::GameSetting(_)
+            | Action::EmitterClock
+            | Action::EmitterReset
+            | Action::RemoveTriggerStep(_)
+            | Action::PreviewQuality
+            | Action::EnvironmentPreview => self.gameplay_action(action),
+            Action::Select(_)
+            | Action::SelectRooms
+            | Action::RoomPage(_)
+            | Action::PerimeterWalls
+            | Action::SceneSearch
+            | Action::ScenePage(_)
+            | Action::PreviewSound(_)
+            | Action::StopPreviewSound
+            | Action::Field(_)
+            | Action::Assets
+            | Action::Materials
+            | Action::WallSideMaterials(_) => self.selection_ui_action(action),
+            Action::Components(_) => {
+                let _presets = self.game_mode_action(action)?;
+                self.component_action(action)
+            }
+            Action::Place(_)
+            | Action::ApplyPlacement
+            | Action::CancelPlacement
+            | Action::ChainWalls
+            | Action::ThumbnailSize
+            | Action::CheckSavedLevels
+            | Action::BuildLevel(_)
+            | Action::CancelLevelCheck
+            | Action::New
+            | Action::Open
+            | Action::Save
+            | Action::Capture
+            | Action::Workspace
+            | Action::Help
+            | Action::OperationDetails
+            | Action::OperationPage(_)
+            | Action::OperationDismiss
+            | Action::Undo
+            | Action::Redo
+            | Action::Add(_)
+            | Action::OpenPhysicsProp
+            | Action::PlacePhysicsProp
+            | Action::TogglePhysicsPropLock
+            | Action::TogglePhysicsPropPickup
+            | Action::TogglePhysicsPropNpcOnly
+            | Action::Delete
+            | Action::Duplicate
+            | Action::Focus
+            | Action::Grid
+            | Action::Mode
+            | Action::Snap
+            | Action::Step
+            | Action::Nudge(_, _)
+            | Action::DoorAssets
+            | Action::MaterialTarget
+            | Action::BrowserTheme
+            | Action::ResetWallSideMaterial
+            | Action::Page(_)
+            | Action::ClosePopup
+            | Action::ConfirmCancel
+            | Action::ConfirmSave
+            | Action::ConfirmDiscard => self.global_action(action),
+            Action::DockTab(_)
+            | Action::DockCatalog(_)
+            | Action::CommandSearch
+            | Action::CommandPage(_)
+            | Action::BrowserSearch
+            | Action::DockChoose(_)
+            | Action::ChooseAsset(_)
+            | Action::Asset(_) => self.dock_action(action),
+            Action::BuildDetails | Action::CopyBuildError | Action::ExportBuildLog => {
+                Ok(self.build_feedback_action(action, window))
+            }
+            Action::Stop => Err("Start Test Map before stopping it.".into()),
+        }
     }
 
     #[expect(
@@ -564,27 +765,23 @@ impl App {
         use ui::dock::{Catalog, Tab};
         match action {
             Action::DockTab(tab) => {
-                self.dock.tab = tab;
-                self.dock.catalog = match tab {
+                let catalog = match tab {
                     Tab::Build => Catalog::Materials,
                     Tab::Assets => Catalog::Models,
                     Tab::Lighting => Catalog::Fixtures,
                 };
-                self.dock.page = 0;
-                self.dock.search = false;
-                self.browser.query.clear();
+                self.dock.show_catalog(tab, catalog);
                 self.navigation.visible = false;
             }
             Action::DockCatalog(catalog) => {
-                self.dock.catalog = catalog;
-                self.dock.page = 0;
-                self.dock.search = false;
-                self.browser.query.clear();
+                let tab = match catalog {
+                    Catalog::Fixtures => Tab::Lighting,
+                    Catalog::Models | Catalog::Doors | Catalog::Materials => Tab::Assets,
+                };
+                self.dock.show_catalog(tab, catalog);
             }
-            Action::Advanced => {
-                self.dock.advanced = !self.dock.advanced;
-                self.dock.search = false;
-            }
+            Action::CommandSearch => self.focus_command_search(),
+            Action::CommandPage(next) => self.command_page(next),
             Action::BrowserSearch => self.dock.search = true,
             Action::DockChoose(index) if self.popup.is_none() => self.choose_catalog_tile(index)?,
             Action::ChooseAsset(index) if self.popup.is_some() => {
@@ -597,9 +794,8 @@ impl App {
     }
 
     pub(super) fn activate(&mut self, action: Action, window: &Window) -> Result<(), String> {
-        if self.build_feedback_action(action, window) {
-            return Ok(());
-        }
+        self.remember_edit_context();
+        self.invalidate_chrome();
         if self.runtime_active() || self.runtime_preparing() {
             if matches!(action, Action::Stop | Action::Cancel) {
                 self.stop_runtime();
@@ -610,10 +806,26 @@ impl App {
             }
         }
         self.update_room_selection(action);
-        if self.dock_action(action)? {
+        self.end_unrelated_pick(action);
+        if matches!(action, Action::Mode) {
+            self.view_action(action);
             return Ok(());
         }
-        self.play_floor_pick = false;
+        if matches!(
+            action,
+            Action::Place(_)
+                | Action::Add(_)
+                | Action::Author(_)
+                | Action::Escalator(_)
+                | Action::Select(_)
+                | Action::Delete
+                | Action::Play
+                | Action::Build
+                | Action::New
+                | Action::Open
+        ) {
+            self.cancel_elevator_tool();
+        }
         if matches!(
             action,
             Action::Nudge(_, _)
@@ -628,16 +840,37 @@ impl App {
                 | Action::Gameplay
                 | Action::Components(_)
                 | Action::GameSetting(_)
+                | Action::EmitterClock
+                | Action::EmitterReset
                 | Action::GamePick(_)
                 | Action::ToggleLightMount
                 | Action::MountSurface
-        ) && self.selected.is_some_and(|id| !self.editable(id))
+                | Action::MountApply
+                | Action::MountTarget(_)
+        ) && !matches!(action, Action::Components(page) if !page.section.requires_selection())
+            && self.selected.is_some_and(|id| !self.editable(id))
         {
             return Err(
                 "Selection is locked or hidden. Show and unlock it in Layers before editing."
                     .into(),
             );
         }
+        self.end_unrelated_placement(action);
+        if matches!(self.popup, Some(Popup::Workspace))
+            && !matches!(
+                action,
+                Action::Workspace | Action::CommandSearch | Action::CommandPage(_)
+            )
+        {
+            self.popup = None;
+        }
+        if !self.route_action(action, window)? {
+            return Err("This command is unavailable in the current selection or panel.".into());
+        }
+        Ok(())
+    }
+
+    fn end_unrelated_placement(&mut self, action: Action) {
         let fixture_options = matches!(
             (action, self.selected),
             (Action::Gameplay, Some(ObjectId::Light(_)))
@@ -666,6 +899,8 @@ impl App {
                     | Action::MaterialTarget
                     | Action::Page(_)
                     | Action::Workspace
+                    | Action::CommandSearch
+                    | Action::CommandPage(_)
                     | Action::Help
                     | Action::OperationDetails
                     | Action::OperationPage(_)
@@ -680,19 +915,6 @@ impl App {
         {
             self.cancel_placement();
         }
-        if matches!(self.popup, Some(Popup::Workspace)) && action != Action::Workspace {
-            self.popup = None;
-        }
-        if self.contextual_action(action, window)? {
-            if self.browser_page().is_some() && self.popup.is_some() {
-                self.dock.search = true;
-            }
-            return Ok(());
-        }
-        if !self.global_action(action)? {
-            return Err("Unhandled editor command".into());
-        }
-        Ok(())
     }
 
     #[expect(
@@ -772,8 +994,7 @@ impl App {
             }
             Action::Nudge(field, positive) => self.nudge(field, positive)?,
             Action::DoorAssets => {
-                self.browser.popup_choice = None;
-                self.browser.query.clear();
+                self.browser.reset_picker();
                 self.popup = Some(Popup::DoorAssets);
             }
             Action::MaterialTarget => {
@@ -798,7 +1019,9 @@ impl App {
         if self.document.is_none() {
             return Err("Open a project first".into());
         }
-        let model = self.chosen_prop();
+        let model = self
+            .chosen_prop()
+            .ok_or("Choose a model in Assets before opening Physics Prop.")?;
         let options = super::document::physics_placement::defaults(&self.catalog, model)?;
         self.popup = Some(Popup::PhysicsProp {
             model: model.to_owned(),
@@ -817,11 +1040,7 @@ impl App {
         else {
             return Err("Open the Physics Prop placement sheet first".into());
         };
-        let mut position = self.viewport.target();
-        position[1] = 0.0;
-        if self.view.snap {
-            position = position.map(|value| (value / self.step).round() * self.step);
-        }
+        let position = self.supported_position(true)?;
         let document = self.document.as_mut().ok_or("Open a project first")?;
         let placed = document.add_physics_prop(position, model, &self.catalog, *options)?;
         self.selected = Some(placed);
@@ -833,8 +1052,12 @@ impl App {
 
     fn add_safely(&mut self, kind: ObjectKind) -> Result<(), String> {
         if kind == ObjectKind::Prop {
-            let model = self.chosen_prop().to_owned();
-            return self.place_catalog_prop(&model);
+            if let Some(model) = self.chosen_prop().map(str::to_owned) {
+                return self.place_catalog_prop(&model);
+            }
+            let _opened = self.selection_ui_action(Action::Assets)?;
+            self.status = "Choose a model, then Place to add it to the room.".into();
+            return Ok(());
         }
         match kind {
             ObjectKind::Wall => return self.start_placement(super::construction::Tool::Wall),
@@ -861,15 +1084,14 @@ impl App {
             let _created = self.authoring_action(Action::Author(super::authoring::Command::New))?;
             return Ok(());
         }
-        if let Err(error) = self.add_object(kind, None) {
-            self.selected = None;
-            self.viewport.select(None);
-            self.popup = None;
-            return Err(format!(
-                "Add refused: {error}. Selection cleared; existing objects are unchanged."
-            ));
+        if kind == ObjectKind::FloorRegion {
+            let _opened = self.authoring_action(Action::Author(
+                super::authoring::Command::Open(super::authoring::Tool::GlobalRegion),
+            ))?;
+            let _created = self.authoring_action(Action::Author(super::authoring::Command::New))?;
+            return Ok(());
         }
-        Ok(())
+        self.add_gameplay(kind)
     }
 
     pub(super) fn open_number(&mut self, field: usize) -> Result<(), String> {
@@ -884,32 +1106,40 @@ impl App {
     )]
     fn build_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
+            Action::PlayExport => self.play_export()?,
+            Action::ExportFolder => self.reveal_export()?,
             Action::Build => {
-                self.play_floor_pick = false;
-                if self.package_session.is_some() {
-                    self.update_package(None)?;
-                } else {
-                    self.start_build()?;
-                }
+                self.play_floor_pick = None;
+                self.start_build()?;
             }
             Action::Play => {
-                self.play_floor_pick = false;
+                self.play_floor_pick = None;
                 self.start_play(None)?;
             }
             Action::PlayOptions => {
                 if self.compile.is_some() {
                     return Err("A build is already running".into());
                 }
-                self.play_floor_pick = false;
+                self.play_floor_pick = None;
                 self.popup = Some(Popup::PlayOptions);
             }
+            Action::PlayerPick => {
+                self.retire_construction();
+                self.navigation.pick_goal = None;
+                self.viewport.cancel_navigation();
+                self.popup = None;
+                self.ui_focus = None;
+                self.play_floor_pick = Some(super::play_here::FloorTarget::Start);
+                self.status = "Player Start  /  Click a visible, clear floor. Face the view direction. Esc cancels.".into();
+            }
+            Action::PlayerFace => self.aim_player_start()?,
             Action::PlayCamera => self.play_camera()?,
             Action::PlayFloor => {
                 if self.compile.is_some() {
                     return Err("A build is already running".into());
                 }
                 self.popup = None;
-                self.play_floor_pick = true;
+                self.play_floor_pick = Some(super::play_here::FloorTarget::Test);
                 self.navigation.pick_goal = None;
                 self.viewport.cancel_navigation();
                 self.status =
@@ -917,7 +1147,7 @@ impl App {
                         .into();
             }
             Action::Cancel => {
-                self.play_floor_pick = false;
+                self.play_floor_pick = None;
                 if let Some(job) = &mut self.compile {
                     job.cancel();
                     self.status = "Cancelling safely...".into();
@@ -951,7 +1181,10 @@ impl App {
                 }
                 .into();
             }
-            Action::Snap => self.view.snap = !self.view.snap,
+            Action::Snap => {
+                self.view.snap = !self.view.snap;
+                self.refresh_wall_cursor();
+            }
             Action::Step => {
                 self.step = if self.step < 0.2 {
                     0.25
@@ -968,17 +1201,19 @@ impl App {
     }
 
     fn history_action(&mut self, redo: bool) {
-        self.focus.isolated = None;
+        self.remember_edit_context();
         let reviewing = self.safety_report.is_some();
         if let Some(document) = &mut self.document {
-            let changed = if redo {
-                document.redo()
-            } else {
-                document.undo()
+            let changed = match document.restore_history(redo) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    self.report(Err(error));
+                    return;
+                }
             };
-            self.selected = None;
-            self.changed();
             self.status = if changed {
+                self.selected = document.selection();
+                self.changed();
                 if redo {
                     "Redo applied."
                 } else {
@@ -988,7 +1223,7 @@ impl App {
                 "No history step available."
             }
             .into();
-            if reviewing {
+            if reviewing && changed {
                 let result = self.start_safety();
                 self.report(result);
             }
@@ -1033,99 +1268,13 @@ impl App {
         Ok(())
     }
 
-    fn add_object(&mut self, kind: ObjectKind, asset: Option<&str>) -> Result<(), String> {
-        if !matches!(
-            kind,
-            ObjectKind::Room
-                | ObjectKind::Wall
-                | ObjectKind::Prop
-                | ObjectKind::Ramp
-                | ObjectKind::FloorRegion
-        ) {
-            return self.add_gameplay(kind);
-        }
-        let mut target = self.viewport.target();
-        target[1] = match kind {
-            ObjectKind::Prop | ObjectKind::Ramp => 0.0,
-            ObjectKind::FloorRegion => -1.25,
-            ObjectKind::Light
-            | ObjectKind::Audio
-            | ObjectKind::Entity
-            | ObjectKind::Door
-            | ObjectKind::Trigger
-            | ObjectKind::FogRegion
-            | ObjectKind::GroundFog
-            | ObjectKind::SpawnPoint
-            | ObjectKind::Room
-            | ObjectKind::Wall => self
-                .document
-                .as_ref()
-                .and_then(|doc| {
-                    crate::engine::level::LevelSurfaces::new(doc.level())
-                        .floor_y_at(target[0], target[2])
-                })
-                .unwrap_or(0.0),
-        };
-        let position = target.map(|v| {
-            if self.view.snap {
-                (v / self.step).round() * self.step
-            } else {
-                v
-            }
-        });
-        let doc = self.document.as_mut().ok_or("Open a project first")?;
-        let (selected, mount_error) = if let Some(model) = asset.filter(|_| self.view.snap) {
-            doc.add_snapped_prop(position, model, &self.catalog, self.step)?
-        } else {
-            (
-                doc.add_with_catalog(kind, position, asset, &self.catalog)?,
-                None,
-            )
-        };
-        self.selected = Some(selected);
-        let label = match kind {
-            ObjectKind::Room => "room",
-            ObjectKind::Wall => "wall",
-            ObjectKind::Prop => "prop",
-            ObjectKind::Ramp => "ramp",
-            ObjectKind::FloorRegion => "recess / basin",
-            ObjectKind::Light
-            | ObjectKind::Audio
-            | ObjectKind::Entity
-            | ObjectKind::Door
-            | ObjectKind::Trigger
-            | ObjectKind::FogRegion
-            | ObjectKind::GroundFog
-            | ObjectKind::SpawnPoint => "gameplay object",
-        };
-        self.status = format!("Added {label}. Click values or use +/- to transform.");
-        if let Some(error) = mount_error {
-            self.status = format!("Added {label}; adjust its mount: {error}");
-        }
-        self.popup = None;
-        self.changed();
-
-        Ok(())
-    }
-
     pub(super) fn place_catalog_prop(&mut self, id: &str) -> Result<(), String> {
         match id {
             crate::engine::electrical_panel::MODEL => return self.start_electrical_panel(),
             crate::engine::escalator::MODEL => return self.start_escalator(false),
             _ => {}
         }
-        self.add_object(ObjectKind::Prop, Some(id))?;
-        if crate::engine::animated_door::preset(id).is_some() {
-            self.status = if id == "laboratory:chamber_door" {
-                "Chamber door placed. Wire Open and Close to its ID. Leave 1.8 m for the right pocket."
-            } else if id == "mall:security_shutter" {
-                "Placed interactive security shutter. Fit its full frame and leave the overhead housing clear."
-            } else {
-                "Placed interactive exit door. Fit its 160 mm host opening; inspect Details and Test."
-            }
-            .into();
-        }
-        Ok(())
+        self.start_prop_placement(id)
     }
 
     pub(super) fn assign_wall_side_material(
@@ -1136,19 +1285,18 @@ impl App {
             return Err("Finish or cancel placement".into());
         }
         let Some(Popup::Library {
-            wall_side: Some((index, side)),
+            wall_side: Some((id, side)),
             materials: _,
             page: _,
         }) = self.popup
         else {
             return Err("Open a specific wall side first".into());
         };
-        let id = ObjectId::Wall(index);
         if self.selected != Some(id) || !self.editable(id) {
             return Err("The wall selection changed or is locked or hidden".into());
         }
         let document = self.document.as_mut().ok_or("Open a project first")?;
-        if document.set_wall_side_material(index, side, material)? {
+        if document.set_wall_side_material(id, side, material)? {
             self.changed();
         }
         let name = material.unwrap_or("wall default");
@@ -1178,7 +1326,7 @@ impl App {
     }
 
     pub(super) fn page_library(&mut self, forward: bool) {
-        if self.page_trim_finish(forward) {
+        if self.page_trim_finish(forward) || self.page_physical(forward) {
             return;
         }
         if self.popup.is_none() {
@@ -1207,6 +1355,7 @@ impl App {
             return;
         }
         if let Some(Popup::ScriptHandlers {
+            target: _,
             path: _,
             names,
             page,
@@ -1233,6 +1382,8 @@ impl App {
                                     choice,
                                     super::gameplay_actions::GameplayChoice::Fixture
                                         | super::gameplay_actions::GameplayChoice::EntityModel
+                                        | super::gameplay_actions::GameplayChoice::NewEntity
+                                        | super::gameplay_actions::GameplayChoice::NewSpawn
                                 ) {
                                     self.browser_page_size()
                                 } else {
@@ -1277,10 +1428,13 @@ impl App {
         if self.compile.is_some() || self.runtime_active() || self.runtime_preparing() {
             return Err("Stop the current test or build before starting Build Map".into());
         }
+        if self.package_session.is_some() {
+            return self.update_package(None);
+        }
         let kind = OperationKind::FinalBuild;
         self.save_for(kind)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let job = CompileJob::start(&self.tools, doc.project(), doc.level_id());
+        let job = CompileJob::start(doc.project(), doc.level_id());
         self.compile = Some(self.track_compiler_start(kind, job)?);
 
         self.status = "Compiling saved source...".into();
@@ -1289,18 +1443,36 @@ impl App {
     }
 
     pub(super) fn field_label(&self, field: usize) -> &'static str {
+        if let Some(edge) = super::document::room_resize::Edge::from_field(field) {
+            return edge.prompt();
+        }
+        if let Some((_, label, placement)) = opening_control(field) {
+            let Ok(axis) = self.selected_wall().map(WallDef::axis) else {
+                return label;
+            };
+            return match (placement, axis) {
+                (DoorwayPlacement::Arched(OpeningShape::FloorArch), WallAxis::X) => {
+                    "Floor arch at world X (m)"
+                }
+                (DoorwayPlacement::Arched(OpeningShape::FloorArch), WallAxis::Z) => {
+                    "Floor arch at world Z (m)"
+                }
+                (DoorwayPlacement::Arched(_), WallAxis::X) => "Arch at world X (m)",
+                (DoorwayPlacement::Arched(_), WallAxis::Z) => "Arch at world Z (m)",
+                (DoorwayPlacement::Rectangular, WallAxis::X) => "Doorway at world X (m)",
+                (DoorwayPlacement::Rectangular, WallAxis::Z) => "Doorway at world Z (m)",
+                (DoorwayPlacement::WithLeaf | DoorwayPlacement::StyledLeaf(_), WallAxis::X) => {
+                    "Door at world X (m)"
+                }
+                (DoorwayPlacement::WithLeaf | DoorwayPlacement::StyledLeaf(_), WallAxis::Z) => {
+                    "Door at world Z (m)"
+                }
+            };
+        }
         match field {
             super::escalators::LENGTH_FIELD => "Escalator length including plates (m)",
             super::document::wall_edit::SPLIT_FIELD => "Wall split world coordinate (m)",
-            _ if opening_control(field).is_some() => {
-                match self.selected_wall().map(WallDef::axis) {
-                    Ok(WallAxis::X) => "Opening at world X (m)",
-                    Ok(WallAxis::Z) => "Opening at world Z (m)",
-                    Err(_) => "Select a wall first",
-                }
-            }
             CHIMNEY_HEIGHT_FIELD => "Chimney top above hood underside (local m)",
-            20..=23 => "Room edge displacement (m)",
             11 => "Pitch (degrees)",
             12 => "Roll (degrees)",
             100.. => super::gameplay_actions::number_setting(field)
@@ -1309,7 +1481,9 @@ impl App {
             8 => "Opening Z (m)",
             9 => "Opening width (m)",
             10 => "Opening depth (m)",
+            0 if matches!(self.selected, Some(ObjectId::Room(_))) => "West X (m)",
             0 => "X (m)",
+            1 if matches!(self.selected, Some(ObjectId::Room(_))) => "Floor elevation (m)",
             1 if matches!(self.selected, Some(ObjectId::Prop(_))) => "Y relative to room floor (m)",
             1 if matches!(
                 self.selected,
@@ -1321,18 +1495,25 @@ impl App {
                 "Offset from room base (m)"
             }
             1 => "Y (m)",
+            2 if matches!(self.selected, Some(ObjectId::Room(_))) => "North Z (m)",
             2 => "Z (m)",
+            3 if matches!(self.selected, Some(ObjectId::Room(_))) => "Width from west edge (m)",
             3 if matches!(self.selected, Some(ObjectId::Prop(_))) => "Uniform scale",
             3 if matches!(self.selected, Some(ObjectId::Pillar(_))) => "Diameter (m)",
+            3 if matches!(self.selected, Some(ObjectId::WallSegment(_))) => "Length (m)",
             3 => "Width (m)",
             4 if matches!(self.selected, Some(super::document::ObjectId::Ramp(_))) => {
                 "Signed ramp rise (m)"
             }
+            4 if matches!(self.selected, Some(ObjectId::Room(_))) => "Room height to eaves (m)",
             4 => "Height (m)",
+            5 if matches!(self.selected, Some(ObjectId::Room(_))) => "Depth from north edge (m)",
             5 if matches!(self.selected, Some(ObjectId::Door(_))) => "Door thickness (m)",
+            5 if matches!(self.selected, Some(ObjectId::WallSegment(_))) => "Wall thickness (m)",
             5 => "Depth (m)",
             6 if matches!(self.selected, Some(ObjectId::Decal(_))) => "In-plane spin (degrees)",
             6 if matches!(self.selected, Some(ObjectId::Ramp(_))) => "Turn (degrees)",
+            6 if matches!(self.selected, Some(ObjectId::WallSegment(_))) => "Heading (degrees)",
             6 => "Yaw (degrees)",
             _ => "Transform value",
         }
@@ -1347,7 +1528,7 @@ impl App {
             let wall = self.selected_wall()?;
             return Ok(wall.length().mul_add(0.5, wall_origin(wall)));
         }
-        if (20..=23).contains(&field) {
+        if super::document::room_resize::Edge::from_field(field).is_some() {
             return Ok(0.0);
         }
         if field >= 100 {
@@ -1404,15 +1585,14 @@ impl App {
             return Err("Unlock and show the hood first".into());
         }
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let expected = doc.raw().clone();
-        let mut candidate = expected.clone();
+        let mut candidate = doc.raw().clone();
         let object = super::document::objects::object_mut(&mut candidate, id)?;
         drop(object.insert("chimney_height".into(), serde_json::Value::from(value)));
         self.check_focused_edit(&candidate)?;
         self.document
             .as_mut()
             .ok_or("Open a project first")?
-            .apply_authoring_edit(&expected, candidate)?;
+            .accept_edit(candidate)?;
         self.changed();
         self.status = "Chimney height updated. Cmd/Ctrl Z to undo.".into();
         Ok(())
@@ -1440,7 +1620,6 @@ impl App {
             return Err("Unlock and show the wall first".into());
         }
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let expected = doc.raw().clone();
         let (candidate, selection) = if let Some(placement) = opening {
             let wall = self.selected_wall()?;
             let offset = coordinate - wall_origin(wall);
@@ -1455,7 +1634,7 @@ impl App {
         self.document
             .as_mut()
             .ok_or("Open a project first")?
-            .apply_authoring_edit(&expected, candidate)?;
+            .accept_edit(candidate)?;
         self.selected = Some(selection);
         self.changed();
         self.status = if opening.is_some() {
@@ -1473,20 +1652,22 @@ impl App {
         value: f32,
     ) -> Result<(), String> {
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let expected = doc.raw().clone();
-        let (candidate, _) =
-            doc.room_edge_candidate(self.selected.ok_or("Select a room")?, edge, value)?;
-        self.check_focused_edit(&candidate)?;
+        let candidate = doc.prepare_candidate(doc.room_edge_raw(
+            self.selected.ok_or("Select a room")?,
+            edge,
+            value,
+        )?)?;
+        self.check_focused_edit(candidate.raw())?;
         self.document
             .as_mut()
             .ok_or("Open a project first")?
-            .apply_authoring_edit(&expected, candidate)?;
+            .commit_candidate(candidate)?;
         self.changed();
         self.status = "Room edge applied as one undo step.".into();
         Ok(())
     }
 
-    pub(super) fn apply_field(&mut self, field: usize, mut value: f32) -> Result<(), String> {
+    pub(super) fn apply_field(&mut self, field: usize, value: f32) -> Result<(), String> {
         if !value.is_finite() {
             return Err("Enter a finite number".into());
         }
@@ -1505,30 +1686,20 @@ impl App {
         if field >= 100 {
             return self.apply_gameplay_number(field, value);
         }
-        if let Some(edge) = field
-            .checked_sub(20)
-            .and_then(|index| super::document::room_resize::Edge::ALL.get(index))
-            .copied()
-        {
+        if let Some(edge) = super::document::room_resize::Edge::from_field(field) {
             return self.apply_room_edge(edge, value);
         }
-        if self.view.snap && field < 6 {
-            value = (value / self.step).round() * self.step;
-        }
+        // An exact coordinate is authoritative. Nudges already add the active
+        // step, preserving any intentional offset from the world grid.
         if (7..=10).contains(&field) {
-            let snapped = if self.view.snap {
-                (value / self.step).round() * self.step
-            } else {
-                value
-            };
-            if field >= 9 && snapped <= 0.0 {
+            if field >= 9 && value <= 0.0 {
                 return Err("Opening width and depth must be positive".into());
             }
             *self
                 .opening_rect
                 .as_mut()
                 .and_then(|rect| rect.get_mut(field.saturating_sub(7)))
-                .ok_or("Open room shape tools first")? = snapped;
+                .ok_or("Open room shape tools first")? = value;
             return Ok(());
         }
         let id = self.selected.ok_or("Select an object")?;
@@ -1573,19 +1744,27 @@ impl App {
         if matches!(id, super::document::ObjectId::Prop(_)) && (3..=5).contains(&field) {
             transform.size = [value; 3];
         }
-        let expected = doc.raw().clone();
-        let (candidate, _) = doc.transform_candidate(id, transform)?;
-        self.check_focused_edit(&candidate)?;
+        let candidate = doc.prepare_placement(id, transform, Some(&self.catalog))?;
+        self.check_focused_edit(candidate.raw())?;
         self.document
             .as_mut()
             .ok_or("Open a project first")?
-            .apply_authoring_edit(&expected, candidate)?;
+            .commit_candidate(candidate)?;
         self.changed();
         self.status = "Transform updated. Cmd/Ctrl Z to undo.".into();
         Ok(())
     }
 
     pub(super) fn poll_jobs(&mut self) {
+        if let Some(result) = self.player.as_mut().and_then(super::process::PlayJob::poll) {
+            self.player = None;
+            self.invalidate_chrome();
+            match result {
+                PlayOutcome::Returned => self.status = "Returned from the exported game.".into(),
+                PlayOutcome::Stopped => self.status = "Player stopped.".into(),
+                PlayOutcome::Failed(message) => self.report(Err(message)),
+            }
+        }
         if let Some(job) = &mut self.compile {
             if job.cancelling() {
                 self.status = "Cancelling at a safe compiler boundary...".into();
@@ -1604,6 +1783,9 @@ impl App {
                 && let Some(finished) = self.compile.take()
             {
                 self.finish_build(outcome, &finished);
+                if std::mem::take(&mut self.close_after_job) && !self.closing {
+                    self.request(Pending::Close);
+                }
             }
         }
     }
@@ -1618,8 +1800,20 @@ impl App {
         match outcome {
             BuildOutcome::Succeeded(report) => {
                 self.clear_operation_failure(kind);
+                if kind.publishes_package() && self.document.is_some() {
+                    if job.member().is_none() {
+                        self.complete_export = Some(output.to_owned());
+                    }
+                    self.last_package = Some(super::package_session::Published {
+                        publication: job.publication.clone(),
+                        path: output.to_owned(),
+                        member: job.member().map(str::to_owned),
+                        revision: job.revision(),
+                    });
+                    self.build_status.invalidate();
+                }
                 if let Some(operation) = project_operation {
-                    let result = self.finish_project_operation(operation, output, &report);
+                    let result = self.finish_project_operation(operation, output, &report, job);
                     if let Err(error) = &result {
                         self.retain_operation_failure(
                             kind,
@@ -1628,15 +1822,26 @@ impl App {
                     }
                     self.report(result);
                 } else {
+                    let result = if report.rebuilt { "Built" } else { "Reused" };
                     self.status = format!(
-                        "Built {} ({} bytes). {}",
-                        output.file_name().map_or_else(
-                            || output.display().to_string(),
-                            |name| name.to_string_lossy().into_owned()
-                        ),
-                        report.bytes,
-                        report.warnings.join("; ")
+                        "{result} {} ({} bytes). Project > Play export or Show folder.",
+                        output.display(),
+                        report.bytes
                     );
+                }
+                if kind.publishes_package() {
+                    if self
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| doc.is_dirty() || Some(doc.revision()) != job.revision())
+                    {
+                        self.status
+                            .insert_str(0, "This output is from an earlier revision. ");
+                    }
+                    for warning in &report.warnings {
+                        self.status.push(' ');
+                        self.status.push_str(warning);
+                    }
                 }
             }
             BuildOutcome::Failed(error) => {
@@ -1664,8 +1869,18 @@ impl App {
                 }
                 self.finish_build_issue(kind, issue, job, message);
             }
-            BuildOutcome::Cancelled => {
-                let saved = if kind.saves_before_compile() {
+            BuildOutcome::Cancelled { retained: true } => {
+                self.finish_build_issue(
+                    kind,
+                    Issue::CleanupIncomplete,
+                    job,
+                    job.diagnostics().into(),
+                );
+            }
+            BuildOutcome::Cancelled { retained: false } => {
+                let saved = if self.package_session.is_some() && self.has_unsaved_changes() {
+                    " Edits are still in the open copy. Use Update to publish them."
+                } else if kind.saves_before_compile() {
                     " Saved edits are kept."
                 } else {
                     ""
@@ -1720,7 +1935,7 @@ fn wall_origin(wall: &WallDef) -> f32 {
 fn draw_numeric_hint(v: &mut Paint<'_>) {
     ui::text(
         v,
-        "Position and size use the current snap step.",
+        "Exact values keep their offset from the grid.",
         140.0,
         130.0,
         ui::INK,

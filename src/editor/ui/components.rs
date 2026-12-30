@@ -1,102 +1,72 @@
 //! Advanced capabilities use a section hub and bounded forms, leaving placement uncluttered.
 
+pub(in crate::editor) mod choices;
 mod events;
 mod fields;
 pub(in crate::editor) mod horde_spawns;
 mod horde_windows;
+pub(super) mod manage;
+mod page;
+
+pub(in crate::editor) use page::{Page, Section};
 
 use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
-use crate::editor::document::components::{Field, Kind, Target};
+use crate::editor::document::components::{Capability, Field, Kind, Target};
 use crate::editor::document::{Document, ObjectId};
 use serde_json::Value;
-
-pub(in crate::editor) const HORDE_ECONOMY: usize = 24;
-const HORDE_SWITCHES: usize = 25;
 
 pub(in crate::editor) fn draw(
     app: &App,
     vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
-    page: usize,
+    page: Page,
 ) {
-    let (section, offset) = (page % 100, page / 100);
-    let title = section_title(section);
-    text(vertices, title, 140.0, 73.0, ACCENT, 62);
+    if let Some(picker) = &app.component_selection.picker {
+        picker.draw(vertices, hits, page);
+        return;
+    }
+    let Page { section, offset } = page;
     let Some(doc) = app.document.as_ref() else {
         return;
     };
-    let id = app.selected.unwrap_or(ObjectId::Prop(0));
-    section_back(vertices, hits, section);
+    if section != Section::Trigger {
+        text(vertices, section_title(section), 140.0, 73.0, ACCENT, 62);
+        section_back(vertices, hits, section);
+    }
     match section {
-        0 => hub(app, vertices, hits),
-        1 => states(app, vertices, hits, offset),
-        2..=4 | 11 => events::draw(app, vertices, hits, section, offset),
-        12 => source(app, vertices, hits, offset),
-        17 | 18 => super::super::game_modes::draw(app, vertices, hits, page),
-        21 => horde(app, doc, vertices, hits),
-        horde_windows::PAGE => horde_windows::draw(app.selected, doc, vertices, hits, offset),
-        horde_spawns::PAGE => horde_spawns::draw(doc, vertices, hits, offset),
-        HORDE_ECONOMY | HORDE_SWITCHES => {
+        Section::Hub => hub(app, vertices, hits),
+        Section::Manage => manage::list(app, vertices, hits, offset),
+        Section::Component(kind) => manage::details(app, vertices, hits, kind, offset),
+        Section::Trigger => return super::gameplay_popup(app, vertices, hits, offset),
+        Section::State => states(app, vertices, hits, offset),
+        Section::Events | Section::Conditions | Section::Actions | Section::ChooseCondition => {
+            events::draw(app, vertices, hits, section, offset);
+        }
+        Section::Source => source(app, vertices, hits, offset),
+        Section::Modes | Section::Presets => {
+            super::super::game_modes::draw(app, vertices, hits, page);
+        }
+        Section::Horde => horde(app, doc, vertices, hits),
+        Section::Windows => horde_windows::draw(app.selected, doc, vertices, hits, offset),
+        Section::Spawns => horde_spawns::draw(doc, vertices, hits, offset),
+        Section::Economy | Section::Switches => {
             horde_economy_pages(app, doc, vertices, hits, section, offset);
         }
-        _ => {
-            let object = if section == 20 {
-                doc.pistol_component_object(id)
-            } else {
-                doc.component_object(id)
-            };
-            let list = component_fields(doc, id, section);
-            let visible_fields: Vec<_> = list
-                .into_iter()
-                .filter(|field| match field.target {
-                    Target::Component(kind) => has_component(object, kind),
-                    Target::Physics => object.is_some_and(|record| record.get("physics").is_some()),
-                    Target::Identity
-                    | Target::Health
-                    | Target::Tools
-                    | Target::GameMode
-                    | Target::ZombieHorde
-                    | Target::HordeReward
-                    | Target::Map
-                    | Target::MapPresentation
-                    | Target::Spawn
-                    | Target::Defaults
-                    | Target::Presentation
-                    | Target::Fog
-                    | Target::Object
-                    | Target::Filter
-                    | Target::NewState
-                    | Target::State(_)
-                    | Target::Light(_)
-                    | Target::Binding(_)
-                    | Target::Condition(_, _) => true,
-                })
-                .collect();
-            form(app, vertices, hits, &visible_fields, section, offset);
-            pistol_navigation(vertices, hits, section, id, object);
-            health_navigation(app, vertices, hits, section);
-            if section == 6 && matches!(id, ObjectId::Prop(_)) {
-                button(
-                    vertices,
-                    hits,
-                    [200.0, 83.0, 180.0, 10.0],
-                    "Use fitted catalog fixed shape",
-                    Action::CatalogFixedShape,
-                    true,
-                );
-            }
-            if section == 5 && matches!(id, ObjectId::Prop(_)) {
-                button(
-                    vertices,
-                    hits,
-                    [263.0, 83.0, 117.0, 10.0],
-                    "Attached sources >",
-                    Action::Components(12),
-                    true,
-                );
-            }
-        }
+        Section::Light
+        | Section::Physics
+        | Section::Ai
+        | Section::Identity
+        | Section::Audio
+        | Section::Map
+        | Section::Finishes
+        | Section::Player
+        | Section::Carry
+        | Section::Health
+        | Section::EntityHealth
+        | Section::Tools
+        | Section::Movement
+        | Section::Pistol => draw_fields(app, doc, vertices, hits, page),
     }
     button(
         vertices,
@@ -108,71 +78,196 @@ pub(in crate::editor) fn draw(
     );
 }
 
-fn component_fields(doc: &Document, id: ObjectId, section: usize) -> Vec<Field> {
+fn draw_fields(
+    app: &App,
+    doc: &Document,
+    vertices: &mut Paint<'_>,
+    hits: &mut Vec<Hit>,
+    page: Page,
+) {
+    let id = app.selected;
+    let Page { section, offset } = page;
+    let object = id.and_then(|selected| doc.capability_object(selected));
+    let list = component_fields(doc, id, section);
+    let visible_fields: Vec<_> = list
+        .into_iter()
+        .filter(|field| match field.target {
+            Target::Component(kind) => has_component(object, kind),
+            Target::Physics => object.is_some_and(|record| record.get("physics").is_some()),
+            Target::Identity
+            | Target::Health
+            | Target::Tools
+            | Target::GameMode
+            | Target::ZombieHorde
+            | Target::HordeReward
+            | Target::Map
+            | Target::MapPresentation
+            | Target::Spawn
+            | Target::Defaults
+            | Target::Presentation
+            | Target::Fog
+            | Target::Object
+            | Target::Filter
+            | Target::NewState
+            | Target::State(_)
+            | Target::Variant(_)
+            | Target::Light(_)
+            | Target::Binding(_)
+            | Target::Condition(_, _) => true,
+        })
+        .collect();
+    form(app, vertices, hits, &visible_fields, section, offset);
+    if section == Section::Ai {
+        button(
+            vertices,
+            hits,
+            [198.0, 83.0, 62.0, 10.0],
+            if matches!(id, Some(ObjectId::SpawnPoint(_))) {
+                "Template AI >"
+            } else {
+                "Behaviors >"
+            },
+            Action::Behavior(crate::editor::behavior::Command::Open),
+            id.is_some_and(|owner| app.editable(owner)),
+        );
+    }
+    if section == Section::Pistol {
+        manage::toggle(
+            app,
+            vertices,
+            hits,
+            Capability::NpcPistol,
+            [263.0, 83.0, 117.0, 10.0],
+        );
+    }
+    if matches!(
+        section,
+        Section::Carry | Section::Ai | Section::Audio | Section::Identity
+    ) && Section::Manage.supports(id)
+    {
+        button(
+            vertices,
+            hits,
+            [263.0, 83.0, 117.0, 10.0],
+            "Manage components >",
+            Action::Components(Section::Manage.first()),
+            true,
+        );
+    }
+    if visible_fields.is_empty() {
+        text(
+            vertices,
+            "Add this component to start editing its settings.",
+            140.0,
+            110.0,
+            MUTED,
+            60,
+        );
+    }
+    health_navigation(app, vertices, hits, section);
+    if section == Section::Physics && matches!(id, Some(ObjectId::Prop(_))) {
+        button(
+            vertices,
+            hits,
+            [200.0, 83.0, 180.0, 10.0],
+            "Use fitted catalog fixed shape",
+            Action::CatalogFixedShape,
+            true,
+        );
+    }
+    if section == Section::Light && matches!(id, Some(ObjectId::Prop(_))) {
+        button(
+            vertices,
+            hits,
+            [263.0, 83.0, 117.0, 10.0],
+            "Attached sources >",
+            Action::Components(Section::Source.first()),
+            true,
+        );
+    }
+}
+
+fn component_fields(doc: &Document, id: Option<ObjectId>, section: Section) -> Vec<Field> {
     match section {
-        5 => fields::lighting(if let ObjectId::Light(index) = id {
+        Section::Light => fields::lighting(if let Some(ObjectId::Light(index)) = id {
             doc.level().ceiling_lights.get(index)
         } else {
             None
         }),
-        6 => fields::physics(),
-        7 => fields::ai(),
-        8 => identity_fields(doc, id),
-        9 => fields::audio(),
-        10 => fields::map(),
-        13 => fields::carry(),
-        14 => fields::health(),
-        15 => fields::entity_health(),
-        16 => fields::tools(),
-        19 => fields::mode(),
-        20 => fields::npc_pistol(),
-        _ => Vec::new(),
+        Section::Physics => fields::physics(),
+        Section::Ai => fields::ai(),
+        Section::Identity => id.map_or_else(Vec::new, |selected| identity_fields(doc, selected)),
+        Section::Audio => fields::audio(),
+        Section::Map => fields::map(),
+        Section::Finishes => fields::finishes(),
+        Section::Player => fields::player(),
+        Section::Carry => fields::carry(),
+        Section::Health => fields::health(),
+        Section::EntityHealth => fields::entity_health(),
+        Section::Tools => fields::tools(),
+        Section::Movement => fields::mode(),
+        Section::Pistol => fields::npc_pistol(),
+        Section::Hub
+        | Section::Manage
+        | Section::Trigger
+        | Section::Component(_)
+        | Section::State
+        | Section::Events
+        | Section::Conditions
+        | Section::Actions
+        | Section::ChooseCondition
+        | Section::Source
+        | Section::Modes
+        | Section::Presets
+        | Section::Horde
+        | Section::Windows
+        | Section::Spawns
+        | Section::Economy
+        | Section::Switches => Vec::new(),
     }
 }
 
-fn pistol_navigation(
-    vertices: &mut Paint<'_>,
-    hits: &mut Vec<Hit>,
-    section: usize,
-    id: ObjectId,
-    object: Option<&Value>,
-) {
-    if section != 20 {
-        return;
-    }
-    let present = has_component(object, "npc_pistol");
-    button(
-        vertices,
-        hits,
-        [263.0, 83.0, 117.0, 10.0],
-        if present {
-            "Remove pistol"
-        } else {
-            "Give pistol"
-        },
-        if present {
-            Action::ComponentRemove("npc_pistol")
-        } else {
-            Action::ComponentAdd("npc_pistol")
-        },
-        matches!(id, ObjectId::Prop(_) | ObjectId::SpawnPoint(_)),
-    );
-}
-
-fn section_back(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: usize) {
-    if section != 0 {
+fn section_back(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: Section) {
+    if section != Section::Hub {
         let (label, parent) = match section {
-            14 | 16 | 18 | 19 | 21 => ("< Modes", 17),
-            horde_windows::PAGE | horde_spawns::PAGE | HORDE_ECONOMY => ("< Horde", 21),
-            HORDE_SWITCHES => ("< Economy", HORDE_ECONOMY),
-            _ => ("< Sections", 0),
+            Section::Health
+            | Section::Tools
+            | Section::Presets
+            | Section::Movement
+            | Section::Horde => ("< Modes", Section::Modes),
+            Section::Windows | Section::Spawns | Section::Economy => ("< Horde", Section::Horde),
+            Section::Switches => ("< Economy", Section::Economy),
+            Section::ChooseCondition => ("< Conditions", Section::Conditions),
+            Section::Actions | Section::Conditions => ("< Events", Section::Events),
+            Section::Source => ("< Lighting", Section::Light),
+            Section::Player | Section::Finishes => ("< Map", Section::Map),
+            Section::Component(_) => ("< List", Section::Manage),
+            Section::Hub
+            | Section::Manage
+            | Section::Trigger
+            | Section::State
+            | Section::Events
+            | Section::Light
+            | Section::Physics
+            | Section::Ai
+            | Section::Identity
+            | Section::Audio
+            | Section::Map
+            | Section::Carry
+            | Section::EntityHealth
+            | Section::Modes
+            | Section::Pistol => ("< Sections", Section::Hub),
         };
         button(
             vertices,
             hits,
             [140.0, 83.0, 55.0, 10.0],
             label,
-            Action::Components(parent),
+            Action::Components(if let Section::Component(kind) = section {
+                parent.at(manage::index(kind))
+            } else {
+                parent.first()
+            }),
             true,
         );
     }
@@ -202,24 +297,14 @@ fn wave_fields(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut V
         .as_ref()
         .and_then(|mode| mode.zombie_horde);
     let alternating = rules.is_some_and(|mode| mode.alternating_waves);
-    let delay = rules
-        .and_then(|mode| mode.round_delay_seconds)
-        .unwrap_or(1.25);
     let delay_field = Field::new(
         Target::ZombieHorde,
         "round_delay_seconds",
-        "Seconds between rounds",
+        "Round delay (s)",
         Kind::Number,
-        "1.25",
+        "null",
     );
-    button(
-        vertices,
-        hits,
-        [252.0, 97.0, 128.0, 11.0],
-        &format!("{}: {delay}", delay_field.label),
-        Action::ComponentField(delay_field),
-        true,
-    );
+    field_button(app, vertices, hits, delay_field, [252.0, 97.0, 128.0, 11.0]);
     for (row, field) in fields::horde()
         .into_iter()
         .filter(|field| {
@@ -276,7 +361,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut Vec<Hit
         hits,
         [199.0, 83.0, 61.0, 10.0],
         "Windows >",
-        Action::Components(horde_windows::PAGE),
+        Action::Components(Section::Windows.first()),
         true,
     );
     button(
@@ -284,7 +369,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut Vec<Hit
         hits,
         [313.0, 187.0, 67.0, 8.0],
         "Spawns >",
-        Action::Components(horde_spawns::PAGE),
+        Action::Components(Section::Spawns.first()),
         enabled || !doc.level().zombie_horde_spawns.is_empty(),
     );
     button(
@@ -306,7 +391,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Paint<'_>, hits: &mut Vec<Hit
             hits,
             [236.0, 187.0, 73.0, 8.0],
             "Economy >",
-            Action::Components(HORDE_ECONOMY),
+            Action::Components(Section::Economy.first()),
             true,
         );
         text(
@@ -338,11 +423,11 @@ fn horde_economy_pages(
     doc: &Document,
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
-    section: usize,
+    section: Section,
     offset: usize,
 ) {
     if crate::engine::level::zombie_horde::enabled(doc.level()) {
-        if section == HORDE_ECONOMY {
+        if section == Section::Economy {
             horde_economy(app, doc, v, hits);
         } else {
             horde_switches(app, doc, v, hits, offset);
@@ -367,7 +452,7 @@ fn horde_economy(app: &App, doc: &Document, v: &mut Paint<'_>, hits: &mut Vec<Hi
         hits,
         [199.0, 83.0, 90.0, 10.0],
         "Choose switch >",
-        Action::Components(HORDE_SWITCHES),
+        Action::Components(Section::Switches.first()),
         true,
     );
     let Some((index, prop)) = app.selected.and_then(|selected| {
@@ -484,44 +569,68 @@ fn horde_switches(
             true,
         );
     }
-    pagination(v, hits, HORDE_SWITCHES, page, pages);
+    pagination(v, hits, Section::Switches, page, pages);
 }
 
-fn health_navigation(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: usize) {
-    if section == 10 {
-        button(
+fn player_navigation(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    button(
+        vertices,
+        hits,
+        [140.0, 147.0, 117.0, 13.0],
+        "Pick floor in scene >",
+        Action::PlayerPick,
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [263.0, 147.0, 117.0, 13.0],
+        "Face camera direction",
+        Action::PlayerFace,
+        true,
+    );
+    text(
+        vertices,
+        "Player Start is saved with the level.",
+        140.0,
+        168.0,
+        MUTED,
+        59,
+    );
+    text(
+        vertices,
+        "Play Here only changes the next test.",
+        140.0,
+        179.0,
+        MUTED,
+        59,
+    );
+}
+
+fn health_navigation(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, section: Section) {
+    if section == Section::Player {
+        player_navigation(vertices, hits);
+    }
+    if section == Section::Finishes {
+        text(
             vertices,
-            hits,
-            [200.0, 83.0, 60.0, 10.0],
-            "Tools >",
-            Action::Components(16),
-            true,
+            "Only surfaces using defaults will change.",
+            140.0,
+            177.0,
+            MUTED,
+            59,
         );
     }
-    if section == 15 {
-        let exists = app
-            .document
-            .as_ref()
-            .zip(app.selected)
-            .is_some_and(|(doc, id)| has_component(doc.component_object(id), "health"));
-        button(
+    if section == Section::EntityHealth {
+        manage::toggle(
+            app,
             vertices,
             hits,
+            Capability::Health,
             [263.0, 83.0, 117.0, 10.0],
-            if exists {
-                "Use default health"
-            } else {
-                "Customize health"
-            },
-            if exists {
-                Action::ComponentRemove("health")
-            } else {
-                Action::ComponentAdd("health")
-            },
-            true,
         );
     }
-    if section == 19 {
+    if section == Section::Movement {
         text(
             vertices,
             "Normal: 3.75 m/s. Crouching uses one third.",
@@ -547,7 +656,7 @@ fn health_navigation(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, s
             68,
         );
     }
-    if section == 14 {
+    if section == Section::Health {
         text(
             vertices,
             "1 HP = half a heart. Recovery options can be combined.",
@@ -557,23 +666,30 @@ fn health_navigation(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, s
             68,
         );
     }
-    if section == 10 {
+    if section == Section::Map {
         map_settings_help(vertices, hits);
     }
 }
 
 fn map_settings_help(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    button(
-        vertices,
-        hits,
-        [263.0, 83.0, 117.0, 10.0],
-        "Player health >",
-        Action::Components(14),
-        true,
-    );
+    for (x, width, label, destination) in [
+        (198.0, 35.0, "Tools >", Section::Tools),
+        (236.0, 45.0, "Finishes >", Section::Finishes),
+        (284.0, 55.0, "Start pose >", Section::Player),
+        (342.0, 38.0, "Health >", Section::Health),
+    ] {
+        button(
+            vertices,
+            hits,
+            [x, 83.0, width, 10.0],
+            label,
+            Action::Components(destination.first()),
+            true,
+        );
+    }
     text(
         vertices,
-        "Unlocked uses each player's saved setting; a lock only overrides it while this map is loaded.",
+        "An unlocked setting follows the player's preferences.",
         140.0,
         174.0,
         MUTED,
@@ -581,61 +697,55 @@ fn map_settings_help(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     );
 }
 
-const fn section_title(section: usize) -> &'static str {
+const fn section_title(section: Section) -> &'static str {
     match section {
-        1 => "TYPED STATE",
-        2 => "EVENTS",
-        3 => "EVENT CONDITIONS",
-        4 => "EVENT ACTIONS",
-        5 => "LIGHT CONTROLLER",
-        6 => "PHYSICS DETAILS",
-        7 => "AI AND BEAM RESPONSE",
-        8 => "IDENTITY / INTERACTION",
-        9 => "ATTACHED AUDIO",
-        10 => "MAP SETTINGS",
-        17 => "GAME MODES",
-        18 => "SAVED GAME MODES",
-        19 => "MODE NAME AND MOVEMENT",
-        20 => "NPC PISTOL",
-        21 => "ZOMBIE HORDE",
-        horde_windows::PAGE => "HORDE WINDOW ENTRIES",
-        horde_spawns::PAGE => "HORDE SPAWNS",
-        HORDE_ECONOMY => "HORDE ECONOMY",
-        HORDE_SWITCHES => "HORDE WALL SWITCHES",
-        11 => "CHOOSE STATE CONDITION",
-        12 => "ATTACHED SOURCE",
-        13 => "NPC ITEM HANDOFF",
-        14 => "PLAYER HEALTH / MAP RULES",
-        15 => "ENTITY HEALTH",
-        16 => "MAP TOOL INVENTORY",
-        _ => "CAPABILITIES",
+        Section::State => "TYPED STATE",
+        Section::Events => "EVENTS",
+        Section::Conditions => "EVENT CONDITIONS",
+        Section::Actions => "EVENT ACTIONS",
+        Section::Light => "LIGHT CONTROLLER",
+        Section::Physics => "PHYSICS DETAILS",
+        Section::Ai => "AI AND BEAM RESPONSE",
+        Section::Identity => "IDENTITY / INTERACTION",
+        Section::Audio => "ATTACHED AUDIO",
+        Section::Map => "MAP SETTINGS",
+        Section::Finishes => "DEFAULT FINISHES",
+        Section::Player => "PLAYER START",
+        Section::Modes => "GAME MODES",
+        Section::Presets => "SAVED GAME MODES",
+        Section::Movement => "MODE NAME AND MOVEMENT",
+        Section::Pistol => "NPC PISTOL",
+        Section::Horde => "ZOMBIE HORDE",
+        Section::Windows => "HORDE WINDOW ENTRIES",
+        Section::Spawns => "HORDE SPAWNS",
+        Section::Economy => "HORDE ECONOMY",
+        Section::Switches => "HORDE WALL SWITCHES",
+        Section::ChooseCondition => "CHOOSE STATE CONDITION",
+        Section::Source => "ATTACHED SOURCE",
+        Section::Carry => "NPC ITEM HANDOFF",
+        Section::Health => "PLAYER HEALTH / MAP RULES",
+        Section::EntityHealth => "ENTITY HEALTH",
+        Section::Tools => "MAP TOOL INVENTORY",
+        Section::Hub => "CAPABILITIES",
+        Section::Manage => "MANAGE COMPONENTS",
+        Section::Trigger => "TRIGGER VOLUME",
+        Section::Component(kind) => manage::title(kind),
     }
 }
-
 fn hub(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    let supported = matches!(
-        app.selected,
-        Some(
-            ObjectId::Prop(_)
-                | ObjectId::Door(_)
-                | ObjectId::Trigger(_)
-                | ObjectId::Light(_)
-                | ObjectId::Audio(_)
-        )
-    );
     for (index, (label, page)) in [
-        ("Identity / interaction", 8),
-        ("Typed state", 1),
-        ("Events / scripts", 2),
-        ("Light controller", 5),
-        ("Physics details", 6),
-        ("AI / beam response", 7),
-        ("Attached audio", 9),
-        ("Map settings", 10),
-        ("Game Modes", 17),
-        ("NPC item handoff", 13),
-        ("Entity health", 15),
-        ("NPC pistol", 20),
+        ("Identity / interaction", Section::Identity),
+        ("Typed state", Section::State),
+        ("Events / scripts", Section::Events),
+        ("Light controller", Section::Light),
+        ("Physics details", Section::Physics),
+        ("AI / beam response", Section::Ai),
+        ("Attached audio", Section::Audio),
+        ("Map settings", Section::Map),
+        ("Game Modes", Section::Modes),
+        ("NPC item handoff", Section::Carry),
+        ("Entity health", Section::EntityHealth),
+        ("NPC pistol", Section::Pistol),
     ]
     .into_iter()
     .enumerate()
@@ -651,64 +761,30 @@ fn hub(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 12.0,
             ],
             label,
-            Action::Components(page),
-            matches!(page, 10 | 17)
-                || (supported
-                    && match page {
-                        1 | 9 => {
-                            matches!(app.selected, Some(ObjectId::Prop(_) | ObjectId::Door(_)))
-                        }
-                        5 => matches!(app.selected, Some(ObjectId::Prop(_) | ObjectId::Light(_))),
-                        6 | 7 | 13 | 15 | 20 => matches!(app.selected, Some(ObjectId::Prop(_))),
-                        _ => true,
-                    }),
+            Action::Components(page.first()),
+            page.supports(app.selected)
+                && (page != Section::State || choices::state_blocked(app).is_none())
+                && (!page.requires_selection() || app.selected.is_some_and(|id| app.editable(id))),
         );
     }
     native_creature_button(app, vertices, hits);
-    if let Some((doc, id)) = app.document.as_ref().zip(app.selected) {
-        let object = doc.component_object(id);
-        if matches!(id, ObjectId::Prop(_) | ObjectId::Door(_)) {
-            for (index, (kind, label)) in [
-                ("interactable", "Interaction"),
-                ("light", "Light"),
-                ("light_response", "Beam"),
-                ("audio", "Audio"),
-                ("carry", "Carry"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let exists = has_component(object, kind);
-                button(
-                    vertices,
-                    hits,
-                    [
-                        f32::from(u16::try_from(index).unwrap_or(0)).mul_add(48.0, 140.0),
-                        176.0,
-                        45.0,
-                        11.0,
-                    ],
-                    &format!("{} {label}", if exists { "-" } else { "+" }),
-                    if exists {
-                        Action::ComponentRemove(kind)
-                    } else {
-                        Action::ComponentAdd(kind)
-                    },
-                    true,
-                );
-            }
-        }
-    }
+    button(
+        vertices,
+        hits,
+        [140.0, 174.0, 117.0, 12.0],
+        "Manage components >",
+        Action::Components(Section::Manage.first()),
+        Section::Manage.supports(app.selected) && app.selected.is_some_and(|id| app.editable(id)),
+    );
     text(
         vertices,
-        "Add/remove validates dependent events before changing source.",
+        "Manage components to add, edit or remove.",
         140.0,
-        192.0,
+        191.0,
         MUTED,
-        68,
+        48,
     );
 }
-
 fn has_component(record: Option<&Value>, kind: &str) -> bool {
     record
         .and_then(|object| object.get("components"))
@@ -725,7 +801,7 @@ fn form(
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
     fields: &[Field],
-    section: usize,
+    section: Section,
     offset: usize,
 ) {
     for (row, field) in fields
@@ -758,25 +834,29 @@ fn field_button(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, field: Field,
     let Some(doc) = app.document.as_ref() else {
         return;
     };
-    let id = app.selected.unwrap_or(ObjectId::Prop(0));
-    let value = if field.target == Target::Binding(app.selected_binding())
-        && field.key == "on"
-        && app.selected_binding() >= doc.binding_count(id)
-    {
-        app.selected_event().name().into()
-    } else {
-        doc.component_value(id, field)
+    let value = app.component_field_value(doc, field);
+    let display = match &value {
+        Ok(current) if current.is_null() && field.target == Target::Defaults => "Inherit".into(),
+        Ok(current) if current.is_null() && field.target == Target::Component("material") => {
+            "Auto (first variant)".into()
+        }
+        Ok(current) if current.is_null() && field.target == Target::Component("nav_obstacle") => {
+            "Model size".into()
+        }
+        Ok(current) if current.is_null() && field.target == Target::ZombieHorde => {
+            "Normal spacing".into()
+        }
+        Ok(current) if current.is_null() => "Default".into(),
+        Ok(current) => crate::editor::component_actions::plain_value(current),
+        Err(message) => message.clone(),
     };
-    let display = value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_string);
     button(
         v,
         hits,
         bounds,
         &format!("{}: {display}", field.label),
         Action::ComponentField(field),
-        true,
+        value.is_ok(),
     );
 }
 
@@ -785,7 +865,7 @@ fn states(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: usize) {
         return;
     };
     let entries: Vec<_> = doc
-        .component_object(id)
+        .capability_object(id)
         .and_then(|object| object.get("components"))
         .and_then(Value::as_array)
         .into_iter()
@@ -832,9 +912,9 @@ fn states(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: usize) {
         [263.0, 83.0, 117.0, 10.0],
         "+ Bool state",
         Action::StateAdd,
-        matches!(id, ObjectId::Prop(_) | ObjectId::Door(_)),
+        choices::state_blocked(app).is_none(),
     );
-    pagination(v, hits, 1, offset, entries.len().div_ceil(3));
+    pagination(v, hits, Section::State, offset, entries.len().div_ceil(3));
 }
 
 fn source(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, index: usize) {
@@ -875,13 +955,13 @@ fn source(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, index: usize) {
             68,
         );
     }
-    pagination(v, hits, 12, index, count);
+    pagination(v, hits, Section::Source, index, count);
 }
 
 pub(in crate::editor) fn pagination(
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
-    section: usize,
+    section: Section,
     offset: usize,
     count: usize,
 ) {
@@ -899,7 +979,7 @@ pub(in crate::editor) fn pagination(
             hits,
             [x, 182.0, 60.0, 10.0],
             label,
-            Action::Components(next.saturating_mul(100).saturating_add(section)),
+            Action::Components(section.at(next)),
             enabled,
         );
     }
@@ -911,6 +991,7 @@ pub(in crate::editor) fn draw_text(
     field: Field,
     value: &str,
     error: Option<&str>,
+    page: Page,
 ) {
     text(v, field.label, 140.0, 75.0, ACCENT, 65);
     text(v, value, 140.0, 98.0, INK, 68);
@@ -920,16 +1001,23 @@ pub(in crate::editor) fn draw_text(
         text(
             v,
             match field.kind {
-                Kind::Vector => "Three numbers in brackets: [x, y, z]",
-                Kind::InstanceIds => "Enter quoted NPC IDs in brackets. [] selects nobody.",
-                Kind::State => "true / false / integer / decimal / quoted text",
+                Kind::Vector if field.optional() => {
+                    "Three lengths, e.g. 1, 2, 1. Blank uses model size."
+                }
+                Kind::Vector => "Three values separated by commas, e.g. 0, 1, 0",
+                Kind::InstanceIds => "Select the NPC instances to target.",
+                Kind::State => "Type the value directly. Cmd/Ctrl A clears.",
+                Kind::Number if field.target == Target::Defaults => {
+                    "Leave blank to inherit the material's own shine."
+                }
+                Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
+                    fields::horde_hint(field.key)
+                }
+                Kind::Number if field.optional() => "Leave blank to restore the default.",
                 Kind::Text if field.target == Target::Map && field.key == "name" => {
                     "Shown in Pause. Set the Explore title in Project."
                 }
                 Kind::Text => "Empty clears an optional value. Cmd/Ctrl A clears.",
-                Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
-                    fields::horde_hint(field.key)
-                }
                 Kind::WholeNumber if field.target == Target::HordeReward => {
                     "Enter a price from 1 to 65535 points."
                 }
@@ -951,6 +1039,14 @@ pub(in crate::editor) fn draw_text(
         [140.0, 169.0, 80.0, 12.0],
         "Apply",
         Action::ComponentApply,
+        true,
+    );
+    button(
+        v,
+        hits,
+        [230.0, 169.0, 80.0, 12.0],
+        "Cancel",
+        Action::Components(page),
         true,
     );
 }

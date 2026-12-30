@@ -9,6 +9,67 @@ use super::ui::{self, Action, Hit, Paint};
 
 const PAGE_ROWS: usize = 15;
 
+impl Popup {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "Only panels that own a local draft error supply an input diagnostic."
+    )]
+    pub(super) fn draft_issue(&self) -> Option<(&'static str, &str, Option<Action>)> {
+        use ui::Action as A;
+        Some(match self {
+            Self::ProjectText {
+                error: Some(message),
+                field: _,
+                value: _,
+            } => ("project", message.as_str(), Some(A::ProjectInput)),
+            Self::AuthoringForm(draft) => {
+                let (message, index) = draft.diagnostic()?;
+                (
+                    "authoring",
+                    message,
+                    index.map(|i| A::Author(super::authoring::Command::Field(i))),
+                )
+            }
+            Self::Reuse(draft) => {
+                let (message, index) = draft.diagnostic()?;
+                (
+                    "reuse",
+                    message,
+                    index.map(|i| A::Reuse(super::reuse::Command::Field(i))),
+                )
+            }
+            Self::Physical(draft) => {
+                let (message, field) = draft.diagnostic()?;
+                ("prop", message, field.map(A::Physical))
+            }
+            Self::Logic(draft) => {
+                let (message, field) = draft.diagnostic()?;
+                ("logic", message, field.map(A::Logic))
+            }
+            Self::Spawns(draft) => {
+                let (message, field) = draft.diagnostic()?;
+                ("spawn", message, field.map(A::Spawn))
+            }
+            Self::Transform(draft) => match draft.error.as_ref()? {
+                super::transform::Error::Field(index) => (
+                    "transform",
+                    "Enter a finite number in the highlighted transform field.",
+                    Some(A::TransformField(*index)),
+                ),
+                super::transform::Error::Pose(message) => ("transform", message.as_str(), None),
+            },
+            Self::PropHunt(panel) => {
+                let field = panel
+                    .input
+                    .as_ref()
+                    .map(|input| A::PropHunt(super::prop_hunt::Command::Edit(input.field)));
+                ("prop-hunt", panel.error.as_deref()?, field)
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Save,
@@ -52,6 +113,7 @@ pub(super) enum Issue {
     Failed,
     CompletionUnconfirmed,
     CancellationUnconfirmed,
+    CleanupIncomplete,
 }
 
 impl Issue {
@@ -60,6 +122,7 @@ impl Issue {
             Self::Failed => "failed",
             Self::CompletionUnconfirmed => "completion unconfirmed",
             Self::CancellationUnconfirmed => "cancellation unconfirmed",
+            Self::CleanupIncomplete => "cancelled with temporary files retained",
         }
     }
 }
@@ -121,12 +184,14 @@ impl App {
         kind: Kind,
         result: Result<CompileJob, String>,
     ) -> Result<CompileJob, String> {
-        result.inspect_err(|error| {
-            self.retain_operation_failure(
-                kind,
-                format!("{error}\nSource saves completed before starting the compiler."),
-            );
-        })
+        result
+            .map(|job| job.captured(self.document.as_ref()))
+            .inspect_err(|error| {
+                self.retain_operation_failure(
+                    kind,
+                    format!("{error}\nSource saves completed before starting the compiler."),
+                );
+            })
     }
 
     pub(super) fn retain_operation_failure(&mut self, kind: Kind, message: String) {

@@ -190,7 +190,7 @@ impl Session {
             } else {
                 232.0
             };
-            let mut paint = Paint::Draw(vertices);
+            let mut paint = Paint(vertices);
             rect(
                 &mut paint,
                 [left - 5.0, prompt_y, width + 10.0, 12.0],

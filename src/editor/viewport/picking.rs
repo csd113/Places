@@ -1,6 +1,8 @@
 //! Object identities attached to shared scene bounds and actual model triangles.
 
 use glam::{Mat4, Vec3};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::editor::document::ObjectId;
 use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis};
@@ -19,9 +21,65 @@ pub(super) use play_picking::play_floor_hit;
 mod wall_picking;
 pub(in crate::editor) use wall_picking::WallPicking;
 
+// Wall tools can retain a snapshot of the accepted pose without copying any
+// model triangles. Indices here belong to the filtered level before ID remap.
+#[derive(Clone, Default)]
+pub(super) struct PickScene {
+    pub items: Arc<[PickObject]>,
+    floats: BTreeMap<usize, FloatPose>,
+}
+
+#[derive(Clone, Copy)]
+struct FloatPose {
+    inverse: Mat4,
+    bounds: Aabb,
+}
+
+impl PickScene {
+    pub fn new(items: Vec<PickObject>) -> Self {
+        Self {
+            items: items.into(),
+            floats: BTreeMap::new(),
+        }
+    }
+
+    pub fn sync_floats(&mut self, renderer: &crate::engine::render::Renderer) {
+        for (index, transform, bounds) in renderer.floating_prop_poses() {
+            let _old = self.floats.insert(
+                index,
+                FloatPose {
+                    inverse: transform.inverse(),
+                    bounds,
+                },
+            );
+        }
+    }
+
+    pub fn bounds(&self, object: &PickObject) -> Aabb {
+        object
+            .floating
+            .and_then(|index| self.floats.get(&index))
+            .map_or(object.bounds, |pose| pose.bounds)
+    }
+
+    pub fn distance(&self, object: &PickObject, origin: Vec3, direction: Vec3) -> Option<f32> {
+        let Some(index) = object.floating else {
+            return object.distance(origin, direction);
+        };
+        let pose = self.floats.get(&index)?;
+        // Keep the transformed direction unnormalised. The hit parameter
+        // stays in world metres even for scaled props.
+        object.distance(
+            pose.inverse.transform_point3(origin),
+            pose.inverse.transform_vector3(direction),
+        )
+    }
+}
+
 pub(super) struct PickObject {
     pub id: ObjectId,
     pub bounds: Aabb,
+    floating: Option<usize>,
     boxes: Vec<Aabb>,
     triangles: Vec<[Vec3; 3]>,
 }
@@ -31,6 +89,7 @@ impl PickObject {
         Self {
             id,
             bounds,
+            floating: None,
             boxes,
             triangles: Vec::new(),
         }
@@ -99,11 +158,17 @@ pub(super) fn objects(
             .collect();
         result.push(PickObject::boxed(ObjectId::Wall(index), bounds, boxes));
     }
+    segment_objects(level, &surfaces, &mut result);
     architecture_objects(level, &surfaces, &mut result);
     for (index, prop) in level.props.iter().enumerate() {
         let definition = catalog.get(&prop.model);
         let base = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
-        let matrix = prop.placement_matrix(base);
+        let floating = prop.float.is_some().then_some(index);
+        let matrix = if floating.is_some() {
+            Mat4::IDENTITY
+        } else {
+            prop.placement_matrix(base)
+        };
         let model = definition
             .model
             .as_deref()
@@ -125,6 +190,7 @@ pub(super) fn objects(
             result.push(PickObject {
                 id: ObjectId::Prop(index),
                 bounds,
+                floating,
                 boxes: Vec::new(),
                 triangles,
             });
@@ -140,6 +206,31 @@ pub(super) fn objects(
     decal_objects(level, &mut result);
     gameplay_objects(level, catalog, assets, lighting, &mut result);
     result
+}
+
+/// Build once with the accepted scene. The axis-aligned envelope only
+/// rejects distant rays. Actual picks use the oriented, roof-clipped planes.
+fn segment_objects(level: &LevelDef, surfaces: &LevelSurfaces<'_>, result: &mut Vec<PickObject>) {
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        let Some(frame) = wall.frame() else { continue };
+        let mut bounds = Aabb::EMPTY;
+        let mut triangles = Vec::new();
+        for slice in surfaces.segment_slices(wall) {
+            slice.visit_faces(frame, |_, [a, b, c, d]| {
+                for p in [a, b, c, d] {
+                    bounds.expand(p.to_array());
+                }
+                triangles.extend([[a, b, c], [a, c, d]]);
+            });
+        }
+        result.push(PickObject {
+            id: ObjectId::WallSegment(index),
+            bounds,
+            floating: None,
+            boxes: Vec::new(),
+            triangles,
+        });
+    }
 }
 
 fn append_prop_triangles(
@@ -182,6 +273,7 @@ fn decal_objects(level: &LevelDef, result: &mut Vec<PickObject>) {
         result.push(PickObject {
             id: ObjectId::Decal(index),
             bounds,
+            floating: None,
             boxes: Vec::new(),
             triangles: vec![
                 [corners[0], corners[1], corners[2]],
@@ -356,6 +448,7 @@ fn fixture_objects(
             result.push(PickObject {
                 id: ObjectId::Light(index),
                 bounds,
+                floating: None,
                 boxes: Vec::new(),
                 triangles,
             });

@@ -2,8 +2,8 @@
 
 `lineup.txt` is the explicit distribution allowlist. The environment collection
 has one editable project, `maps/projects/environments/`, and one generated package,
-`assets/levels/environments.placesmap`. Its entry map is the Central Hub; doors
-connect all eight environments and each environment has a return door.
+`assets/levels/environments.placesmap`. Its entry map is the Central Hub.
+Elevators connect all eight environments and each has a return ride.
 
 | Project level ID | Environment |
 | --- | --- |
@@ -20,8 +20,10 @@ connect all eight environments and each environment has a return door.
 The project manifest, level JSON and Luau modules are maintained editor sources.
 Edit them through the native editor and preserve per-placement diagnostic
 intent. The retired environment generators do not own the collection. Places Demo, Model Zoo, and older standalone level revisions are stored in the
-[historical levels ZIP](../archive/levels/historical-levels.zip). Beam remains active
-in the broader release inventory. Complete editable project ZIPs live in
+[historical levels ZIP](../archive/levels/historical-levels.zip). The broader
+[collection inventory](../../release/release-projects.json) includes Beam and
+The Long Way Home. Official demo selection is separate from both lists.
+Complete editable project ZIPs live in
 [`maps/archive/projects/`](../archive/projects/README.md). Development controls stay
 outside release discovery; their retained purposes are documented there too.
 
@@ -32,8 +34,8 @@ world across lighting tiers. Re-export older projects in the editor. To check
 an export, validate its installed assets and verify every project member.
 
 ```sh
-./target/release/places-map-compiler validate assets/levels/environments.placesmap --asset-root assets
-./target/release/places-map-compiler verify-project maps/projects/environments \
+./target/release/places-editor compile validate assets/levels/environments.placesmap --asset-root assets
+./target/release/places-editor compile verify-project maps/projects/environments \
   --package assets/levels/environments.placesmap --asset-root assets --require-current
 PLACES_LEVEL=hub ./target/release/places
 ```
@@ -41,13 +43,19 @@ PLACES_LEVEL=hub ./target/release/places
 The [retirement handoff](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
 lists all eight superseded standalone IDs and the preserved recovery material.
 
-For an explicit project export or native compiler selection:
+To check the same editor-saved inputs through the headless compiler, use
+a new destination. Verify the Office member and the complete project
+against that same file.
 
 ```sh
-./target/release/places-map-compiler export-project maps/projects/environments \
-  --out assets/levels/environments.placesmap --asset-root assets --workers 8
-./target/release/places-map-compiler verify maps/projects/environments --level office \
-  --package assets/levels/environments.placesmap --asset-root assets --require-current
+work=$(mktemp -d) || exit 1
+out="$work/environments.placesmap"
+./target/release/places-editor compile export-project maps/projects/environments \
+  --out "$out" --asset-root assets --workers 8
+./target/release/places-editor compile verify maps/projects/environments --level office \
+  --package "$out" --asset-root assets --require-current
+./target/release/places-editor compile verify-project maps/projects/environments \
+  --package "$out" --asset-root assets --require-current
 ```
 
 The player discovers compiled packages in `assets/levels/`; user imports live

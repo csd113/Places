@@ -64,7 +64,7 @@ pub(super) fn check(checker: &mut Checker<'_>) {
             let id = format!("room {first} / room {second}");
             if gap > super::JOINT_PLANE_TOL_M {
                 if let Some([gap_x, gap_z]) = uncovered_gap(a, b, [x, z], along_z, gap, &boxes) {
-                    checker.push("floor-footprint-crack",Severity::Warning,&id,format!("Adjacent floor footprints are separated by {gap:.4} m with an uncovered patch at this marker. Existing solid wall/threshold coverage was clipped out using the geometry emitter's rectangle subtraction. This can expose the void despite being too narrow for the flood's player body. Expansion joints or intentional slits remain valid; no room or opening is resized automatically."),[gap_x,a.floor_y,gap_z]);
+                    checker.push("floor-footprint-crack",Severity::Warning,&id,format!("Adjacent floor footprints are separated by {gap:.4} m with an uncovered patch at this marker. Solid walls and thresholds have been clipped from this marker area. This can expose the void despite being too narrow for the flood's player body. Expansion joints or intentional slits remain valid; no room or opening is resized automatically."),[gap_x,a.floor_y,gap_z]);
                 }
             } else if (a.floor_y - b.floor_y).abs() > super::JOINT_PLANE_TOL_M {
                 checker.push("floor-plane-seam",Severity::Warning,&id,format!("Touching room floors differ by {:.4} m. Review whether this is an intentional step or an alignment seam. Surface regions and stair/ramp profiles retain their authored elevations.",(a.floor_y-b.floor_y).abs()),[x,a.floor_y,z]);
@@ -222,15 +222,69 @@ fn uncovered_gap(
         )
     };
     let floor = a.floor_y.min(b.floor_y);
-    let covered = boxes
-        .iter()
-        .filter(|solid| {
-            solid.min_y <= floor + super::JOINT_PLANE_TOL_M
-                && solid.max_y >= floor - super::JOINT_PLANE_TOL_M
-        })
-        .map(|solid| (solid.min_x, solid.max_x, solid.min_z, solid.max_z))
-        .collect::<Vec<_>>();
+    let mut covered = Vec::new();
+    let mut runs = Vec::new();
+    for solid in boxes.iter().filter(|solid| {
+        solid.min_y <= floor + super::JOINT_PLANE_TOL_M
+            && solid.max_y >= floor - super::JOINT_PLANE_TOL_M
+            && solid.max_x > exposed.0
+            && solid.min_x < exposed.1
+            && solid.max_z > exposed.2
+            && solid.min_z < exposed.3
+    }) {
+        if let Some(run) = solid.oriented {
+            runs.push(run);
+        } else {
+            covered.push((solid.min_x, solid.max_x, solid.min_z, solid.max_z));
+        }
+    }
     crate::engine::render::subtract_rectangles(exposed, &covered)
-        .first()
-        .map(|&(left, right, near, far)| [f32::midpoint(left, right), f32::midpoint(near, far)])
+        .into_iter()
+        .find_map(|(left, right, near, far)| {
+            if runs.is_empty() {
+                return Some([f32::midpoint(left, right), f32::midpoint(near, far)]);
+            }
+            uncovered_by_segments([left, near], [right, far], &runs)
+        })
+}
+
+/// Keep the untouched convex pieces outside each run. Walk depth first so
+/// the first surviving patch can supply an accurate marker immediately.
+fn uncovered_by_segments(
+    [left, near]: [f32; 2],
+    [right, far]: [f32; 2],
+    runs: &[crate::engine::collision::UprightRect],
+) -> Option<[f32; 2]> {
+    // Local coordinates preserve sub-centimetre seams far from the origin.
+    let width = right - left;
+    let depth = far - near;
+    let patch = vec![[0.0, 0.0], [width, 0.0], [width, depth], [0.0, depth]];
+    let mut pending = vec![(patch, runs)];
+    while let Some((mut piece, rest)) = pending.pop() {
+        let Some((run, remaining)) = rest.split_first() else {
+            let n = super::usize_to_f32(piece.len());
+            let sum = piece
+                .iter()
+                .fold([0.0, 0.0], |[x, z], p| [x + p[0], z + p[1]]);
+            return Some([left + sum[0] / n, near + sum[1] / n]);
+        };
+        let [start_left, end_left, end_right, start_right] =
+            run.corners().map(|p| [p.x - left, p.y - near]);
+        for (from, to) in [
+            (start_left, end_left),
+            (end_left, end_right),
+            (end_right, start_right),
+            (start_right, start_left),
+        ] {
+            let outside = super::clip_polygon_left(&piece, to, from);
+            if super::polygon_area(&outside).abs() > 1.0e-8 {
+                pending.push((outside, remaining));
+            }
+            piece = super::clip_polygon_left(&piece, from, to);
+            if piece.len() < 3 || super::polygon_area(&piece).abs() <= 1.0e-8 {
+                break;
+            }
+        }
+    }
+    None
 }

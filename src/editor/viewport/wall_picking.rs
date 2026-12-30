@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use super::{PickObject, play_picking};
+use super::{PickObject, PickScene, play_picking};
 use crate::editor::document::{ObjectId, wall_edit::DoorwayTarget};
 use crate::engine::{
     collision::DoorCollider,
@@ -14,7 +14,7 @@ use crate::engine::{
 
 pub(in crate::editor) struct WallPicking {
     pub(in crate::editor::viewport) mesh: Arc<LevelMesh>,
-    pub(in crate::editor::viewport) objects: Arc<[PickObject]>,
+    pub(in crate::editor::viewport) objects: PickScene,
     pub(in crate::editor::viewport) doors: Arc<[DoorCollider]>,
     pub(in crate::editor::viewport) floor: crate::engine::level::WalkableFloor,
 }
@@ -39,22 +39,33 @@ impl WallPicking {
         ))
     }
 
-    pub(in crate::editor) fn target(
+    pub(in crate::editor) fn surface_target(
         &self,
         level: &LevelDef,
         (origin, direction): (Vec3, Vec3),
-    ) -> Result<(usize, DoorwayTarget), &'static str> {
+    ) -> Result<(ObjectId, DoorwayTarget), &'static str> {
         let surfaces = LevelSurfaces::new(level);
-        let (index, target, distance) = self
+        let (id, target, distance) = self
             .objects
+            .items
             .iter()
             .filter_map(|object| {
+                if let ObjectId::WallSegment(index) = object.id {
+                    let frame = level.wall_segments.get(index)?.frame()?;
+                    let distance = object.distance(origin, direction)?;
+                    let hit = direction.mul_add(Vec3::splat(distance), origin);
+                    let along = frame
+                        .local(glam::Vec2::new(hit.x, hit.z))
+                        .x
+                        .clamp(0.0, frame.length);
+                    return Some((object.id, DoorwayTarget::WallFace(along), distance));
+                }
                 let ObjectId::Wall(index) = object.id else {
                     return None;
                 };
                 let wall = level.walls.get(index)?;
                 let (target, distance) = wall_hit(object, wall, &surfaces, origin, direction)?;
-                Some((index, target, distance))
+                Some((object.id, target, distance))
             })
             .min_by(|first, second| first.2.total_cmp(&second.2))
             .ok_or("Point at a visible wall or doorway")?;
@@ -70,7 +81,7 @@ impl WallPicking {
         {
             return Err("Foreground geometry blocks the wall or doorway");
         }
-        Ok((index, target))
+        Ok((id, target))
     }
 }
 

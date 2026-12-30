@@ -132,6 +132,18 @@ pub struct RuntimeModelInfo {
     pub animated: bool,
 }
 
+/// A retained material variant, already admitted from the installed scene.
+/// Its cache key may contain variant suffixes and is never a source path.
+#[derive(Clone, Copy)]
+pub struct RuntimeInstance<'a> {
+    pub(crate) asset: &'a std::sync::Arc<crate::engine::props::LoadedPropAsset>,
+    pub(crate) model: &'a str,
+    pub(crate) position: [f32; 3],
+    pub(crate) rotation: [f32; 4],
+    pub(crate) scale: f32,
+    pub(crate) occludes: bool,
+}
+
 impl Renderer {
     /// Updates the dedicated first-person tool pair, independent of world props.
     /// # Errors
@@ -305,6 +317,25 @@ impl Renderer {
     /// their existing preparation path.
     pub fn set_prepared_caustics(&mut self, prepared: Option<PreparedCaustics>) {
         self.renderer.set_prepared_caustics(prepared);
+    }
+
+    /// Stage preloaded floats alongside other incoming dynamic objects. This
+    /// lets preview callers admit geometry, shadows and textures together.
+    pub(crate) const fn set_prepared_floating_props(&mut self, count: usize) {
+        self.renderer.set_prepared_floating_props(count);
+    }
+
+    /// Indices refer to the installed level, including any visibility filtering.
+    pub(crate) fn floating_prop_poses(
+        &self,
+    ) -> impl Iterator<Item = (usize, glam::Mat4, crate::engine::spatial::Aabb)> {
+        self.dynamic_scene().objects().iter().filter_map(|object| {
+            Some((
+                object.float()?.prop_index,
+                object.transform(),
+                object.world_bounds(),
+            ))
+        })
     }
 
     /// Discards an upload superseded by a newer request.
@@ -601,6 +632,14 @@ impl Renderer {
     ) -> bool {
         self.renderer
             .spawn_runtime_model(key, model, position, yaw_degrees, scale)
+    }
+
+    pub(crate) fn spawn_runtime_instance(
+        &mut self,
+        key: u64,
+        instance: RuntimeInstance<'_>,
+    ) -> bool {
+        self.renderer.spawn_runtime_instance(key, instance)
     }
 
     /// Spawns an authored prop at its resolved world-space model origin.
@@ -1222,6 +1261,32 @@ impl Renderer {
 
     pub(crate) fn retire_startup_pipelines(&mut self) -> bool {
         self.renderer.retire_startup_pipelines()
+    }
+
+    /// Acquire a clear frame for UI only. No live world or previous scene
+    /// may be visible through this frame, including in a readback.
+    pub(crate) fn render_backdrop(&mut self) {
+        self.renderer.render_backdrop();
+    }
+
+    /// Upload a tightly packed 16:9 sRGB poster or video frame. The menu is
+    /// opaque. Invalid dimensions or byte counts leave the previous image intact.
+    pub(crate) fn set_menu_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.renderer.set_menu_frame(width, height, rgba)
+    }
+
+    pub(crate) fn clear_menu_frame(&mut self) {
+        self.renderer.clear_menu_frame();
+    }
+
+    /// Draw the current menu image, or the ordinary UI clear while it loads.
+    pub(crate) fn render_menu_backdrop(&mut self) {
+        self.renderer.render_menu_backdrop();
     }
 
     /// Renders one frame's scene from `camera`.

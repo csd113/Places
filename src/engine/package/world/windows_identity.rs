@@ -5,9 +5,10 @@ use std::io;
 use std::os::windows::io::{AsRawHandle as _, RawHandle};
 
 /// Win32 `FILE_ID_INFO`, including the full file identifier used on `ReFS`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[repr(C)]
-pub(in crate::engine::package) struct FileId {
+pub(crate) struct FileId {
     volume_serial: u64,
     identifier: [u8; 16],
 }
@@ -30,7 +31,7 @@ unsafe extern "system" {
 }
 
 impl FileId {
-    pub(in crate::engine::package) fn from_file(file: &File) -> io::Result<Self> {
+    pub(crate) fn from_file(file: &File) -> io::Result<Self> {
         let mut identity = Self {
             volume_serial: 0,
             identifier: [0; 16],

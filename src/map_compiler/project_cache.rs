@@ -1,88 +1,52 @@
-//! Stage current Final Build siblings or seed a rebuild from a previous export.
+//! Admit a current ordinary or virtual member against the same captured input.
+//! No package is created to seed a rebuild.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::File;
 
-use crate::engine::package::{archive, hash, project};
+use crate::engine::package::{PackageReader, world};
+use crate::engine::project::ProjectFolder;
+
 #[cfg(unix)]
 mod sibling;
 #[cfg(unix)]
 pub(super) use sibling::stage_current_sibling;
 
-pub(super) fn seed(previous: &Path, level: &str, staged: &Path) -> Result<(), String> {
-    if !previous.exists() {
-        return Ok(());
+pub(super) fn verify_member(
+    reader: &mut PackageReader<File>,
+    folder: &ProjectFolder,
+    plan: &super::MemberPlan,
+) -> Result<Vec<String>, String> {
+    let _budget = crate::engine::resources::batch_member_scope();
+    let manifest = super::read_manifest(reader)?;
+    let source = &plan.snapshot;
+    let level = &source.level;
+    if manifest.id != level.id
+        || manifest.package_id != source.package_id
+        || manifest.package_version != source.package_version
+        || manifest.places_version != crate::engine::package::release::PLACES_VERSION
+        || manifest.created_by != super::COMPILER_NAME
+    {
+        return Err("Map identity or compiler target differs".into());
     }
-    let mut reader = super::open_package(previous)?;
-    let index = project::read_index(&mut reader)?.ok_or("Previous export is not a project")?;
-    if !index.levels.iter().any(|record| record.id == level) {
-        return Ok(());
+    let previous = super::read_build_inputs_from(reader, &manifest)?;
+    if !previous.matches_preparation(&plan.inputs)
+        || manifest.dependencies != plan.dependencies
+        || manifest.compiler_fingerprint != plan.fingerprint
+    {
+        return Err("Prepared inputs or asset dependencies changed".into());
     }
-    project::select(&mut reader, Some(level))?;
-    let manifest = super::read_manifest(&mut reader)?;
-    let staging = archive::OwnedStaging::reserve(staged)?;
-    let result = (|| {
-        let mut spool = super::project_spool::ProjectSpool::new_owned(&staging)?;
-        let mut records = BTreeMap::new();
-        for entry in &manifest.entries {
-            super::progress::check_cancelled()?;
-            if reader.entry_size(&entry.name)? != entry.bytes {
-                return Err("Previous seed record length changed".into());
-            }
-            let physical = spool.add_compressed_entry(
-                &mut reader,
-                &entry.name,
-                &super::progress::check_cancelled,
-            )?;
-            if hash::sha256_from_blob_name(&physical).as_deref() != Some(entry.sha256.as_str()) {
-                return Err("Previous seed record hash changed".into());
-            }
-            drop(records.insert(entry.name.clone(), physical));
-        }
-        // Bootstrap stays ordinary Deflate so older readers can report the
-        // manifest's required capabilities before opening any binary record.
-        let manifest_record = spool.add_bytes(&manifest.to_json()?)?;
-        drop(records.insert("manifest.json".into(), manifest_record));
-        let lookup: BTreeMap<_, _> = spool
-            .into_entries()
-            .into_iter()
-            .map(|entry| (entry.name.clone(), entry))
-            .collect();
-        let entries = records
-            .into_iter()
-            .map(|(name, physical)| {
-                let entry = lookup.get(&physical).ok_or("Seed spool disappeared")?;
-                Ok(archive::SpoolEntry {
-                    name,
-                    path: entry.path.clone(),
-                    bytes: entry.bytes,
-                    sha256: entry.sha256.clone(),
-                    compressed: entry.compressed.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        #[cfg(unix)]
-        let staging_guard = || staging.check();
-        #[cfg(not(unix))]
-        let staging_guard = || Ok(());
-        archive::write_archive_files_with_level_guarded(
-            staged,
-            entries,
-            super::progress::check_cancelled,
-            staging_guard,
-            6,
-        )
-    })();
-    match (result, staging.cleanup()) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(format!(
-            "Cache seeded; cleanup {}: {error}",
-            staging.display()
-        )),
-        (Err(error), Err(cleanup)) => Err(format!(
-            "{error}; seed cleanup {}: {cleanup}",
-            staging.display()
-        )),
-    }
+
+    // Bind the semantic record to this exact prepared source, then stream its
+    // declared digest along with the other non-world records below.
+    super::check_prepared_source(&manifest, level)?;
+    world::validate_semantics_for_project(&manifest, level, |id| {
+        folder
+            .manifest()
+            .levels
+            .iter()
+            .any(|declared| declared.id == id)
+    })?;
+    world::prepared::inspect(reader, &manifest, Some(level), plan.hunt.as_deref())?;
+    super::verify_non_world_entries(reader, &manifest)?;
+    super::navigation_cache::cached_warnings(reader, &manifest, level)
 }

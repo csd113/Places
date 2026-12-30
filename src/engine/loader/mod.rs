@@ -9,12 +9,13 @@ pub use manager::{ImportCounts, ImportOutcome, ImportedPackage, LevelManager};
 pub(crate) use map_zip::is_zip as is_map_zip;
 mod validation;
 pub(super) use validation::props::validate_prop_physics;
-pub(crate) use validation::validation_has_checkpoints;
+pub(crate) use validation::{BindingRole, BindingTarget, binding_targets, named_spawn_ids};
 pub use validation::{MAX_LIFETIME_SECONDS, validate_level};
 pub(crate) use validation::{
     authored_audio_references, point_buried_in_wall, script_calls, validate_installed_audio,
     validate_installed_level, validate_live_level_assets,
 };
+pub(crate) use validation::{collect_sequence_owners, validation_has_checkpoints};
 
 /// Re-exported so the rest of the crate keeps its historical import paths.
 pub use crate::engine::materials::{
@@ -74,6 +75,7 @@ pub struct LoadedLevel {
     /// worlds have no package yet; runtime worlds always carry this identity.
     pub package_identity: Option<String>,
     pub catalog: Arc<PropCatalog>,
+    pub(crate) prop_hunt: Option<Arc<crate::engine::prop_hunt::Forms>>,
     pub level: LevelDef,
     pub materials: MaterialTable,
     pub light_sheets: Vec<ResolvedFixtureSheet>,

@@ -317,14 +317,17 @@ impl Document {
             .filter_map(|(i, _)| ids.get(i))
             .collect();
         let identity = ids.get(owner).ok_or("Missing fixture identity")?;
-        let source = flicker::flicker_source(identity, &settings, light.enabled);
-        let hash = crate::engine::package::hash::digest_hex(&Sha256::digest(source.as_bytes()));
-        let _created = self.create_script_edit(&raw, &source, |candidate, path| {
-            drop(objects::object_mut(candidate, ObjectId::Light(owner))?.insert("editor_flicker".into(),
-                json!({"settings":settings,"members":members,"authored_on":light.enabled,"script":path,"generated_hash":hash})));
-            Ok(())
-        })?;
-        Ok(())
+        self.stage_flicker(
+            raw,
+            flicker::Controller {
+                owner,
+                identity,
+                settings: &settings,
+                members,
+                authored_on: light.enabled,
+                previous: Some(meta),
+            },
+        )
     }
 }
 

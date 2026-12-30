@@ -404,6 +404,15 @@ fn level_extent(level: &LevelDef) -> (f32, f32) {
         reach(wall.x, wall.z);
         reach(wall.x + wall.width, wall.z + wall.depth);
     }
+    for frame in level
+        .wall_segments
+        .iter()
+        .filter_map(crate::engine::level::WallSegmentDef::frame)
+    {
+        for corner in frame.corners() {
+            reach(corner.x, corner.y);
+        }
+    }
     for light in &level.ceiling_lights {
         reach(light.x, light.z);
     }

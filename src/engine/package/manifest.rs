@@ -9,11 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use super::{FORMAT_VERSION, MAX_DEPENDENCIES};
 
+pub(crate) const ORIENTED_WALLS: &str = "oriented-walls-v1";
+pub(crate) const ORIENTED_COLLISION: &str = "oriented-collision";
+
 /// Runtime capabilities a package may require.
 ///
 /// A package that requires a capability outside this list is rejected by name:
 /// the player must never guess at a payload it does not understand.
-pub const KNOWN_CAPABILITIES: [&str; 47] = [
+pub const KNOWN_CAPABILITIES: [&str; 49] = [
+    crate::engine::game_mode::PROP_HUNT_CAPABILITY,
+    ORIENTED_WALLS,
     crate::engine::rules::pistol::CAPABILITY,
     "player-tools-v1",
     "entity-health-rules-v1",
@@ -130,6 +135,9 @@ pub struct WorldEntries {
     pub props: String,
     /// Static collision blob.
     pub collision: String,
+    /// Exact upright static shapes, present only with directed wall runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oriented_collision: Option<String>,
     /// Navigation grid blob.
     pub navigation: String,
 }
@@ -137,13 +145,19 @@ pub struct WorldEntries {
 impl WorldEntries {
     /// Direct records decoded by the prepared reader. Only the prop recipe can
     /// name additional segments, which have their own size and hash checks.
-    pub(crate) fn records(&self) -> [(&str, &'static str); 4] {
+    pub(crate) fn records(&self) -> impl Iterator<Item = (&str, &'static str)> {
         [
-            (&self.mesh, "mesh"),
-            (&self.props, "props"),
-            (&self.collision, "collision"),
-            (&self.navigation, "navigation"),
+            (self.mesh.as_str(), "mesh"),
+            (self.props.as_str(), "props"),
+            (self.collision.as_str(), "collision"),
+            (self.navigation.as_str(), "navigation"),
         ]
+        .into_iter()
+        .chain(
+            self.oriented_collision
+                .as_deref()
+                .map(|name| (name, ORIENTED_COLLISION)),
+        )
     }
 }
 
@@ -239,7 +253,7 @@ impl Manifest {
     fn validate_metadata(&self, archive_names: &[String]) -> Result<(), String> {
         if self.schema != super::PACKAGE_SCHEMA {
             return Err(
-                "unsupported package schema; recompile this map with the current places-map-compiler"
+                "unsupported package schema; recompile this map with the current Places Editor"
                     .to_string(),
             );
         }
@@ -262,8 +276,25 @@ impl Manifest {
         for (name, role) in self.world.records() {
             self.validate_world_entry(role, name)?;
         }
+        let count = self
+            .required_capabilities
+            .iter()
+            .filter(|key| key.as_str() == ORIENTED_WALLS)
+            .count();
+        if count != usize::from(self.world.oriented_collision.is_some()) {
+            return Err(format!(
+                "{ORIENTED_WALLS} must be declared exactly once with its collision record"
+            ));
+        }
+        let mut collision_bytes = 0_u64;
         for entry in &self.entries {
             let name = &entry.name;
+            if matches!(entry.role.as_str(), "collision" | ORIENTED_COLLISION) {
+                collision_bytes = collision_bytes
+                    .checked_add(entry.bytes)
+                    .filter(|&n| n <= super::MAX_COLLISION_BYTES)
+                    .ok_or("Combined collision records exceed the static collision budget")?;
+            }
             let limit = entry.read_limit();
             if entry.bytes > limit {
                 return Err(format!(
@@ -274,6 +305,7 @@ impl Manifest {
                 "mesh" => *name == self.world.mesh,
                 "props" => *name == self.world.props,
                 "collision" => *name == self.world.collision,
+                ORIENTED_COLLISION => self.world.oriented_collision.as_ref() == Some(name),
                 "navigation" => *name == self.world.navigation,
                 "semantics" => name == "semantics.json",
                 "materials" => name == "materials.json",
@@ -346,7 +378,7 @@ fn role_read_limit(role: &str) -> u64 {
         "compiler-inputs" => super::MAX_MANIFEST_BYTES,
         "mesh" | "props" => super::MAX_BINARY_BYTES,
         "props-shared" => super::shared_props::MAX_SHARED_PROPS_SEGMENT_BYTES,
-        "collision" => super::MAX_COLLISION_BYTES,
+        "collision" | ORIENTED_COLLISION => super::MAX_COLLISION_BYTES,
         "navigation" => super::MAX_NAVIGATION_BYTES,
         "texture" => super::MAX_TEXTURE_BYTES,
         _ => super::MAX_ENTRY_BYTES,
@@ -482,7 +514,7 @@ pub(super) fn validate_identity(what: &str, value: &str, max: usize) -> Result<(
 }
 
 /// A lowercase 64-character hex SHA-256.
-fn validate_sha256(what: &str, name: &str, value: &str) -> Result<(), String> {
+pub(super) fn validate_sha256(what: &str, name: &str, value: &str) -> Result<(), String> {
     if value.len() != 64
         || !value
             .bytes()

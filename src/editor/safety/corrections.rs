@@ -145,6 +145,7 @@ fn remove(raw: &mut Value, index: usize) -> Result<(), String> {
 /// Refuses stale, ignored, invalid, empty or conflicting correction groups.
 pub fn preview_group(raw: &Value, findings: &[&SafetyFinding]) -> Result<Value, String> {
     let mut edits: BTreeMap<(String, usize), Option<Value>> = BTreeMap::new();
+    let mut carriers = std::collections::BTreeSet::new();
     if findings.is_empty() {
         return Err("Choose at least one correction first".into());
     }
@@ -157,24 +158,31 @@ pub fn preview_group(raw: &Value, findings: &[&SafetyFinding]) -> Result<Value, 
             .as_ref()
             .ok_or("A chosen finding has no safe correction")?;
         let candidate = fix.preview(raw)?;
-        collect_changes(raw, &candidate, fix, &mut edits)?;
-    }
-    // Unmodified carrier/support records are read dependencies. Another
-    // correction changing one invalidates the first proposal's evidence.
-    for finding in findings {
-        let fix = finding.fix.as_ref().ok_or("Missing chosen correction")?;
-        let own = fix.preview(raw)?;
         let mut changes = BTreeMap::new();
-        collect_changes(raw, &own, fix, &mut changes)?;
+        collect_changes(raw, &candidate, fix, &mut changes)?;
+        // Unmodified supports are read dependencies. Track them during the
+        // first pass, so each correction is evaluated against the source once.
         for object in &finding.objects {
             let (collection, index) = object.collection();
             let key = (collection.to_owned(), index);
-            if !changes.contains_key(&key) && edits.contains_key(&key) {
-                return Err(format!(
-                    "Chosen corrections conflict with a shared carrier at {collection}[{index}]. Review separately; nothing was changed."
-                ));
+            if !changes.contains_key(&key) {
+                let _inserted = carriers.insert(key);
             }
         }
+        for (key, change) in changes {
+            if edits.get(&key).is_some_and(|previous| previous != &change) {
+                return Err(format!(
+                    "Chosen corrections conflict at {}[{}]. Review separately or remove a choice. Nothing changed.",
+                    key.0, key.1
+                ));
+            }
+            drop(edits.insert(key, change));
+        }
+    }
+    if let Some((collection, index)) = carriers.iter().find(|key| edits.contains_key(*key)) {
+        return Err(format!(
+            "Chosen corrections conflict with a shared carrier at {collection}[{index}]. Review separately. Nothing changed."
+        ));
     }
     let mut result = raw.clone();
     for ((collection, index), value) in edits.iter().rev() {
@@ -233,20 +241,12 @@ fn collect_changes(
                 } else {
                     index
                 })
-                .cloned()
             };
-            if next.as_ref() == Some(record) {
+            if next == Some(record) {
                 continue;
             }
             let key = (collection.clone(), index);
-            if let Some(previous) = edits.get(&key)
-                && previous != &next
-            {
-                return Err(format!(
-                    "Chosen corrections conflict at {collection}[{index}]. Review separately or remove a choice; nothing was changed."
-                ));
-            }
-            drop(edits.insert(key, next));
+            drop(edits.insert(key, next.cloned()));
         }
     }
     Ok(())

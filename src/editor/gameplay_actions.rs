@@ -11,6 +11,9 @@ use crate::engine::level::LevelSurfaces;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GameplayChoice {
     Fixture,
+    NewEntity,
+    NewSpawn,
+    NewSound,
     Sound,
     EntityModel,
     EntityBehavior,
@@ -87,26 +90,10 @@ impl App {
             Action::AddCheckpoint => self.add_checkpoint_tool()?,
             Action::TriggerCheckpoint => self.set_trigger_checkpoint()?,
             Action::ToggleFeltlingElf => self.toggle_feltling_outfit()?,
-            Action::MountSurface => {
-                self.document
-                    .as_mut()
-                    .ok_or("Open a project first")?
-                    .mount_to_surface(
-                        self.selected.ok_or("Select a prop or fixture")?,
-                        self.view.snap.then_some(self.step),
-                    )?;
-                self.changed();
-                self.status = "Mounted to the carrier surface. Cmd/Ctrl Z to undo.".into();
-            }
-            Action::ToggleLightMount => {
-                self.document
-                    .as_mut()
-                    .ok_or("Open a project first")?
-                    .toggle_light_mount(self.selected.ok_or("Select a fixture")?)?;
-                self.changed();
-                self.status =
-                    "Carrier type changed. Use Mount surface to align with geometry.".into();
-            }
+            Action::MountSurface => self.start_mount()?,
+            Action::MountTarget(target) => self.preview_mount(target)?,
+            Action::MountApply => self.apply_mount()?,
+            Action::ToggleLightMount => self.draft_light_mount()?,
             Action::Create => self.popup = Some(Popup::Create),
             Action::Gameplay if matches!(self.selected, Some(ObjectId::Decal(_))) => {
                 self.popup = Some(Popup::WallSigns);
@@ -118,19 +105,18 @@ impl App {
             }
             Action::GameplayActions => self.popup = Some(Popup::GameplayActions),
             Action::GamePick(choice) => {
-                self.browser.popup_choice = None;
-                self.browser.query.clear();
-                self.browser.theme = 0;
+                self.browser.reset_picker();
                 self.popup = Some(Popup::GameplayChoices { choice, page: 0 });
             }
             Action::GameChoose(choice, index) => self.choose_gameplay(choice, index)?,
+            Action::EmitterClock | Action::EmitterReset => self.change_emitter(action)?,
             Action::GameSetting(setting) => {
                 if let Some(field) = number_field(setting) {
                     self.open_number(field)?;
                 } else {
                     let id = self.selected.ok_or("Select an object first")?;
                     let doc = self.document.as_mut().ok_or("Open a project first")?;
-                    let current = doc.gameplay_value(id, setting);
+                    let current = doc.gameplay_value(id, setting, &self.sound_catalog);
                     let value = match setting {
                         GameplaySetting::Physics => json!(
                             matches!(id,ObjectId::Prop(i) if doc.level().props.get(i).is_some_and(|v|v.physics.is_none()))
@@ -155,7 +141,7 @@ impl App {
                         }
                         _ => json!(!current.as_bool().unwrap_or(false)),
                     };
-                    doc.set_gameplay_value(id, setting, value, &self.catalog)?;
+                    doc.set_gameplay_value(id, setting, value, &self.catalog, &self.sound_catalog)?;
                     self.changed();
                     self.status = "Gameplay property updated. Cmd/Ctrl Z to undo.".into();
                 }
@@ -184,11 +170,8 @@ impl App {
     }
 
     fn add_checkpoint_tool(&mut self) -> Result<(), String> {
+        let position = self.supported_position(false)?;
         let doc = self.document.as_mut().ok_or("Open a project first")?;
-        let mut position = self.viewport.target();
-        position[1] = LevelSurfaces::new(doc.level())
-            .floor_y_at(position[0], position[2])
-            .ok_or("Place checkpoints over a supported room floor")?;
         self.selected = Some(doc.add_checkpoint(position)?);
         self.changed();
         self.popup = Some(Popup::Gameplay { page: 0 });
@@ -235,15 +218,15 @@ impl App {
     }
 
     pub(super) fn gameplay_choices(&self, choice: GameplayChoice) -> std::rc::Rc<[String]> {
+        use super::browser::ChoiceKind;
         let Some(doc) = self.document.as_ref() else {
             return Vec::new().into();
         };
         match choice {
-            GameplayChoice::Fixture => {
-                return self.browser.choices(super::browser::ChoiceKind::Fixtures);
-            }
+            GameplayChoice::Fixture => return self.browser.choices(ChoiceKind::Fixtures),
+            GameplayChoice::NewEntity => return self.browser.choices(ChoiceKind::Entities),
+            GameplayChoice::NewSpawn => return self.browser.choices(ChoiceKind::Models),
             GameplayChoice::EntityModel => {
-                use super::browser::ChoiceKind;
                 return self.browser.choices(
                     if matches!(self.selected, Some(ObjectId::SpawnPoint(_))) {
                         ChoiceKind::Models
@@ -252,7 +235,7 @@ impl App {
                     },
                 );
             }
-            GameplayChoice::Sound => self.sound_cues.clone(),
+            GameplayChoice::NewSound | GameplayChoice::Sound => self.sound_cues.clone(),
             GameplayChoice::CharacterAppearance => [
                 "Original mannequin",
                 "Black tint",
@@ -304,37 +287,13 @@ impl App {
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect(),
-            GameplayChoice::Filter => {
-                let mut result = vec![
-                    "Player".into(),
-                    "Any player or item".into(),
-                    "Any physical item".into(),
-                    "Carryable prop".into(),
-                    "NPC".into(),
-                ];
-                let ids = doc.level().prop_instance_ids();
-                for (i, prop) in doc.level().props.iter().enumerate() {
-                    if prop.physics.is_some() {
-                        result.push(format!("Item: {}", ids.get(i).cloned().unwrap_or_default()));
-                    }
-                }
-                for id in ids {
-                    result.push(format!("Entity: {id}"));
-                }
-                result.extend(
-                    doc.level()
-                        .doors
-                        .iter()
-                        .map(|v| format!("Entity: {}", v.id)),
-                );
-                result
-            }
+            GameplayChoice::Filter => trigger_choices(doc.level(), &self.catalog),
         }
         .into()
     }
 
     fn choose_gameplay(&mut self, choice: GameplayChoice, index: usize) -> Result<(), String> {
-        if choice == GameplayChoice::Sound {
+        if matches!(choice, GameplayChoice::Sound | GameplayChoice::NewSound) {
             self.preview_audio.clear_world();
             self.sound_preview_until = None;
         }
@@ -343,11 +302,16 @@ impl App {
             .get(index)
             .cloned()
             .ok_or("Choice expired")?;
-        let id = self.selected.ok_or("Select an object")?;
+        let Some(id) = self.selected else {
+            return self.add_chosen_gameplay(choice, &value);
+        };
         let binding = self.selected_binding();
         let event = self.selected_event();
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         match choice {
+            GameplayChoice::NewEntity | GameplayChoice::NewSpawn | GameplayChoice::NewSound => {
+                return self.add_chosen_gameplay(choice, &value);
+            }
             GameplayChoice::Fixture => return Err("Use Place or Apply".into()),
             GameplayChoice::Sound | GameplayChoice::EntityModel => {
                 doc.set_gameplay_asset(id, &value, &self.catalog)?;
@@ -357,7 +321,10 @@ impl App {
             }
             GameplayChoice::EntityBehavior => doc.set_entity_behavior(id, index, &self.catalog)?,
             GameplayChoice::SpawnTemplate => doc.set_spawn_template(id, &value)?,
-            GameplayChoice::Filter => doc.set_trigger_filter(id, trigger_filter(index, &value)?)?,
+            GameplayChoice::Filter => {
+                let filter = trigger_filter(index, &value, doc.level())?;
+                doc.set_trigger_filter(id, filter)?;
+            }
             GameplayChoice::HealthKitAction => {
                 let hp =
                     u16::try_from(index.saturating_add(1)).map_err(|error| error.to_string())?;
@@ -418,6 +385,11 @@ impl App {
             )?,
         }
         self.changed();
+        self.finish_gameplay_choice(choice);
+        Ok(())
+    }
+
+    fn finish_gameplay_choice(&mut self, choice: GameplayChoice) {
         self.popup = if matches!(
             choice,
             GameplayChoice::SoundAction
@@ -428,52 +400,111 @@ impl App {
                 | GameplayChoice::TransitionAction
                 | GameplayChoice::HealthKitAction
         ) {
-            Some(Popup::Components { page: 4 })
+            Some(Popup::Components {
+                page: super::ui::components::Section::Actions.first(),
+            })
         } else {
             Some(Popup::Gameplay { page: 0 })
         };
         self.status = "Updated gameplay configuration. Cmd/Ctrl Z to undo.".into();
-        Ok(())
+    }
+
+    pub(super) fn supported_position(&self, relative: bool) -> Result<[f32; 3], String> {
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        let surfaces = LevelSurfaces::new(doc.level());
+        let [mut x, _, mut z] = self.viewport.target();
+        if self.view.snap {
+            x = (x / self.step).round() * self.step;
+            z = (z / self.step).round() * self.step;
+        }
+        let floor = surfaces
+            .floor_near(x, z, self.placement_floor())
+            .ok_or("Frame a room floor before adding an object here.")?;
+        let base = if relative {
+            surfaces
+                .floor_y_at(x, z)
+                .ok_or("The position has no supporting room.")?
+        } else {
+            0.0
+        };
+        Ok([x, floor - base, z])
     }
 
     pub(super) fn add_gameplay(&mut self, kind: ObjectKind) -> Result<(), String> {
-        let doc = self.document.as_mut().ok_or("Open a project first")?;
-        let mut position = self.viewport.target();
-        position[1] = LevelSurfaces::new(doc.level())
-            .floor_y_at(position[0], position[2])
-            .unwrap_or(0.0);
-        if self.view.snap {
-            position = position.map(|v| (v / self.step).round() * self.step);
-        }
-        let asset = match kind {
-            ObjectKind::Light => Some("core:fluorescent_panel_01"),
-            ObjectKind::Audio => Some("empty_room"),
-            ObjectKind::Entity | ObjectKind::SpawnPoint => Some("mannequin"),
-            ObjectKind::Room
-            | ObjectKind::Wall
-            | ObjectKind::Prop
-            | ObjectKind::Ramp
+        let (choice, status) = match kind {
+            ObjectKind::Entity => (
+                GameplayChoice::NewEntity,
+                "Choose an entity model to place on the active floor.",
+            ),
+            ObjectKind::SpawnPoint => (
+                GameplayChoice::NewSpawn,
+                "Choose a model for a new ungrouped spawn and its template.",
+            ),
+            ObjectKind::Audio => (
+                GameplayChoice::NewSound,
+                "Choose a sound. The new emitter starts stopped.",
+            ),
+            ObjectKind::Light => return self.start_placement(super::construction::Tool::Light),
+            ObjectKind::Trigger | ObjectKind::GroundFog | ObjectKind::FogRegion => {
+                return self.place_gameplay(kind, None);
+            }
+            ObjectKind::Door
             | ObjectKind::FloorRegion
-            | ObjectKind::Door
-            | ObjectKind::Trigger
-            | ObjectKind::FogRegion
-            | ObjectKind::GroundFog => None,
+            | ObjectKind::Ramp
+            | ObjectKind::Prop
+            | ObjectKind::Room
+            | ObjectKind::Wall => return Err("Use the corresponding construction tool.".into()),
         };
-        self.selected = Some(doc.add_with_catalog(kind, position, asset, &self.catalog)?);
-        let mount_error =
-            if self.view.snap && matches!(kind, ObjectKind::Light | ObjectKind::Entity) {
-                self.selected
-                    .and_then(|id| doc.mount_to_surface(id, Some(self.step)).err())
-            } else {
-                None
-            };
+        self.browser.reset_picker();
+        self.popup = Some(Popup::GameplayChoices { choice, page: 0 });
+        self.status = status.into();
+        Ok(())
+    }
+
+    fn add_chosen_gameplay(&mut self, choice: GameplayChoice, value: &str) -> Result<(), String> {
+        let kind = if choice == GameplayChoice::NewEntity {
+            ObjectKind::Entity
+        } else if choice == GameplayChoice::NewSpawn {
+            ObjectKind::SpawnPoint
+        } else if choice == GameplayChoice::NewSound {
+            ObjectKind::Audio
+        } else {
+            return Err("Select an object first.".into());
+        };
+        self.place_gameplay(kind, Some(value))
+    }
+
+    fn place_gameplay(&mut self, kind: ObjectKind, asset: Option<&str>) -> Result<(), String> {
+        let position = self.supported_position(kind == ObjectKind::Entity)?;
+        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        let id = if kind == ObjectKind::Entity {
+            doc.add_mounted_model(
+                kind,
+                position,
+                asset.ok_or("Choose an actor first.")?,
+                &self.catalog,
+                self.view.snap.then_some(self.step),
+                |path| self.viewport.placement_model(path),
+            )?
+        } else {
+            doc.add_with_catalog(kind, position, asset, &self.catalog)?
+        };
+        self.selected = Some(id);
         self.changed();
         self.popup = Some(Popup::Gameplay { page: 0 });
-        self.status =
-            "Added object. Configure here; close to place and resize in the viewport.".into();
-        if let Some(error) = mount_error {
-            self.status = format!("Added object; adjust its mount: {error}");
+        self.status = "Added to the active floor. Edit properties or close to move it.".into();
+        Ok(())
+    }
+
+    fn change_emitter(&mut self, action: Action) -> Result<(), String> {
+        let id = self.selected.ok_or("Select a sound emitter.")?;
+        let doc = self.document.as_mut().ok_or("Open a project first.")?;
+        if action == Action::EmitterClock {
+            doc.toggle_audio_clock(id)?;
+        } else {
+            doc.reset_audio_range(id, &self.sound_catalog)?;
         }
+        self.changed();
         Ok(())
     }
 
@@ -483,7 +514,11 @@ impl App {
             .document
             .as_ref()
             .ok_or("Open a project first")?
-            .gameplay_value(self.selected.ok_or("Select an object")?, setting);
+            .gameplay_value(
+                self.selected.ok_or("Select an object")?,
+                setting,
+                &self.sound_catalog,
+            );
         serde_json::from_value::<f32>(value).map_err(|e| e.to_string())
     }
 
@@ -497,6 +532,7 @@ impl App {
                 setting,
                 Value::from(value),
                 &self.catalog,
+                &self.sound_catalog,
             )?;
         self.changed();
         Ok(())
@@ -510,7 +546,86 @@ fn emitter_loops(doc: &super::document::Document, id: &str) -> bool {
         .any(|emitter| emitter.id == id && emitter.looped)
 }
 
-fn trigger_filter(index: usize, value: &str) -> Result<Value, String> {
+fn trigger_choices(
+    level: &crate::engine::level::LevelDef,
+    catalog: &crate::engine::assets::AssetCatalog,
+) -> Vec<String> {
+    let mut choices = vec![
+        "Player".into(),
+        "Any player or item".into(),
+        "Any physical item".into(),
+        "Carryable prop".into(),
+        "NPC".into(),
+    ];
+    let ids = level.prop_instance_ids();
+    let items = level
+        .props
+        .iter()
+        .zip(&ids)
+        .filter(|(prop, _)| prop.is_physics_movable());
+    choices.extend(items.clone().map(|(_, id)| format!("Item: {id}")));
+    choices.extend(
+        level
+            .props
+            .iter()
+            .zip(&ids)
+            .filter(|(prop, _)| {
+                prop.animated_door.is_none()
+                    || prop.model != crate::engine::entities::volumes::PRESSURE_PLATE
+            })
+            .map(|(_, id)| format!("Entity: {id}")),
+    );
+    choices.extend(
+        level
+            .doors
+            .iter()
+            .map(|door| format!("Entity: {}", door.id)),
+    );
+    choices.extend(level.light_ids().map(|id| format!("Entity: {id}")));
+    choices.extend(
+        level
+            .water_instance_ids()
+            .into_iter()
+            .map(|id| format!("Entity: {id}")),
+    );
+    choices.extend(
+        level
+            .sound_emitters
+            .iter()
+            .map(|sound| format!("Entity: {}", sound.id)),
+    );
+    choices.extend(level.effects.iter().enumerate().map(|(index, effect)| {
+        crate::engine::level::authored_instance_id(effect.id.as_deref()).map_or_else(
+            || format!("Entity: effect_{}", index.saturating_add(1)),
+            |id| format!("Entity: {id}"),
+        )
+    }));
+    choices.extend(
+        level
+            .spawn_points
+            .iter()
+            .map(|point| format!("Entity: {}", point.id)),
+    );
+    let mut names = crate::engine::loader::named_spawn_ids(level)
+        .into_iter()
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    choices.extend(names.into_iter().map(|id| format!("Entity: {id}")));
+    choices.extend(items.map(|(_, id)| format!("Item with model: {id}")));
+    choices.extend(
+        catalog
+            .placeable_entries()
+            .into_iter()
+            .map(|entry| format!("Item model: {}", entry.id)),
+    );
+    choices
+}
+
+fn trigger_filter(
+    index: usize,
+    value: &str,
+    level: &crate::engine::level::LevelDef,
+) -> Result<Value, String> {
     Ok(match index {
         0 => json!({"kind":"player"}),
         1 => json!({"kind":"any"}),
@@ -520,6 +635,16 @@ fn trigger_filter(index: usize, value: &str) -> Result<Value, String> {
         _ => {
             if let Some(instance) = value.strip_prefix("Item: ") {
                 json!({"kind":"item","instance":instance})
+            } else if let Some(asset) = value.strip_prefix("Item model: ") {
+                json!({"kind":"item","asset":asset})
+            } else if let Some(instance) = value.strip_prefix("Item with model: ") {
+                let (prop, _) = level
+                    .props
+                    .iter()
+                    .zip(level.prop_instance_ids())
+                    .find(|(prop, id)| prop.is_physics_movable() && id == instance)
+                    .ok_or("The selected physical item no longer exists")?;
+                json!({"kind":"item","asset":prop.model,"instance":instance})
             } else {
                 json!({"kind":"entity","instance":value.strip_prefix("Entity: ").ok_or("Invalid entity filter")?})
             }

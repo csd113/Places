@@ -414,7 +414,7 @@ impl FloorRect {
         ))
     }
 
-    fn around(point: glam::Vec2, half: f32) -> Self {
+    pub(crate) fn around(point: glam::Vec2, half: f32) -> Self {
         Self::new((
             point.x - half,
             point.x + half,
@@ -492,6 +492,8 @@ impl RoomSurface<'_> {
         }
     }
 }
+
+mod support;
 
 impl WalkableFloor {
     /// Retained room and nested surface storage for the prepared-world cache.

@@ -1,4 +1,4 @@
-//! `places-map-compiler`: the offline Places map compiler.
+//! `places-editor compile`: the offline Places map compiler.
 //!
 //! Explicit workflow only: edit source -> compile changed content -> launch.
 //! Building never happens inside `cargo run`, `build.rs`, `cargo check` or the
@@ -12,26 +12,29 @@ use std::process::ExitCode;
 use crate::map_compiler::{self as compiler, BuildRequest};
 use compiler::progress::{Failure, Mode, Session};
 
-use super::package_debug;
+use super::{
+    job::{self, Operation},
+    package_debug,
+};
 
 const USAGE: &str = "\
-places-map-compiler: build and inspect Places map packages (.placesmap)
+places-editor compile: build and inspect Places map packages (.placesmap)
 
 USAGE:
-  places-map-compiler build <source.json|project> [--level <id>] [--out <package>]
+  places-editor compile build <source.json|project> [--level <id>] [--out <package>]
                        [--asset-root <dir>] [--workers N] [--force] [--compact]
                        [--progress auto|plain|off] [--json|--events]
-  places-map-compiler export-project <project> --out <project.placesmap> [build options]
-  places-map-compiler import-project <project.placesmap> --out <NEW-project-folder> [--json|--events]
-  places-map-compiler check-project <project> [--json|--events] [--asset-root <dir>]
-  places-map-compiler validate <package> [--asset-root <dir>] [--json]
-  places-map-compiler inspect <package> [--json]
-  places-map-compiler verify <source.json|project> [--level <id>] --package <package> [--asset-root <dir>] [--json]
+  places-editor compile export-project <project> --out <project.placesmap> [build options]
+  places-editor compile import-project <project.placesmap> --out <NEW-project-folder> [--json|--events]
+  places-editor compile check-project <project> [--json|--events] [--asset-root <dir>]
+  places-editor compile validate <package> [--asset-root <dir>] [--json]
+  places-editor compile inspect <package> [--json]
+  places-editor compile verify <source.json|project> [--level <id>] --package <package> [--asset-root <dir>] [--json]
                        [--require-current]
-  places-map-compiler verify-project <project> --package <package> [--asset-root <dir>] [--json]
+  places-editor compile verify-project <project> --package <package> [--asset-root <dir>] [--json]
                        [--require-current]
-  places-map-compiler --debug repack <package> <new-package> <deflate-level 1..9>
-  places-map-compiler --help | --version
+  places-editor compile --debug repack <package> <new-package> <deflate-level 1..9>
+  places-editor compile --help | --version
 
 OPTIONS:
   --level <id>        Select a declared project level (default: entry_level).
@@ -56,7 +59,7 @@ OPTIONS:
                       Plain always logs stages; off suppresses progress.
 ";
 
-/// Runs the Map Compiler CLI using this process's arguments.
+/// Runs the headless compiler with the arguments following `compile`.
 ///
 /// Call at process startup before creating worker threads, so asset-root
 /// selection is pinned before shared engine asset discovery begins.
@@ -65,10 +68,9 @@ OPTIONS:
     clippy::print_stderr,
     reason = "Top-level CLI diagnostics and usage errors are written to stderr."
 )]
-pub fn run() -> ExitCode {
+pub fn run(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     crate::engine::logging::diagnostics_to_stderr();
-    let parsed_arguments: Result<Vec<String>, CliError> = std::env::args_os()
-        .skip(1)
+    let parsed_arguments: Result<Vec<String>, CliError> = args
         .map(|argument| {
             argument.into_string().map_err(|invalid_argument| {
                 CliError::Usage(format!(
@@ -85,19 +87,19 @@ pub fn run() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Usage(message)) => {
             emit_failure(machine, compiler::events::Outcome::Failed, &message);
-            eprintln!("places-map-compiler: {message}");
+            eprintln!("places-editor compile: {message}");
             eprintln!();
             eprint!("{USAGE}");
             ExitCode::from(2)
         }
         Err(CliError::Failure(message)) => {
             emit_failure(machine, compiler::events::Outcome::Failed, &message);
-            eprintln!("places-map-compiler: {message}");
+            eprintln!("places-editor compile: {message}");
             ExitCode::FAILURE
         }
         Err(CliError::Interrupted(message)) => {
             emit_failure(machine, compiler::events::Outcome::Cancelled, &message);
-            eprintln!("places-map-compiler: {message}");
+            eprintln!("places-editor compile: {message}");
             ExitCode::from(130)
         }
     }
@@ -238,7 +240,7 @@ fn parse_options(args: &[String]) -> Result<Options, CliError> {
             Some("--force") => {
                 index = index.saturating_add(1);
             }
-            Some("--out" | "--package" | "--expect-project-index") => {
+            Some("--out" | "--package") => {
                 if args.get(index.saturating_add(1)).is_none() {
                     return Err(CliError::Usage(format!(
                         "{} needs a value",
@@ -307,7 +309,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         "--package",
         "--progress",
         "--level",
-        "--expect-project-index",
     ];
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
@@ -329,14 +330,23 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         }
     }
     let options = parse_options(&option_args)?;
-    let expected_index = option_value(&option_args, "--expect-project-index");
-    if let Some(value) = expected_index.as_deref()
-        && (command != "export-project"
-            || value.len() != 64
-            || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    if options.require_current && !matches!(command, "verify" | "verify-project") {
+        return Err(CliError::Usage(
+            "--require-current needs verify or verify-project".into(),
+        ));
+    }
+    if !matches!(command, "build" | "export-project" | "import-project")
+        && option_value(&option_args, "--out").is_some()
     {
         return Err(CliError::Usage(
-            "--expect-project-index requires export-project and an index SHA-256".into(),
+            "--out needs build, export-project or import-project".into(),
+        ));
+    }
+    if !matches!(command, "verify" | "verify-project")
+        && option_value(&option_args, "--package").is_some()
+    {
+        return Err(CliError::Usage(
+            "--package needs verify or verify-project".into(),
         ));
     }
     if matches!(options.storage_profile, StorageProfile::Compact)
@@ -349,11 +359,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
     if options.events
         && (!matches!(
             command,
-            "build"
-                | "export-project"
-                | "import-project"
-                | "open-project-package"
-                | "check-project"
+            "build" | "export-project" | "import-project" | "check-project"
         ) || options.json)
     {
         return Err(CliError::Usage(
@@ -366,11 +372,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ));
     }
     match command {
-        "build"
-        | "export-project"
-        | "import-project"
-        | "open-project-package"
-        | "check-project" => {
+        "build" | "export-project" | "import-project" | "check-project" => {
             let [input] = positional.as_slice() else {
                 return Err(CliError::Usage(format!("{command} needs one source path")));
             };
@@ -398,15 +400,13 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 force: option_args.iter().any(|arg| arg == "--force"),
                 compact: matches!(options.storage_profile, StorageProfile::Compact),
             };
-            let operation = || match command {
-                "export-project" => compiler::distribution::export_with_expectation(
-                    &request,
-                    expected_index.as_deref(),
-                ),
-                "open-project-package" => compiler::distribution::recover_for_editor(&request),
-                "import-project" => compiler::distribution::recover(&request),
-                "check-project" => compiler::distribution::check(&request),
-                _ => compiler::build(&request),
+            let operation = match command {
+                "export-project" => Operation::Export {
+                    expected_index: None,
+                },
+                "import-project" => Operation::Recover,
+                "check-project" => Operation::Check,
+                _ => Operation::Build,
             };
             if options.events {
                 let report = compiler::events::build(&request, operation)?;
@@ -418,7 +418,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 return Ok(());
             }
             let session = Session::start(options.progress)?;
-            let report = session.classify(operation())?;
+            let report = job::execute(&request, operation, session.context())?;
             if options.json {
                 print_json(&report)?;
             } else if command == "check-project" {
@@ -450,9 +450,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             if let Some(root) = options.asset_root.as_deref() {
                 crate::engine::paths::configure_assets(root)?;
             }
-            let package = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("validate needs a package path".to_string()))?;
+            let [package] = positional.as_slice() else {
+                return Err(CliError::Usage("validate needs one package path".into()));
+            };
             let report = compiler::validate(&PathBuf::from(package.as_str()))?;
             if options.json {
                 print_json(&report)?;
@@ -473,9 +473,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         "inspect" => {
-            let package = positional
-                .first()
-                .ok_or_else(|| CliError::Usage("inspect needs a package path".to_string()))?;
+            let [package] = positional.as_slice() else {
+                return Err(CliError::Usage("inspect needs one package path".into()));
+            };
             let manifest = compiler::inspect(&PathBuf::from(package.as_str()))?;
             let descriptor =
                 crate::engine::package::release::inspect(&PathBuf::from(package.as_str()))?;
@@ -521,16 +521,19 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         "verify" | "verify-project" => {
-            let source = positional
-                .first()
-                .ok_or_else(|| CliError::Usage(format!("{command} needs a source path")))?;
+            let [source] = positional.as_slice() else {
+                return Err(CliError::Usage(format!("{command} needs one source path")));
+            };
             let package = option_value(&option_args, "--package")
                 .ok_or_else(|| CliError::Usage(format!("{command} needs --package <package>")))?;
             let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
+            crate::engine::paths::configure_assets(&asset_root)?;
+            let session = Session::start(Mode::Off)?;
             let source_path = std::path::Path::new(source.as_str());
             let package_path = std::path::Path::new(&package);
             if command == "verify-project" {
-                let project = compiler::verify_project(source_path, package_path, &asset_root)?;
+                let project =
+                    job::verify_project(source_path, package_path, &asset_root, session.context())?;
                 if options.json {
                     print_json(&project)?;
                 } else {
@@ -558,11 +561,12 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     require_current(report, options.require_current, true)?;
                 }
             } else {
-                let report = compiler::verify_selected(
+                let report = job::verify(
                     source_path,
                     options.level.as_deref(),
                     package_path,
                     &asset_root,
+                    session.context(),
                 )?;
                 if options.json {
                     print_json(&report)?;

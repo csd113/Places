@@ -1,15 +1,94 @@
 //! Bounded scene-name filtering keeps large authored scenes easy to select.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod};
 
 use super::{
     App,
     actions::Popup,
-    document::{ObjectId, ObjectInfo},
+    document::{Document, EditRevision, ObjectId},
 };
 
 pub(super) const ROOM_PAGE_SIZE: usize = 8;
+const SCENE_PAGE_SIZE: usize = 14;
+
+#[derive(Default)]
+pub(super) struct SceneIndex {
+    data: RefCell<Index>,
+}
+
+#[derive(Default)]
+struct Index {
+    revision: Option<EditRevision>,
+    slots: BTreeMap<ObjectId, usize>,
+    labels: Vec<String>,
+    filter: Option<Filter>,
+    visible: Vec<usize>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Filter {
+    query: String,
+    hidden: [bool; 4],
+    isolated: Option<ObjectId>,
+}
+
+impl SceneIndex {
+    fn current(&self, doc: &Document) -> std::cell::RefMut<'_, Index> {
+        let mut data = self.data.borrow_mut();
+        if data.revision != Some(doc.revision()) {
+            data.revision = Some(doc.revision());
+            data.filter = None;
+            data.slots.clear();
+            data.labels.clear();
+            for (slot, object) in doc.objects().iter().enumerate() {
+                let _old = data.slots.insert(object.id, slot);
+                let (group, _) = object.id.collection();
+                data.labels
+                    .push(format!("{group} {}", object.label).to_lowercase());
+            }
+        }
+        data
+    }
+
+    fn search(&self, app: &App, value: &str) -> std::cell::Ref<'_, [usize]> {
+        if let Some(doc) = &app.document {
+            let mut data = self.current(doc);
+            let filter = Filter {
+                query: value.to_lowercase(),
+                hidden: app.focus.hidden,
+                isolated: app.focus.isolated,
+            };
+            if data.filter.as_ref() != Some(&filter) {
+                let Index {
+                    labels,
+                    visible,
+                    revision: _,
+                    slots: _,
+                    filter: _,
+                } = &mut *data;
+                visible.clear();
+                for (slot, (object, label)) in doc.objects().iter().zip(labels).enumerate() {
+                    if filter
+                        .query
+                        .split_whitespace()
+                        .all(|part| label.contains(part))
+                        && app.focus.included(doc.level(), object.id)
+                    {
+                        visible.push(slot);
+                    }
+                }
+                data.filter = Some(filter);
+            }
+        } else {
+            self.data.borrow_mut().visible.clear();
+        }
+        std::cell::Ref::map(self.data.borrow(), |data| data.visible.as_slice())
+    }
+}
 
 pub(super) fn draw_search(
     app: &App,
@@ -28,17 +107,14 @@ pub(super) fn draw_search(
         Action::SceneSearch,
         true,
     );
-    let query = value.to_ascii_lowercase();
-    let objects = app.document.as_ref().map_or_default(|doc| {
-        doc.objects()
-            .iter()
-            .filter(|object| {
-                app.focus.included(doc.level(), object.id)
-                    && object.label.to_ascii_lowercase().contains(&query)
-            })
-            .collect::<Vec<_>>()
-    });
-    for (offset, object) in objects.iter().skip(app.object_scroll).take(14).enumerate() {
+    let objects = app.dock.scene.search(app, value);
+    for (offset, object) in objects
+        .iter()
+        .skip(app.object_scroll)
+        .take(SCENE_PAGE_SIZE)
+        .filter_map(|&slot| app.document.as_ref()?.objects().get(slot))
+        .enumerate()
+    {
         let column = u16::try_from(offset / 7).unwrap_or(0);
         let row = u16::try_from(offset % 7).unwrap_or(0);
         ui::button(
@@ -76,7 +152,7 @@ pub(super) fn draw_search(
         [128.0, 211.0, 62.0, 12.0],
         "Next >",
         Action::ScenePage(true),
-        app.object_scroll.saturating_add(14) < objects.len(),
+        app.object_scroll.saturating_add(SCENE_PAGE_SIZE) < objects.len(),
     );
     ui::button(
         v,
@@ -108,6 +184,10 @@ impl App {
                     | Action::Select(ObjectId::Room(_))
                     | Action::Focus
                     | Action::Grid
+                    | Action::Mode
+                    | Action::Workspace
+                    | Action::CommandSearch
+                    | Action::CommandPage(_)
                     | Action::Save
                     | Action::SceneSearch
                     | Action::ScenePage(_)
@@ -120,8 +200,7 @@ impl App {
 
     fn room_available(&self, index: usize) -> bool {
         let id = ObjectId::Room(index);
-        self.view.simple
-            && self.editable(id)
+        self.editable(id)
             && self.document.as_ref().is_some_and(|doc| {
                 doc.level().rooms.get(index).is_some() && self.focus.included(doc.level(), id)
             })
@@ -129,7 +208,7 @@ impl App {
 
     pub(super) fn toggle_room(&mut self, index: usize) -> Result<(), String> {
         if !self.room_available(index) {
-            return Err("Select a visible, unlocked floor room in Basic mode.".into());
+            return Err("Select a visible, unlocked floor room.".into());
         }
         let rooms = self
             .viewport
@@ -152,8 +231,8 @@ impl App {
             self.status = "Room selection cleared.".into();
             return Ok(());
         }
-        if !self.view.simple || self.document.is_none() {
-            return Err("Open a map in Basic mode first.".into());
+        if self.document.is_none() {
+            return Err("Open a map first.".into());
         }
         let seed = self.selected.take();
         self.navigation.visible = false;
@@ -181,8 +260,8 @@ impl App {
         } else {
             return Err("Select one or more floor rooms first.".into());
         };
-        if !rooms.iter().all(|&index| self.room_available(index)) {
-            return Err("Choose visible, unlocked floor rooms in Basic mode.".into());
+        if rooms.is_empty() || !rooms.iter().all(|&index| self.room_available(index)) {
+            return Err("Choose visible, unlocked floor rooms.".into());
         }
         let count = self
             .document
@@ -229,9 +308,9 @@ impl App {
             }
             Action::ScenePage(forward) => {
                 self.object_scroll = if forward {
-                    self.object_scroll.saturating_add(14)
+                    self.object_scroll.saturating_add(SCENE_PAGE_SIZE)
                 } else {
-                    self.object_scroll.saturating_sub(14)
+                    self.object_scroll.saturating_sub(SCENE_PAGE_SIZE)
                 };
             }
             Action::PreviewSound(index) => self.preview_sound(index)?,
@@ -245,7 +324,8 @@ impl App {
             }
             Action::Select(id) => {
                 self.selected = Some(id);
-                if matches!(self.popup, Some(Popup::SceneSearch(_))) {
+                if let Some(Popup::SceneSearch(value)) = &self.popup {
+                    self.object_query.clone_from(value);
                     self.popup = None;
                 }
                 self.viewport.select(Some(id));
@@ -254,17 +334,16 @@ impl App {
             Action::Field(field) => self.open_number(field)?,
             Action::Assets | Action::Materials | Action::WallSideMaterials(_) => {
                 let wall_side = if let Action::WallSideMaterials(side) = action {
-                    let Some(super::document::ObjectId::Wall(index)) = self.selected else {
+                    let Some(id @ (ObjectId::Wall(_) | ObjectId::WallSegment(_))) = self.selected
+                    else {
                         return Err("Select a wall first".into());
                     };
-                    Some((index, side))
+                    Some((id, side))
                 } else {
                     None
                 };
                 self.browser.room_surface = super::browser::RoomSurface::Surface;
-                self.browser.popup_choice = None;
-                self.browser.query.clear();
-                self.browser.theme = 0;
+                self.browser.reset_picker();
                 self.popup = Some(Popup::Library {
                     materials: action != Action::Assets,
                     page: 0,
@@ -276,18 +355,10 @@ impl App {
         Ok(true)
     }
 
-    pub(super) fn scene_objects(&self) -> Vec<&ObjectInfo> {
-        let query = self.object_query.to_ascii_lowercase();
-        self.document.as_ref().map_or_else(Vec::new, |document| {
-            document
-                .objects()
-                .iter()
-                .filter(|object| {
-                    self.focus.included(document.level(), object.id)
-                        && (query.is_empty() || object.label.to_ascii_lowercase().contains(&query))
-                })
-                .collect()
-        })
+    pub(super) fn selected_label(&self) -> Option<&str> {
+        let (document, id) = self.document.as_ref().zip(self.selected)?;
+        let slot = *self.dock.scene.current(document).slots.get(&id)?;
+        Some(document.objects().get(slot)?.label.as_str())
     }
 
     #[expect(
@@ -296,6 +367,31 @@ impl App {
     )]
     pub(super) fn search_event(&mut self, event: &Event) -> bool {
         let field_focused = self.focused_action() == Some(super::ui::Action::SceneSearch);
+        if let Some(Popup::SceneSearch(query)) = &self.popup
+            && let Event::MouseWheel {
+                y,
+                timestamp: _,
+                window_id: _,
+                which: _,
+                x: _,
+                direction,
+                mouse_x: _,
+                mouse_y: _,
+                integer_x: _,
+                integer_y: _,
+            } = event
+        {
+            let forward = (*y < 0.0) != (*direction == sdl3::mouse::MouseWheelDirection::Flipped);
+            let count = self.dock.scene.search(self, query).len();
+            if *y != 0.0 {
+                if forward && self.object_scroll.saturating_add(SCENE_PAGE_SIZE) < count {
+                    self.object_scroll = self.object_scroll.saturating_add(SCENE_PAGE_SIZE);
+                } else if !forward {
+                    self.object_scroll = self.object_scroll.saturating_sub(SCENE_PAGE_SIZE);
+                }
+            }
+            return true;
+        }
         let Some(Popup::SceneSearch(value)) = &mut self.popup else {
             return false;
         };

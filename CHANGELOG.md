@@ -13,12 +13,23 @@ and linked reports retain historical implementation and validation details.
 
 ## 0.15.0 — Unreleased
 
-- Package the game, editor and compiler together in one Apple silicon app ZIP
-  and one installer-free Windows x64 ZIP. Each demo imports directly from
-  its own `.placesmap` through **Explore → Import file**.
-- Open the native editor from **Build/Edit Levels** on the static main menu.
-  Find **Credits** at the bottom of **Settings**. Use the editor to watch
-  lighting builds or run `places-map-compiler` from a terminal.
+- Package Places and Places Editor together in one Apple silicon app ZIP
+  and one installer-free Windows x64 ZIP. Import each demo’s `.placesmap`
+  through **Explore → Import file**.
+- Open the native editor from **Build/Edit Levels** on the main menu.
+  Find **Credits** at the bottom of **Settings**. Build a level or export a
+  complete project in the editor. Run the same map compiler without a window
+  using `places-editor compile`.
+- Start with a lit room in Basic, then switch to Advanced to edit the
+  same project. Use **Tools** to find commands and **Undo** to reverse a
+  change, including edits that move a room and its contents together.
+- Draw straight walls at any angle, snap the endpoints to other walls
+  and adjust each face without adding another room.
+- Set up a Prop Hunt map with team starts and a list of disguises. Hosts
+  run timed rounds and rotate teams over the local network.
+- Render lighting in real time in both applications. Each format 3 level
+  carries one prepared world shared by all lighting tiers. Re-export maps
+  from their editable projects for this development version.
 
 ## 0.14.0 — 2026-12-14
 
@@ -746,7 +757,7 @@ cost. These scene-specific results do not establish a general FPS gain.
   persistence share the existing editor path. Linked overrides/deletions survive;
   missing sources retain geometry. Optional standing-hull clearance protection
   uses real collision samples, and saved baselines prevent seed drift.
-  See [the workflow and bounds](docs/EDITOR.md#reuse-tools-room-prefabs-room-styles-and-prop-variation-0131).
+  See [the workflow and bounds](docs/EDITOR.md#room-prefabs-styles-and-prop-variation).
 
 - Add the cloud-authored 25-model utility/HVAC kit, retained Blender/GIMP sources,
   six-axis duct joins with reversible previews, five circuit-ready fluorescent
@@ -787,7 +798,7 @@ trim, using the existing engine primitives and baseboard preparation.
   lighting or shadows. Clipped triangular receiver edges choose their owning
   air side; microscopic clipping residue is removed before publication.
 
-Workflow and fit limits: [editor guide](docs/EDITOR.md#pillars-and-automatic-trim-0131).
+Workflow and fit limits: [editor guide](docs/EDITOR.md#pillars-and-automatic-trim).
 This is an unreleased bounded phase; later queued editor work remains separate.
 
 Phase acceptance on the Razer (Windows, RTX 3070 / Dx12, 2026-10-28):
@@ -855,7 +866,7 @@ save/reopen and derived regeneration. Source admission and shared Safety reject
 unsupported cuts, routes, headroom and corner fit. Frames clip existing wall trim;
 rail corners meet at miters. Simple mode exposes the tools through geometry/Build
 controls while retaining the wall/door/light tools and 24-tile material browser.
-See the [supported routes and controls](docs/EDITOR.md#construction-generators-0131)
+See the [supported routes and controls](docs/EDITOR.md#construction-generators)
 and [phase acceptance](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.13.1.md).
 
 ### Completed audit and repair coverage (4–5 November 2026)

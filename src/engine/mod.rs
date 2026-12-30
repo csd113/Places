@@ -39,7 +39,7 @@ pub use level::environment;
 pub(crate) use level::structure;
 pub use mechanisms::{animated_door, door, electrical_panel, elevator, escalator};
 pub use render::{font, weather};
-pub use rules::{game_mode, health, tools};
+pub use rules::{game_mode, health, pickup_catalog, prop_hunt, representation, tools};
 pub(crate) use runtime::resources;
 pub use runtime::work as runtime_work;
 

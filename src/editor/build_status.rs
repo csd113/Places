@@ -1,13 +1,12 @@
-//! Saved-source validity uses the installed compiler's exact dependency and
+//! Saved-source validity uses the shared compiler's exact dependency and
 //! integrity contract, on a read-only worker. Builds keep the existing job slot.
 use super::{
     App,
     actions::Popup,
     ui::{self, Action, Hit, Paint},
 };
-use crate::map_compiler::VerifyReport;
+use crate::map_compiler::{VerifyReport, job, package_path_for, project};
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -88,57 +87,58 @@ impl App {
             return Err("Save your edits before checking the project.".into());
         }
         let source = doc.root().to_path_buf();
-        let exported = source.join(format!("{}.placesmap", doc.manifest().id));
-        let targets: Vec<_> = doc
-            .level_ids()
-            .map(|id| {
-                let mut packages = vec![exported.clone()];
-                if let Ok(single) = crate::map_compiler::project::output_path(doc.root(), Some(id))
-                {
-                    packages.push(single);
-                }
-                (id.to_string(), packages)
-            })
-            .collect();
+        let exported = self
+            .complete_export
+            .clone()
+            .unwrap_or_else(|| source.join(format!("{}.placesmap", doc.manifest().id)));
+        let saved = doc.project().clone();
         self.build_status.size = vec!["Checking export size...".into()];
-        let compiler = self.tools.compiler.clone();
         let assets = crate::engine::paths::assets()?.to_path_buf();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let cancellation = Arc::clone(&cancel);
+        let context = job::Context::with_cancellation(Arc::clone(&cancel));
         let worker = thread::Builder::new()
             .name("places-editor-validity".into())
             .spawn(move || {
-                let mut size = package_size(&exported);
-                for (id, packages) in targets {
-                    let mut result: Result<VerifyReport, String> =
-                        Err("No output exists. Build this level to create a package.".into());
-                    for package in packages.into_iter().filter(|p| p.is_file()) {
-                        if cancellation.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let checked =
-                            verify(&compiler, &source, &id, &package, &assets, &cancellation);
-                        let rank = |value: &Result<VerifyReport, String>| {
-                            value
-                                .as_ref()
-                                .map_or(4_u8, |report| match report.status.as_str() {
-                                    "current" => 0,
-                                    "rebuild" => 1,
-                                    _ => 3,
-                                })
-                        };
-                        if rank(&checked) < rank(&result) {
-                            result = checked;
-                        }
-                        if result.as_ref().is_ok_and(|report| report.current) {
-                            break;
-                        }
+                let admission = check_manifest(&saved);
+                let status = admission
+                    .clone()
+                    .and_then(|()| export_status(&source, &exported, &assets, &context));
+                let (mut size, mut members) = match status {
+                    Ok((size, members)) => (size, Ok(members)),
+                    Err(error) => (vec![error.clone()], Err(error)),
+                };
+                for member in &saved.manifest().levels {
+                    if context.cancelled() {
+                        break;
                     }
-                    if cancellation.load(Ordering::Relaxed)
+                    let result = admission
+                        .clone()
+                        .and_then(|()| saved.resolve(&member.source))
+                        .and_then(|level| {
+                            let path = package_path_for(&level);
+                            if present(&path)? {
+                                return job::verify(
+                                    &source,
+                                    Some(&member.id),
+                                    &path,
+                                    &assets,
+                                    &context,
+                                )
+                                .map_err(|error| error.to_string());
+                            }
+                            match &mut members {
+                                Ok(verified) => verified.remove(&member.id).ok_or_else(|| {
+                                    "No output exists. Build this level or export the project."
+                                        .into()
+                                }),
+                                Err(error) => Err(error.clone()),
+                            }
+                        });
+                    if context.cancelled()
                         || sender
                             .send(Update {
-                                id,
+                                id: member.id.clone(),
                                 report: result,
                                 size: std::mem::take(&mut size),
                             })
@@ -157,6 +157,9 @@ impl App {
         Ok(())
     }
     pub(super) fn build_saved_level(&mut self, index: usize) -> Result<(), String> {
+        if self.package_session.is_some() {
+            return Err("Use Update to rebuild all levels in the opened package.".into());
+        }
         let id = self
             .build_status
             .rows
@@ -164,50 +167,83 @@ impl App {
             .ok_or("Check saved levels first")?
             .0
             .clone();
-        self.document
-            .as_mut()
-            .ok_or("Open a project first")?
-            .select_level(&id)?;
-        self.reset_map_selection();
-        self.changed();
+        self.switch_member(&id)?;
         self.popup = None;
         self.start_build()
     }
 }
-fn verify(
-    compiler: &std::path::Path,
-    source: &std::path::Path,
-    id: &str,
-    package: &std::path::Path,
-    assets: &std::path::Path,
-    cancel: &AtomicBool,
-) -> Result<VerifyReport, String> {
-    let mut command = std::process::Command::new(compiler);
-    let _configured = command
-        .arg("verify")
-        .arg(source)
-        .arg("--level")
-        .arg(id)
-        .arg("--package")
-        .arg(package)
-        .arg("--asset-root")
-        .arg(assets)
-        .arg("--json");
-    let output = super::process::verify_output(&mut command, cancel)?;
-    serde_json::from_slice(&output).map_err(|error| error.to_string())
+
+type Members = std::collections::BTreeMap<String, VerifyReport>;
+
+fn check_manifest(saved: &crate::engine::project::ProjectFolder) -> Result<(), String> {
+    let current = crate::engine::project::ProjectFolder::open(saved.root())?;
+    current.ensure_saved()?;
+    if saved.manifest() != current.manifest() {
+        return Err("Project metadata changed on disk. Reopen before checking builds.".into());
+    }
+    Ok(())
 }
 
-fn package_size(path: &PathBuf) -> Vec<String> {
+fn present(path: &std::path::Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Archive freshness also covers thumbnails and editable metadata. Check the
+/// archive once and keep each standalone build independent of that result.
+fn export_status(
+    source: &std::path::Path,
+    path: &std::path::Path,
+    assets: &std::path::Path,
+    context: &job::Context,
+) -> Result<(Vec<String>, Members), String> {
+    if !present(path)? {
+        return Ok((
+            vec!["Complete project has not been exported here.".into()],
+            Members::new(),
+        ));
+    }
+    project::with_verified_package(path, |file| {
+        let details = package_size(file, context);
+        let report = job::verify_project(source, path, assets, context)
+            .map_err(|error| format!("Cannot verify complete export · {error}"))?;
+        let label = if report.current {
+            format!(
+                "Complete export is current · {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else if let Some(reason) = report.source_differences.first() {
+            format!("Re-export required · {reason}")
+        } else if !report.integrity_valid {
+            "Complete export failed integrity checks. Export again.".into()
+        } else {
+            "Complete export contains stale levels. Export again.".into()
+        };
+        let members = report
+            .members
+            .into_iter()
+            .map(|member| (member.id.clone(), member))
+            .collect();
+        let mut size = vec![label];
+        size.extend(details);
+        Ok((size, members))
+    })
+}
+
+fn package_size(file: std::fs::File, context: &job::Context) -> Vec<String> {
     let result = (|| {
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         let archive_bytes = file.metadata().map_err(|error| error.to_string())?.len();
-        let archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
-        let entries = archive.decompressed_size().unwrap_or(0);
+        let (archive, index) = crate::engine::package::PackageReader::new_indexed(file)
+            .map_err(|error| error.to_string())?;
+        let mut entries = 0_u64;
         // Project ZIPs deduplicate content into opaque .record blobs. Classify
         // each physical record once using its virtual member name, rather than
         // pretending every blob is an unidentifiable metadata record.
         let mut names = std::collections::BTreeMap::new();
-        if let Some(project) = crate::engine::package::project::inspect(path)? {
+        if let Some(project) = index {
             for level in project.levels {
                 for (logical, record) in level.records {
                     let _name = names.entry(record).or_insert(logical);
@@ -215,14 +251,13 @@ fn package_size(path: &PathBuf) -> Vec<String> {
             }
         }
         let mut categories = std::collections::BTreeMap::<String, u64>::new();
-        for index in 0..archive.len() {
-            let entry = archive
-                .by_index_data(index)
-                .map_err(|error| error.to_string())?;
-            let physical = entry.name().map_err(|error| error.to_string())?;
-            let name = names
-                .get(physical.as_ref())
-                .map_or_else(|| physical.as_ref(), String::as_str);
+        for physical in archive.names() {
+            if context.cancelled() {
+                return Err("Cancelled".to_owned());
+            }
+            let size = archive.entry_size(physical)?;
+            entries = entries.saturating_add(size);
+            let name = names.get(physical).unwrap_or(physical);
             let category = if name.contains(".props") {
                 "models"
             } else if std::path::Path::new(name)
@@ -236,14 +271,13 @@ fn package_size(path: &PathBuf) -> Vec<String> {
                 "other records"
             };
             let bytes = categories.entry(category.into()).or_default();
-            *bytes = bytes.saturating_add(entry.size());
+            *bytes = bytes.saturating_add(size);
         }
         let mut sorted: Vec<_> = categories.into_iter().collect();
         sorted.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
-        let mut lines = vec![
-            format!("Export archive: {archive_bytes} bytes on disk (ZIP compressed)"),
-            format!("Archive entries: {entries} bytes after ZIP decoding"),
-        ];
+        let mut lines = vec![format!(
+            "ZIP on disk {archive_bytes} B / entries after decoding {entries} B"
+        )];
         for chunk in sorted.chunks(3) {
             lines.push(
                 chunk
@@ -277,11 +311,13 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::text(
         vertices,
         if app.build_status.busy() {
-            "Checking hashes/integrity. Cancel terminates the active check (8s shutdown grace)."
+            "Checking saved sources, dependencies and package records. Cancel stops the check safely."
         } else if app.build_status.rows.is_empty() {
             "Unknown until checked. Save edits, then check saved levels."
+        } else if app.package_session.is_some() {
+            "Opened package. Use Update to publish all levels together."
         } else {
-            "Select a row to build/refresh only that level; other outputs are kept."
+            "Last saved check. Select a row to build that level. Check again after outside edits."
         },
         25.0,
         48.0,
@@ -315,7 +351,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     );
     ui::text(
         vertices,
-        "Entry bytes precede codecs; decoded data, installed cache and RAM differ.",
+        "Rows show a single build when present, otherwise the member in the complete export.",
         25.0,
         178.0,
         ui::MUTED,
@@ -373,7 +409,7 @@ fn draw_rows(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             [25.0, y, 428.0, 10.0],
             &label,
             Action::BuildLevel(index),
-            !result.as_ref().is_ok_and(|report| report.current),
+            app.package_session.is_none() && !result.as_ref().is_ok_and(|report| report.current),
         );
         ui::text(vertices, reason, 27.0, y + 12.0, ui::MUTED, 105);
     }

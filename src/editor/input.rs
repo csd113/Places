@@ -8,100 +8,108 @@ use sdl3::video::Window;
 
 use super::App;
 use super::actions::{Pending, Popup};
-use super::ui::{Action, Hit};
+use super::ui::{Action, ControlId, Hit, Press};
 
 impl App {
     #[expect(
         clippy::wildcard_enum_match_arm,
-        reason = "SDL delivers unrelated window, device and key events; this modal consumes only numeric-entry events."
+        clippy::rest_pattern_accessible_field,
+        reason = "Only numeric entry owns these text keys. Tab, button activation and pointer events use normal focus routing."
     )]
     fn numeric_event(&mut self, event: &Event) -> bool {
-        if let Some(Popup::Number {
-            field,
+        let button_focused = matches!(
+            self.focused_action(),
+            Some(Action::NumberApply | Action::NumberCancel)
+        );
+        let Some(Popup::Number {
+            field: _,
             value,
             touched,
             error,
         }) = &mut self.popup
-        {
-            let mut apply = None;
-            match event {
-                Event::TextInput {
-                    text,
-                    timestamp: _,
-                    window_id: _,
-                } => {
-                    if !text.is_empty() && value.len().saturating_add(text.len()) <= 64 {
-                        value.push_str(text);
-                        *touched = true;
-                        *error = None;
-                    }
-                }
-                Event::KeyDown {
-                    keycode: Some(Keycode::Backspace),
-                    timestamp: _,
-                    window_id: _,
-                    scancode: _,
-                    keymod: _,
-                    repeat: _,
-                    which: _,
-                    raw: _,
-                } => {
-                    *touched |= value.pop().is_some();
+        else {
+            return false;
+        };
+        match event {
+            Event::TextInput { text, .. } => {
+                if !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                    && value.len().saturating_add(text.len()) <= 64
+                {
+                    value.push_str(text);
+                    *touched = true;
                     *error = None;
                 }
-                Event::KeyDown {
-                    keycode: Some(Keycode::Return),
-                    repeat: false,
-                    timestamp: _,
-                    window_id: _,
-                    scancode: _,
-                    keymod: _,
-                    which: _,
-                    raw: _,
-                } => apply = Some((*field, value.parse::<f32>(), *touched)),
-                Event::KeyDown {
-                    keycode: Some(Keycode::Escape),
-                    repeat: false,
-                    timestamp: _,
-                    window_id: _,
-                    scancode: _,
-                    keymod: _,
-                    which: _,
-                    raw: _,
-                } => {
-                    self.popup = if *field >= 100 && !self.dock.numeric {
-                        Some(Popup::Gameplay { page: 0 })
-                    } else if (7..=10).contains(field) {
-                        Some(Popup::Shape)
-                    } else {
-                        None
-                    }
-                }
-                Event::KeyDown {
-                    keycode: Some(Keycode::A),
-                    keymod,
-                    timestamp: _,
-                    window_id: _,
-                    scancode: _,
-                    repeat: _,
-                    which: _,
-                    raw: _,
-                } if command(*keymod) => {
-                    *touched |= !value.is_empty();
-                    value.clear();
-                    *error = None;
-                }
-                _ => {}
             }
-            if let Some((edited_field, parsed, was_touched)) = apply {
-                self.apply_number(edited_field, parsed, was_touched);
+            Event::KeyDown {
+                keycode: Some(Keycode::Backspace),
+                ..
+            } => {
+                *touched |= value.pop().is_some();
+                *error = None;
             }
-            return true;
+            Event::KeyDown {
+                keycode: Some(Keycode::A),
+                keymod,
+                ..
+            } if command(*keymod) => {
+                *touched |= !value.is_empty();
+                value.clear();
+                *error = None;
+            }
+            Event::KeyDown {
+                keycode: Some(key @ (Keycode::Escape | Keycode::Return)),
+                repeat: false,
+                ..
+            } => {
+                if *key == Keycode::Return && button_focused {
+                    return false;
+                }
+                let action = if *key == Keycode::Escape {
+                    Action::NumberCancel
+                } else {
+                    Action::NumberApply
+                };
+                if let Err(message) = self.number_action(action) {
+                    self.report(Err(message));
+                }
+                return true;
+            }
+            _ => return false,
         }
-
-        false
+        self.ui_focus = None;
+        true
     }
 
+    pub(super) fn number_action(&mut self, action: Action) -> Result<bool, String> {
+        let Some(Popup::Number {
+            field,
+            value,
+            touched,
+            error: _,
+        }) = &self.popup
+        else {
+            return Err("Reopen the numeric field before applying a value.".into());
+        };
+        if action == Action::NumberCancel {
+            self.close_number(*field);
+        } else if action == Action::NumberApply {
+            self.apply_number(*field, value.parse::<f32>(), *touched);
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn close_number(&mut self, field: usize) {
+        self.popup = if field >= 100 && !self.dock.numeric {
+            Some(Popup::Gameplay { page: 0 })
+        } else if (7..=10).contains(&field) {
+            Some(Popup::Shape)
+        } else {
+            None
+        };
+    }
     fn apply_number(
         &mut self,
         field: usize,
@@ -123,15 +131,7 @@ impl App {
                 }
             });
         match applied {
-            Ok(()) => {
-                self.popup = if field >= 100 && !self.dock.numeric {
-                    Some(Popup::Gameplay { page: 0 })
-                } else if (7..=10).contains(&field) {
-                    Some(Popup::Shape)
-                } else {
-                    None
-                };
-            }
+            Ok(()) => self.close_number(field),
             Err(message) => {
                 if let Some(Popup::Number {
                     field: _,
@@ -150,9 +150,21 @@ impl App {
     }
 
     fn modal_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
+        // Finish captured manipulation before the dock can consume Tab, Enter
+        // or a wheel event and transfer focus to a different command.
+        if self.translation.is_some() {
+            return self.drag_event(event, window);
+        }
+        if self.wall_drag.is_some() {
+            return self.construction_event(event, window);
+        }
+        if self.viewport.drag_camera(event) {
+            return true;
+        }
+        if self.command_search_event(event, window, hits) {
+            return true;
+        }
         if self.popup.is_none()
-            && self.translation.is_none()
-            && self.wall_drag.is_none()
             && !(self.escalator.is_some()
                 && matches!(
                     event,
@@ -177,6 +189,7 @@ impl App {
             || (self.popup.is_none() && self.escalator_event(event, window))
             || self.reuse_event(event)
             || (self.popup.is_none() && self.construction_event(event, window))
+            || self.prop_hunt_event(event, window)
             || self.flicker_event(event)
             || self.template_event(event)
             || self.behavior_event(event, window, hits)
@@ -185,9 +198,13 @@ impl App {
             || self.drag_event(event, window)
             || self.frosting_event(event, window, hits)
             || self.authoring_event(event)
+            || self.project_picker_event(event)
             || self.project_text_event(event, window)
             || self.script_event(event, window)
             || self.component_text_event(event)
+            || self.physical_event(event)
+            || self.logic_event(event)
+            || self.spawn_event(event)
             || self.transform_event(event)
             || self.search_event(event)
             || self.numeric_event(event)
@@ -208,45 +225,134 @@ impl App {
         {
             if *key == Keycode::Tab {
                 let current = hits.iter().position(|hit| Some(hit.id) == self.ui_focus);
-                let index = if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
-                    current
-                        .unwrap_or(0)
-                        .checked_sub(1)
-                        .unwrap_or_else(|| hits.len().saturating_sub(1))
+                let split = current.unwrap_or_default().min(hits.len());
+                let (before, after) = hits.split_at(split);
+                let next = if keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+                    before
+                        .iter()
+                        .rev()
+                        .chain(after.iter().rev())
+                        .find(|hit| hit.enabled)
                 } else {
-                    current
-                        .map_or(0, |i| i.saturating_add(1))
-                        .checked_rem(hits.len().max(1))
-                        .unwrap_or(0)
+                    after
+                        .iter()
+                        .skip(usize::from(current.is_some()))
+                        .chain(before)
+                        .find(|hit| hit.enabled)
+                        .or_else(|| after.first().filter(|hit| hit.enabled))
                 };
-                self.ui_focus = hits.get(index).map(|hit| hit.id);
+                self.ui_focus = next.map(|hit| hit.id);
                 self.dock.search = self.focused_action() == Some(Action::BrowserSearch);
                 return true;
             }
             if *key == Keycode::Return
                 && let Some(hit) = hits.iter().find(|hit| Some(hit.id) == self.ui_focus)
             {
-                let result = self.activate(hit.action, window);
-                self.report(result);
+                self.activate_hit(hit, window);
                 return true;
             }
         }
         false
     }
 
+    /// A keyboard command can replace the picker or draft between the two
+    /// pointer edges. Ordinary clicks already consumed their press on release.
+    pub(super) fn end_unrelated_pick(&mut self, action: Action) {
+        self.chrome.press = Press::Idle;
+        if matches!(
+            action,
+            Action::Mode
+                | Action::Grid
+                | Action::Step
+                | Action::Snap
+                | Action::Focus
+                | Action::Capture
+                | Action::Workspace
+                | Action::CommandSearch
+                | Action::CommandPage(_)
+                | Action::Help
+                | Action::ClosePopup
+                | Action::BuildDetails
+                | Action::OperationDetails
+                | Action::OperationPage(_)
+                | Action::OperationDismiss
+        ) {
+            return;
+        }
+        self.play_floor_pick = None;
+        if !matches!(
+            action,
+            Action::NavPick(_)
+                | Action::NavAgent(_)
+                | Action::NavCoverage
+                | Action::NavSlice(_)
+                | Action::NavAllFloors
+        ) {
+            self.cancel_navigation_pick();
+        }
+        if !matches!(action, Action::Lighting(_)) {
+            self.cancel_circuit_pick();
+        }
+        if self.elevators.mode.is_some() && !matches!(action, Action::Elevator(_)) {
+            self.cancel_elevator_tool();
+        }
+        if self.escalator.is_some()
+            && !matches!(
+                action,
+                Action::Escalator(_)
+                    | Action::NumberApply
+                    | Action::NumberCancel
+                    | Action::CancelPlacement
+            )
+        {
+            self.cancel_placement();
+        }
+    }
+
+    const fn picking_scene(&self) -> bool {
+        self.play_floor_pick.is_some()
+            || self.lighting.painting
+            || self.lighting.preview_off
+            || self.viewport.selected_rooms.is_some()
+            || (self.navigation.visible && self.navigation.pick_goal.is_some())
+    }
+
+    fn cancel_scene_pick(&mut self) {
+        if let Some(target) = self.play_floor_pick.take() {
+            self.status = match target {
+                super::play_here::FloorTarget::Start => {
+                    "Player Start placement cancelled. Start unchanged."
+                }
+                super::play_here::FloorTarget::Test => {
+                    "Play Here cancelled. Player Start unchanged."
+                }
+            }
+            .into();
+        } else if self.viewport.selected_rooms.take().is_some() {
+            self.status = "Room selection cleared.".into();
+        } else if self.navigation.visible && self.navigation.pick_goal.is_some() {
+            self.cancel_navigation_pick();
+        } else {
+            self.cancel_circuit_pick();
+        }
+    }
+
     #[expect(
         clippy::rest_pattern_accessible_field,
         clippy::wildcard_enum_match_arm,
-        reason = "Only pointer coordinates and Escape affect the ephemeral floor picker."
+        reason = "Only exposed pointer coordinates and Escape affect a pending scene pick."
     )]
-    fn play_floor_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
+    fn scene_pick_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
+        if self.popup.is_some() || !self.picking_scene() {
+            return false;
+        }
         match event {
             Event::KeyDown {
                 keycode: Some(Keycode::Escape),
+                repeat: false,
                 ..
-            } => {
-                self.play_floor_pick = false;
-                self.status = "Play here cancelled. Saved spawn unchanged.".into();
+            } if !(self.dock.search && self.focused_action() == Some(Action::BrowserSearch)) => {
+                self.cancel_scene_pick();
                 true
             }
             Event::MouseButtonDown {
@@ -265,9 +371,15 @@ impl App {
                     && self.viewport.contains_ui(point)
                     && !hits.iter().any(|hit| hit.contains(point))
                 {
+                    // Reserve Down as well as Up. A selected wall or transform
+                    // handle under the pointer must never turn a pick into a drag.
                     if matches!(event, Event::MouseButtonUp { .. }) {
-                        let result = self.play_floor_click(point);
-                        self.report(result);
+                        if self.play_floor_pick.is_some() {
+                            let result = self.play_floor_click(point);
+                            self.report(result);
+                        } else {
+                            self.click(window, hits, [*x, *y]);
+                        }
                     }
                     return true;
                 }
@@ -284,17 +396,18 @@ impl App {
             window.size(),
             window_point,
         ) {
-            if let Some(hit) = hits.iter().find(|hit| hit.contains(point)) {
-                self.dock.search = hit.action == Action::BrowserSearch;
-                self.ui_focus = Some(hit.id);
-                let result = self.activate(hit.action, window);
-                self.report(result);
+            if let Some(hit) = hits.iter().rev().find(|hit| hit.contains(point)) {
+                self.activate_hit(hit, window);
             } else if self.popup.is_none() && self.viewport.contains_ui(point) {
-                self.dock.search = false;
-                self.ui_focus = None;
                 if self.navigation_click(point) {
                     return;
                 }
+                if !self.viewport.document_scene_ready() {
+                    self.status = "Wait for the current scene before selecting an object.".into();
+                    return;
+                }
+                self.dock.search = false;
+                self.ui_focus = None;
                 let picked = self.viewport.pick(point);
                 if self.viewport.selected_rooms.is_some() {
                     if let Some(super::document::ObjectId::Room(index)) = picked {
@@ -312,101 +425,386 @@ impl App {
         }
     }
 
-    pub(super) fn event(&mut self, event: &Event, window: &Window, hits: &[Hit]) {
-        if self.dialog_open {
+    pub(super) fn activate_hit(&mut self, hit: &Hit, window: &Window) {
+        if let Some(reason) = hit.reason(self) {
+            self.status = reason.into();
+            self.chrome.hover = Some(hit.id);
+            return;
+        }
+        if matches!(self.popup, Some(Popup::Workspace))
+            && !matches!(
+                hit.action,
+                Action::CommandSearch | Action::CommandPage(_) | Action::ClosePopup
+            )
+        {
+            self.popup = None;
+        }
+        self.dock.search = hit.action == Action::BrowserSearch;
+        self.ui_focus = Some(hit.id);
+        let result = self.activate(hit.action, window);
+        self.report(result);
+    }
+
+    /// Keep one snapshot across all input owners. Defer rebuilding until the
+    /// next event that consumes controls, or the next presented frame.
+    #[expect(
+        clippy::rest_pattern_accessible_field,
+        reason = "Only event kinds affect edit context and invalidation. Individual handlers consume their own SDL metadata."
+    )]
+    pub(super) fn dispatch_event(&mut self, incoming: &Event, window: &Window) {
+        // Resize and DPI changes can precede another pointer edge in this pump.
+        // Sync before the hit cache is consumed, even when a dialog owns input.
+        if matches!(incoming, Event::Window { .. }) {
+            self.viewport.sync_window(window);
+            self.invalidate_chrome();
+        }
+        let focus_lost;
+        let event = if let Event::Window {
+            win_event: WindowEvent::Minimized | WindowEvent::Hidden,
+            timestamp,
+            window_id,
+        } = incoming
+        {
+            focus_lost = Event::Window {
+                timestamp: *timestamp,
+                window_id: *window_id,
+                win_event: WindowEvent::FocusLost,
+            };
+            &focus_lost
+        } else {
+            incoming
+        };
+        let lost_focus = matches!(
+            event,
+            Event::Window {
+                win_event: WindowEvent::FocusLost,
+                ..
+            }
+        );
+        if matches!(
+            event,
+            Event::Window {
+                win_event: WindowEvent::FocusGained,
+                ..
+            }
+        ) {
+            self.browser.recheck_previews();
+        }
+        if lost_focus {
+            self.viewport.cancel_navigation();
+            self.chrome.press = Press::Idle;
+            self.chrome.hover = None;
+            self.dock.search = false;
+            self.ui_focus = None;
+            self.invalidate_chrome();
+        }
+        self.viewport.release_navigation(event);
+        if self.dialog_open && !lost_focus && !close_requested(event) {
             return;
         }
         if matches!(
             event,
-            Event::Window {
-                win_event: WindowEvent::FocusLost,
-                timestamp: _,
-                window_id: _
-            }
+            Event::KeyDown { .. }
+                | Event::KeyUp { .. }
+                | Event::MouseButtonDown { .. }
+                | Event::MouseButtonUp { .. }
+                | Event::TextInput { .. }
         ) {
-            self.dock.search = false;
-            self.ui_focus = None;
+            self.remember_edit_context();
         }
-        if let Event::MouseButtonDown {
-            mouse_btn: MouseButton::Left,
-            x,
-            y,
-            timestamp: _,
-            window_id: _,
-            which: _,
-            clicks: _,
-        }
-        | Event::MouseButtonUp {
-            mouse_btn: MouseButton::Left,
-            x,
-            y,
-            timestamp: _,
-            window_id: _,
-            which: _,
-            clicks: _,
-        } = event
-            && ui_point(window, [*x, *y]).is_some_and(|point| {
-                !hits
-                    .iter()
-                    .any(|hit| hit.action == Action::BrowserSearch && hit.contains(point))
-            })
-        {
-            self.dock.search = false;
-            if self.focused_action() == Some(Action::BrowserSearch) {
-                self.ui_focus = None;
-            }
-        }
-        if let Some(height) = super::ui::feedback_height(self)
-            && feedback_pointer(event, window, self.viewport.layout(), hits, height)
-            && !self.owns_frosting_release(event)
+        let motion = matches!(event, Event::MouseMotion { .. });
+        let edge = matches!(
+            event,
+            Event::KeyDown { .. }
+                | Event::MouseButtonDown { .. }
+                | Event::MouseButtonUp { .. }
+                | Event::MouseWheel { .. }
+        );
+        if edge {
+            self.refresh_chrome();
+        } else if motion {
+            self.refresh_motion_layout();
+        } else if !lost_focus
+            && !close_requested(event)
+            && !self.runtime_active()
+            && !self.runtime_preparing()
+            && !matches!(event, Event::TextInput { .. } | Event::KeyUp { .. })
         {
             return;
         }
-        let popup_before = self.popup.is_some();
-        let catalog_before = popup_before && self.browser_page().is_some();
-        let previous_focus = self.ui_focus;
-        self.route_event(event, window, hits);
-        let modal_now = self.popup.is_some();
-        let number_popup = self.popup.as_ref().is_some_and(Popup::is_number);
-        if popup_before && !number_popup {
-            self.dock.numeric = false;
+        let controls = std::mem::take(&mut self.chrome.controls);
+        let hover = self.chrome.hover;
+        let old_focus = self.ui_focus;
+        let changes = self.tool_active() || self.frosting_pressed();
+        if self.pointer_admitted(event, window, &controls) {
+            let previous = self.popup.as_ref().map(std::mem::discriminant);
+            self.route_event(event, window, &controls);
+            self.restore_focus(previous, old_focus);
         }
-        if !popup_before && modal_now {
-            self.ui_return_focus = self.ui_focus.or(previous_focus);
-            self.dock.numeric = number_popup;
-            self.ui_focus = None;
-            if self.dock.search && self.browser_page().is_some() {
-                let controls = super::ui::hits(self);
-                self.ui_focus = controls
-                    .iter()
-                    .find(|hit| hit.action == Action::BrowserSearch)
-                    .map(|hit| hit.id);
+        self.chrome.controls = controls;
+        if edge
+            || self.ui_focus != old_focus
+            || matches!(event, Event::TextInput { .. })
+            || close_requested(event)
+        {
+            self.invalidate_chrome();
+        } else if motion && (changes || self.chrome.hover != hover) {
+            self.repaint_after_motion();
+        }
+    }
+
+    const fn frosting_pressed(&self) -> bool {
+        matches!(
+            self.chrome.press,
+            Press::Control {
+                id: ControlId {
+                    action: Action::Author(super::authoring::Command::Frosting),
+                    region: _
+                },
+                target: _,
+                revision: _,
+                selection: _,
+                enabled: _
             }
-        } else if popup_before && !modal_now {
+        )
+    }
+
+    const fn tool_active(&self) -> bool {
+        self.placement.is_some()
+            || self.elevators.mode.is_some()
+            || self.escalator.is_some()
+            || self.translation.is_some()
+            || self.wall_drag.is_some()
+    }
+
+    /// A release can complete the gesture that pressed here, never a control
+    /// newly exposed by a popup, selection change or cancelled placement.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        clippy::rest_pattern_accessible_field,
+        reason = "Only pointer locations, button identity and cancellation affect pointer ownership."
+    )]
+    fn pointer_admitted(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
+        if matches!(
+            event,
+            Event::KeyDown {
+                keycode: Some(Keycode::Escape),
+                ..
+            }
+        ) {
+            self.chrome.press = Press::Idle;
+            self.viewport.cancel_navigation();
+        }
+        let coordinates = match event {
+            Event::MouseButtonDown { x, y, .. }
+            | Event::MouseButtonUp { x, y, .. }
+            | Event::MouseMotion { x, y, .. } => [*x, *y],
+            Event::MouseWheel {
+                mouse_x, mouse_y, ..
+            } => [*mouse_x, *mouse_y],
+            _ => return true,
+        };
+        let Some(point) = ui_point(window, coordinates) else {
+            self.chrome.press = Press::Idle;
+            return false;
+        };
+        let hit = hits.iter().rev().find(|hit| hit.contains(point));
+        if matches!(event, Event::MouseMotion { .. }) {
+            self.chrome.hover = hit.filter(|row| !row.enabled).map(|row| row.id);
+        }
+        let captured = self.capture_active(event);
+        if !captured
+            && let Some(height) = super::ui::feedback_height(self)
+            && feedback_pointer(event, window, self.viewport.layout(), hits, height)
+        {
+            if matches!(
+                event,
+                Event::MouseButtonUp {
+                    mouse_btn: MouseButton::Left,
+                    ..
+                }
+            ) {
+                self.chrome.press = Press::Idle;
+            }
+            return false;
+        }
+        let over_scene = self.exposed_scene_at(point) && hit.is_none();
+        match event {
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Left,
+                ..
+            } => {
+                self.viewport.cancel_navigation();
+                if hit.is_none_or(|row| row.action != Action::BrowserSearch) {
+                    self.dock.search = false;
+                    if self.focused_action() == Some(Action::BrowserSearch) {
+                        self.ui_focus = None;
+                    }
+                }
+                self.chrome.press = self.start_press(hit, over_scene);
+                !matches!(self.chrome.press, Press::Idle)
+            }
+            Event::MouseButtonUp {
+                mouse_btn: MouseButton::Left,
+                ..
+            } => {
+                let press = std::mem::take(&mut self.chrome.press);
+                captured || self.matches_press(press, hit, over_scene)
+            }
+            Event::MouseButtonDown { .. } if !self.runtime_active() => {
+                over_scene
+                    || matches!(
+                        self.popup,
+                        Some(Popup::Safety {
+                            index: _,
+                            preview: true
+                        })
+                    ) && self.viewport.contains_ui(point)
+                        && hit.is_none()
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn exposed_scene_at(&self, point: [f32; 2]) -> bool {
+        self.document.is_some()
+            && !self.dialog_open
+            && ((self.popup.is_none() && self.viewport.contains_ui(point))
+                || self.picks_hunt_floor(point))
+    }
+
+    fn start_press(&mut self, hit: Option<&Hit>, over_scene: bool) -> Press {
+        let revision = self.document.as_ref().map(super::Document::revision);
+        if let Some(row) = hit {
+            return Press::Control {
+                id: row.id,
+                target: row.target(self),
+                revision,
+                selection: self.selected,
+                enabled: row.enabled,
+            };
+        }
+        if self.popup.is_some() && !over_scene {
+            return Press::Dialog;
+        }
+        if over_scene {
+            if self.lighting.preview_off {
+                self.status = "Circuit preview. Restore or press Esc before editing.".into();
+                return Press::Idle;
+            }
+            if self.tool_active() || self.runtime_active() || self.viewport.document_scene_ready() {
+                return Press::Scene(revision);
+            }
+            self.status = "Wait for the current scene before picking.".into();
+        }
+        Press::Idle
+    }
+
+    fn matches_press(&self, press: Press, hit: Option<&Hit>, over_scene: bool) -> bool {
+        match press {
+            Press::Idle => false,
+            Press::Scene(revision) => {
+                over_scene && self.document.as_ref().map(super::Document::revision) == revision
+            }
+            Press::Dialog => self.popup.is_some() && hit.is_none() && !over_scene,
+            Press::Control {
+                id,
+                target,
+                revision,
+                selection,
+                enabled,
+            } => hit.is_some_and(|row| {
+                row.id == id
+                    && row.enabled == enabled
+                    && self.selected == selection
+                    && self.document.as_ref().map(super::Document::revision) == revision
+                    && row.target(self) == target
+            }),
+        }
+    }
+
+    fn capture_active(&self, event: &Event) -> bool {
+        self.translation.is_some()
+            || self.wall_drag.is_some()
+            || self.owns_frosting_release(event)
+            || (matches!(self.popup, Some(Popup::Behavior))
+                && self
+                    .behavior
+                    .as_ref()
+                    .is_some_and(|draft| draft.drag.is_some()))
+    }
+
+    fn restore_focus(
+        &mut self,
+        previous: Option<std::mem::Discriminant<Popup>>,
+        old: Option<ControlId>,
+    ) {
+        let current = self.popup.as_ref().map(std::mem::discriminant);
+        if current == previous {
+            return;
+        }
+        let number = self.popup.as_ref().is_some_and(Popup::is_number);
+        self.dock.numeric = previous.is_none() && number;
+        if previous.is_none() {
+            self.ui_return_focus = self.ui_focus.or(old);
+        }
+        if current.is_none() {
             self.ui_focus = self.ui_return_focus.take();
             self.dock.search = self.focused_action() == Some(Action::BrowserSearch);
+            return;
         }
-        let visible = super::ui::hits(self);
-        if !popup_before && matches!(self.popup, Some(Popup::SceneSearch(_))) {
-            self.ui_focus = visible
-                .iter()
-                .find(|hit| hit.action == Action::SceneSearch)
-                .map(|hit| hit.id);
+        self.viewport.cancel_navigation();
+        self.chrome.hover = None;
+        self.ui_focus = match &self.popup {
+            Some(Popup::Workspace) => {
+                self.dock.commands = super::ui::Search::default();
+                Some(ControlId::popup(Action::CommandSearch))
+            }
+            Some(Popup::SceneSearch(_)) => Some(ControlId::popup(Action::SceneSearch)),
+            Some(Popup::ProjectMembers(_)) => Some(ControlId::popup(Action::ProjectFilter)),
+            Some(Popup::Components { page: _ } | Popup::Gameplay { page: _ })
+                if matches!(self.focused_action(), Some(Action::ComponentField(_))) =>
+            {
+                self.ui_focus
+            }
+            Some(Popup::ProjectText {
+                field: _,
+                value: _,
+                error: _,
+            }) => Some(ControlId::popup(Action::ProjectInput)),
+            _ if self.dock.search && self.browser_page().is_some() => {
+                Some(ControlId::popup(Action::BrowserSearch))
+            }
+            _ => None,
+        };
+    }
+    fn global_key(&mut self, key: Keycode, keymod: Mod, window: &Window) -> bool {
+        if key == Keycode::F12 {
+            self.request_capture();
+            return true;
         }
-        if modal_now && !catalog_before && self.browser_page().is_some() && self.dock.search {
-            self.ui_focus = visible
-                .iter()
-                .find(|hit| hit.action == Action::BrowserSearch)
-                .map(|hit| hit.id);
+        if key == Keycode::M
+            && command(keymod)
+            && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
+            && self.document.is_some()
+        {
+            let result = self.activate(Action::Mode, window);
+            self.report(result);
+            return true;
         }
-        if !visible.iter().any(|hit| Some(hit.id) == self.ui_focus) {
-            self.ui_focus = None;
-        }
-        if self.ui_focus.is_none() {
-            self.ui_focus = visible
-                .iter()
-                .find(|hit| hit.action == Action::ProjectInput)
-                .map(|hit| hit.id);
+        false
+    }
+
+    fn activate_shortcut(&mut self, action: Action, hits: &[Hit], window: &Window) {
+        if let Some(reason) = hits
+            .iter()
+            .find(|hit| hit.action == action)
+            .and_then(|hit| hit.reason(self))
+        {
+            self.status = reason.into();
+        } else {
+            let result = self.activate(action, window);
+            self.report(result);
         }
     }
 
@@ -422,7 +820,21 @@ impl App {
         if self.runtime_event(event, window, hits) {
             return;
         }
-        if self.play_floor_pick && self.play_floor_event(event, window, hits) {
+        if let Event::KeyDown {
+            keycode: Some(key),
+            keymod,
+            repeat: false,
+            timestamp: _,
+            window_id: _,
+            scancode: _,
+            which: _,
+            raw: _,
+        } = event
+            && self.global_key(*key, *keymod, window)
+        {
+            return;
+        }
+        if self.scene_pick_event(event, window, hits) {
             return;
         }
         if self.modal_event(event, window, hits) {
@@ -441,7 +853,7 @@ impl App {
                 self.click(window, hits, [*x, *y]);
             }
             Event::MouseWheel {
-                y,
+                y: _,
                 mouse_x,
                 mouse_y,
                 timestamp: _,
@@ -451,25 +863,9 @@ impl App {
                 direction: _,
                 integer_x: _,
                 integer_y: _,
-            } if {
-                let physical = window.size_in_pixels();
-                super::layout::window_to_ui(
-                    DrawableSize::new(physical.0, physical.1),
-                    window.size(),
-                    [*mouse_x, *mouse_y],
-                )
-                .is_some_and(|p| self.viewport.layout().scene_list(p))
-            } =>
-            {
-                let count = self.scene_objects().len();
-                self.object_scroll = if *y > 0.0 {
-                    self.object_scroll.saturating_sub(1)
-                } else {
-                    self.object_scroll
-                        .saturating_add(1)
-                        .min(count.saturating_sub(3))
-                };
-            }
+            } if ui_point(window, [*mouse_x, *mouse_y]).is_none_or(|point| {
+                !self.viewport.contains_ui(point) || hits.iter().any(|hit| hit.contains(point))
+            }) => {}
             Event::KeyDown {
                 keycode: Some(key),
                 keymod,
@@ -480,12 +876,8 @@ impl App {
                 which: _,
                 raw: _,
             } if self.popup.is_none() => {
-                if *key == Keycode::Escape && self.viewport.selected_rooms.is_some() {
-                    self.viewport.selected_rooms = None;
-                    self.status = "Room selection cleared.".into();
-                } else if let Some(action) = shortcut(*key, *keymod) {
-                    let result = self.activate(action, window);
-                    self.report(result);
+                if let Some(action) = shortcut(*key, *keymod) {
+                    self.activate_shortcut(action, hits, window);
                 } else {
                     let _handled = self.viewport.handle_event(event);
                 }
@@ -532,6 +924,7 @@ fn shortcut(key: Keycode, modifiers: Mod) -> Option<Action> {
     if command(modifiers) {
         match key {
             Keycode::S => Some(Action::Save),
+            Keycode::K => Some(Action::Workspace),
             Keycode::O => Some(Action::Open),
             Keycode::N => Some(Action::New),
             Keycode::D => Some(Action::Duplicate),
@@ -551,7 +944,7 @@ fn shortcut(key: Keycode, modifiers: Mod) -> Option<Action> {
         }
     } else {
         match key {
-            Keycode::F12 => Some(Action::Capture),
+            Keycode::F => Some(Action::Focus),
             Keycode::Delete | Keycode::Backspace => Some(Action::Delete),
             Keycode::Left => Some(Action::Nudge(0, false)),
             Keycode::Right => Some(Action::Nudge(0, true)),

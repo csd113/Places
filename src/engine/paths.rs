@@ -10,6 +10,42 @@ pub const STATE_ROOT_ENV: &str = "PLACES_STATE_ROOT";
 pub const CONFIG_ROOT_ENV: &str = "PLACES_CONFIG_ROOT";
 pub const CACHE_ROOT_ENV: &str = "PLACES_CACHE_ROOT";
 
+#[derive(Clone, Copy)]
+pub(crate) enum FileLinks {
+    Follow,
+    Reject,
+}
+
+/// The caller checks the path and byte limits. Recheck the handle after
+/// opening so a concurrent replacement cannot switch the read to a FIFO.
+pub(crate) fn open_regular(path: &Path, links: FileLinks) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    let _read = options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let flags = match links {
+            FileLinks::Follow => libc::O_NONBLOCK,
+            FileLinks::Reject => libc::O_NONBLOCK | libc::O_NOFOLLOW,
+        };
+        let _flags = options.custom_flags(flags);
+    }
+    #[cfg(windows)]
+    if matches!(links, FileLinks::Reject) {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT returns the link for handle validation.
+        let _flags = options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Expected a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Mac,
@@ -40,10 +76,38 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
 
+/// Development resources are a sibling of Cargo's target directory. Never
+/// embed a build machine path, or look for source files in the launch directory.
+fn checkout_for_executable(executable: &Path) -> Option<PathBuf> {
+    let parent = executable.parent()?;
+    let profile = if parent.ends_with("deps") || parent.ends_with("examples") {
+        parent.parent()?
+    } else {
+        parent
+    };
+    if !(profile.ends_with("debug") || profile.ends_with("release")) {
+        return None;
+    }
+    let output = profile.parent()?;
+    // Explicit Cargo targets place the target triple before the profile.
+    let target = if output.ends_with("target") {
+        output
+    } else {
+        output.parent().filter(|path| path.ends_with("target"))?
+    };
+    let root = target.parent()?;
+    (root.join("Cargo.toml").is_file()
+        && root.join("src/bin/places-editor.rs").is_file()
+        && root.join("src/engine/paths.rs").is_file())
+    .then(|| root.to_path_buf())
+}
+
 impl PathConfig {
     /// # Errors
     /// Returns an unavailable launch directory or executable path.
     pub fn from_env() -> Result<Self, String> {
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("Cannot locate executable: {error}"))?;
         Ok(Self {
             platform: if cfg!(target_os = "macos") {
                 Platform::Mac
@@ -54,8 +118,8 @@ impl PathConfig {
             },
             cwd: std::env::current_dir()
                 .map_err(|error| format!("Cannot read launch directory: {error}"))?,
-            executable: std::env::current_exe()
-                .map_err(|error| format!("Cannot locate executable: {error}"))?,
+            checkout: checkout_for_executable(&executable),
+            executable,
             asset_override: env_path(ASSET_ROOT_ENV),
             state_override: env_path(STATE_ROOT_ENV),
             config_override: env_path(CONFIG_ROOT_ENV),
@@ -69,7 +133,6 @@ impl PathConfig {
             xdg_data: env_path("XDG_DATA_HOME"),
             xdg_config: env_path("XDG_CONFIG_HOME"),
             xdg_cache: env_path("XDG_CACHE_HOME"),
-            checkout: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         })
     }
 

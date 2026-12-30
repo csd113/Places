@@ -182,7 +182,7 @@ pub(super) fn validate(raw: &Value, level: &LevelDef) -> Result<(), String> {
 
 // Called after the source metadata has been validated. The editor can still
 // edit or save invalid Luau text; only the link must resolve to a project file.
-pub(super) fn linked_scripts(raw: &Value) -> impl Iterator<Item = (usize, &str)> {
+pub fn linked_scripts(raw: &Value) -> impl Iterator<Item = (usize, &str)> {
     records(raw).filter_map(|(index, meta)| {
         if meta.pointer("/settings/enabled").and_then(Value::as_bool) == Some(true) {
             meta.get("script")

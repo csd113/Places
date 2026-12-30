@@ -30,7 +30,7 @@ def package_files():
 
 
 def record_identity(archive, name, verified):
-    """Hash shared records once, streaming large prepared atlases."""
+    """Hash shared records once, streaming large prepared geometry."""
     if name not in verified:
         with archive.open(name) as stream:
             size, digest = hash_stream(stream)
@@ -71,13 +71,14 @@ class BuiltMapTests(unittest.TestCase):
 
     def check_level(self, archive, identity, records, verified):
         manifest = json.loads(archive.read(records['manifest.json']))
-        self.assertEqual(manifest['package_format'], 2, identity)
+        self.assertEqual(manifest['package_format'], 3, identity)
         self.assertRegex(manifest['package_version'], r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
         self.assertTrue(manifest['package_id'], identity)
         self.assertEqual(manifest['places_version'], PLACES_VERSION, identity)
         self.assertEqual(manifest['id'], identity)
         self.assertTrue(manifest['dependencies'], f'{identity} declares dependencies')
-        self.assertEqual({v['lightmap_quality'] for v in manifest['variants']}, {'off', 'full'}, identity)
+        self.assertTrue({'geometry', 'props', 'collision', 'navigation'}.issubset(
+            manifest['required_capabilities']), identity)
         semantics = json.loads(archive.read(records['semantics.json']))
         self.assertEqual(semantics['id'], identity)
         self.assertEqual(semantics['format_version'], 1, identity)
@@ -89,18 +90,9 @@ class BuiltMapTests(unittest.TestCase):
             self.assertEqual(size, entry['bytes'], entry['name'])
             if entry['name'].startswith('blobs/'):
                 self.assertEqual(entry['name'].split('/', 1)[1].split('.', 1)[0], digest)
-        # Every sub-map carries prepared worlds; the player never compiles.
-        for variant in manifest['variants']:
-            for role in ('mesh', 'props', 'lighting', 'collision', 'navigation'):
-                self.assertIn(variant['entries'][role], records, f'{identity} {role}')
-            if variant['lightmap_quality'] != 'off':
-                self.assertFalse(variant.get('lightmap_failure'), identity)
-                self.assertIn(variant['entries']['lightmaps'], records, identity)
-            if 'probes-rgba8' in manifest['required_capabilities']:
-                self.assertTrue(variant['entries']['probes'], f'{identity} probe payload')
-            for payload in variant['entries']['probes']:
-                self.assertEqual(payload['count'], len(payload['cubemaps']), identity)
-                for cubemap in payload['cubemaps']:
-                    self.assertIn(cubemap, records, identity)
-                    self.assertEqual(cubemap.split('/', 1)[1].split('.', 1)[0],
-                                     record_identity(archive, records[cubemap], verified)[0], cubemap)
+        # All rendering presets consume the same prepared world.
+        roles = {entry['name']: entry['role'] for entry in manifest['entries']}
+        for role in ('mesh', 'props', 'collision', 'navigation'):
+            name = manifest['world'][role]
+            self.assertIn(name, records, f'{identity} {role}')
+            self.assertEqual(roles[name], role, f'{identity} {name}')

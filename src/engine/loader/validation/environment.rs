@@ -372,11 +372,10 @@ pub(super) fn validate_element_limits(level: &LevelDef) -> Result<(), String> {
             crate::engine::level::MAX_LEVEL_ROOMS
         ));
     }
-    if u64::try_from(level.walls.len()).unwrap_or(u64::MAX) > crate::engine::level::MAX_LEVEL_WALLS
-    {
+    let wall_count = level.walls.len().saturating_add(level.wall_segments.len());
+    if u64::try_from(wall_count).unwrap_or(u64::MAX) > crate::engine::level::MAX_LEVEL_WALLS {
         return Err(format!(
-            "Level contains too many walls: {} (limit: {})",
-            level.walls.len(),
+            "Level contains too many walls: {wall_count} (limit: {})",
             crate::engine::level::MAX_LEVEL_WALLS
         ));
     }

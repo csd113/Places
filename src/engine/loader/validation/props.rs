@@ -1,6 +1,6 @@
 //! Static prop options and explicit rigid-body authoring.
 
-use crate::engine::level::{ComponentDef, LevelDef};
+use crate::engine::level::{AnimatedDoorBox, ComponentDef, LevelDef};
 
 /// Placed prop ids, transforms and sizes.
 pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
@@ -57,14 +57,8 @@ pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
                 || door.boxes.len() > 32
                 || door.boxes.iter().any(|shape| {
                     shape.node.trim().is_empty()
-                        || shape
-                            .center
-                            .iter()
-                            .any(|v| !v.is_finite() || v.abs() > 32.0)
-                        || shape
-                            .size
-                            .iter()
-                            .any(|v| !v.is_finite() || *v <= 0.0 || *v > 32.0)
+                        || !shape.center.into_iter().all(AnimatedDoorBox::allows_center)
+                        || !shape.size.into_iter().all(AnimatedDoorBox::allows_size)
                 })
             {
                 return Err(format!(

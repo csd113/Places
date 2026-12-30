@@ -101,7 +101,7 @@ impl FrameLoop<'_> {
             },
             // A network world can keep simulating behind the local pause menu.
             // Presentation, including the score clock, follows the local player.
-            !self.gameplay_active(),
+            !self.gameplay_active() || self.prop_hunt_concealed(),
             self.items.world.simulation_state().time_scale,
             AudioSettings {
                 spatial_mode: self.settings.spatial_audio,
@@ -110,7 +110,7 @@ impl FrameLoop<'_> {
                 ambient_volume: self.settings.ambient_volume,
                 prop_sound_volume: self.settings.prop_sound_volume,
                 music_volume: self.settings.music_volume,
-                muted: self.settings.muted,
+                muted: self.settings.muted || self.prop_hunt_concealed(),
             },
         );
     }
@@ -210,7 +210,7 @@ impl FrameLoop<'_> {
                 AudioBus::Effects,
             );
         }
-        let active = self.gameplay_active();
+        let active = self.gameplay_active() && !self.prop_hunt_concealed();
         self.audio
             .world
             .update_elevator_ride(self.game, active, &mut self.audio.system);

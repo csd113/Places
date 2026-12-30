@@ -9,7 +9,15 @@ use crate::engine::{
     props::PropAssets,
 };
 use glam::Vec3;
-pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn check(
+    level: &LevelDef,
+    report: &mut SafetyReport,
+    cancel: &AtomicBool,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+) {
     if !level
         .props
         .iter()
@@ -17,9 +25,7 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
     {
         return;
     }
-    let catalog = PropCatalog::load_default();
-    let mut assets = PropAssets::load_default();
-    let mut world = scenery(level, &catalog, &mut assets, report);
+    let mut world = scenery(level, catalog, assets, report, cancel);
     let surfaces = LevelSurfaces::new(level);
     let mut admitted = Vec::new();
     for (index, prop) in level
@@ -28,6 +34,9 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
         .enumerate()
         .filter(|(_, p)| p.is_physics_movable())
     {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let key = u64::try_from(index).unwrap_or(u64::MAX);
         let position = Vec3::new(
             prop.x,
@@ -70,6 +79,9 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
         }
     }
     for (index, key, position) in admitted {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(depth) = world
             .body_penetration_depth(key)
             .filter(|depth| *depth > 0.002)
@@ -84,6 +96,7 @@ fn scenery(
     catalog: &PropCatalog,
     assets: &mut PropAssets,
     report: &mut SafetyReport,
+    cancel: &AtomicBool,
 ) -> ItemWorld {
     let mut world = ItemWorld::from_level(level, &level.item_collision_aabbs());
     let surfaces = LevelSurfaces::new(level);
@@ -92,6 +105,9 @@ fn scenery(
         .iter()
         .filter(|prop| prop.has_fixed_physics_shape())
     {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let result = (|| {
             let path = catalog.get(&prop.model).model.ok_or("No fixed model")?;
             let asset = assets.resolve(&path)?;

@@ -2,7 +2,7 @@
 use super::{
     App,
     actions::Popup,
-    document::{Document, ObjectId},
+    document::{Document, EditRevision, ObjectHandle, ObjectId},
     ui::{self, Action, Hit, Paint},
 };
 use sdl3::{event::Event, keyboard::Keycode};
@@ -41,6 +41,8 @@ pub(super) struct Draft {
     pub root: std::path::PathBuf,
     pub level: String,
     pub owner: Option<ObjectId>,
+    expected: EditRevision,
+    handle: Option<ObjectHandle>,
     pub event: usize,
     pub kind: usize,
     actor: String,
@@ -53,14 +55,39 @@ pub(super) struct Draft {
     active: Option<usize>,
     picker: Option<(Command, Vec<String>)>,
     page: usize,
-    preview: Option<String>,
+    preview: Option<Vec<String>>,
 }
+pub(super) const FIELDS: [(&str, &str); 11] = [
+    ("message", "Message"),
+    ("duration", "Duration / memory seconds"),
+    ("radius", "Search radius (m)"),
+    ("task-key", "Task key (same key cancels)"),
+    ("approach-x", "Approach X (m)"),
+    ("approach-y", "Approach Y (m)"),
+    ("approach-z", "Approach Z (m)"),
+    ("contact-x", "Contact X (m)"),
+    ("contact-y", "Contact Y (m)"),
+    ("contact-z", "Contact Z (m)"),
+    ("yaw", "Facing yaw (degrees)"),
+];
+
 impl Draft {
+    pub(super) fn field_info(&self, index: usize) -> Option<ui::FieldInfo> {
+        let (_, label) = *FIELDS.get(index)?;
+        let role = if matches!(index, 0 | 3) {
+            "text"
+        } else {
+            "number"
+        };
+        Some(ui::FieldInfo::new(label, role, self.values.get(index)?))
+    }
     fn new(doc: &Document, owner: Option<ObjectId>) -> Self {
         Self {
             root: doc.root().to_path_buf(),
             level: doc.level_id().into(),
             owner,
+            expected: doc.revision(),
+            handle: owner.and_then(|id| doc.handle(id)),
             event: 0,
             kind: 0,
             actor: String::new(),
@@ -88,6 +115,47 @@ impl Draft {
             preview: None,
         }
     }
+    fn reopen(&mut self, doc: &Document, owner: Option<ObjectId>) {
+        self.picker = None;
+        self.preview = None;
+        self.active = None;
+        self.expected = doc.revision();
+        self.owner = owner;
+        self.handle = owner.and_then(|id| doc.handle(id));
+    }
+
+    fn check_owner(&self, app: &App) -> Result<(), String> {
+        if self.event == 0 {
+            return Ok(());
+        }
+        let owner = self
+            .owner
+            .ok_or("Select the event owner and reopen the template.")?;
+        let doc = app.document.as_ref().ok_or("Open a project first")?;
+        if app.selected != Some(owner) || self.handle.is_none() || doc.handle(owner) != self.handle
+        {
+            return Err("The selected event owner changed. Reopen the template.".into());
+        }
+        if !app.editable(owner) {
+            return Err("Show and unlock this event owner before linking.".into());
+        }
+        match (self.event, owner) {
+            (1, ObjectId::Prop(_) | ObjectId::Door(_)) | (2 | 3, ObjectId::Trigger(_)) => Ok(()),
+            _ => Err("Select a prop or door for Interact, or a trigger for Enter / Exit.".into()),
+        }
+    }
+
+    fn page_count(&self) -> usize {
+        self.preview.as_ref().map_or_else(
+            || {
+                self.picker
+                    .as_ref()
+                    .map_or(0, |(_, choices)| choices.len().div_ceil(8))
+            },
+            |lines| lines.len().div_ceil(PREVIEW_ROWS),
+        )
+    }
+
     fn destination(&self, doc: &Document) -> Result<Value, String> {
         let mut value = destination(doc, &self.target)?;
         let mut coordinates = Vec::new();
@@ -132,7 +200,9 @@ impl Draft {
             Command::Item => self.item = value,
             Command::Target => {
                 self.target = value;
-                if let Ok(point) = destination(doc, &self.target) {
+                if matches!(self.kind, 4 | 6)
+                    && let Ok(point) = destination(doc, &self.target)
+                {
                     for (coordinate_index, coordinate) in point
                         .get("approach")
                         .and_then(Value::as_array)
@@ -232,13 +302,13 @@ impl Draft {
                     .iter()
                     .position(|id| id == &self.item)
                     .ok_or("Choose an existing movable item")?;
-                if doc
-                    .level()
-                    .props
-                    .get(index)
-                    .is_none_or(|prop| prop.physics.is_none())
-                {
-                    return Err("Fetch item needs an authored physics body".into());
+                if doc.level().props.get(index).is_none_or(|prop| {
+                    !prop
+                        .physics
+                        .as_ref()
+                        .is_some_and(crate::engine::physics::PhysicsDef::allows_npc_carry)
+                }) {
+                    return Err("Fetch needs a dynamic pickup or NPC-only body".into());
                 }
             }
             let request = json!({"key":self.values.get(3).ok_or("Missing task key")?,"priority":60_u8,"definition":definition});
@@ -260,7 +330,7 @@ impl Draft {
             "handle_event"
         };
         Ok(format!(
-            "--!strict\n-- Generated event template. Edit freely; another generation creates a new file.\n-- Host effects are atomic per call. Shared AI retains physical interaction and budgets.\nreturn {{\n    {handler} = function(api, event)\n{body}\n    end,\n}}\n"
+            "--!strict\n-- Generated event template. Edit freely; another generation creates a new file.\n-- Host effects are atomic per call. Shared AI retains physical interaction and budgets.\nreturn {{\n    checkpoint_state = function() return {{}} end,\n    restore_state = function(state) end,\n    {handler} = function(api, event)\n{body}\n    end,\n}}\n"
         ))
     }
     fn simple_body(
@@ -373,6 +443,11 @@ impl App {
         let Action::Template(command) = action else {
             return Ok(false);
         };
+        if matches!(command, Command::Create | Command::Preview)
+            && let Some(draft) = self.template.as_ref()
+        {
+            draft.check_owner(self)?;
+        }
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         if command == Command::Open {
             if self
@@ -383,14 +458,19 @@ impl App {
                 self.template = Some(Draft::new(doc, self.selected));
             }
             if let Some(draft) = &mut self.template {
-                draft.owner = self.selected;
+                draft.reopen(doc, self.selected);
             }
             self.popup = Some(Popup::Template);
             return Ok(true);
         }
         let draft = self.template.as_mut().ok_or("Open Event templates first")?;
+        if doc.revision() != draft.expected {
+            return Err("Scene changed. Reopen the template before choosing or creating.".into());
+        }
         draft.active = None;
-        draft.preview = None;
+        if !matches!(command, Command::Page(_)) {
+            draft.preview = None;
+        }
         match command {
             Command::Open => {}
             Command::Event => {
@@ -401,6 +481,8 @@ impl App {
                     .unwrap_or(0);
             }
             Command::Kind => {
+                draft.contacts = false;
+                draft.target.clear();
                 draft.kind = draft
                     .kind
                     .saturating_add(1)
@@ -411,7 +493,7 @@ impl App {
             Command::Once => draft.once = !draft.once,
             Command::Contacts => draft.contacts = !draft.contacts,
             Command::Actor | Command::Item | Command::Target | Command::Location => {
-                let choices = picker_choices(doc, command);
+                let choices = picker_choices(doc, command, draft.kind)?;
                 draft.picker = Some((command, choices));
                 draft.page = 0;
             }
@@ -419,24 +501,30 @@ impl App {
                 draft.pick(doc, index)?;
             }
             Command::Page(forward) => {
-                let maximum = draft
-                    .picker
-                    .as_ref()
-                    .map_or(0, |(_, values)| values.len().saturating_sub(1) / 8);
+                let maximum = draft.page_count().saturating_sub(1);
                 draft.page = if forward {
                     draft.page.saturating_add(1).min(maximum)
                 } else {
                     draft.page.saturating_sub(1)
                 };
             }
-            Command::Preview => draft.preview = Some(draft.source(doc)?),
+            Command::Preview => {
+                draft.preview = Some(preview_lines(&draft.source(doc)?));
+                draft.page = 0;
+            }
             Command::Create => {
                 if self.compile.is_some() {
                     return Err("Finish the build before creating a script".into());
                 }
                 let source = draft.source(doc)?;
                 let event = EVENTS.get(draft.event).ok_or("Missing event")?;
-                let path = doc.create_event_template(&source, draft.owner, event, draft.once)?;
+                let path = doc.create_event_template(
+                    &source,
+                    draft.owner,
+                    event,
+                    draft.once,
+                    draft.kind >= 3,
+                )?;
                 self.popup = Some(Popup::ScriptEdit {
                     path,
                     cursor: 0,
@@ -499,15 +587,71 @@ impl App {
                 let _removed = value.pop();
             }
             Event::KeyDown {
-                keycode: Some(Keycode::Return | Keycode::Tab),
+                keycode: Some(Keycode::Return),
                 ..
             } => draft.active = None,
+            Event::KeyDown {
+                keycode: Some(Keycode::Tab),
+                ..
+            } => {
+                draft.active = None;
+                return false;
+            }
             Event::MouseButtonUp { .. } => return false,
             _ => {}
         }
         true
     }
 }
+const PREVIEW_ROWS: usize = 20;
+
+fn preview_lines(source: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in source.lines() {
+        let mut part = String::new();
+        for character in line.chars() {
+            if part.len() >= 100 {
+                lines.push(std::mem::take(&mut part));
+            }
+            part.push(character);
+        }
+        lines.push(part);
+    }
+    lines
+}
+
+fn pagination(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    let pages = draft.page_count();
+    for (x, label, next, enabled) in [
+        (8.0, "Previous", false, draft.page > 0),
+        (90.0, "Next", true, draft.page.saturating_add(1) < pages),
+    ] {
+        ui::button(
+            v,
+            hits,
+            [x, 214.0, 76.0, 14.0],
+            label,
+            Action::Template(Command::Page(next)),
+            enabled,
+        );
+    }
+    ui::text(
+        v,
+        &format!("{} / {pages}", draft.page.saturating_add(1)),
+        174.0,
+        217.0,
+        ui::INK,
+        22,
+    );
+    ui::popup_button(
+        v,
+        hits,
+        [282.0, 214.0, 188.0, 14.0],
+        "Back to event form",
+        Action::Template(Command::Open),
+    );
+}
+
 pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(
         v,
@@ -533,7 +677,12 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         return;
     };
     if let Some(source) = &draft.preview {
-        for (index, line) in source.lines().take(22).enumerate() {
+        for (index, line) in source
+            .iter()
+            .skip(draft.page.saturating_mul(PREVIEW_ROWS))
+            .take(PREVIEW_ROWS)
+            .enumerate()
+        {
             ui::text(
                 v,
                 line,
@@ -543,9 +692,10 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 130,
             );
         }
+        pagination(draft, v, hits);
         ui::text(
             v,
-            "Esc returns to the form. Creation never replaces an existing source.",
+            "Creation always writes a new source. Long lines wrap in this preview.",
             8.0_f32,
             229.0_f32,
             ui::MUTED,
@@ -573,20 +723,12 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 Action::Template(Command::Pick(index)),
             );
         }
-        for (x, label, next) in [(8.0_f32, "Previous", false), (90.0_f32, "Next", true)] {
-            ui::popup_button(
-                v,
-                hits,
-                [x, 216.0_f32, 76.0_f32, 12.0_f32],
-                label,
-                Action::Template(Command::Page(next)),
-            );
-        }
+        pagination(draft, v, hits);
         return;
     }
-    draw_form(draft, v, hits);
+    draw_form(app, draft, v, hits);
 }
-fn draw_form(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+fn draw_form(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let event = EVENTS.get(draft.event).copied().unwrap_or("?");
     let kind = KINDS.get(draft.kind).copied().unwrap_or("?");
     for (index, (label, value, command)) in [
@@ -604,28 +746,48 @@ fn draw_form(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     .into_iter()
     .enumerate()
     {
+        let visible = match command {
+            Command::Actor => draft.kind >= 3,
+            Command::Item => draft.kind == 4,
+            Command::Target => matches!(draft.kind, 1 | 2 | 4 | 6),
+            Command::Location => draft.kind == 3,
+            Command::Kind | Command::Event => true,
+            Command::Open
+            | Command::Pick(_)
+            | Command::Page(_)
+            | Command::Field(_)
+            | Command::Once
+            | Command::Create
+            | Command::Preview
+            | Command::Contacts => false,
+        };
+        if !visible {
+            continue;
+        }
         let y = f32::from(u16::try_from(index).unwrap_or(0)).mul_add(23.0_f32, 64.0_f32);
         ui::text(v, label, 8.0_f32, y + 4.0_f32, ui::MUTED, 20);
         ui::popup_button(
             v,
             hits,
             [52.0_f32, y, 185.0_f32, 18.0_f32],
-            &value,
+            if value.is_empty() { "Choose >" } else { &value },
             Action::Template(command),
         );
     }
     draw_options(draft, v, hits);
-    ui::popup_button(
-        v,
-        hits,
-        [250.0_f32, 187.0_f32, 220.0_f32, 13.0_f32],
-        if draft.once {
-            "Event: once per run"
-        } else {
-            "Event: repeat (0.5s cooldown)"
-        },
-        Action::Template(Command::Once),
-    );
+    if draft.event != 0 {
+        ui::popup_button(
+            v,
+            hits,
+            [250.0_f32, 187.0_f32, 220.0_f32, 13.0_f32],
+            if draft.once {
+                "Event: once per run"
+            } else {
+                "Event: repeat"
+            },
+            Action::Template(Command::Once),
+        );
+    }
     for (x, label, command) in [
         (8.0_f32, "Preview source", Command::Preview),
         (250.0_f32, "Create new + link event", Command::Create),
@@ -638,84 +800,109 @@ fn draw_form(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             Action::Template(command),
         );
     }
-    ui::text(
-        v,
-        &format!(
-            "Event owner: {:?}. Non-start events use the selected object.",
-            draft.owner
-        ),
-        8.0_f32,
-        231.0_f32,
-        ui::MUTED,
-        130,
-    );
+    let owner = if draft.event == 0 {
+        "Runs when the map starts. No event owner required.".into()
+    } else if let Err(reason) = draft.check_owner(app) {
+        reason
+    } else {
+        let label = app
+            .document
+            .as_ref()
+            .and_then(|doc| {
+                doc.objects()
+                    .iter()
+                    .find(|entry| Some(entry.id) == draft.owner)
+            })
+            .map_or("Selected object", |entry| entry.label.as_str());
+        format!("Event owner: {label}")
+    };
+    ui::text_px(v, &owner, 8.0, 231.0, ui::MUTED, 460.0);
 }
 
-fn picker_choices(doc: &Document, command: Command) -> Vec<String> {
-    let mut choices = doc.level().prop_instance_ids();
-    if command == Command::Actor {
-        choices.retain(|id| {
-            doc.level()
-                .prop_instance_ids()
-                .iter()
-                .position(|p| p == id)
-                .and_then(|i| doc.level().props.get(i))
-                .is_some_and(|p| {
-                    p.components
-                        .iter()
-                        .any(|c| matches!(c, crate::engine::level::ComponentDef::Ai(_)))
+fn picker_choices(doc: &Document, command: Command, kind: usize) -> Result<Vec<String>, String> {
+    let level = doc.level();
+    let props = || level.props.iter().zip(level.prop_instance_ids());
+    let (choices, reason): (Vec<_>, _) = if command == Command::Actor {
+        (
+            props()
+                .filter(|(prop, _)| {
+                    prop.components.iter().any(|component| {
+                        matches!(component, crate::engine::level::ComponentDef::Ai(_))
+                    })
                 })
-        });
-    }
-    if command == Command::Target {
-        choices.extend(doc.level().door_instance_ids());
-        choices.extend(
-            doc.level()
-                .sound_emitters
+                .map(|(_, id)| id)
+                .collect(),
+            "Add an AI component to an actor before choosing an NPC.",
+        )
+    } else if command == Command::Item {
+        (
+            props()
+                .filter(|(prop, _)| {
+                    prop.physics
+                        .as_ref()
+                        .is_some_and(crate::engine::physics::PhysicsDef::allows_npc_carry)
+                })
+                .map(|(_, id)| id)
+                .collect(),
+            "Fetch needs a dynamic pickup or an NPC-only body. Set it in Physics & placement.",
+        )
+    } else if command == Command::Location {
+        (
+            level
+                .rooms
                 .iter()
-                .map(|sound| sound.id.clone()),
-        );
+                .enumerate()
+                .map(|(i, r)| format!("Room {} / floor {:.2} m", i.saturating_add(1), r.floor_y))
+                .collect(),
+            "Create a room to investigate.",
+        )
+    } else {
+        match kind {
+            1 => (level.door_instance_ids(), "Place a door first."),
+            2 => (
+                level
+                    .sound_emitters
+                    .iter()
+                    .map(|sound| sound.id.clone())
+                    .collect(),
+                "Place a sound emitter first.",
+            ),
+            4 | 6 => (
+                level
+                    .prop_instance_ids()
+                    .into_iter()
+                    .chain(level.door_instance_ids())
+                    .collect(),
+                "Place a delivery or interaction target first.",
+            ),
+            _ => return Err("Select a response that uses a target first.".into()),
+        }
+    };
+    if choices.is_empty() {
+        return Err(reason.into());
     }
-    if command == Command::Location {
-        choices = doc
-            .level()
-            .rooms
-            .iter()
-            .enumerate()
-            .map(|(i, r)| format!("Room{} / Floor Y {:.2}", i.saturating_add(1), r.floor_y))
-            .collect();
-    }
-
-    choices
+    Ok(choices)
 }
 
 fn draw_options(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    let labels: &[&str] = if draft.contacts {
-        &[
-            "Approach X",
-            "Approach Y",
-            "Approach Z",
-            "Contact X",
-            "Contact Y",
-            "Contact Z",
-        ]
+    let indices: &[usize] = if draft.contacts {
+        &[4, 5, 6, 7, 8, 9]
     } else {
-        &[
-            "Message",
-            "Duration / memory seconds",
-            "Search radius m",
-            "Task key (same key cancels)",
-            "Facing yaw (degrees)",
-        ]
+        &[0, 1, 2, 3, 10]
     };
-    for (slot, label) in labels.iter().enumerate() {
-        let index = if draft.contacts {
-            slot.saturating_add(4)
-        } else if slot == 4 {
-            10
-        } else {
-            slot
+    for (slot, &index) in indices.iter().enumerate() {
+        let Some(&(_, label)) = FIELDS.get(index) else {
+            continue;
         };
+        if !match index {
+            0 => draft.kind == 0,
+            1 => matches!(draft.kind, 3 | 5),
+            2 => draft.kind == 3,
+            3 => draft.kind >= 3,
+            _ => matches!(draft.kind, 4 | 6),
+        } {
+            continue;
+        }
         let y = f32::from(u16::try_from(slot).unwrap_or(0))
             .mul_add(if draft.contacts { 18.0 } else { 22.0 }, 64.0);
         ui::text(v, label, 250.0, y, ui::MUTED, 62);
@@ -726,6 +913,9 @@ fn draw_options(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             draft.values.get(index).map_or("", String::as_str),
             Action::Template(Command::Field(index)),
         );
+    }
+    if !matches!(draft.kind, 4 | 6) {
+        return;
     }
     ui::popup_button(
         v,

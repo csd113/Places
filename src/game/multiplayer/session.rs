@@ -5,6 +5,7 @@ use super::discovery::Incoming;
 use super::horde::Scene;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
 use super::play::{ChatText, Colours, Peer, PeerPose, PeerVisit, Pose};
+use super::prop_hunt;
 use super::protocol::LocalGame;
 use super::scene::{LevelScene, SceneUpdate, Scenes};
 use super::shared_world::{Intent, WorldFrame};
@@ -65,6 +66,11 @@ pub(in crate::game) enum Command {
     HordeIntent {
         member: String,
         intent: super::horde::Intent,
+    },
+    HuntUse {
+        member: String,
+        intent: prop_hunt::Intent,
+        pose: Pose,
     },
 }
 
@@ -128,6 +134,12 @@ pub(in crate::game) enum SessionEvent {
         epoch: u32,
         intent: super::horde::Intent,
     },
+    HuntUse {
+        member: String,
+        epoch: u32,
+        intent: prop_hunt::Intent,
+        pose: PeerPose,
+    },
     Ended(Result<EndReason, String>),
 }
 
@@ -142,6 +154,7 @@ pub(in crate::game) struct Session {
     poses: Arc<active::Poses>,
     waves: Arc<Mailbox>,
     horde_scenes: Arc<Scenes<Scene>>,
+    hunt_scenes: Arc<Scenes<prop_hunt::Snapshot>>,
     level_scenes: Arc<Scenes<LevelScene>>,
     cancelled: Arc<AtomicBool>,
     leave_requested: Arc<AtomicBool>,
@@ -190,6 +203,7 @@ impl Session {
         let poses = Arc::new(active::Poses::default());
         let waves = Arc::new(Mailbox::default());
         let horde_scenes = Arc::new(Scenes::default());
+        let hunt_scenes = Arc::new(Scenes::default());
         let level_scenes = Arc::new(Scenes::default());
         let outcome = Arc::new(Mutex::new(None));
         let pending_events = Arc::new(Mutex::new(PendingEvents::default()));
@@ -200,6 +214,7 @@ impl Session {
             poses: Arc::clone(&poses),
             waves: Arc::clone(&waves),
             horde_scenes: Arc::clone(&horde_scenes),
+            hunt_scenes: Arc::clone(&hunt_scenes),
             level_scenes: Arc::clone(&level_scenes),
             updates,
             world_updates,
@@ -231,6 +246,7 @@ impl Session {
             poses,
             waves,
             horde_scenes,
+            hunt_scenes,
             level_scenes,
             cancelled,
             leave_requested,
@@ -316,6 +332,38 @@ impl Session {
             scene,
         } = self.horde_scenes.incoming.lock().ok()?.take()?;
         Some((member, epoch, *scene))
+    }
+
+    pub(in crate::game) fn share_hunt(
+        &self,
+        member: &str,
+        epoch: u32,
+        snapshot: prop_hunt::Snapshot,
+    ) {
+        if self.role == Role::Host
+            && !self.stopping
+            && let Ok(mut slot) = self.hunt_scenes.outgoing.lock()
+        {
+            *slot = Some(SceneUpdate {
+                member: member.into(),
+                epoch,
+                host_epoch: 0,
+                scene: Box::new(snapshot),
+            });
+        }
+    }
+
+    pub(in crate::game) fn take_hunt(&self) -> Option<(String, u32, u32, prop_hunt::Snapshot)> {
+        if self.stopping {
+            return None;
+        }
+        let SceneUpdate {
+            member,
+            epoch,
+            host_epoch,
+            scene,
+        } = self.hunt_scenes.incoming.lock().ok()?.take()?;
+        Some((member, epoch, host_epoch, *scene))
     }
 
     pub(in crate::game) fn share_scene(&self, member: String, epoch: u32, scene: LevelScene) {
@@ -433,6 +481,7 @@ struct Worker {
     poses: Arc<active::Poses>,
     waves: Arc<Mailbox>,
     horde_scenes: Arc<Scenes<Scene>>,
+    hunt_scenes: Arc<Scenes<prop_hunt::Snapshot>>,
     level_scenes: Arc<Scenes<LevelScene>>,
     updates: mpsc::SyncSender<SessionEvent>,
     world_updates: mpsc::SyncSender<SessionEvent>,

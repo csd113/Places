@@ -17,6 +17,19 @@ pub(super) struct VolumeGuide {
     pub color: [f32; 4],
 }
 
+pub(super) fn ladder_volumes(level: &LevelDef) -> impl Iterator<Item = VolumeGuide> + '_ {
+    level.ladders.iter().map(|ladder| {
+        let (x0, x1, z0, z1) = ladder.bounds();
+        VolumeGuide {
+            bounds: Aabb {
+                min: [x0, ladder.bottom_y, z0],
+                max: [x1, ladder.top_y, z1],
+            },
+            color: [0.42, 0.82, 1.0, 0.055],
+        }
+    })
+}
+
 pub(super) struct HordeGuide {
     feet: Vec3,
     window: Option<Vec3>,
@@ -172,9 +185,15 @@ pub(super) struct Guides {
 }
 
 impl Guides {
-    pub const fn new(matrix: Mat4, size: DrawableSize, viewport: [f32; 4]) -> Self {
+    pub fn new(
+        matrix: Mat4,
+        size: DrawableSize,
+        viewport: [f32; 4],
+        mut vertices: Vec<Vertex>,
+    ) -> Self {
+        vertices.clear();
         Self {
-            vertices: Vec::new(),
+            vertices,
             matrix,
             size,
             viewport,
@@ -306,7 +325,7 @@ impl Guides {
     pub fn wall_ends(&mut self, handles: &[[f32; 3]; 2]) {
         for (i, p) in handles.iter().enumerate() {
             if let Some([x, y]) = self.project(Vec3::from_array(*p)) {
-                let mut paint = Paint::Draw(&mut self.vertices);
+                let mut paint = Paint(&mut self.vertices);
                 crate::editor::ui::rect(
                     &mut paint,
                     [x - 3.0, y - 3.0, 6.0, 6.0],
@@ -344,7 +363,7 @@ impl Guides {
         for handle in handles {
             if let Some([x, y]) = self.project(Vec3::from_array(*handle)) {
                 crate::editor::ui::rect(
-                    &mut Paint::Draw(&mut self.vertices),
+                    &mut Paint(&mut self.vertices),
                     [x - 2.5, y - 2.5, 5.0, 5.0],
                     [1.0, 0.74, 0.2, 1.0],
                 );
@@ -368,6 +387,17 @@ impl Guides {
 
     pub fn selection(&mut self, bounds: Aabb) {
         self.box_lines(bounds, [1.0, 0.74, 0.2, 1.0]);
+        self.selection_axes(bounds);
+    }
+
+    pub fn wall_selection(&mut self, bounds: Aabb, corners: &[Vec2; 4]) {
+        let base = corners.map(|p| Vec3::new(p.x, bounds.min[1], p.y));
+        let top = corners.map(|p| Vec3::new(p.x, bounds.max[1], p.y));
+        self.outline(base, top, [1.0, 0.74, 0.2, 1.0]);
+        self.selection_axes(bounds);
+    }
+
+    fn selection_axes(&mut self, bounds: Aabb) {
         let centre = Vec3::from_array(bounds.centre());
         for (axis, color) in [Vec3::X, Vec3::Y, Vec3::Z]
             .into_iter()
@@ -544,6 +574,37 @@ impl Guides {
         clippy::arithmetic_side_effects,
         reason = "The viewport marker uses world-space floating point vector offsets."
     )]
+    pub fn player_start(&mut self, eye: Vec3, yaw: f32) {
+        use crate::engine::collision::PLAYER_RADIUS;
+        let color = [0.43, 1.0, 0.78, 0.9];
+        let feet = eye - Vec3::Y * (crate::game::EYE_HEIGHT - 0.025);
+        let forward = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+        let side = forward.cross(Vec3::Y);
+        let point = |segment: u8| {
+            let angle = f32::from(segment) * std::f32::consts::TAU / 24.0;
+            feet + PLAYER_RADIUS * (forward * angle.cos() + side * angle.sin())
+        };
+        for segment in 0..24_u8 {
+            self.line(point(segment), point(segment.saturating_add(1)), color, 1.6);
+        }
+        let arrow = feet + forward * 0.95;
+        self.line(feet, arrow, color, 2.6);
+        for side_offset in [-0.2, 0.2] {
+            self.line(
+                arrow,
+                arrow - forward * 0.28 + side * side_offset,
+                color,
+                2.6,
+            );
+        }
+        self.line(feet, eye, [0.43, 1.0, 0.78, 0.48], 1.4);
+        self.line(eye, eye + forward * 0.3, color, 1.8);
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "The viewport marker uses world-space floating point vector offsets."
+    )]
     pub fn horde_spawn(&mut self, guide: &HordeGuide) {
         let color = if guide.window.is_some() {
             [0.85, 0.57, 1.0, 1.0]
@@ -571,6 +632,43 @@ impl Guides {
             self.line(start, window, color, 1.5);
             self.line(base + wing, window, color, 1.5);
             self.line(base - wing, window, color, 1.5);
+        }
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Arrowheads and contact markers use finite world-space vector offsets."
+    )]
+    pub fn ascent(&mut self, guide: &super::AscentGuide) {
+        let [entry, base, top, exit] = guide.path;
+        let route = [1.0, 0.92, 0.38, 1.0];
+        let warning = [1.0, 0.34, 0.24, 1.0];
+        self.line(entry, base, route, 1.7);
+        self.line(base, top, route, 1.7);
+        self.line(top, exit, route, 1.7);
+        let forward = (exit - top).normalize_or_zero();
+        let side = forward.cross(Vec3::Y);
+        for sign in [-1.0_f32, 1.0] {
+            self.line(
+                exit,
+                exit - forward * 0.24 + side * (0.15 * sign),
+                route,
+                2.0,
+            );
+        }
+        for (point, attached) in [entry, exit].into_iter().zip(guide.attached) {
+            let color = if attached {
+                [0.32, 1.0, 0.7, 1.0]
+            } else {
+                warning
+            };
+            self.line(point - side * 0.26, point + side * 0.26, color, 2.0);
+            self.line(point, point + Vec3::Y * 0.32, color, 1.7);
+        }
+        if let Some(point) = guide.obstruction {
+            let head = point + Vec3::Y * crate::engine::collision::PLAYER_HEIGHT;
+            self.line(point, head, warning, 2.0);
+            self.line(head - side * 0.24, head + side * 0.24, warning, 2.0);
         }
     }
 
@@ -608,6 +706,10 @@ impl Guides {
             Vec3::new(x1, y1, z1),
             Vec3::new(x0, y1, z1),
         ];
+        self.outline(bottom, top, color);
+    }
+
+    fn outline(&mut self, bottom: [Vec3; 4], top: [Vec3; 4], color: [f32; 4]) {
         for ring in [bottom, top] {
             for (start, end) in ring
                 .into_iter()

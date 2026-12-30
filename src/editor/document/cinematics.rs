@@ -1,34 +1,8 @@
 //! Atomic cinematic resource and exact helper-event wiring edits.
-use super::{Document, ObjectId, objects};
+use super::{Document, EditRevision, ObjectId, PreparedEdit, objects};
 use serde_json::{Value, json};
 
 impl Document {
-    pub(crate) fn apply_cinematic(
-        &mut self,
-        expected: &Value,
-        original: Option<&str>,
-        sequence: &Value,
-        owner: ObjectId,
-        destination: Option<&str>,
-        once: bool,
-    ) -> Result<(), String> {
-        let raw = self.cinematic_edit(expected, original, sequence, owner, destination, once)?;
-        self.accept_edit(raw)
-    }
-
-    pub(crate) fn preview_cinematic(
-        &self,
-        expected: &Value,
-        original: Option<&str>,
-        sequence: &Value,
-        owner: ObjectId,
-        destination: Option<&str>,
-        once: bool,
-    ) -> Result<(), String> {
-        let raw = self.cinematic_edit(expected, original, sequence, owner, destination, once)?;
-        self.validated_preview(raw).map(|_| ())
-    }
-
     /// The ordinary controller owns either player entry or explicit interaction.
     pub(crate) fn cinematic_controller(&self, owner: ObjectId) -> Option<(String, &'static str)> {
         if let ObjectId::Trigger(index) = owner {
@@ -60,16 +34,16 @@ impl Document {
         None
     }
 
-    fn cinematic_edit(
+    pub(in crate::editor) fn prepare_cinematic(
         &self,
-        expected: &Value,
+        expected: EditRevision,
         original: Option<&str>,
         sequence: &Value,
-        owner: ObjectId,
+        controller: Option<ObjectId>,
         destination: Option<&str>,
         once: bool,
-    ) -> Result<Value, String> {
-        if self.raw() != expected {
+    ) -> Result<PreparedEdit, String> {
+        if self.revision() != expected {
             return Err(
                 "Scene changed. Select the saved sequence again (or New); nothing was applied."
                     .into(),
@@ -81,10 +55,8 @@ impl Document {
         if original.is_some_and(|old| old != id) {
             return Err("Existing cinematic IDs are stable and cannot be renamed".into());
         }
-        let (owner_id, event) = self
-            .cinematic_controller(owner)
-            .ok_or("Choose a player trigger or an enabled interactable prop as controller")?;
-        let previous = value_at(expected, "/sequences")
+        check_cues(self, sequence)?;
+        let previous = value_at(self.raw(), "/sequences")
             .as_array()
             .and_then(|rows| {
                 rows.iter()
@@ -95,40 +67,42 @@ impl Document {
             return Err("Sequence no longer exists".into());
         }
         let managed = value_at(previous, "/editor_cinematic/owner").as_str();
+        let mut raw = self.raw().clone();
+        let Some(owner) = controller else {
+            if managed.is_some() || original.is_none() || destination.is_some() {
+                return Err(
+                    "Choose a player trigger or an enabled interactable prop as controller".into(),
+                );
+            }
+            // A hand-authored sequence can already be launched from Events.
+            // Editing a camera cue must not install another start binding.
+            let existing = raw
+                .get_mut("sequences")
+                .and_then(Value::as_array_mut)
+                .and_then(|rows| {
+                    rows.iter_mut()
+                        .find(|row| value_at(row, "/id").as_str() == Some(id))
+                })
+                .ok_or("Sequence no longer exists")?;
+            existing.clone_from(sequence);
+            return self.prepare_candidate(raw);
+        };
+        let (owner_id, event) = self
+            .cinematic_controller(owner)
+            .ok_or("Choose a player trigger or an enabled interactable prop as controller")?;
         if managed.is_some_and(|old| old != owner_id) {
             return Err("Existing cinematic controller cannot be changed implicitly".into());
         }
-        let mut raw = expected.clone();
         self.cinematic_transition(&mut raw, destination)?;
-        let sequences = raw
-            .as_object_mut()
-            .ok_or("Invalid level")?
-            .entry("sequences")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or("Invalid sequences")?;
-        let existing = sequences
-            .iter()
-            .position(|v| value_at(v, "/id").as_str() == Some(id));
-        if original.is_none() && existing.is_some() {
-            return Err("Sequence ID already exists".into());
-        }
-        let mut record = sequence.clone();
-        let metadata = record
-            .as_object_mut()
-            .ok_or("Invalid sequence")?
-            .entry("editor_cinematic")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or("Invalid cinematic metadata")?;
-        drop(metadata.insert("owner".into(), json!(owner_id)));
-        drop(metadata.insert("destination".into(), json!(destination)));
-        drop(metadata.insert("once".into(), json!(once)));
-        if let Some(index) = existing {
-            *sequences.get_mut(index).ok_or("Sequence expired")? = record;
-        } else {
-            sequences.push(record);
-        }
+        write_managed(
+            &mut raw,
+            sequence,
+            id,
+            original.is_some(),
+            &owner_id,
+            destination,
+            once,
+        )?;
         let object = objects::object_mut(&mut raw, owner)?;
         if object.get("editor_hidden").and_then(Value::as_bool) == Some(true) {
             return Err("Show the controller in Layers before editing".into());
@@ -147,17 +121,17 @@ impl Document {
             previous_destination,
             destination,
             once,
-            prop.then_some((
-                owner_id.as_str(),
+            (
+                prop.then_some(owner_id.as_str()),
                 value_at(previous, "/editor_cinematic/once")
                     .as_bool()
                     .unwrap_or(true),
-            )),
+            ),
         )?;
         if prop {
             wire_prop_state(&mut raw, owner, id, managed == Some(owner_id.as_str()))?;
         }
-        Ok(raw)
+        self.prepare_candidate(raw)
     }
 
     fn cinematic_transition(
@@ -181,21 +155,97 @@ impl Document {
         Ok(())
     }
 
-    pub(crate) fn remove_cinematic(&mut self, expected: &Value, id: &str) -> Result<(), String> {
-        if self.raw() != expected {
+    pub(in crate::editor) fn remove_cinematic(
+        &mut self,
+        expected: EditRevision,
+        id: &str,
+    ) -> Result<(), String> {
+        if self.revision() != expected {
             return Err("Scene changed; select the saved sequence again".into());
         }
         // Removal is deliberately conservative: all references must be removed explicitly first.
-        if references(expected, id) {
+        if references(self.raw(), id) {
             return Err("Remove this sequence's start/completion event references in Events before removing it".into());
         }
-        let mut raw = expected.clone();
+        let mut raw = self.raw().clone();
         value_at_mut(&mut raw, "/sequences")?
             .as_array_mut()
             .ok_or("No sequences")?
             .retain(|v| value_at(v, "/id").as_str() != Some(id));
         self.accept_edit(raw)
     }
+}
+
+fn write_managed(
+    raw: &mut Value,
+    sequence: &Value,
+    id: &str,
+    existing: bool,
+    owner: &str,
+    destination: Option<&str>,
+    once: bool,
+) -> Result<(), String> {
+    let sequences = super::record_array_mut(raw, "sequences")?;
+    let current = sequences
+        .iter_mut()
+        .find(|v| value_at(v, "/id").as_str() == Some(id));
+    if !existing && current.is_some() {
+        return Err("Sequence ID already exists".into());
+    }
+    let mut record = sequence.clone();
+    let metadata = record
+        .as_object_mut()
+        .ok_or("Invalid sequence")?
+        .entry("editor_cinematic")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("Invalid cinematic metadata")?;
+    drop(metadata.insert("owner".into(), json!(owner)));
+    if destination.is_some() || metadata.contains_key("destination") {
+        drop(metadata.insert("destination".into(), json!(destination)));
+    }
+    if !once || metadata.contains_key("once") || !existing {
+        drop(metadata.insert("once".into(), json!(once)));
+    }
+    if let Some(row) = current {
+        *row = record;
+    } else {
+        sequences.push(record);
+    }
+    Ok(())
+}
+
+fn check_cues(doc: &Document, sequence: &Value) -> Result<(), String> {
+    let mut modules = std::collections::BTreeMap::new();
+    for (index, step) in value_at(sequence, "/steps")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if value_at(step, "/action/action") != "run_script" {
+            continue;
+        }
+        let path = value_at(step, "/action/script")
+            .as_str()
+            .ok_or("Choose a linked script")?;
+        let handler = value_at(step, "/action/handler")
+            .as_str()
+            .ok_or("Choose a linked handler")?;
+        let exports = match modules.entry(path) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(doc.script_handlers(path)?)
+            }
+        };
+        if !exports.iter().any(|name| name == handler) {
+            return Err(format!(
+                "Step {} needs an exported event handler from {path}",
+                index.saturating_add(1)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Optional source reads never index or mutate missing values.
@@ -277,7 +327,7 @@ fn wire_bindings(
     previous_destination: Option<&str>,
     destination: Option<&str>,
     once: bool,
-    prop: Option<(&str, bool)>,
+    (prop, previous_once): (Option<&str>, bool),
 ) -> Result<(), String> {
     let start_id = format!("cinematic_{id}_start");
     let end_id = format!("cinematic_{id}_complete");
@@ -292,7 +342,7 @@ fn wire_bindings(
         }
         actions
     };
-    let start = start_binding(id, prop.map(|(owner, _)| owner), once)?;
+    let start = start_binding(id, prop, once)?;
     for (binding_id, binding) in [
         (&start_id, start),
         (
@@ -310,39 +360,26 @@ fn wire_bindings(
                         .into(),
                 );
             }
-            let expected_actions = if binding_id == &start_id {
-                json!([{"action":"start_sequence","sequence":id}])
+            let expected = if binding_id == &start_id {
+                start_binding(id, prop, previous_once)?
+            } else if previous_destination.is_some() || prop.is_some() {
+                json!({"id":end_id,"on":"sequence_complete","key":id,"actions":complete_actions(previous_destination)})
             } else {
-                json!(complete_actions(previous_destination))
+                return Err(
+                    "An authored completion event already uses this ID. Preserve it in Events."
+                        .into(),
+                );
             };
-            if bindings.get(index).and_then(|v| v.get("actions")) != Some(&expected_actions) {
-                return Err("Helper events were manually edited; preserve them through Events instead of overwriting them here".into());
-            }
             let previous_record = bindings
                 .get(index)
                 .and_then(Value::as_object)
                 .ok_or("Invalid helper event")?;
-            if binding_id == &start_id
-                && let Some((owner, previous_once)) = prop
-            {
-                let expected_when = if previous_once {
-                    json!([{"check":"state","target":owner,"name":done,"equals":false}])
-                } else {
-                    json!([])
-                };
-                if previous_record.get("when") != Some(&expected_when)
-                    || previous_record.get("once") != Some(&json!(false))
-                {
-                    return Err(
-                        "Helper interaction policy was manually edited; preserve it in Events"
-                            .into(),
-                    );
+            for (key, value) in expected.as_object().ok_or("Invalid helper")? {
+                if previous_record.get(key) != Some(value) {
+                    return Err(format!(
+                        "Helper event {binding_id} has a custom {key}. Edit the event in Events to preserve it."
+                    ));
                 }
-            }
-            if previous_record.get("on") != binding.get("on")
-                || (binding_id == &end_id && previous_record.get("key") != binding.get("key"))
-            {
-                return Err("Helper event identity was manually changed; edit it in Events".into());
             }
             if binding_id == &end_id && destination.is_none() && prop.is_none() {
                 if previous_record
@@ -363,6 +400,10 @@ fn wire_bindings(
             for (key, value) in binding.as_object().ok_or("Invalid helper")? {
                 drop(previous.insert(key.clone(), value.clone()));
             }
+        } else if managed
+            && (binding_id == &start_id || previous_destination.is_some() || prop.is_some())
+        {
+            return Err("A managed helper event was removed. Restore it through Events before editing this controller.".into());
         } else if binding_id != &end_id || destination.is_some() || prop.is_some() {
             bindings.push(binding);
         }

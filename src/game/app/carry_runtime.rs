@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 
 use super::FrameLoop;
 use crate::engine::entities::carry::{
@@ -346,65 +346,69 @@ pub(super) struct CarryRuntime {
     item_groups: BTreeMap<String, String>,
 }
 
-fn wall_is_opaque(
-    wall: &crate::engine::level::WallDef,
-    default: &str,
-    materials: &MaterialTable,
-) -> bool {
-    std::iter::once(wall.material.as_deref().unwrap_or(default))
-        .chain(wall.faces.values().map(String::as_str))
-        .all(|id| {
-            materials.entry_of(id).is_some_and(|material| {
-                material.alpha.mode == crate::engine::materials::AlphaMode::Opaque
-            })
+/// Only explicit uncut walls can hide an entire assembly. A roof profile
+/// approximated by a collision prism is never proof of visual occlusion.
+fn opaque_walls(level: &LevelDef, materials: &MaterialTable) -> Vec<WallAabb> {
+    let mut occluders = Vec::new();
+    let mut uncertain = Vec::new();
+    let opaque = |id: &str| {
+        materials.entry_of(id).is_some_and(|material| {
+            material.alpha.mode == crate::engine::materials::AlphaMode::Opaque
         })
-}
-
-fn wall_footprints_overlap(
-    a: &crate::engine::level::WallDef,
-    b: &crate::engine::level::WallDef,
-) -> bool {
-    let (ax, az) = a.min_corner();
-    let (bx, bz) = b.min_corner();
-    ax <= b.width.abs().mul_add(1.0, bx)
-        && bx <= a.width.abs().mul_add(1.0, ax)
-        && az <= b.depth.abs().mul_add(1.0, bz)
-        && bz <= a.depth.abs().mul_add(1.0, az)
+    };
+    for wall in &level.walls {
+        let height = wall.height.unwrap_or_default();
+        let bounds = WallAabb::with_y(wall.x, wall.y, wall.z, wall.width, height, wall.depth);
+        if !opaque(wall.material.as_deref().unwrap_or(&level.defaults.wall))
+            || !wall.faces.values().all(|id| opaque(id))
+        {
+            uncertain.push(bounds);
+        } else if height > 0.0 && wall.openings.is_empty() {
+            occluders.push(bounds);
+        }
+    }
+    for wall in &level.wall_segments {
+        let Some(frame) = wall.frame() else {
+            continue;
+        };
+        let height = wall.height.unwrap_or_default();
+        let solid = frame.footprint().solid(wall.y, wall.y + height);
+        if !opaque(wall.material.as_deref().unwrap_or(&level.defaults.wall))
+            || !wall.faces.values().all(|id| opaque(id))
+        {
+            uncertain.push(solid);
+        } else if height > 0.0 {
+            occluders.push(solid);
+        }
+    }
+    if uncertain.is_empty() {
+        return occluders;
+    }
+    // Face ownership at a join can give the visible surface to a nonopaque
+    // neighbour. Conservatively exclude even touching plan bounds here.
+    let index = crate::engine::collision_index::CollisionIndex::build(&uncertain);
+    occluders.retain(|wall| {
+        let mut ambiguous = false;
+        index.for_each_swept_disc(
+            Vec2::new(wall.min_x, wall.min_z),
+            Vec2::new(wall.max_x, wall.max_z),
+            0.0,
+            &uncertain,
+            |other| {
+                ambiguous |= wall.min_x <= other.max_x
+                    && wall.max_x >= other.min_x
+                    && wall.min_z <= other.max_z
+                    && wall.max_z >= other.min_z;
+            },
+        );
+        !ambiguous
+    });
+    occluders
 }
 
 impl CarryRuntime {
     pub(super) fn from_level(level: &LevelDef, materials: &MaterialTable) -> Self {
-        let uncertain: Vec<_> = level
-            .walls
-            .iter()
-            .filter(|wall| !wall_is_opaque(wall, &level.defaults.wall, materials))
-            .collect();
-        let occluders = level
-            .walls
-            .iter()
-            .filter_map(|wall| {
-                // Explicit solid walls only. Excluding openings/profiles is safely
-                // conservative; collision and lighting approximation boxes are not
-                // visual occluders and must never justify disappearing an actor.
-                let height = wall.height?;
-                if !wall.openings.is_empty() || height <= 0.0 {
-                    return None;
-                }
-                // Coalesced walls use the last covering member's material.
-                // A nonopaque overlapping definition can therefore replace
-                // this opaque face. Ambiguous footprints never justify hiding.
-                if !wall_is_opaque(wall, &level.defaults.wall, materials)
-                    || uncertain
-                        .iter()
-                        .any(|other| wall_footprints_overlap(wall, other))
-                {
-                    return None;
-                }
-                Some(WallAabb::with_y(
-                    wall.x, wall.y, wall.z, wall.width, height, wall.depth,
-                ))
-            })
-            .collect();
+        let occluders = opaque_walls(level, materials);
         let item_groups = level
             .props
             .iter()

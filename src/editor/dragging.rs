@@ -1,7 +1,7 @@
 //! Axis-constrained viewport translation: private previews, one history commit.
 use super::{
     App,
-    document::{Document, ObjectId, Transform},
+    document::{Document, EditRevision, ObjectHandle, ObjectId, PreparedEdit, Transform},
 };
 use crate::engine::{assets::AssetCatalog, render::DrawableSize};
 use glam::{Vec2, Vec3};
@@ -14,6 +14,9 @@ use sdl3::{
 
 pub(super) struct Translation {
     id: ObjectId,
+    target: ObjectHandle,
+    base: EditRevision,
+    candidate: Option<Box<PreparedEdit>>,
     original: Transform,
     proposed: Transform,
     axis: usize,
@@ -23,6 +26,35 @@ pub(super) struct Translation {
 }
 
 impl Translation {
+    fn begin(
+        doc: &Document,
+        id: ObjectId,
+        axis: usize,
+        edge: Option<super::document::room_resize::Edge>,
+        start: Vec2,
+        direction: Vec2,
+    ) -> Result<Self, String> {
+        let original = doc.transform(id)?;
+        Ok(Self {
+            id,
+            target: doc
+                .handle(id)
+                .ok_or("The drag target is no longer available.")?,
+            base: doc.revision(),
+            candidate: None,
+            original,
+            proposed: original,
+            axis,
+            edge,
+            start,
+            direction,
+        })
+    }
+
+    fn current(&self, doc: &Document) -> bool {
+        self.base == doc.revision() && doc.handle(self.id) == Some(self.target)
+    }
+
     fn raw_candidate(
         &self,
         doc: &Document,
@@ -42,14 +74,48 @@ impl Translation {
 }
 
 impl App {
-    fn commit_drag(&mut self, drag: &Translation) -> Result<(), String> {
-        let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let raw = drag.raw_candidate(doc, &self.catalog)?;
-        self.check_focused_edit(&raw)?;
-        self.document
+    fn restore_drag(&mut self) {
+        if let Some(doc) = &self.document {
+            self.viewport.rebuild(doc.level());
+            self.viewport.select(self.selected);
+        }
+    }
+
+    fn cancel_drag(&mut self, reason: &str) {
+        if self
+            .translation
+            .take()
+            .is_some_and(|drag| drag.candidate.is_some())
+        {
+            self.restore_drag();
+        }
+        self.status = reason.into();
+    }
+
+    fn finish_drag(&mut self) {
+        let Some(mut drag) = self.translation.take() else {
+            return;
+        };
+        let Some(candidate) = drag.candidate.take() else {
+            if drag.proposed == drag.original {
+                self.status = "Position unchanged.".into();
+            }
+            return;
+        };
+        let result = self
+            .document
             .as_mut()
-            .ok_or("Open a project first")?
-            .accept_edit(raw)
+            .filter(|doc| drag.current(doc))
+            .ok_or_else(|| "The source changed. Restart the drag.".to_owned())
+            .and_then(|doc| doc.commit_candidate(*candidate));
+        if let Err(error) = result {
+            self.restore_drag();
+            self.report(Err(error));
+            return;
+        }
+        self.selected = Some(drag.id);
+        self.changed();
+        self.status = "Drag applied in one undo step.".into();
     }
 
     #[expect(
@@ -73,9 +139,7 @@ impl App {
                     win_event: WindowEvent::FocusLost,
                     ..
                 } => {
-                    self.translation = None;
-                    self.changed();
-                    self.status = "Drag cancelled; source unchanged.".into();
+                    self.cancel_drag("Drag cancelled. The source is unchanged.");
                 }
                 Event::MouseMotion { x, y, .. }
                 | Event::MouseButtonUp {
@@ -86,23 +150,18 @@ impl App {
                 } => {
                     if let Some(point) = ui_point(*x, *y) {
                         self.update_drag(point);
-                    }
-                    if matches!(event, Event::MouseButtonUp { .. })
-                        && let Some(drag) = self.translation.take()
-                    {
-                        let result = self.commit_drag(&drag);
-                        self.changed();
-                        if result.is_ok() {
-                            self.status = "Drag applied as one undo step.".into();
+                        if matches!(event, Event::MouseButtonUp { .. }) {
+                            self.finish_drag();
                         }
-                        self.report(result);
+                    } else {
+                        self.cancel_drag("Drag cancelled outside the window.");
                     }
                 }
                 _ => {}
             }
             return true;
         }
-        if self.popup.is_some() || !self.viewport.editing_scene_ready() {
+        if self.popup.is_some() || !self.viewport.document_scene_ready() {
             return false;
         }
         if let Event::MouseButtonDown {
@@ -163,22 +222,11 @@ impl App {
                 let Some(doc) = &self.document else {
                     return false;
                 };
-                match doc.transform(id).and_then(|pose| {
-                    let candidate = doc.drag_raw(id, pose, &self.catalog)?;
-                    let _level = doc.validate_candidate(&candidate)?;
-                    Ok(pose)
-                }) {
-                    Ok(original) => {
-                        self.translation = Some(Translation {
-                            id,
-                            original,
-                            proposed: original,
-                            axis,
-                            edge: None,
-                            start: point,
-                            direction,
-                        });
-                        self.status="Drag axis. Snap follows toolbar; Esc cancels; release applies one undo step.".into();
+                match Translation::begin(doc, id, axis, None, point, direction) {
+                    Ok(drag) => {
+                        self.translation = Some(drag);
+                        self.status =
+                            "Drag along this axis. Release to apply or Esc to cancel.".into();
                     }
                     Err(error) => self.status = error,
                 }
@@ -222,19 +270,20 @@ impl App {
                 self.status = "Orbit the camera to expose this edge's drag direction.".into();
                 return true;
             }
-            if let Ok(original) = doc.transform(ObjectId::Room(index)) {
-                self.translation = Some(Translation {
-                    id: ObjectId::Room(index),
-                    original,
-                    proposed: original,
-                    axis: edge.axis(),
-                    edge: Some(edge),
-                    start: point,
-                    direction,
-                });
-                self.status =
-                    "Drag room edge; opposite edge stays fixed. Esc cancels; release commits once."
-                        .into();
+            match Translation::begin(
+                doc,
+                ObjectId::Room(index),
+                edge.axis(),
+                Some(edge),
+                point,
+                direction,
+            ) {
+                Ok(drag) => {
+                    self.translation = Some(drag);
+                    self.status =
+                        "Drag the room edge. The opposite edge stays fixed. Esc cancels.".into();
+                }
+                Err(error) => self.status = error,
             }
             return true;
         }
@@ -243,6 +292,10 @@ impl App {
 
     fn update_drag(&mut self, point: Vec2) {
         let Some(drag) = &mut self.translation else {
+            return;
+        };
+        let Some(doc) = self.document.as_ref().filter(|doc| drag.current(doc)) else {
+            self.cancel_drag("The source changed. Restart the drag.");
             return;
         };
         let offset = Vec2::new(point.x - drag.start.x, point.y - drag.start.y);
@@ -259,27 +312,39 @@ impl App {
             return;
         }
         drag.proposed = proposed;
-        if let Some(doc) = &self.document {
-            let drag_id = drag.id;
-            let checked_candidate = drag.raw_candidate(doc, &self.catalog).and_then(|raw| {
-                self.check_focused_edit(&raw)?;
-                doc.validated_preview(raw).map(|(_, level)| level)
-            });
-            match checked_candidate {
-                Ok(level) => {
-                    if let ObjectId::Room(index) = drag_id
-                        && let Some(room) = level.rooms.get(index)
-                    {
-                        self.status = format!(
-                            "Room{}: {:.2} x {:.2} m | delta {delta:+.2}m | release applies; Esc cancels",
-                            index.saturating_add(1),
-                            room.width,
-                            room.depth
-                        );
-                    }
-                    self.viewport.rebuild_draft(&level);
+        let had_preview = drag.candidate.take().is_some();
+        if proposed == drag.original {
+            if had_preview {
+                self.restore_drag();
+            }
+            self.status = "Original position. Release to keep it.".into();
+            return;
+        }
+        let prepared = drag
+            .raw_candidate(doc, &self.catalog)
+            .and_then(|raw| doc.prepare_candidate(raw));
+        match prepared {
+            Ok(candidate) => {
+                self.status = if let ObjectId::Room(index) = drag.id
+                    && let Some(room) = candidate.level().rooms.get(index)
+                {
+                    format!(
+                        "Room {}  /  {:.2} x {:.2} m  /  {delta:+.2} m  /  Release to apply",
+                        index.saturating_add(1),
+                        room.width,
+                        room.depth
+                    )
+                } else {
+                    format!("Move {delta:+.2} m  /  Release to apply  /  Esc to cancel")
+                };
+                self.viewport.rebuild_draft(candidate.level());
+                drag.candidate = Some(Box::new(candidate));
+            }
+            Err(error) => {
+                if had_preview {
+                    self.restore_drag();
                 }
-                Err(error) => self.status = format!("Drag cannot fit: {error}; Esc cancels."),
+                self.status = format!("Cannot move here. {error}");
             }
         }
     }

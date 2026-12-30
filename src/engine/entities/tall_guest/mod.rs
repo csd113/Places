@@ -2640,11 +2640,19 @@ impl Guest {
         reason = "Finite bounded metre-space vector operations have no checked-vector alternative; integer counters use checked or saturating arithmetic."
     )]
     fn intersects(&self, bounds: WallAabb, margin: f32) -> bool {
-        let lo = Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z) - Vec3::splat(margin);
-        let hi = Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z) + Vec3::splat(margin);
+        // The margin is applied in wall space. Enclose the rotated corners
+        // of that expanded box in the broad phase as well.
+        let padding = bounds.oriented.map_or(margin, |rect| {
+            margin * (rect.tangent.x.abs() + rect.tangent.y.abs())
+        });
+        let lo = Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z) - Vec3::splat(padding);
+        let hi = Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z) + Vec3::splat(padding);
         if self.body_bounds.0.cmpgt(hi).any() || self.body_bounds.1.cmplt(lo).any() {
             return false;
         }
+        let (low, high) = bounds.local_bounds();
+        let local_min = low - Vec3::splat(margin);
+        let local_max = high + Vec3::splat(margin);
         self.asset
             .model
             .indices
@@ -2658,7 +2666,11 @@ impl Guest {
                         .copied()
                         .unwrap_or(Vec3::ZERO)
                 });
-                triangle_box(points, lo, hi)
+                triangle_box(
+                    points.map(|point| bounds.local_point(point)),
+                    local_min,
+                    local_max,
+                )
             })
     }
 
@@ -2872,6 +2884,9 @@ fn triangle_box(points: [Vec3; 3], lo: Vec3, hi: Vec3) -> bool {
     reason = "Finite slab intersections use bounded normalized segment parameters; parallel axes are handled separately."
 )]
 pub(crate) fn segment_box(a: Vec3, b: Vec3, bounds: WallAabb) -> bool {
+    if bounds.oriented.is_some() {
+        return bounds.segment_intersects(a, b);
+    }
     let delta = b - a;
     let low = Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z);
     let high = Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z);

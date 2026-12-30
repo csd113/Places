@@ -1,4 +1,7 @@
 //! Project controls grouped away from the scene and transform workspace.
+mod members;
+pub(super) use members::Picker;
+
 use std::path::{Path, PathBuf};
 
 use sdl3::event::Event;
@@ -13,10 +16,12 @@ use super::{
 };
 
 pub(super) use super::package_session::PackageSession;
+use crate::map_compiler::job;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     LevelTitle,
+    LevelDescription,
     Name,
     Author,
     Version,
@@ -66,6 +71,7 @@ impl Field {
         match self {
             Self::Name => Ok("name"),
             Self::LevelTitle => Ok("display_name"),
+            Self::LevelDescription => Ok("member_description"),
             Self::Author => Ok("author"),
             Self::Version => Ok("package_version"),
             Self::Description => Ok("description"),
@@ -89,6 +95,10 @@ impl Field {
                 .manifest()
                 .level(Some(doc.level_id()))
                 .map_or_default(|record| record.display_name.clone()),
+            Self::LevelDescription => doc
+                .manifest()
+                .level(Some(doc.level_id()))
+                .map_or_default(|record| record.description.clone()),
             Self::Author => doc.manifest().author.clone(),
             Self::Version => doc.manifest().package_version.to_string(),
             Self::Description => doc.manifest().description.clone(),
@@ -109,10 +119,11 @@ impl Field {
         }
     }
 
-    const fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Name => "Project name",
             Self::LevelTitle => "Selected map menu title (blank uses stable ID)",
+            Self::LevelDescription => "Selected level description",
             Self::Author => "Author",
             Self::Version => "Package release version (major.minor.patch)",
             Self::Description => "Description",
@@ -151,6 +162,10 @@ pub(super) fn draw_open(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
 pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::dim_window(app, v, 0.7);
     ui::rect(v, [20.0, 26.0, 440.0, 210.0], [0.075, 0.11, 0.14, 1.0]);
+    if let Some(Popup::ProjectMembers(picker)) = &app.popup {
+        picker.draw(app, v, hits);
+        return;
+    }
     if matches!(app.popup, Some(Popup::Thumbnail)) {
         draw_thumbnail(app, v, hits);
         return;
@@ -194,13 +209,36 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         }
     } else {
         draw_project(app, v, hits);
-        ui::popup_button(
-            v,
-            hits,
-            [238.0, 219.0, 136.0, 12.0],
-            "Migration check",
-            Action::ProjectMigrate,
-        );
+        if let Some(package) = &app.last_package {
+            ui::popup_button(
+                v,
+                hits,
+                [30.0, 219.0, 104.0, 12.0],
+                if app.player.is_some() {
+                    "Stop player"
+                } else {
+                    "Play export"
+                },
+                Action::PlayExport,
+            );
+            ui::popup_button(
+                v,
+                hits,
+                [139.0, 219.0, 87.0, 12.0],
+                "Show folder",
+                Action::ExportFolder,
+            );
+            let label = if app
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.is_dirty() || package.revision != Some(doc.revision()))
+            {
+                format!("Earlier export · {}", package.file_label())
+            } else {
+                package.file_label().into_owned()
+            };
+            ui::text_px(v, &label, 231.0, 222.0, ui::MUTED, 150.0);
+        }
     }
     ui::popup_button(
         v,
@@ -231,7 +269,20 @@ fn draw_thumbnail(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         (242.0, 100.0, "Remove", Action::ThumbnailRemove),
         (348.0, 100.0, "Back", Action::Project),
     ] {
-        ui::popup_button(vertices, hits, [left, 52.0, width, 14.0], label, action);
+        let enabled = action != Action::ThumbnailRemove
+            || app
+                .document
+                .as_ref()
+                .and_then(super::Document::selected_thumbnail)
+                .is_some();
+        ui::button(
+            vertices,
+            hits,
+            [left, 52.0, width, 14.0],
+            label,
+            action,
+            enabled,
+        );
     }
     ui::text(
         vertices,
@@ -393,6 +444,7 @@ fn draw_project(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             ("Level menu image >", Field::Thumbnail),
             ("Add level", Field::AddLevel),
             ("Selected map title", Field::LevelTitle),
+            ("Selected map description", Field::LevelDescription),
             ("Package version", Field::Version),
         ]
         .into_iter()
@@ -403,9 +455,9 @@ fn draw_project(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 hits,
                 [
                     30.0,
-                    f32::from(u16::try_from(row).unwrap_or(0)).mul_add(13.0, 67.0),
+                    f32::from(u16::try_from(row).unwrap_or(0)).mul_add(11.5, 66.0),
                     190.0,
-                    11.0,
+                    10.0,
                 ],
                 label,
                 if field == Field::Thumbnail {
@@ -429,6 +481,8 @@ fn draw_project(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         v,
         if app.document.is_some() && app.package_session.is_none() {
             "Complete export includes all playable levels and their editable sources."
+        } else if app.package_session.is_some() {
+            "Temporary project. Save or Update replaces the opened package with all levels and sources."
         } else {
             "Source recovery preserves authored bytes."
         },
@@ -456,20 +510,19 @@ fn draw_level(
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
 ) {
-    for (x, label, page) in [(30.0, "Map settings >", 10), (126.0, "Game Modes >", 17)] {
-        ui::popup_button(
-            v,
-            hits,
-            [x, 195.0, 94.0, 13.0],
-            label,
-            Action::Components(page),
-        );
-    }
+    draw_level_settings(v, hits);
     ui::popup_button(
         v,
         hits,
-        [30.0, 159.0, 190.0, 13.0],
-        &format!("Next >  Selected: {}", doc.level_title()),
+        [30.0, 159.0, 143.0, 13.0],
+        &format!("Levels >  {}", doc.level_title()),
+        Action::ProjectMembers,
+    );
+    ui::button(
+        v,
+        hits,
+        [176.0, 159.0, 44.0, 13.0],
+        "Next",
         Action::ProjectSelect(
             doc.level_ids()
                 .position(|id| id == doc.level_id())
@@ -478,6 +531,7 @@ fn draw_level(
                 .checked_rem(doc.manifest().levels.len().max(1))
                 .unwrap_or(0),
         ),
+        doc.manifest().levels.len() > 1,
     );
     ui::popup_button(
         v,
@@ -555,6 +609,22 @@ fn draw_level(
     );
 }
 
+fn draw_level_settings(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    use ui::components::Section;
+    for (x, label, page) in [
+        (30.0, "Map settings >", Section::Map.first()),
+        (126.0, "Game Modes >", Section::Modes.first()),
+    ] {
+        ui::popup_button(
+            v,
+            hits,
+            [x, 195.0, 94.0, 13.0],
+            label,
+            Action::Components(page),
+        );
+    }
+}
+
 impl App {
     pub(super) fn remember_export_failure(&mut self, output: &Path, error: &str) {
         self.export_retry = Some(ExportRetry {
@@ -594,6 +664,10 @@ impl App {
                 .to_path_buf();
             (folder, "map")
         };
+        self.reveal_folder(&folder, kind)
+    }
+
+    pub(super) fn reveal_folder(&mut self, folder: &Path, kind: &str) -> Result<(), String> {
         if !folder.is_dir() {
             return Err(format!(
                 "The {kind} folder is missing or was moved: {}",
@@ -608,7 +682,7 @@ impl App {
             "xdg-open"
         };
         let _child = std::process::Command::new(program)
-            .arg(&folder)
+            .arg(folder)
             .spawn()
             .map_err(|error| format!("Cannot open {}: {error}", folder.display()))?;
         self.status = format!("Opened {kind} folder {}", folder.display());
@@ -643,10 +717,7 @@ impl App {
             }
             Action::ThumbnailChoose => self.choose_thumbnail(window)?,
             Action::ThumbnailRemove => {
-                self.document
-                    .as_mut()
-                    .ok_or("Open a project first")?
-                    .remove_thumbnail()?;
+                self.project_write()?.remove_thumbnail()?;
                 self.refresh_thumbnail_preview();
                 self.status = "Level image removed; the menu uses its fallback.".into();
             }
@@ -664,18 +735,31 @@ impl App {
             Action::ProjectField(field) => {
                 self.open_project_field(field);
             }
-            Action::ProjectInput => {}
+            Action::ProjectMembers => {
+                let doc = self.document.as_ref().ok_or("Open a project first.")?;
+                self.popup = Some(Popup::ProjectMembers(Picker::new(doc)));
+            }
+            Action::ProjectPage(forward) => {
+                if let Some(Popup::ProjectMembers(picker)) = &mut self.popup {
+                    picker.page(forward);
+                }
+            }
+            Action::ProjectFilter | Action::ProjectInput => {}
             Action::ProjectApply => self.apply_project_text(window)?,
             Action::ProjectEntry => {
-                self.save()?;
-                let doc = self.document.as_mut().ok_or("Open a project first")?;
+                let doc = self.project_write()?;
                 let entry_id = doc.level_id().to_string();
+                let prior = doc.revision();
                 doc.update_manifest("entry_level", &entry_id)?;
-                self.status = "Entry level saved.".into();
+                self.status = if prior == doc.revision() {
+                    "This is already the entry level."
+                } else {
+                    "Entry level saved."
+                }
+                .into();
             }
             Action::ProjectMenuEntryOnly => {
-                self.save()?;
-                let doc = self.document.as_mut().ok_or("Open a project first")?;
+                let doc = self.project_write()?;
                 doc.set_menu_entry_only(!doc.manifest().menu_entry_only)?;
                 self.status = if doc.manifest().menu_entry_only {
                     "Explore opens the entry map; internal destinations remain available.".into()
@@ -690,16 +774,13 @@ impl App {
                     .nth(index)
                     .ok_or("Unknown level")?
                     .to_string();
-                doc.select_level(&id)?;
-                self.reset_map_selection();
-                self.changed();
+                self.switch_member(&id)?;
                 self.viewport.frame_all();
             }
-            Action::ProjectCheck | Action::ProjectMigrate => {
+            Action::ProjectCheck => {
                 self.save_for(OperationKind::Check)?;
                 let doc = self.document.as_ref().ok_or("Open a project first")?;
-                let job =
-                    CompileJob::operation(&self.tools, "check-project", doc.root(), doc.root());
+                let job = CompileJob::operation(job::Operation::Check, doc.root(), doc.root());
                 self.compile = Some(self.track_compiler_start(OperationKind::Check, job)?);
                 self.status = "Checking complete project...".into();
                 self.project_operation = Some(Operation::Check);
@@ -730,7 +811,7 @@ impl App {
         });
     }
 
-    pub(super) fn focus_project_input(&mut self) {
+    pub(super) const fn focus_project_input(&mut self) {
         if matches!(
             self.popup,
             Some(Popup::ProjectText {
@@ -739,10 +820,7 @@ impl App {
                 error: _
             })
         ) {
-            self.ui_focus = ui::hits(self)
-                .iter()
-                .find(|hit| hit.action == Action::ProjectInput)
-                .map(|hit| hit.id);
+            self.ui_focus = Some(ui::ControlId::popup(Action::ProjectInput));
         }
     }
 
@@ -776,11 +854,34 @@ impl App {
         {
             crate::engine::logging::warn(&message);
             *error = Some(message);
-            self.ui_focus = None;
+            self.focus_project_input();
             Ok(())
         } else {
             Err(message)
         }
+    }
+
+    /// Check the open buffers without advancing any savepoint. Project
+    /// operations validate their own input and stage it with dirty sources.
+    pub(super) fn project_write(&mut self) -> Result<&mut super::document::Document, String> {
+        self.project_with_assets().map(|(document, _)| document)
+    }
+
+    fn project_with_assets(
+        &mut self,
+    ) -> Result<
+        (
+            &mut super::document::Document,
+            &crate::engine::assets::AssetCatalog,
+        ),
+        String,
+    > {
+        if self.compile.is_some() {
+            return Err("Wait for the current operation before changing project files.".into());
+        }
+        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        doc.validate_assets(&self.catalog)?;
+        Ok((doc, &self.catalog))
     }
 
     fn apply_project_value(
@@ -803,60 +904,41 @@ impl App {
             return self.choose_recovery_destination(PathBuf::from(value));
         }
         if field == Field::Destination {
-            if self
-                .document
-                .as_ref()
-                .is_some_and(super::document::Document::is_dirty)
-            {
-                self.save()?;
-            }
-            self.compile = Some(CompileJob::operation(
-                &self.tools,
-                "open-project-package",
-                self.project_import
-                    .as_deref()
-                    .ok_or("Choose a project package first")?,
-                Path::new(value),
-            )?);
-            self.status = "Validating and recovering editable project...".into();
-            self.project_operation = Some(Operation::Import);
-            self.popup = None;
-            return Ok(());
+            return self.start_project_recovery(value);
         }
         if field == Field::Export {
             return self.export_project(Path::new(value));
         }
-        if field != Field::AddLevel {
-            self.save()?;
-        }
-        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        let (doc, catalog) = self.project_with_assets()?;
+        let prior = doc.revision();
         match field {
             Field::Name
             | Field::Author
             | Field::Description
             | Field::LevelTitle
+            | Field::LevelDescription
             | Field::Version => {
                 doc.update_manifest(field.metadata_key()?, value)?;
             }
             Field::Transitions => {
-                doc.set_transitions(value)?;
-                let result = doc.save_all();
-                if let Err(error) = &result {
-                    self.retain_operation_failure(OperationKind::Save, error.clone());
+                if doc.set_transitions(value)? {
+                    let result = doc.save_all();
+                    if let Err(error) = &result {
+                        self.retain_operation_failure(OperationKind::Save, error.clone());
+                    }
+                    result?;
+                    self.changed();
                 }
-                result?;
-                self.changed();
             }
             Field::Thumbnail => doc.attach_thumbnail(Path::new(value))?,
             Field::AddLevel => {
-                doc.validate_assets(&self.catalog)?;
                 doc.add_level(value)?;
                 self.reset_map_selection();
                 self.changed();
                 self.viewport.frame_all();
             }
             Field::ImportJson => {
-                let _imported_id = doc.import_level(Path::new(value))?;
+                let _imported_id = doc.import_level(Path::new(value), catalog)?;
                 self.reset_map_selection();
                 self.changed();
                 self.viewport.frame_all();
@@ -870,7 +952,18 @@ impl App {
                 return Err("Invalid project operation state".into());
             }
         }
-        self.status = "Project changes saved.".into();
+        self.status = if self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.revision() == prior)
+        {
+            "No project changes to save."
+        } else if self.package_session.is_some() {
+            "Changed the open copy. Use Update to publish these edits to the package."
+        } else {
+            "Project changes saved."
+        }
+        .into();
         if field == Field::Thumbnail {
             self.refresh_thumbnail_preview();
             self.popup = Some(Popup::Thumbnail);
@@ -880,13 +973,54 @@ impl App {
         Ok(())
     }
 
+    fn start_project_recovery(&mut self, value: &str) -> Result<(), String> {
+        if self.compile.is_some() {
+            return Err(
+                "Finish or cancel the current operation before recovering a project.".into(),
+            );
+        }
+        self.check_new_destination(Path::new(value))?;
+        if self.player.is_some() {
+            return Err("Stop the player in Project before recovering another project.".into());
+        }
+        if self.has_unsaved_changes() {
+            if self.package_session.is_some() {
+                return Err("Update the opened package before recovering another project. Your current edits are still open.".into());
+            }
+            self.save()?;
+        }
+        self.compile = Some(
+            CompileJob::operation(
+                job::Operation::Recover,
+                self.project_import
+                    .as_deref()
+                    .ok_or("Choose a project package first")?,
+                Path::new(value),
+            )?
+            .captured(self.document.as_ref()),
+        );
+        self.status = "Validating and recovering editable project...".into();
+        self.project_operation = Some(Operation::Import);
+        self.popup = None;
+        Ok(())
+    }
+
     fn export_project(&mut self, output: &Path) -> Result<(), String> {
         if output.extension().is_none_or(|ext| ext != "placesmap") {
             return Err("Choose an output filename ending in .placesmap.".into());
         }
+        if self.package_session.is_some() {
+            return Err("Use Update to rebuild the opened package. Recover its editable project to export elsewhere.".into());
+        }
         self.save_for(OperationKind::Export)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let job = CompileJob::export_project(&self.tools, doc.root(), output, None);
+        let job = CompileJob::operation(
+            job::Operation::Export {
+                expected_index: None,
+            },
+            doc.root(),
+            output,
+        );
         self.compile = Some(self.track_compiler_start(OperationKind::Export, job)?);
         self.status = "Exporting all levels and editable sources...".into();
         self.project_operation = Some(Operation::Export);
@@ -1009,21 +1143,16 @@ impl App {
             .as_ref()
             .ok_or_else(|| "Open a project first".to_string())
             .and_then(|doc| {
-                let record = doc.manifest().level(Some(doc.level_id()))?;
-                let path = record.thumbnail.as_ref().or_else(|| {
-                    (doc.level_id() == doc.manifest().entry_level)
-                        .then_some(doc.manifest().thumbnail.as_ref())
-                        .flatten()
-                });
-                path.map(|source| {
-                    let bytes = crate::engine::project::read_bounded_file(
-                        &doc.project().resolve(source)?,
-                        crate::engine::package::project::MAX_THUMBNAIL_BYTES,
-                    )?;
-                    crate::engine::package::project::decode_thumbnail(&bytes)
-                        .map(std::sync::Arc::new)
-                })
-                .transpose()
+                doc.selected_thumbnail()
+                    .map(|source| {
+                        let bytes = crate::engine::project::read_bounded_file(
+                            &doc.project().resolve(source)?,
+                            crate::engine::package::project::MAX_THUMBNAIL_BYTES,
+                        )?;
+                        crate::engine::package::project::decode_thumbnail(&bytes)
+                            .map(std::sync::Arc::new)
+                    })
+                    .transpose()
             });
         match result {
             Ok(image) => self.thumbnail_image = image,
@@ -1046,6 +1175,7 @@ impl App {
             value: destination.display().to_string(),
             error: None,
         });
+        self.focus_project_input();
         Ok(())
     }
 
@@ -1054,17 +1184,14 @@ impl App {
             .json_import
             .as_deref()
             .ok_or("Choose a JSON map first")?;
-        let (document, upgraded) = crate::editor::Document::open_json_copy(source, path)?;
+        self.check_new_destination(path)?;
+        let document = crate::editor::Document::open_json_copy(source, path, &self.catalog)?;
         self.json_import = None;
         self.install_document(document);
-        self.status = if upgraded {
-            format!(
-                "Opened legacy format 3 as a revision 1 project: {}",
-                path.display()
-            )
-        } else {
-            format!("Opened JSON map in a new project: {}", path.display())
-        };
+        self.status = format!(
+            "Copied the JSON map into a new project at {}",
+            path.display()
+        );
         Ok(())
     }
 
@@ -1114,6 +1241,7 @@ impl App {
             value: destination.display().to_string(),
             error: None,
         });
+        self.focus_project_input();
         Ok(())
     }
 

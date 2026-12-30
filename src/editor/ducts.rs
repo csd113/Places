@@ -8,9 +8,10 @@ use serde::Deserialize;
 
 use super::App;
 use super::actions::Popup;
-use super::document::{ObjectId, Transform};
+use super::document::{Document, EditRevision, ObjectId, PreparedEdit, Transform};
 use super::ui::{self, Action, Hit, Paint};
-use crate::engine::level::{LevelDef, LevelSurfaces, PropDef};
+use crate::engine::assets::AssetCatalog;
+use crate::engine::level::{LevelDef, LevelSurfaces, PROP_FALLBACK_SIZE, PropDef};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,16 +113,33 @@ pub(super) struct Draft {
     target: usize,
     targets: Vec<Target>,
     proposed: Transform,
-    expected: serde_json::Value,
+    expected: EditRevision,
+    prepared: Option<Box<PreparedEdit>>,
     preview: bool,
 }
 
 impl Draft {
+    fn change_target(&mut self, next: bool) {
+        self.target = if next {
+            self.target
+                .saturating_add(1)
+                .checked_rem(self.targets.len())
+                .unwrap_or(0)
+        } else {
+            self.target
+                .checked_sub(1)
+                .unwrap_or_else(|| self.targets.len().saturating_sub(1))
+        };
+    }
+
     fn new(app: &App) -> Result<Self, String> {
         let document = app.document.as_ref().ok_or("Open a project first")?;
         let Some(ObjectId::Prop(index)) = app.selected else {
             return Err("Select a utility HVAC duct first".into());
         };
+        if !app.editable(ObjectId::Prop(index)) {
+            return Err("Show and unlock the duct before editing its pose.".into());
+        }
         let prop = document
             .level()
             .props
@@ -155,17 +173,52 @@ impl Draft {
                 .distance_squared(ports[0].position)
                 .total_cmp(&b.port.position.distance_squared(ports[0].position))
         });
-        targets.truncate(32);
         Ok(Self {
             index,
             end: 0,
             target: 0,
             targets,
             proposed: document.transform(ObjectId::Prop(index))?,
-            expected: document.raw().clone(),
+            expected: document.revision(),
+            prepared: None,
             preview: false,
         })
     }
+}
+
+fn orientation(pose: Transform) -> Quat {
+    Quat::from_euler(
+        EulerRot::YXZ,
+        pose.yaw_degrees.to_radians(),
+        pose.pitch_degrees.to_radians(),
+        pose.roll_degrees.to_radians(),
+    )
+}
+
+fn face_pose(prop: &PropDef, draft: &Draft, axis: usize) -> Result<Transform, String> {
+    let direction = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Z,
+        Vec3::NEG_Z,
+        Vec3::Y,
+        Vec3::NEG_Y,
+    ]
+    .get(axis)
+    .copied()
+    .ok_or("Unknown duct direction")?;
+    let port = local_ports(prop)?
+        .get(draft.end)
+        .ok_or("Unknown connector end")?;
+    let current = orientation(draft.proposed);
+    let normal = current.mul_vec3(Vec3::from_array(port.outward_normal));
+    if normal.abs_diff_eq(direction, f32::EPSILON) {
+        return Ok(draft.proposed);
+    }
+    Ok(rotation_pose(
+        draft.proposed,
+        Quat::from_rotation_arc(normal, direction).mul_quat(current),
+    ))
 }
 
 fn rotation_pose(mut pose: Transform, rotation: Quat) -> Transform {
@@ -206,12 +259,7 @@ fn snap_pose(
             * source.conjugate())
         .normalize();
     }
-    let preferred = Quat::from_euler(
-        EulerRot::YXZ,
-        pose.yaw_degrees.to_radians(),
-        pose.pitch_degrees.to_radians(),
-        pose.roll_degrees.to_radians(),
-    );
+    let preferred = orientation(pose);
     let rotation = rotations
         .into_iter()
         .max_by(|a, b| a.dot(preferred).abs().total_cmp(&b.dot(preferred).abs()))
@@ -230,8 +278,8 @@ fn preview_bounds(
     level: &LevelDef,
     index: usize,
     target: Option<usize>,
+    catalog: &AssetCatalog,
 ) -> Result<crate::engine::spatial::Aabb, String> {
-    let catalog = crate::engine::loader::PropCatalog::load_default();
     let surfaces = LevelSurfaces::new(level);
     let mut bounds = crate::engine::spatial::Aabb::EMPTY;
     for member in std::iter::once(index).chain(target) {
@@ -240,7 +288,11 @@ fn preview_bounds(
             .get(member)
             .ok_or("The preview duct no longer exists")?;
         let floor = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
-        let occupied = prop.placement_bounds(floor, catalog.get(&prop.model).size);
+        let size = prop
+            .size
+            .or_else(|| catalog.placeable(&prop.model).and_then(|entry| entry.size))
+            .unwrap_or(PROP_FALLBACK_SIZE);
+        let occupied = prop.placement_bounds(floor, size);
         bounds.expand(occupied.min);
         bounds.expand(occupied.max);
     }
@@ -248,17 +300,19 @@ fn preview_bounds(
 }
 
 fn scene_preview(
-    document: &super::document::Document,
+    document: &Document,
     draft: &Draft,
     command: Command,
-) -> Result<(LevelDef, crate::engine::spatial::Aabb), String> {
-    let preview = document.preview_transform(ObjectId::Prop(draft.index), draft.proposed)?;
+    proposed: Transform,
+    catalog: &AssetCatalog,
+) -> Result<(PreparedEdit, crate::engine::spatial::Aabb), String> {
+    let preview = document.prepare_transform(ObjectId::Prop(draft.index), proposed)?;
     let target = if command == Command::Snap {
         draft.targets.get(draft.target).map(|choice| choice.index)
     } else {
         None
     };
-    let bounds = preview_bounds(&preview, draft.index, target)?;
+    let bounds = preview_bounds(preview.level(), draft.index, target, catalog)?;
     Ok((preview, bounds))
 }
 
@@ -274,16 +328,24 @@ impl App {
         let Some(Popup::Duct(draft)) = &mut self.popup else {
             return Err("Open Duct joins first".into());
         };
-        let document = self.document.as_ref().ok_or("Open a project first")?;
-        if document.raw() != &draft.expected {
-            return Err("The scene changed; reopen Duct joins".into());
+        let document = self.document.as_mut().ok_or("Open a project first")?;
+        let id = ObjectId::Prop(draft.index);
+        if document.revision() != draft.expected || self.selected != Some(id) {
+            if draft.prepared.take().is_some() {
+                draft.preview = false;
+                self.viewport.rebuild(document.level());
+            }
+            return Err("The scene or selection changed. Reopen Duct joins.".into());
+        }
+        if !self.focus.editable(document.raw(), id) || !self.focus.included(document.level(), id) {
+            return Err("Show and unlock the duct before editing its pose.".into());
         }
         let prop = document
             .level()
             .props
             .get(draft.index)
             .ok_or("The duct no longer exists")?;
-        match command {
+        let proposed = match command {
             Command::Edit => {
                 draft.preview = false;
                 return Ok(true);
@@ -294,75 +356,58 @@ impl App {
                 return Ok(true);
             }
             Command::Target(next) => {
-                if !draft.targets.is_empty() {
-                    draft.target = if next {
-                        draft
-                            .target
-                            .saturating_add(1)
-                            .checked_rem(draft.targets.len())
-                            .unwrap_or(0)
-                    } else {
-                        draft
-                            .target
-                            .checked_sub(1)
-                            .unwrap_or_else(|| draft.targets.len().saturating_sub(1))
-                    };
-                }
+                draft.change_target(next);
                 return Ok(true);
             }
-            Command::Face(axis) => {
-                let direction = [
-                    Vec3::X,
-                    Vec3::NEG_X,
-                    Vec3::Z,
-                    Vec3::NEG_Z,
-                    Vec3::Y,
-                    Vec3::NEG_Y,
-                ]
-                .get(axis)
-                .copied()
-                .ok_or("Unknown duct direction")?;
-                let mut current = prop.clone();
-                current.rotation_degrees = draft.proposed.yaw_degrees;
-                current.pitch_degrees = draft.proposed.pitch_degrees;
-                current.roll_degrees = draft.proposed.roll_degrees;
-                let port = world_ports(document.level(), &current)?
-                    .get(draft.end)
-                    .copied()
-                    .ok_or("Unknown connector end")?;
-                draft.proposed = rotation_pose(
-                    draft.proposed,
-                    Quat::from_rotation_arc(port.normal, direction).mul_quat(current.orientation()),
-                );
-            }
+            Command::Face(axis) => face_pose(prop, draft, axis)?,
             Command::Snap => {
                 let target = draft
                     .targets
                     .get(draft.target)
                     .ok_or("Place a second duct before joining ends")?;
-                draft.proposed =
-                    snap_pose(document.level(), prop, draft.end, target, draft.proposed)?;
+                if !self
+                    .focus
+                    .included(document.level(), ObjectId::Prop(target.index))
+                {
+                    return Err(
+                        "The target duct is hidden. Show it before previewing a join.".into(),
+                    );
+                }
+                snap_pose(document.level(), prop, draft.end, target, draft.proposed)?
             }
             Command::Apply => {
-                let id = ObjectId::Prop(draft.index);
-                let pose = draft.proposed;
-                self.document
-                    .as_mut()
-                    .ok_or("Open a project first")?
-                    .set_transform(id, pose)?;
+                let previewed = draft.prepared.is_some();
+                if let Some(edit) = draft.prepared.take()
+                    && let Err(message) = document.commit_candidate(*edit)
+                {
+                    draft.preview = false;
+                    draft.proposed = document.transform(id)?;
+                    self.viewport.rebuild(document.level());
+                    return Err(message);
+                }
+                let changed = document.revision() != draft.expected;
                 self.popup = None;
-                self.changed();
-                self.status =
-                    "Duct pose applied as one undo step. End arrows show outward directions."
-                        .into();
+                if changed {
+                    self.changed();
+                    self.status =
+                        "Duct pose applied as one undo step. End arrows show outward directions."
+                            .into();
+                } else {
+                    if previewed {
+                        self.viewport.rebuild(document.level());
+                    }
+                    self.status = "Duct pose is unchanged.".into();
+                }
                 return Ok(true);
             }
-        }
-        let (preview, bounds) = scene_preview(document, draft, command)?;
+        };
+        let (preview, bounds) = scene_preview(document, draft, command, proposed, &self.catalog)?;
+        self.viewport.rebuild_draft(preview.level());
+        draft.proposed = proposed;
+        draft.prepared = Some(Box::new(preview));
         draft.preview = true;
-        self.viewport.rebuild_draft(&preview);
         self.viewport.frame_bounds(bounds);
-        self.status = "Duct preview only. Apply commits; Cancel restores source. Same-scale rectangular ends align at flange faces.".into();
+        self.status = "Duct preview. Apply commits the pose and Cancel restores the original. Joins align same-scale flange faces.".into();
         Ok(true)
     }
 }
@@ -428,7 +473,9 @@ fn draw_targets(draft: &Draft, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         ui::text(
             vertices,
             &format!(
-                "Target prop {} / end {}",
+                "Target {} of {} / prop {} / end {}",
+                draft.target.saturating_add(1),
+                draft.targets.len(),
                 target.index.saturating_add(1),
                 if target.end == 0 { "A" } else { "B" }
             ),
@@ -453,20 +500,21 @@ fn draw_targets(draft: &Draft, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         (238.0, "Target >", Command::Target(true)),
         (350.0, "Preview join", Command::Snap),
     ] {
-        ui::popup_button(
+        ui::button(
             vertices,
             hits,
             [x, 151.0, 101.0, 13.0],
             label,
             action(command),
+            !draft.targets.is_empty(),
         );
     }
     ui::text(
         vertices,
-        if draft.preview {
-            "PREVIEW / source unchanged"
+        if draft.prepared.is_some() {
+            "Apply the last preview, or choose a new direction or join."
         } else {
-            "Choose an end, direction or target; then preview."
+            "Choose an end, direction or target, then preview."
         },
         126.0,
         175.0,

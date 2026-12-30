@@ -1,12 +1,14 @@
 //! Map-local prefab sources and explicit three-way instance updates.
-use super::{Document, ObjectId, array, inside, number, objects, room_indices};
+use super::{Document, ObjectId, array, number, objects, room_indices};
+use crate::editor::document::{references, room_resize, wall_edit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const COLLECTIONS: [&str; 7] = [
+const COLLECTIONS: [&str; 8] = [
     "rooms",
     "walls",
+    "wall_segments",
     "columns",
     "pillars",
     "props",
@@ -105,6 +107,7 @@ fn source(raw: &Value, name: &str) -> Result<Source, String> {
     if s.items.iter().filter(|i| i.collection == "rooms").count() != 1 {
         return Err("A prefab must have exactly one room carrier".into());
     }
+    drop(check_targets(&s.items)?);
     Ok(s)
 }
 fn safe_room(doc: &Document, index: usize) -> Result<(), String> {
@@ -113,57 +116,24 @@ fn safe_room(doc: &Document, index: usize) -> Result<(), String> {
         .rooms
         .get(index)
         .ok_or("Select an existing room")?;
-    for (i, other) in doc.level().rooms.iter().enumerate() {
-        if i != index
-            && (room.floor_y - other.floor_y).abs() < room.height.max(other.height)
-            && room.x < other.x + other.width - 0.001
-            && other.x < room.x + room.width - 0.001
-            && room.z < other.z + other.depth - 0.001
-            && other.z < room.z + room.depth - 0.001
-        {
-            return Err(
-                "Overlapping room ownership is ambiguous. Capture a standalone room or corridor."
-                    .into(),
-            );
-        }
+    room_resize::check_destination(doc.level(), index, room)?;
+    super::members::check_structures(doc.level(), room)?;
+    if let Some(feature) = super::members::unsupported(doc.level(), room) {
+        return Err(format!(
+            "Move {feature} outside this room before capture. Room prefabs include walls, openings, trim, columns, pillars, fixed props, doors and lights."
+        ));
     }
-    for key in [
-        "arc_walls",
-        "ramps",
-        "stairs",
-        "guardrails",
-        "half_walls",
-        "archways",
-        "thresholds",
-        "baseboards",
-        "decals",
-        "floor_patches",
-        "floor_regions",
-        "water",
-        "ladders",
-        "sound_emitters",
-        "volumes",
-        "fog_regions",
-        "ground_fog",
-        "spawn_points",
-        "effects",
-    ] {
-        if array(doc.raw(), key).iter().any(|r| {
-            let point = r.get("min").and_then(Value::as_array);
-            let x = point.and_then(|v| v.first()).map_or_else(
-                || number(r, "x", 0.0),
-                |v| number(&json!({"n":v}), "n", 0.0),
-            );
-            let z = point.and_then(|v| v.get(2)).map_or_else(
-                || number(r, "z", 0.0),
-                |v| number(&json!({"n":v}), "n", 0.0),
-            );
-            inside(room, x, z)
-        }) {
-            return Err(format!(
-                "This room contains {key}. Room prefabs currently capture rooms, walls/openings/trim, pillars, fixed props, doors and lights; move unsupported content outside before capture."
-            ));
-        }
+    Ok(())
+}
+
+pub(super) fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 48
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("Source name: 1..48 letters, digits, underscores or dashes".into());
     }
     Ok(())
 }
@@ -173,14 +143,7 @@ pub(super) fn capture(
     index: usize,
     name: &str,
 ) -> Result<(Value, String, Option<ObjectId>), String> {
-    if name.is_empty()
-        || name.len() > 48
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return Err("Source name: 1..48 letters, digits, underscores or dashes".into());
-    }
+    validate_name(name)?;
     safe_room(doc, index)?;
     if names(doc.raw()).len() >= 32 && !names(doc.raw()).iter().any(|n| n == name) {
         return Err("This map already has 32 reusable room sources".into());
@@ -196,27 +159,23 @@ pub(super) fn capture(
     if items.len() > 512 {
         return Err("Prefab member limit is 512".into());
     }
-    // Circuit ownership cannot reach across the room capture boundary.
-    let captured: BTreeSet<_> = items
-        .iter()
-        .filter_map(|i| i.record.get("id").and_then(Value::as_str))
-        .collect();
-    let all: BTreeSet<_> = ids.iter().flatten().map(String::as_str).collect();
-    for item in &items {
-        check_references(&item.record, &captured, &all)?;
+    let mut identities = BTreeSet::new();
+    if items.iter().any(|item| !identities.insert(&item.key)) {
+        return Err("Two members share a prefab identity. Separate the duplicated member before recapturing the source.".into());
     }
+    // Circuit ownership cannot reach across the room capture boundary.
+    let captured = check_targets(&items)?;
     for item in &items {
-        if let Some(group) = item
-            .record
-            .get("switch_group")
-            .or_else(|| item.record.get("light_switch"))
-            .and_then(Value::as_str)
+        for group in ["switch_group", "light_switch"]
+            .into_iter()
+            .filter_map(|field| item.record.get(field).and_then(Value::as_str))
         {
             for (key, field) in [
                 ("ceiling_lights", "switch_group"),
+                ("props", "switch_group"),
                 ("props", "light_switch"),
             ] {
-                if array(doc.raw(), key).iter().any(|v| {
+                if array(&raw, key).iter().any(|v| {
                     v.get(field).and_then(Value::as_str) == Some(group)
                         && !v
                             .get("id")
@@ -285,26 +244,24 @@ fn capture_items(
                         )
                     })
                     || prop.animated_door.is_some()
+                    || prop.escalator.is_some()
+                    || prop.electrical_panel.is_some()
+                    || prop.tall_guest.is_some()
+                    || prop.feltling.is_some()
+                    || prop.horde_reward.is_some()
                 {
-                    return Err("Prefab props must be fixed scenery or a circuit switch without scripted components".into());
+                    return Err(format!(
+                        "Move {} out of the room before capture. Prefabs support fixed scenery and ordinary circuit switches.",
+                        prop.model
+                    ));
                 }
             }
             if original
                 .pointer("/editor_flicker/settings/enabled")
                 .and_then(Value::as_bool)
                 == Some(true)
-                || contains_script(original)
             {
                 return Err("A captured member owns scripted behavior/flicker. Disable its generated flicker and remove script bindings before capture; embedded script identities cannot be safely cloned.".into());
-            }
-            if matches!(key, "walls" | "columns")
-                && !inside(
-                    room,
-                    number(original, "x", 0.0) + number(original, "width", 0.0),
-                    number(original, "z", 0.0) + number(original, "depth", 0.0),
-                )
-            {
-                return Err("A wall or pillar crosses the room boundary. Capture the complete carrier instead.".into());
             }
             let old_key = original
                 .get(SOURCE)
@@ -331,6 +288,9 @@ fn capture_items(
                 drop(record.insert("id".into(), json!(id)));
             }
             let mut copy = record.clone();
+            if matches!(key, "props" | "doors") {
+                super::members::localize(&mut copy, doc.level(), room)?;
+            }
             if key == "walls" {
                 crate::editor::document::zombie_horde::clear_copied_designations(&mut copy);
             }
@@ -344,110 +304,129 @@ fn capture_items(
     Ok(items)
 }
 
-fn contains_script(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => {
-            m.get("action").and_then(Value::as_str) == Some("run_script")
-                || m.values().any(contains_script)
+fn check_targets(items: &[Item]) -> Result<BTreeSet<&str>, String> {
+    let mut captured = BTreeSet::new();
+    for item in items.iter().filter(|item| {
+        matches!(
+            item.collection.as_str(),
+            "props" | "doors" | "ceiling_lights"
+        )
+    }) {
+        let id = item
+            .record
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or("Missing prefab member ID. Recapture its source room first.")?;
+        if !captured.insert(id) {
+            return Err(format!(
+                "Duplicate prefab target '{id}'. Give each member a unique ID."
+            ));
         }
-        Value::Array(a) => a.iter().any(contains_script),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
+    for item in items {
+        check_references(item, &captured)?;
+    }
+    Ok(captured)
 }
-pub(super) fn check_references(
-    v: &Value,
-    captured: &BTreeSet<&str>,
-    all: &BTreeSet<&str>,
-) -> Result<(), String> {
-    match v {
-        Value::Object(m) => {
-            for (k, value) in m {
-                if value.as_str().is_some_and(|identity| {
-                    !captured.contains(identity)
-                        && (k == "target" || k == "value" && all.contains(identity))
-                }) {
-                    return Err("A binding targets an object outside the captured room; capture a self-contained room".into());
-                }
-                check_references(value, captured, all)?;
+
+fn check_references(item: &Item, captured: &BTreeSet<&str>) -> Result<(), String> {
+    use crate::engine::level::{ActionDef, EventBindingDef};
+    if !matches!(
+        item.collection.as_str(),
+        "props" | "doors" | "ceiling_lights"
+    ) {
+        return Ok(());
+    }
+    let check = |target: &str| {
+        if captured.contains(target.trim()) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Binding target '{target}' is outside the captured room. Include it or unlink the binding first."
+            ))
+        }
+    };
+    for row in array(&item.record, "bindings") {
+        let binding = EventBindingDef::deserialize(row).map_err(|error| error.to_string())?;
+        for condition in &binding.when {
+            check(condition.target())?;
+        }
+        for action in &binding.actions {
+            if let Some(target) = action.target() {
+                check(target)?;
             }
-        }
-        Value::Array(a) => {
-            for value in a {
-                check_references(value, captured, all)?;
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
-    Ok(())
-}
-fn shift(record: &mut Value, dx: f32, dz: f32) -> Result<(), String> {
-    let x = number(record, "x", 0.0) + dx;
-    let z = number(record, "z", 0.0) + dz;
-    let m = record.as_object_mut().ok_or("Invalid prefab record")?;
-    drop(m.insert("x".into(), json!(x)));
-    drop(m.insert("z".into(), json!(z)));
-    if let Some(a) = m
-        .get_mut("ceiling_tile_origin")
-        .and_then(Value::as_array_mut)
-    {
-        if let Some(v) = a.first_mut() {
-            *v = json!(number(&json!({"n":v}), "n", 0.0) + dx);
-        }
-        if let Some(v) = a.get_mut(1) {
-            *v = json!(number(&json!({"n":v}), "n", 0.0) + dz);
-        }
-    }
-    Ok(())
-}
-fn replacements(s: &Source, id: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for item in &s.items {
-        if let Some(old) = item.record.get("id").and_then(Value::as_str) {
-            drop(map.insert(old.into(), format!("{id}_{}", item.key)));
-        }
-        for field in ["switch_group", "light_switch"] {
-            if let Some(old) = item.record.get(field).and_then(Value::as_str)
-                && !map.contains_key(old)
-            {
-                drop(map.insert(
-                    old.into(),
-                    format!(
-                                "{id}_g{}",
-                                crate::engine::package::hash::sha256_hex(old.as_bytes())
-                                    .chars()
-                                    .take(16)
-                                    .collect::<String>()
-                            ),
+            if matches!(
+                action,
+                ActionDef::RunScript {
+                    script: _,
+                    handler: _
+                } | ActionDef::ShowConversation {
+                    actors: _,
+                    title: _,
+                    line: _
+                } | ActionDef::AiTask {
+                    target: _,
+                    key: _,
+                    request: _
+                } | ActionDef::AiSenses {
+                    target: _,
+                    rules: _
+                } | ActionDef::Navigate {
+                    target: _,
+                    position: _,
+                    speed_mps: _
+                } | ActionDef::MoveObject {
+                    target: _,
+                    x: _,
+                    y: _,
+                    z: _,
+                    speed: _
+                } | ActionDef::SpawnEntity {
+                    template: _,
+                    point: _,
+                    name: _,
+                    group: _
+                } | ActionDef::DespawnEntity { target: _ }
+                    | ActionDef::StartSequence {
+                        target: _,
+                        sequence: _
+                    }
+            ) {
+                return Err(format!(
+                    "The '{}' action depends on map-specific positions, actors, scripts or sequences. Unlink it before room capture.",
+                    action.kind()
                 ));
             }
         }
     }
-    map
+    Ok(())
 }
-fn remap(v: &mut Value, map: &BTreeMap<String, String>) {
-    match v {
-        Value::String(s) => {
-            if let Some(new) = map.get(s) {
-                *s = new.clone();
-            }
-        }
-        Value::Object(m) => {
-            for (k, value) in m {
-                if !matches!(
-                    k.as_str(),
-                    "model" | "fixture" | "material" | "display_name" | "prompt"
-                ) {
-                    remap(value, map);
-                }
-            }
-        }
-        Value::Array(a) => {
-            for value in a {
-                remap(value, map);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+fn shift(item: &mut Item, dx: f32, dz: f32) -> Result<(), String> {
+    let m = item.record.as_object_mut().ok_or("Invalid prefab record")?;
+    if item.collection == "wall_segments" {
+        return wall_edit::segment::translate(m, [dx, 0.0, dz]);
     }
+    for (key, delta) in [("x", dx), ("z", dz)] {
+        if delta != 0.0 {
+            let value = m.get(key).and_then(Value::as_f64).unwrap_or_default();
+            drop(m.insert(key.into(), Value::from(value + f64::from(delta))));
+        }
+    }
+    if item.collection == "rooms"
+        && let Some(origin) = m
+            .get_mut("ceiling_tile_origin")
+            .and_then(Value::as_array_mut)
+    {
+        for (value, distance) in origin.iter_mut().zip([dx, dz]) {
+            if distance != 0.0 {
+                *value = Value::from(
+                    value.as_f64().ok_or("Invalid ceiling tile origin")? + f64::from(distance),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 fn instantiated(
     s: &Source,
@@ -455,19 +434,42 @@ fn instantiated(
     destination: [f32; 2],
     linked: bool,
 ) -> Result<Vec<Item>, String> {
-    let map = replacements(s, id);
+    let map: BTreeMap<_, _> = s
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.collection.as_str(),
+                "props" | "doors" | "ceiling_lights"
+            )
+        })
+        .filter_map(|item| {
+            Some((
+                item.record.get("id")?.as_str()?.to_owned(),
+                Some(format!("{id}_{}", item.key)),
+            ))
+        })
+        .collect();
     let mut items = s.items.clone();
-    for item in &mut items {
+    for (index, item) in items.iter_mut().enumerate() {
         if item.collection == "walls" {
             let wall = item.record.as_object_mut().ok_or("Invalid prefab wall")?;
             crate::editor::document::zombie_horde::clear_copied_designations(wall);
         }
         shift(
-            &mut item.record,
+            item,
             destination[0] - s.origin[0],
             destination[1] - s.origin[1],
         )?;
-        remap(&mut item.record, &map);
+        references::rebind_prefab(&mut item.record, &item.collection, index, &map)?;
+        if matches!(item.collection.as_str(), "props" | "ceiling_lights") {
+            for field in ["switch_group", "light_switch"] {
+                if let Some(Value::String(group)) = item.record.get_mut(field) {
+                    let digest = crate::engine::package::hash::sha256_hex(group.as_bytes());
+                    *group = format!("{id}_g{}", digest.chars().take(16).collect::<String>());
+                }
+            }
+        }
         if linked {
             drop(
                 item.record
@@ -479,31 +481,34 @@ fn instantiated(
     }
     Ok(items)
 }
-fn disjoint(doc: &Document, items: &[Item], ignore: Option<&str>) -> Result<(), String> {
+fn disjoint(doc: &Document, items: &[Item], index: usize) -> Result<(), String> {
     let room = items
         .iter()
         .find(|i| i.collection == "rooms")
         .ok_or("Prefab has no room")?;
-    let r: crate::engine::level::RoomDef =
-        serde_json::from_value(room.record.clone()).map_err(|e| e.to_string())?;
-    for (i, other) in doc.level().rooms.iter().enumerate() {
-        if ignore.is_some_and(|id| {
-            array(doc.raw(), "rooms")
-                .get(i)
-                .and_then(|v| v.pointer("/editor_prefab/instance"))
-                .and_then(Value::as_str)
-                == Some(id)
-        }) {
-            continue;
-        }
-        if r.x < other.x + other.width - 0.001
-            && other.x < r.x + r.width - 0.001
-            && r.z < other.z + other.depth - 0.001
-            && other.z < r.z + r.depth - 0.001
-            && r.floor_y < other.eave_y()
-            && other.floor_y < r.eave_y()
-        {
-            return Err("Stamp overlaps an existing room/storey. Choose an empty destination; adjoining edges are allowed.".into());
+    let carrier =
+        crate::engine::level::RoomDef::deserialize(&room.record).map_err(|e| e.to_string())?;
+    room_resize::check_destination(doc.level(), index, &carrier)?;
+    super::members::check_structures(doc.level(), &carrier)?;
+    // Floor-relative actors will use the first room in level order. An
+    // earlier floor at the destination would reinterpret their local Y.
+    for item in items {
+        let relative = matches!(item.collection.as_str(), "props" | "doors")
+            || matches!(
+                item.collection.as_str(),
+                "columns" | "pillars" | "ceiling_lights"
+            ) && item.record.get("y").is_none_or(Value::is_null);
+        if relative {
+            let x = number(&item.record, "x", 0.0);
+            let z = number(&item.record, "z", 0.0);
+            if doc.level().rooms.iter().take(index).any(|other| {
+                other.contains(x, z) && (other.floor_y - carrier.floor_y).abs() > 0.001
+            }) {
+                return Err(format!(
+                    "{} would attach to a different storey at ({x:.2}, {z:.2}). Choose a clear footprint.",
+                    item.collection
+                ));
+            }
         }
     }
     Ok(())
@@ -516,13 +521,13 @@ pub(super) fn stamp(
 ) -> Result<(Value, String, Option<ObjectId>), String> {
     let s = source(doc.raw(), name)?;
     let mut raw = doc.raw().clone();
-    if table(&mut raw, "instances")?.len() >= 128 {
+    if linked && table(&mut raw, "instances")?.len() >= 128 {
         return Err("This map already has 128 linked instances".into());
     }
     let id = format!("pf{}", next(&mut raw)?);
     let items = instantiated(&s, &id, destination, linked)?;
-    disjoint(doc, &items, None)?;
     let room_index = array(&raw, "rooms").len();
+    disjoint(doc, &items, room_index)?;
     for item in &items {
         objects::array_mut(&mut raw, &item.collection)?.push(item.record.clone());
     }
@@ -549,12 +554,16 @@ pub(super) fn stamp(
         Some(ObjectId::Room(room_index)),
     ))
 }
-fn selected_instance(doc: &Document, selected: ObjectId) -> Result<(String, Instance), String> {
+pub(super) fn instance_id(doc: &Document, selected: ObjectId) -> Option<&str> {
     let (key, i) = selected.collection();
-    let id = array(doc.raw(), key)
+    array(doc.raw(), key)
         .get(i)
         .and_then(|v| v.pointer("/editor_prefab/instance"))
         .and_then(Value::as_str)
+}
+
+fn selected_instance(doc: &Document, selected: ObjectId) -> Result<(String, Instance), String> {
+    let id = instance_id(doc, selected)
         .ok_or("Select a linked stamp member. Independent copies have no update link.")?;
     let v = doc
         .raw()
@@ -591,7 +600,7 @@ fn merge(base: Option<&Value>, current: Option<&Value>, new: Option<&Value>) -> 
         current.cloned()
     }
 }
-fn ensure_unique_members(raw: &Value, id: &str) -> Result<(), String> {
+fn ensure_unique_members(raw: &Value, id: &str, instance: &Instance) -> Result<(), String> {
     let mut identities = BTreeSet::new();
     for collection in COLLECTIONS {
         for record in array(raw, collection) {
@@ -604,8 +613,15 @@ fn ensure_unique_members(raw: &Value, id: &str) -> Result<(), String> {
                     .pointer("/editor_prefab/key")
                     .and_then(Value::as_str)
                     .ok_or("Linked member has no identity")?;
-                if !identities.insert((collection, key)) {
+                if !identities.insert(key) {
                     return Err("Duplicate linked member identities. Detach the instance before updating; geometry was preserved.".into());
+                }
+                if !instance
+                    .baseline
+                    .iter()
+                    .any(|item| item.key == key && item.collection == collection)
+                {
+                    return Err("A linked member changed representation locally. Detach the instance before updating so the edited geometry stays intact.".into());
                 }
             }
         }
@@ -638,12 +654,42 @@ fn ensure_carrier_override(doc: &Document, id: &str, instance: &Instance) -> Res
     Ok(())
 }
 
-fn removed_light_id(doc: &Document, collection: &str, instance: &str, key: &str) -> Option<String> {
-    if collection != "ceiling_lights" {
-        return None;
+fn removed_target(doc: &Document, collection: &str, instance: &str, key: &str) -> Option<String> {
+    let (index, _) = member(doc.raw(), collection, instance, key)?;
+    doc.reference_identity(match collection {
+        "props" => ObjectId::Prop(index),
+        "doors" => ObjectId::Door(index),
+        "ceiling_lights" => ObjectId::Light(index),
+        _ => return None,
+    })
+}
+
+// A source endpoint edit may turn a rectangular wall into a directed one.
+// The member key survives conversion. Never add a second copy over an
+// override or reintroduce a wall the stamp's author deliberately deleted.
+fn changed_members<'a>(
+    doc: &Document,
+    id: &str,
+    instance: &'a Instance,
+    fresh: &[Item],
+) -> Result<BTreeSet<&'a str>, String> {
+    let mut deleted = BTreeSet::new();
+    for old in &instance.baseline {
+        let next = fresh.iter().find(|item| item.key == old.key);
+        if old.collection == "rooms" && next.is_none() {
+            return Err("The prefab room source was replaced. Detach this instance or recapture its original source room before updating.".into());
+        }
+        if next.is_some_and(|item| item.collection != old.collection) {
+            if let Some((_, current)) = member(doc.raw(), &old.collection, id, &old.key) {
+                if current != &old.record {
+                    return Err("The source wall changed representation and this stamp has a local override. Restore that wall or detach before updating.".into());
+                }
+            } else {
+                let _removed = deleted.insert(old.key.as_str());
+            }
+        }
     }
-    let (index, _record) = member(doc.raw(), collection, instance, key)?;
-    doc.reference_identity(ObjectId::Light(index))
+    Ok(deleted)
 }
 
 pub(super) fn update(
@@ -651,13 +697,14 @@ pub(super) fn update(
     selected: ObjectId,
 ) -> Result<(Value, String, Option<ObjectId>), String> {
     let (id, instance) = selected_instance(doc, selected)?;
-    ensure_unique_members(doc.raw(), &id)?;
+    ensure_unique_members(doc.raw(), &id, &instance)?;
     ensure_carrier_override(doc, &id, &instance)?;
     let s = source(doc.raw(), &instance.source)?;
     let fresh = instantiated(&s, &id, instance.destination, true)?;
+    let deleted = changed_members(doc, &id, &instance, &fresh)?;
     let mut raw = doc.raw().clone();
     let mut overrides = 0_usize;
-    let mut removed_lights = Vec::new();
+    let mut removed_targets = Vec::new();
     for key in COLLECTIONS {
         let previous: Vec<_> = instance
             .baseline
@@ -692,12 +739,13 @@ pub(super) fn update(
                 }
                 *a.get_mut(i).ok_or("Member disappeared")? = v;
             } else {
-                removed_lights.extend(removed_light_id(doc, key, &id, &old.key));
+                removed_targets.extend(removed_target(doc, key, &id, &old.key));
                 drop(a.remove(i));
             }
         }
         for new in fresh.iter().filter(|n| {
             n.collection == key
+                && !deleted.contains(n.key.as_str())
                 && !instance
                     .baseline
                     .iter()
@@ -706,30 +754,22 @@ pub(super) fn update(
             objects::array_mut(&mut raw, key)?.push(new.record.clone());
         }
     }
-    super::super::document::references::check_deleted_targets(&mut raw, removed_lights)?;
-    // Keep deleted-member tombstones in the baseline until the instance detaches.
-    let mut baseline = fresh;
-    for old in &instance.baseline {
-        if !baseline
-            .iter()
-            .any(|i| i.key == old.key && i.collection == old.collection)
-        {
-            baseline.push(old.clone());
-        }
-    }
-    let room = baseline
+    references::check_deleted_targets(&mut raw, removed_targets)?;
+    let room = fresh
         .iter()
         .find(|i| i.collection == "rooms")
         .ok_or("Missing room baseline")?;
     let current_room = member(&raw, "rooms", &id, &room.key)
         .ok_or("This instance's carrier was deleted; detach remaining members instead")?;
     let room_index = current_room.0;
-    let current_items = vec![Item {
-        collection: "rooms".into(),
-        key: room.key.clone(),
-        record: current_room.1.clone(),
-    }];
-    disjoint(doc, &current_items, Some(&id))?;
+    disjoint(doc, &fresh, room_index)?;
+    // Keep deleted-member tombstones in the baseline until the instance detaches.
+    let mut baseline = fresh;
+    for old in &instance.baseline {
+        if !baseline.iter().any(|i| i.key == old.key) {
+            baseline.push(old.clone());
+        }
+    }
     drop(
         table(&mut raw, "instances")?.insert(
             id,
@@ -756,7 +796,12 @@ pub(super) fn detach(
     let (id, _instance) = selected_instance(doc, selected)?;
     let mut raw = doc.raw().clone();
     for key in COLLECTIONS {
-        for record in objects::array_mut(&mut raw, key)? {
+        for record in raw
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             if record
                 .pointer("/editor_prefab/instance")
                 .and_then(Value::as_str)

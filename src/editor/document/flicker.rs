@@ -1,12 +1,21 @@
 //! Native forms compile to existing emission records and bounded editable Luau.
 //! No renderer state or independent lighting scheduler belongs to the editor.
-use super::{Document, ObjectId, objects, persistence};
-use crate::engine::project::{ProjectPath, read_bounded_file};
+use super::{Document, ObjectId, objects};
+use crate::engine::project::ProjectPath;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use crate::engine::project::flicker::Flicker;
 use crate::engine::project::flicker::members;
+
+pub(super) struct Controller<'a> {
+    pub owner: usize,
+    pub identity: &'a str,
+    pub settings: &'a Flicker,
+    pub members: Vec<&'a String>,
+    pub authored_on: bool,
+    pub previous: Option<Value>,
+}
 
 impl Document {
     pub(crate) fn flicker_owner(&self, id: ObjectId) -> Result<Option<(usize, Value)>, String> {
@@ -95,6 +104,9 @@ impl Document {
     ) -> Result<(), String> {
         settings.validate()?;
         let old = self.flicker_owner(id)?;
+        if !take_control && self.flicker_config(id)? == *settings {
+            return Ok(());
+        }
         let members = if settings.enabled {
             self.flicker_members(id, settings.circuit)?
         } else {
@@ -127,7 +139,7 @@ impl Document {
             );
         }
         let mut raw = self.raw().clone();
-        self.release_flicker(&mut raw, old, take_control)?;
+        self.release_flicker(&mut raw, old.clone(), take_control)?;
         // Pin derived fixture IDs before edits, so later insert/delete operations cannot retarget scripts.
         for (i, identity) in ids.iter().enumerate() {
             drop(
@@ -138,32 +150,74 @@ impl Document {
         let ObjectId::Light(index) = id else {
             return Err("Select a light fixture".into());
         };
-        let identity = ids.get(index).ok_or("Missing stable fixture identity")?;
+        let owner = old.as_ref().map_or(index, |(controller, _)| *controller);
+        let identity = ids.get(owner).ok_or("Missing stable fixture identity")?;
         let authored_on = self
             .level()
             .ceiling_lights
-            .get(index)
+            .get(owner)
             .ok_or("Missing fixture")?
             .enabled;
-        let member_ids: Vec<_> = members
-            .iter()
-            .filter_map(|i| ids.get(*i))
-            .cloned()
-            .collect();
+        let member_ids: Vec<_> = members.iter().filter_map(|i| ids.get(*i)).collect();
         if settings.enabled {
             for i in &members {
                 let light = objects::object_mut(&mut raw, ObjectId::Light(*i))?;
                 drop(light.insert("switchable".into(), json!(true)));
             }
         }
-        let metadata = json!({"settings":settings,"members":member_ids,"authored_on":authored_on});
-        drop(objects::object_mut(&mut raw, id)?.insert("editor_flicker".into(), metadata));
+        self.stage_flicker(
+            raw,
+            Controller {
+                owner,
+                identity,
+                settings,
+                members: member_ids,
+                authored_on,
+                previous: old.map(|(_, metadata)| metadata),
+            },
+        )
+    }
+
+    pub(super) fn stage_flicker(
+        &mut self,
+        mut raw: Value,
+        controller: Controller<'_>,
+    ) -> Result<(), String> {
+        let Controller {
+            owner,
+            identity,
+            settings,
+            members,
+            authored_on,
+            previous,
+        } = controller;
+        let id = ObjectId::Light(owner);
+        let mut record = previous.unwrap_or_else(|| json!({}));
+        let metadata = record.as_object_mut().ok_or("Invalid flicker metadata")?;
+        let prior = metadata
+            .entry("settings")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("Invalid flicker settings")?;
+        let Value::Object(fields) = json!(settings) else {
+            return Err("Expected illumination settings".into());
+        };
+        prior.extend(fields);
+        drop(metadata.insert("members".into(), json!(members)));
+        drop(metadata.insert("authored_on".into(), json!(authored_on)));
+        drop(metadata.remove("script"));
+        drop(metadata.remove("generated_hash"));
+        let target = objects::object_mut(&mut raw, id)?;
+        if target.contains_key("editor_flicker") {
+            return Err("The new controller already has flicker settings. Keep it separate or clear those settings first.".into());
+        }
+        drop(target.insert("editor_flicker".into(), record));
         if !settings.enabled {
             return self.accept_edit(raw);
         }
         let source = flicker_source(identity, settings, authored_on);
         let hash = crate::engine::package::hash::digest_hex(&Sha256::digest(source.as_bytes()));
-        let _created = self.create_script_edit(&raw, &source, |candidate, path| {
+        let _created = self.create_script_edit(raw, &source, |candidate, path| {
             let meta = objects::object_mut(candidate, id)?
                 .get_mut("editor_flicker")
                 .and_then(Value::as_object_mut)
@@ -174,6 +228,7 @@ impl Document {
         })?;
         Ok(())
     }
+
     pub(super) fn release_flicker(
         &self,
         raw: &mut Value,
@@ -182,16 +237,7 @@ impl Document {
     ) -> Result<(), String> {
         if let Some((owner, meta)) = old {
             if let Some(path) = meta.get("script").and_then(Value::as_str) {
-                let text = if let Some(buffer) = self.script_text(path) {
-                    buffer.to_string()
-                } else {
-                    let resolved = self.project.resolve(&ProjectPath::new(path.into())?)?;
-                    String::from_utf8(read_bounded_file(
-                        &resolved,
-                        crate::engine::scripting::MAX_SOURCE_BYTES,
-                    )?)
-                    .map_err(|e| e.to_string())?
-                };
+                let text = self.module_source(&ProjectPath::new(path.to_owned())?)?;
                 if meta.get("generated_hash").and_then(Value::as_str)
                     != Some(
                         crate::engine::package::hash::digest_hex(&Sha256::digest(text.as_bytes()))
@@ -216,70 +262,9 @@ impl Document {
         }
         Ok(())
     }
-    pub(crate) fn apply_glow(
-        &mut self,
-        asset: &str,
-        enabled: bool,
-        hz: f32,
-        depth: f32,
-        phase: f32,
-    ) -> Result<(), String> {
-        if asset.is_empty() || asset.len() > 96 || asset.chars().any(char::is_control) {
-            return Err("Choose a material or fixture asset ID".into());
-        }
-        if !hz.is_finite() || !(0.01..=24.0).contains(&hz) {
-            return Err("Glow frequency must be 0.01 to 24 Hz".into());
-        }
-        if !depth.is_finite() || !(0.01..=0.85).contains(&depth) {
-            return Err("Glow depth must be 0.01 to 0.85".into());
-        }
-        if !phase.is_finite() || phase.abs() > 1000.0 {
-            return Err("Glow phase must be finite, within 1000 cycles".into());
-        }
-        let mut raw = self.raw().clone();
-        let rows = raw
-            .as_object_mut()
-            .ok_or("Invalid level")?
-            .entry("animated_emissions")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .ok_or("Invalid animated emissions")?;
-        if rows
-            .iter()
-            .filter(|v| v.get("material").and_then(Value::as_str) == Some(asset))
-            .count()
-            > 1
-        {
-            return Err(
-                "Duplicate emission entries for this asset; resolve them in source first".into(),
-            );
-        }
-        if enabled {
-            if let Some(row) = rows
-                .iter_mut()
-                .find(|v| v.get("material").and_then(Value::as_str) == Some(asset))
-            {
-                let object = row.as_object_mut().ok_or("Invalid emission entry")?;
-                for (key, value) in [
-                    ("effect", json!("flicker")),
-                    ("hz", json!(hz)),
-                    ("depth", json!(depth)),
-                    ("phase", json!(phase)),
-                ] {
-                    drop(object.insert(key.into(), value));
-                }
-            } else {
-                rows.push(json!({"material":asset,"effect":"flicker","hz":hz,"depth":depth,"phase":phase}));
-            }
-        } else {
-            rows.retain(|v| v.get("material").and_then(Value::as_str) != Some(asset));
-        }
-        let _validated = persistence::validate_raw(&raw, self.level_id())?;
-        self.accept_edit(raw)
-    }
 }
 
-pub(super) fn flicker_source(id: &str, settings: &Flicker, authored_on: bool) -> String {
+fn flicker_source(id: &str, settings: &Flicker, authored_on: bool) -> String {
     let target = super::behavior::luau(&json!(id), 0);
     format!(
         r#"--!strict
@@ -310,6 +295,13 @@ local function state()
     return phase < steadySeconds or (phase - steadySeconds) % (darkSeconds + gapSeconds) >= darkSeconds
 end
 return {{
+    checkpoint_state = function()
+        return {{ clock = clock, paused = paused, muted = muted, last = last, missing = missing }}
+    end,
+    restore_state = function(saved)
+        clock, paused, muted = saved.clock, saved.paused, saved.muted
+        last, missing = saved.last, saved.missing
+    end,
     start = function(api, event)
         if muted then write(api, false) elseif paused then write(api, true) else write(api, state()) end
     end,

@@ -54,7 +54,7 @@ impl App {
         self.retire_construction();
         self.translation = None;
         self.popup = None;
-        self.play_floor_pick = false;
+        self.play_floor_pick = None;
         self.viewport.highlight(None, &[]);
         self.escalator = Some(if free {
             Draft::Free {
@@ -296,7 +296,7 @@ pub(super) const fn options_bottom(app: &App) -> f32 {
         })
     ) {
         168.0
-    } else if !app.view.simple || app.dock.advanced {
+    } else if !app.view.simple {
         154.0
     } else {
         140.0
@@ -326,7 +326,7 @@ pub(super) fn draw_options(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<H
             Action::Escalator(Command::Rotate),
             true,
         );
-    } else if !app.view.simple || app.dock.advanced {
+    } else if !app.view.simple {
         ui::button(
             vertices,
             hits,

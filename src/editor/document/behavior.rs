@@ -5,42 +5,257 @@ use crate::engine::ai::{
     AiDef,
     authoring::{SenseRule, TaskRequest},
 };
+use crate::engine::{
+    entities::{sequences::SequenceStepDef, spawn::SpawnTemplateDef},
+    level::{ActionDef, ComponentDef, LevelDef},
+};
 use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
+
+pub(in crate::editor) fn visit_named_spawns(
+    level: &LevelDef,
+    mut visit: impl FnMut(&str, &SpawnTemplateDef),
+) {
+    let templates: HashMap<_, _> = level
+        .spawn_templates
+        .iter()
+        .map(|template| (template.id.trim(), template))
+        .collect();
+    if templates.is_empty() {
+        return;
+    }
+    let points: HashMap<_, _> = level
+        .spawn_points
+        .iter()
+        .map(|point| (point.id.trim(), point.template.trim()))
+        .collect();
+    let mut add = |action: &ActionDef, owner: Option<&str>| {
+        let ActionDef::SpawnEntity {
+            name: Some(name),
+            template,
+            point,
+            group: _,
+        } = action
+        else {
+            return;
+        };
+        let source = template.as_deref().map(str::trim).or_else(|| {
+            let id = point.as_deref().map(str::trim).or(owner)?;
+            points.get(id).copied()
+        });
+        let id = name.trim();
+        if let Some(definition) = source.and_then(|key| templates.get(key)) {
+            visit(id, definition);
+        }
+    };
+    for action in level
+        .all_bindings()
+        .into_iter()
+        .flatten()
+        .flat_map(|binding| &binding.actions)
+    {
+        add(action, None);
+    }
+    // A spawn point can omit the point in its own bindings. A sequence
+    // inherits all statically known owners, including indirect starts.
+    for point in &level.spawn_points {
+        for action in point.bindings.iter().flat_map(|binding| &binding.actions) {
+            add(action, Some(point.id.trim()));
+        }
+    }
+    let owners = crate::engine::loader::collect_sequence_owners(level);
+    for sequence in &level.sequences {
+        for step in &sequence.steps {
+            if let SequenceStepDef::Action { action } = step {
+                add(action, None);
+                for owner in owners.get(sequence.id.trim()).into_iter().flatten() {
+                    add(action, Some(owner));
+                }
+            }
+        }
+    }
+}
+
+/// Choices for perception and tasks follow the same split as the runtime
+/// between live actors, observed objects and physically movable items.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum NpcTarget {
+    Follow,
+    Object,
+    ObjectType,
+    Item,
+    ItemType,
+    Door,
+    Interaction,
+    Shelf,
+}
+
+impl NpcTarget {
+    pub(in crate::editor) fn for_field(root: &Value, path: &str) -> Option<Self> {
+        let (parent, key) = path.rsplit_once('/')?;
+        let owner = root.pointer(parent)?;
+        let tag = |name: &str| owner.get(name).and_then(Value::as_str);
+        match key {
+            "target" if tag("task") == Some("follow") => Some(Self::Follow),
+            "target" if parent.ends_with("/destination") || parent.ends_with("/point") => {
+                Some(Self::use_point(
+                    tag("kind").unwrap_or("interact"),
+                    parent.ends_with("/destination"),
+                ))
+            }
+            "objects" => Some(Self::Object),
+            "object_types" => Some(Self::ObjectType),
+            "value" if tag("match") == Some("object_type") => Some(Self::ItemType),
+            "value" if tag("match") == Some("id") => Some(Self::Item),
+            _ => None,
+        }
+    }
+
+    fn use_point(kind: &str, delivery: bool) -> Self {
+        match kind {
+            "door" => Self::Door,
+            "shelf" if delivery => Self::Shelf,
+            "chair" => Self::Object,
+            _ => Self::Interaction,
+        }
+    }
+
+    fn accepts(self, components: &[ComponentDef]) -> bool {
+        let agent = components
+            .iter()
+            .any(|item| matches!(item, ComponentDef::Ai(_)));
+        if agent || self == Self::Follow {
+            return agent && self == Self::Follow;
+        }
+        self != Self::Interaction
+            || components.iter().any(|item| {
+                matches!(
+                    item,
+                    ComponentDef::Interactable {
+                        enabled: _,
+                        prompt: _,
+                        reach: _,
+                        label: _
+                    }
+                )
+            })
+    }
+
+    pub(in crate::editor) fn choices(self, level: &LevelDef) -> BTreeSet<String> {
+        let mut options = BTreeSet::new();
+        if self == Self::Follow {
+            let _added = options.insert("player".into());
+        }
+        for (prop, id) in level.props.iter().zip(level.prop_instance_ids()) {
+            if !self.accepts(&prop.components) {
+                continue;
+            }
+            let name = match self {
+                Self::Item | Self::ItemType if !prop.is_physics_movable() => continue,
+                Self::Door if prop.animated_door.is_none() => continue,
+                Self::ItemType | Self::ObjectType => prop.model.clone(),
+                Self::Follow
+                | Self::Object
+                | Self::Item
+                | Self::Door
+                | Self::Interaction
+                | Self::Shelf => id,
+            };
+            let _added = options.insert(name);
+        }
+        if matches!(self, Self::Item | Self::ItemType) {
+            return valid_names(options);
+        }
+        if self != Self::ObjectType {
+            options.extend(
+                level
+                    .doors
+                    .iter()
+                    .filter(|door| self.accepts(&door.components))
+                    .map(|door| door.id.trim().to_owned()),
+            );
+        }
+        if matches!(self, Self::Object | Self::ObjectType) {
+            if self == Self::Object {
+                options.extend(level.light_instance_ids());
+                options.extend(level.water_instance_ids());
+                options.extend(
+                    level
+                        .sound_emitters
+                        .iter()
+                        .map(|emitter| emitter.id.clone()),
+                );
+                options.extend(level.spawn_point_instance_ids());
+                options.extend(level.effects.iter().filter_map(|effect| {
+                    crate::engine::level::authored_instance_id(effect.id.as_deref())
+                        .map(str::to_owned)
+                }));
+            } else {
+                // Observations without a renderable report the engine's generic type.
+                let _added = options.insert("entity".into());
+                options.extend(
+                    level
+                        .spawn_templates
+                        .iter()
+                        .filter(|template| self.accepts(&template.components))
+                        .map(|template| template.model.clone()),
+                );
+            }
+        }
+        if !matches!(self, Self::Door | Self::ObjectType) {
+            visit_named_spawns(level, |name, template| {
+                if self.accepts(&template.components) {
+                    let _added = options.insert(name.to_owned());
+                }
+            });
+        }
+        valid_names(options)
+    }
+}
+
+fn valid_names(mut choices: BTreeSet<String>) -> BTreeSet<String> {
+    choices.retain(|name| crate::engine::ai::authoring::name_valid(name));
+    choices
+}
+
+fn visual_ai(object: &Value) -> Option<&Value> {
+    object
+        .get("components")?
+        .as_array()?
+        .iter()
+        .find(|component| component.get("component").and_then(Value::as_str) == Some("ai"))
+}
 
 impl Document {
     pub(crate) fn behavior_value(&self, id: ObjectId) -> Result<Value, String> {
-        let object = self.component_object(id).ok_or("Select a placed NPC")?;
-        if !matches!(id, ObjectId::Prop(_)) {
-            return Err("Select a placed NPC; spawn templates remain in Configure".into());
+        if !matches!(id, ObjectId::Prop(_) | ObjectId::SpawnPoint(_)) {
+            return Err("Select a placed NPC or a spawn point.".into());
         }
-        let saved = object
-            .get("editor_behavior")
+        let object = self
+            .capability_object(id)
+            .ok_or("Choose an NPC or a spawn point with an assigned template.")?;
+        let saved = matches!(id, ObjectId::Prop(_))
+            .then_some(object)
+            .and_then(|record| record.get("editor_behavior"))
             .and_then(|meta| meta.get("visual"));
-        let ai = object
-            .get("components")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|component| component.get("component").and_then(Value::as_str) == Some("ai"));
-        let mut plan = if self.behavior_script(id).is_some() {
+        let ai = visual_ai(object);
+        let plan = if self.behavior_script(id).is_some() {
             saved.or(ai)
         } else {
             ai.or(saved)
         }
         .cloned()
         .unwrap_or_else(|| json!({"component":"ai","behavior":"idler"}));
-        let fields = plan.as_object_mut().ok_or("Invalid AI component")?;
-        for (key, default) in [
-            ("tasks", json!([])),
-            ("senses", json!([])),
-            ("receive_alerts", json!(false)),
-        ] {
-            let _value = fields.entry(key).or_insert(default);
+        if !plan.is_object() {
+            return Err("Invalid AI component".into());
         }
         Ok(plan)
     }
     pub(crate) fn behavior_script(&self, id: ObjectId) -> Option<&str> {
+        if !matches!(id, ObjectId::Prop(_)) {
+            return None;
+        }
         self.component_object(id)?
             .get("editor_behavior")?
             .get("script")?
@@ -49,12 +264,21 @@ impl Document {
     pub(crate) fn behavior_candidate(&self, id: ObjectId, plan: &Value) -> Result<Value, String> {
         validate_plan(self, plan)?;
         let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
+        let actor = if let ObjectId::Prop(index) = id {
+            self.level().prop_instance_ids().into_iter().nth(index)
+        } else if matches!(id, ObjectId::SpawnPoint(_)) {
+            None
+        } else {
+            return Err("Select a placed NPC or a spawn point.".into());
+        };
+        let mut references = crate::editor::logic::referenced_ids(plan);
+        references.extend(actor.as_deref());
+        objects::pin_referenced_ids(&mut raw, self.level(), &references)?;
         let old_script = self.behavior_script(id).map(str::to_owned);
         if let Some(path) = old_script {
             unlink_owned_script(&mut raw, &path)?;
         }
-        let object = objects::object_mut(&mut raw, id)?;
+        let object = super::components::capability_object_mut(&mut raw, id)?;
         let components = object
             .entry("components")
             .or_insert_with(|| json!([]))
@@ -66,24 +290,40 @@ impl Document {
         if !has_nav {
             return Err("NPC needs a navigation body. Choose Configure > Behavior first to fit its body to the actual model.".into());
         }
-        components.retain(|c| c.get("component").and_then(Value::as_str) != Some("ai"));
-        components.push(plan.clone());
-        let previous = object
-            .get("editor_behavior")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let mut metadata = previous
-            .as_object()
-            .cloned()
-            .ok_or("Invalid behavior metadata")?;
-        drop(metadata.insert("visual".into(), plan.clone()));
-        drop(metadata.insert("owner".into(), json!("visual")));
-        drop(metadata.remove("script"));
-        drop(object.insert("editor_behavior".into(), Value::Object(metadata)));
+        if let Some(previous) = components
+            .iter_mut()
+            .find(|c| c.get("component").and_then(Value::as_str) == Some("ai"))
+        {
+            previous.clone_from(plan);
+        } else {
+            components.push(plan.clone());
+        }
+        if matches!(id, ObjectId::Prop(_)) {
+            let previous = object
+                .get("editor_behavior")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let mut metadata = previous
+                .as_object()
+                .cloned()
+                .ok_or("Invalid behavior metadata")?;
+            drop(metadata.insert("visual".into(), plan.clone()));
+            drop(metadata.insert("owner".into(), json!("visual")));
+            drop(metadata.remove("script"));
+            drop(object.insert("editor_behavior".into(), Value::Object(metadata)));
+        }
+        self.check_locked_edit(&raw)?;
         let _validated = persistence::validate_raw(&raw, self.level_id())?;
         Ok(raw)
     }
     pub(crate) fn apply_behavior(&mut self, id: ObjectId, plan: &Value) -> Result<(), String> {
+        // An absent component still needs installing, and Use visual must
+        // detach an execution owner even when the saved plan is identical.
+        if self.behavior_script(id).is_none()
+            && self.capability_object(id).and_then(visual_ai) == Some(plan)
+        {
+            return Ok(());
+        }
         let raw = self.behavior_candidate(id, plan)?;
         self.accept_edit(raw)
     }
@@ -92,6 +332,11 @@ impl Document {
         id: ObjectId,
         plan: &Value,
     ) -> Result<String, String> {
+        if !matches!(id, ObjectId::Prop(_)) {
+            return Err(
+                "A shared spawn template has no single runtime actor for a Luau copy.".into(),
+            );
+        }
         let mut raw = self.behavior_candidate(id, plan)?;
         let object = objects::object_mut(&mut raw, id)?;
         let identity = object
@@ -111,7 +356,7 @@ impl Document {
             .ok_or("Missing AI")?;
         drop(ai.insert("tasks".into(), json!([])));
         drop(ai.insert("senses".into(), json!([])));
-        self.create_script_edit(&raw, &source, |candidate, path| {
+        self.create_script_edit(raw, &source, |candidate, path| {
             let meta = objects::object_mut(candidate, id)?
                 .get_mut("editor_behavior")
                 .and_then(Value::as_object_mut)
@@ -177,20 +422,18 @@ fn validate_plan(doc: &Document, plan: &Value) -> Result<(), String> {
             ));
         }
     }
-    let mut ids = doc.level().prop_instance_ids();
-    ids.extend(doc.level().door_instance_ids());
-    ids.extend(doc.level().light_instance_ids());
-    ids.push("player".into());
+    let mut ids = NpcTarget::Object.choices(doc.level());
+    ids.extend(NpcTarget::Follow.choices(doc.level()));
     validate_references(plan, "NPC", &ids)
 }
-fn validate_references(value: &Value, path: &str, ids: &[String]) -> Result<(), String> {
+fn validate_references(value: &Value, path: &str, ids: &BTreeSet<String>) -> Result<(), String> {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
                 if (key == "target"
                     || key == "value" && map.get("match").and_then(Value::as_str) == Some("id"))
                     && let Some(id) = child.as_str()
-                    && !ids.iter().any(|known| known == id)
+                    && !ids.contains(id)
                 {
                     return Err(format!("{path}/{key}: missing target '{id}'"));
                 }
@@ -198,10 +441,7 @@ fn validate_references(value: &Value, path: &str, ids: &[String]) -> Result<(), 
                     && let Some(objects) = child.as_array()
                 {
                     for object in objects {
-                        if object
-                            .as_str()
-                            .is_none_or(|id| !ids.iter().any(|known| known == id))
-                        {
+                        if object.as_str().is_none_or(|id| !ids.contains(id)) {
                             return Err(format!("{path}/objects: unknown object"));
                         }
                     }
@@ -252,7 +492,7 @@ pub fn behavior_source(id: &str, plan: &Value) -> Result<String, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    source.push_str("        api.ai_senses(actor, {})\n    end,\n}\n");
+    source.push_str("        api.ai_senses(actor, {})\n    end,\n    checkpoint_state = function() return {} end,\n    restore_state = function(_state) end,\n}\n");
     Ok(source)
 }
 pub fn luau(value: &Value, depth: usize) -> String {

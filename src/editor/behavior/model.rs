@@ -1,5 +1,6 @@
+use super::parameters;
 use super::{Command, ObjectId, Value, json};
-use crate::editor::document::Document;
+use crate::editor::document::{Document, EditRevision, ObjectHandle, behavior::NpcTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -26,6 +27,16 @@ impl Block {
         Self::Patrol,
         Self::Hear,
         Self::See,
+    ];
+    const TASKS: [(&'static str, Self); 8] = [
+        ("routine", Self::Routine),
+        ("move", Self::Move),
+        ("wait", Self::Wait),
+        ("investigate", Self::Investigate),
+        ("fetch", Self::Fetch),
+        ("use", Self::Use),
+        ("follow", Self::Follow),
+        ("patrol", Self::Patrol),
     ];
     pub(crate) const fn title(self) -> &'static str {
         match self {
@@ -78,6 +89,7 @@ pub struct Field {
     pub path: String,
     pub label: String,
     pub value: Value,
+    pub optional: bool,
 }
 pub struct Choices {
     pub path: String,
@@ -86,9 +98,11 @@ pub struct Choices {
 }
 pub struct Draft {
     pub id: ObjectId,
+    pub(super) owner: ObjectHandle,
+    pub(super) template: Option<String>,
     pub root: std::path::PathBuf,
     pub level: String,
-    pub expected: Value,
+    pub expected: EditRevision,
     pub plan: Value,
     pub original_plan: Value,
     pub selected: Option<String>,
@@ -102,14 +116,66 @@ pub struct Draft {
     pub drag: Option<(Command, [f32; 2])>,
 }
 impl Draft {
+    pub(in crate::editor) fn field_info(
+        &self,
+        index: usize,
+    ) -> Option<crate::editor::ui::FieldInfo> {
+        let field = self.fields().into_iter().nth(index)?;
+        let role = match field.path.rsplit('/').next() {
+            Some(
+                "behavior" | "task" | "categories" | "kind" | "match" | "target" | "objects"
+                | "object_types" | "value",
+            ) => "choice",
+            Some("speed" | "yaw_degrees") => "number",
+            _ if field.value.is_boolean() => "toggle",
+            _ if field.value.is_number() => "number",
+            _ => "text",
+        };
+        let value = self
+            .edit
+            .as_ref()
+            .filter(|(key, _)| *key == field.path)
+            .map_or_else(|| field.display(), |(_, text)| text.clone());
+        Some(crate::editor::ui::FieldInfo::new(field.label, role, value))
+    }
+
+    pub(super) fn current(&self, doc: &Document, id: ObjectId) -> bool {
+        self.id == id
+            && self.root == doc.root()
+            && self.level == doc.level_id()
+            && self.expected == doc.revision()
+            && doc.handle(id) == Some(self.owner)
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.plan != self.original_plan || self.edit.is_some()
+    }
+
     pub(crate) fn new(doc: &Document, id: ObjectId) -> Result<Self, String> {
+        let plan = doc.behavior_value(id)?;
+        let template = if let ObjectId::SpawnPoint(index) = id {
+            Some(
+                doc.level()
+                    .spawn_points
+                    .get(index)
+                    .ok_or("Select an existing spawn point.")?
+                    .template
+                    .clone(),
+            )
+        } else {
+            None
+        };
         Ok(Self {
             id,
+            owner: doc
+                .handle(id)
+                .ok_or("Select an existing NPC or spawn point.")?,
+            template,
             root: doc.root().to_path_buf(),
             level: doc.level_id().into(),
-            expected: doc.raw().clone(),
-            plan: doc.behavior_value(id)?,
-            original_plan: doc.behavior_value(id)?,
+            expected: doc.revision(),
+            original_plan: plan.clone(),
+            plan,
             selected: None,
             row_page: 0,
             field_page: 0,
@@ -127,11 +193,16 @@ impl Draft {
             .get("receive_alerts")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        *self
-            .plan
-            .get_mut("receive_alerts")
-            .ok_or("Missing alert option")? = json!(!enabled);
-        Ok(())
+        self.assign("/receive_alerts", Some(json!(!enabled)))
+    }
+    pub(super) fn page_rows(&mut self, forward: bool) {
+        self.row_page = if forward {
+            self.row_page
+                .saturating_add(1)
+                .min(self.rows().len().saturating_sub(1) / 8)
+        } else {
+            self.row_page.saturating_sub(1)
+        };
     }
     pub(crate) fn page_fields(&mut self, doc: &Document, forward: bool) {
         let count = if self.locations {
@@ -206,9 +277,6 @@ impl Draft {
         Ok(())
     }
     pub(crate) fn add(&mut self, kind: Block, target: Option<usize>) -> Result<(), String> {
-        if self.rows().len() >= 128 {
-            return Err("Visual plan limit: 128 blocks".into());
-        }
         if let Some(index) = target {
             self.select(index)?;
         }
@@ -235,6 +303,20 @@ impl Draft {
                 })
                 .unwrap_or_else(|| "/tasks".into())
         };
+        if path == "/tasks"
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|selected| selected.ends_with("/response/request"))
+        {
+            return Err("Use Response task to change this reaction. Select Routine to add steps, or Agent profile for startup tasks.".into());
+        }
+        if matches!(path.as_str(), "/tasks" | "/senses") && self.plan.pointer(&path).is_none() {
+            self.assign(&path, Some(json!([])))?;
+        }
+        if path.matches("/steps").count() > 3 {
+            return Err("A routine allows up to three nested steps.".into());
+        }
         let entries = self
             .plan
             .pointer_mut(&path)
@@ -249,7 +331,7 @@ impl Draft {
             return Err(format!("This container allows at most {bound} blocks"));
         }
         let value = if path == "/tasks" {
-            let key = (1..=1000u16)
+            let key = (1..=entries.len().saturating_add(1))
                 .map(|i| format!("editor_task_{i}"))
                 .find(|key| {
                     !entries
@@ -264,7 +346,7 @@ impl Draft {
         let index = entries.len();
         entries.push(value);
         self.selected = Some(format!("{path}/{index}"));
-        self.field_page = 0;
+        self.show_selection();
         Ok(())
     }
     pub(crate) fn remove(&mut self) -> Result<(), String> {
@@ -283,6 +365,7 @@ impl Draft {
         }
         drop(entries.remove(index));
         self.selected = None;
+        self.show_selection();
         Ok(())
     }
     pub(crate) fn reorder(&mut self, from: usize, to: Option<usize>) -> Result<(), String> {
@@ -315,31 +398,76 @@ impl Draft {
         self.selected = Some(format!("{parent}/{b}"));
         Ok(())
     }
-    pub(crate) fn fields(&self) -> Vec<Field> {
-        let mut fields = Vec::new();
-        if let Some(path) = &self.selected
-            && let Some(value) = self.plan.pointer(path)
-        {
-            append_fields(&mut fields, path, "", value);
-        }
-        fields
+    pub(super) fn show_selection(&mut self) {
+        let rows = self.rows();
+        self.row_page = rows
+            .iter()
+            .position(|row| self.selected.as_deref() == Some(&row.path))
+            .map_or_else(
+                || self.row_page.min(rows.len().saturating_sub(1) / 8),
+                |index| index / 8,
+            );
+        self.field_page = 0;
+        self.locations = false;
+        self.choices = None;
+    }
+    pub(super) fn move_selected(&mut self, forward: bool) -> Result<(), String> {
+        let rows = self.rows();
+        let row = rows
+            .iter()
+            .position(|row| self.selected.as_deref() == Some(&row.path))
+            .ok_or("Select a block first.")?;
+        let source = rows.get(row).ok_or("Select a block first.")?;
+        let (parent, slot) = source
+            .path
+            .rsplit_once('/')
+            .ok_or("Choose a task or a rule.")?;
+        let index = slot
+            .parse::<usize>()
+            .map_err(|_error| "Move the containing rule.")?;
+        let next = if forward {
+            index.saturating_add(1)
+        } else {
+            index.saturating_sub(1)
+        };
+        let path = format!("{parent}/{next}");
+        let to = rows.iter().position(|r| r.path == path);
+        self.reorder(row, to)?;
+        self.show_selection();
+        Ok(())
     }
     pub(crate) fn finish_field(&mut self) -> Result<(), String> {
         let Some((path, text)) = &self.edit else {
             return Ok(());
         };
-        let old = self.plan.pointer(path).ok_or("Field no longer exists")?;
-        let value = if old.is_number() {
-            let number: Value = serde_json::from_str(text)
-                .map_err(|_error| format!("{path}: enter a finite number"))?;
-            if !number.is_number() {
-                return Err(format!("{path}: enter a finite number"));
+        let field = self
+            .fields()
+            .into_iter()
+            .find(|f| f.path == *path)
+            .ok_or("Parameter no longer exists.")?;
+        if *text == field.display() {
+            // The form can display an inherited number or a rounded projection.
+            // Navigation through a field must not author either representation.
+            self.edit = None;
+            return Ok(());
+        }
+        let key = path.rsplit('/').next().unwrap_or_default();
+        let value = if text.is_empty() && field.optional {
+            None
+        } else if field.value.is_number() || matches!(key, "speed" | "yaw_degrees") {
+            let number = text
+                .parse::<serde_json::Number>()
+                .map_err(|_error| format!("{} needs a finite number.", field.label))?;
+            if !text.parse::<f32>().is_ok_and(f32::is_finite) {
+                return Err("Enter a finite value in the indicated units.".into());
             }
-            number
+            Some(Value::Number(number))
+        } else if path == "/reacts_to" {
+            Some(parameters::parse_roles(text))
         } else {
-            json!(text)
+            Some(json!(text))
         };
-        *self.plan.pointer_mut(path).ok_or("Missing field")? = value;
+        self.assign(&field.path, value)?;
         self.edit = None;
         Ok(())
     }
@@ -347,13 +475,26 @@ impl Draft {
         let fields = self.fields();
         let field = fields.get(index).ok_or("Field no longer exists")?;
         if let Some(value) = field.value.as_bool() {
-            *self.plan.pointer_mut(&field.path).ok_or("Missing field")? = json!(!value);
+            return self.assign(&field.path, Some(json!(!value)));
+        }
+        if field.value == "Remove point"
+            && self.plan.pointer(&field.path).is_some_and(Value::is_array)
+        {
+            self.assign(&field.path, None)?;
+            self.field_page = self
+                .field_page
+                .min(self.fields().len().saturating_sub(1) / 6);
             return Ok(());
         }
         let key = field.path.rsplit('/').next().unwrap_or_default();
         let mut choices = match key {
+            "behavior" => parameters::names(),
+            "task" => Block::TASKS
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect(),
             "categories" => [
-                "Any", "movement", "door", "interact", "spawn", "impact", "sound", "alert",
+                "movement", "door", "interact", "spawn", "impact", "sound", "alert",
             ]
             .map(str::to_owned)
             .to_vec(),
@@ -361,53 +502,43 @@ impl Draft {
                 .map(str::to_owned)
                 .to_vec(),
             "match" => ["id", "object_type"].map(str::to_owned).to_vec(),
-            "target" | "objects" => {
-                let mut ids = doc.level().prop_instance_ids();
-                ids.extend(doc.level().door_instance_ids());
-                ids.extend(doc.level().light_instance_ids());
-                if key == "target" {
-                    ids.insert(0, "player".into());
-                }
-                ids
-            }
-            "object_types" => doc.level().props.iter().map(|p| p.model.clone()).collect(),
-            "value" => {
-                let parent = field.path.rsplit_once('/').map_or("", |(p, _)| p);
-                if self
-                    .plan
-                    .pointer(&format!("{parent}/match"))
-                    .and_then(Value::as_str)
-                    == Some("object_type")
+            "target" | "objects" | "object_types" | "value" => {
+                let source = NpcTarget::for_field(&self.plan, &field.path)
+                    .ok_or("Choose the target type first.")?;
+                let mut ids = source.choices(doc.level());
+                if let ObjectId::Prop(actor_index) = self.id
+                    && let Some(actor) = doc.level().prop_instance_ids().get(actor_index)
+                    && !matches!(source, NpcTarget::ObjectType | NpcTarget::ItemType)
                 {
-                    doc.level().props.iter().map(|p| p.model.clone()).collect()
-                } else {
-                    doc.level().prop_instance_ids()
+                    let _removed = ids.remove(actor);
                 }
+                if let Some(items) = field.value.as_array() {
+                    ids.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+                } else if ids.is_empty() {
+                    return Err("No compatible targets. Check the interaction kind or place a matching object.".into());
+                }
+                ids.into_iter().collect()
             }
             _ => Vec::new(),
         };
-        if field.value.is_array() && key != "categories" {
-            choices.insert(0, "None".into());
+        if field.value.is_array() && key != "reacts_to" {
+            choices.insert(
+                0,
+                if key == "categories" {
+                    "Any category"
+                } else {
+                    "Clear selection"
+                }
+                .into(),
+            );
         }
         if choices.is_empty() {
-            self.edit = Some((
-                field.path.clone(),
-                field
-                    .value
-                    .as_str()
-                    .map_or_else(|| field.value.to_string(), str::to_owned),
-            ));
+            self.edit = Some((field.path.clone(), field.display()));
         } else {
-            let mut unique = Vec::new();
-            for value in choices {
-                if !unique.contains(&value) {
-                    unique.push(value);
-                }
-            }
             self.field_page = 0;
             self.choices = Some(Choices {
                 path: field.path.clone(),
-                values: unique,
+                values: choices,
                 multiple: field.value.is_array(),
             });
         }
@@ -420,10 +551,26 @@ impl Draft {
             .get(index)
             .ok_or("Choice no longer exists")?
             .clone();
-        let value = self.plan.pointer_mut(&choice.path).ok_or("Missing field")?;
-        if choice.multiple {
-            let values = value.as_array_mut().ok_or("Invalid selection list")?;
-            if matches!(selected.as_str(), "Any" | "None") {
+        let path = choice.path.clone();
+        if let Some(definition) = path.strip_suffix("/task") {
+            if self.plan.pointer(&path).and_then(Value::as_str) != Some(selected.as_str()) {
+                let (_, block) = Block::TASKS
+                    .into_iter()
+                    .find(|(name, _)| *name == selected)
+                    .ok_or("Choose a supported response task")?;
+                self.assign(definition, Some(block.value()))?;
+            }
+            self.show_selection();
+        } else if choice.multiple {
+            if self.plan.pointer(&path).is_none() {
+                self.assign(&path, Some(json!([])))?;
+            }
+            let values = self
+                .plan
+                .pointer_mut(&path)
+                .and_then(Value::as_array_mut)
+                .ok_or("Invalid selection list")?;
+            if index == 0 {
                 values.clear();
             } else if let Some(selected_index) =
                 values.iter().position(|v| v.as_str() == Some(&selected))
@@ -433,8 +580,8 @@ impl Draft {
                 values.push(json!(selected));
             }
         } else {
-            *value = json!(selected);
-            let field_path = choice.path.clone();
+            self.assign(&path, Some(json!(selected)))?;
+            let field_path = path;
             self.choices = None;
             self.field_page = self
                 .fields()
@@ -463,7 +610,17 @@ impl Draft {
             2 => json!({"response":"alert","radius":20.0_f32,"hops":1_u8}),
             _ => return Err("Unknown response".into()),
         };
-        drop(rule.insert("response".into(), response));
+        if rule
+            .get("response")
+            .and_then(|current| current.get("response"))
+            != response.get("response")
+        {
+            drop(rule.insert("response".into(), response));
+        }
+        if kind == 1 {
+            self.selected = Some(format!("{selected}/response/request"));
+        }
+        self.show_selection();
         Ok(())
     }
     pub(crate) fn location(&mut self, doc: &Document, index: usize) -> Result<(), String> {
@@ -477,7 +634,22 @@ impl Draft {
             room.floor_y,
             f32::mul_add(room.depth, 0.5_f32, room.z)
         ]);
-        let selected = self.selected.as_deref().ok_or("Select an action block")?;
+        let Some(selected) = self.selected.as_deref() else {
+            if self.plan.get("hide_anchors").is_none() {
+                self.assign("/hide_anchors", Some(json!([])))?;
+            }
+            let anchors = self
+                .plan
+                .get_mut("hide_anchors")
+                .and_then(Value::as_array_mut)
+                .ok_or("Invalid shelter list")?;
+            if anchors.len() >= 16 {
+                return Err("An agent can have up to 16 shelters.".into());
+            }
+            anchors.push(point);
+            self.field_page = self.fields().len().saturating_sub(4) / 6;
+            return Ok(());
+        };
         let value = self
             .plan
             .pointer_mut(selected)
@@ -496,7 +668,7 @@ impl Draft {
     }
 }
 fn append_rows(rows: &mut Vec<Row>, path: &str, value: &Value, depth: usize) {
-    if depth > 4 || rows.len() >= 128 {
+    if depth > 4 {
         return;
     }
     let definition = value.get("definition").unwrap_or(value);
@@ -533,50 +705,18 @@ fn append_rows(rows: &mut Vec<Row>, path: &str, value: &Value, depth: usize) {
         );
     }
 }
-fn append_fields(fields: &mut Vec<Field>, path: &str, label: &str, value: &Value) {
-    if fields.len() >= 128 {
-        return;
-    }
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                if matches!(key.as_str(), "task" | "sense" | "response" | "steps")
-                    && !child.is_object()
-                {
-                    continue;
-                }
-                if key == "request" {
-                    continue;
-                }
-                let caption = if label.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{label} / {key}")
-                };
-                append_fields(fields, &format!("{path}/{key}"), &caption, child);
-            }
+impl Field {
+    pub(super) fn display(&self) -> String {
+        match &self.value {
+            Value::Null => String::new(),
+            Value::String(v) => v.clone(),
+            Value::Array(values) if self.path == "/reacts_to" => parameters::render_roles(values),
+            Value::Array(values) => values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" | "),
+            value @ (Value::Bool(_) | Value::Number(_) | Value::Object(_)) => value.to_string(),
         }
-        Value::Array(values) if values.iter().all(Value::is_string) => fields.push(Field {
-            path: path.into(),
-            label: label.into(),
-            value: value.clone(),
-        }),
-        Value::Array(values) => {
-            for (index, child) in values.iter().enumerate() {
-                let axis = ["X", "Y", "Z"].get(index).copied().unwrap_or("point");
-                append_fields(
-                    fields,
-                    &format!("{path}/{index}"),
-                    &format!("{label} {axis}"),
-                    child,
-                );
-            }
-        }
-        Value::Null => {}
-        Value::Bool(_) | Value::Number(_) | Value::String(_) => fields.push(Field {
-            path: path.into(),
-            label: label.into(),
-            value: value.clone(),
-        }),
     }
 }

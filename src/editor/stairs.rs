@@ -3,7 +3,7 @@
 use super::{
     App,
     actions::Popup,
-    document::{Document, ObjectId},
+    document::{Document, EditRevision, ObjectId, PreparedEdit},
     ui::{self, Action, Hit, Paint},
 };
 use crate::engine::level::{LevelDef, MIN_STRUCTURE_M};
@@ -13,8 +13,9 @@ pub(super) struct Wizard {
     lower: usize,
     upper: usize,
     width: String,
-    expected: Value,
-    candidate: Option<Value>,
+    expected: EditRevision,
+    candidate: Option<Box<PreparedEdit>>,
+    previewing: bool,
     message: String,
     needs_upper: bool,
 }
@@ -29,6 +30,10 @@ impl Wizard {
         } else {
             0
         };
+        if app.view.simple {
+            return basic_pair(doc, anchor, &app.catalog)
+                .ok_or_else(|| "Add a room before connecting floors.".into());
+        }
         let next_higher = doc
             .level()
             .rooms
@@ -41,18 +46,17 @@ impl Wizard {
                     .is_some_and(|l| r.floor_y > l.floor_y)
             })
             .map_or(anchor, |(i, _)| i);
-        let (lower, upper) = if app.view.simple && !app.dock.advanced {
-            basic_pair(doc, anchor, &app.catalog).ok_or("Add a room before connecting floors.")?
-        } else {
-            (anchor, next_higher)
-        };
-        let needs_upper = app.view.simple && !app.dock.advanced && lower == upper;
-        Ok(Self {
+        Ok(Self::pair(doc, anchor, next_higher, false))
+    }
+
+    fn pair(doc: &Document, lower: usize, upper: usize, needs_upper: bool) -> Self {
+        Self {
             lower,
             upper,
             width: DEFAULT_WIDTH.to_string(),
-            expected: doc.raw().clone(),
+            expected: doc.revision(),
             candidate: None,
+            previewing: false,
             message: if needs_upper {
                 "Only one floor is available. Add an upper floor above the lower room."
             } else {
@@ -60,14 +64,63 @@ impl Wizard {
             }
             .into(),
             needs_upper,
-        })
+        }
+    }
+
+    fn check_revision(&self, doc: &Document) -> Result<(), String> {
+        if doc.revision() != self.expected {
+            return Err("Scene changed. Reopen the stair generator.".into());
+        }
+        Ok(())
+    }
+
+    fn invalidate(&mut self) -> bool {
+        self.candidate = None;
+        if !self.needs_upper {
+            self.message = CHOOSE_FLOORS.into();
+        }
+        std::mem::take(&mut self.previewing)
+    }
+
+    fn preview(
+        &mut self,
+        doc: &Document,
+        catalog: &crate::engine::assets::AssetCatalog,
+    ) -> Result<&PreparedEdit, String> {
+        self.check_revision(doc)?;
+        if self.candidate.is_none() {
+            let width = self
+                .width
+                .parse()
+                .map_err(|_error| "Enter a width in metres.")?;
+            let proposed = candidate(doc, self.lower, self.upper, width, catalog)?;
+            self.candidate = Some(Box::new(proposed));
+        }
+        let edit = self
+            .candidate
+            .as_deref()
+            .ok_or("Preview the stairs again.")?;
+        self.previewing = true;
+        self.message = "Preview cuts a shaft through both rooms. The lower ceiling opens here and landings remain level. Apply or Cancel.".into();
+        Ok(edit)
+    }
+
+    fn apply(&mut self, doc: &mut Document) -> Result<(), String> {
+        self.check_revision(doc)?;
+        let edit = self
+            .candidate
+            .take()
+            .filter(|_| self.previewing)
+            .ok_or("Preview the proposed flight and shaft before applying.")?;
+        doc.commit_candidate(*edit)
     }
 }
+
 fn basic_pair(
     doc: &Document,
     anchor: usize,
     catalog: &crate::engine::assets::AssetCatalog,
-) -> Option<(usize, usize)> {
+) -> Option<Wizard> {
     let rooms = &doc.level().rooms;
     let room = rooms.get(anchor)?;
     let mut anchored = rooms.iter().enumerate().filter_map(|(index, other)| {
@@ -93,20 +146,20 @@ fn basic_pair(
         )
     });
     let Some(fallback) = heuristic else {
-        return Some((anchor, anchor));
+        return Some(Wizard::pair(doc, anchor, anchor, true));
     };
 
-    // Search with the same proposal used by Preview, then check the static
-    // edit gates used by Apply. A merely overlapping pair is only a fallback.
-    let fits = |&(lower, upper): &(usize, usize)| {
-        candidate(doc, lower, upper, DEFAULT_WIDTH, catalog).is_ok_and(|raw| {
-            doc.check_locked_edit(&raw).is_ok()
-                && super::document::intent::ensure_automatic_edit_allowed(doc.raw(), &raw).is_ok()
-                && doc.validate_candidate(&raw).is_ok()
+    // The search already validates a complete candidate. Keep that exact edit
+    // for Preview, but require the author to view it before enabling Apply.
+    let proposal = |(lower, upper)| {
+        let edit = candidate(doc, lower, upper, DEFAULT_WIDTH, catalog).ok()?;
+        Some(Wizard {
+            candidate: Some(Box::new(edit)),
+            ..Wizard::pair(doc, lower, upper, false)
         })
     };
     anchored
-        .find(fits)
+        .find_map(proposal)
         .or_else(|| {
             rooms
                 .iter()
@@ -118,10 +171,10 @@ fn basic_pair(
                         .enumerate()
                         .filter(|(upper, high)| *upper != anchor && high.floor_y > low.floor_y)
                         .map(|(upper, _)| (lower, upper))
-                        .find(fits)
+                        .find_map(proposal)
                 })
         })
-        .or(Some(fallback))
+        .or_else(|| Some(Wizard::pair(doc, fallback.0, fallback.1, false)))
 }
 
 fn split_room(room: &Value, cut: [f32; 4]) -> Result<Vec<Value>, String> {
@@ -151,13 +204,13 @@ fn split_room(room: &Value, cut: [f32; 4]) -> Result<Vec<Value>, String> {
 }
 /// A bounded source-only proposal. Returns an actionable refusal for ambiguous
 /// floors, obstacles or insufficient run/standing clearance.
-pub(super) fn candidate(
+fn candidate(
     doc: &Document,
     lower: usize,
     upper: usize,
     width: f32,
     catalog: &crate::engine::assets::AssetCatalog,
-) -> Result<Value, String> {
+) -> Result<PreparedEdit, String> {
     let level = doc.level();
     let low = level
         .rooms
@@ -262,10 +315,31 @@ fn clear_envelope(
     let overlaps = |bounds: (f32, f32, f32, f32)| {
         bounds.0 < x + shaft_width && bounds.1 > x && bounds.2 < z + shaft_depth && bounds.3 > z
     };
+    let surfaces = crate::engine::level::LevelSurfaces::new(level);
+    let envelope = crate::engine::collision::WallAabb::with_y(
+        x,
+        low.floor_y,
+        z,
+        shaft_width,
+        high.floor_y + 1.9 - low.floor_y,
+        shaft_depth,
+    );
     if level
         .walls
         .iter()
         .any(|w| overlaps((w.x, w.x + w.width, w.z, w.z + w.depth)) && w.y < high.floor_y + 1.9)
+        || level.wall_segments.iter().any(|segment| {
+            segment.frame().is_some_and(|frame| {
+                frame
+                    .footprint()
+                    .solid(envelope.min_y, envelope.max_y)
+                    .overlaps_box(&envelope)
+                    && surfaces.segment_slices(segment).iter().any(|span| {
+                        crate::engine::collision::WallAabb::segment(frame, span)
+                            .overlaps_box(&envelope)
+                    })
+            })
+        })
     {
         return Err("A wall intersects the proposed flight/landing envelope. Move it explicitly or choose another room pair.".into());
     }
@@ -283,7 +357,6 @@ fn clear_envelope(
     }) {
         return Err("A fixture overlaps the proposed shaft/landing envelope. Move it explicitly before generating stairs.".into());
     }
-    let surfaces = crate::engine::level::LevelSurfaces::new(level);
     if level.props.iter().any(|prop| {
         let size = prop
             .size
@@ -331,7 +404,7 @@ fn assemble(
     cut: [f32; 4],
     flight: [f32; 4],
     steps: u16,
-) -> Result<Value, String> {
+) -> Result<PreparedEdit, String> {
     let level = doc.level();
     let low = level.rooms.get(lower).ok_or("Missing lower room")?;
     let high = level.rooms.get(upper).ok_or("Missing upper room")?;
@@ -339,9 +412,8 @@ fn assemble(
     let [flight_x, flight_z, flight_width, flight_depth] = flight;
     let mut raw = shaft_rooms(doc, lower, upper, cut)?;
     super::document::record_array_mut(&mut raw,"stairs")?.push(json!({"x":flight_x,"z":flight_z,"width":flight_width,"depth":flight_depth,"offset_y":0.0_f32,"rise":rise,"steps":steps,"material":low.material.clone().unwrap_or_else(||level.defaults.floor.clone()),"side_material":level.defaults.wall}));
-    let typed = LevelDef::from_json(&raw.to_string()).map_err(|error| error.to_string())?;
-    crate::engine::loader::validate_level(&typed)?;
-    Ok(raw)
+    super::document::intent::ensure_automatic_edit_allowed(doc.raw(), &raw)?;
+    doc.prepare_candidate(raw)
 }
 
 impl App {
@@ -361,55 +433,41 @@ impl App {
                         .saturating_add(1)
                         .checked_rem(count.max(1))
                         .unwrap_or(0);
-                    if w.candidate.take().is_some()
+                    if w.invalidate()
                         && let Some(doc) = &self.document
                     {
                         self.viewport.rebuild(doc.level());
                     }
-                    w.message = CHOOSE_FLOORS.into();
                 }
             }
             Action::StairPreview | Action::StairApply => {
                 let Some(Popup::Stairs(w)) = &mut self.popup else {
                     return Ok(false);
                 };
-                let doc = self.document.as_ref().ok_or("Open a project first")?;
-                if doc.raw() != &w.expected {
-                    return Err("Scene changed; reopen the stair generator.".into());
-                }
-                if action == Action::StairApply && w.candidate.is_none() {
-                    return Err("Preview the proposed flight and shaft before applying.".into());
-                }
-                let result = w
-                    .width
-                    .parse()
-                    .map_err(|_error| "Enter a width in metres.".into())
-                    .and_then(|width| candidate(doc, w.lower, w.upper, width, &self.catalog));
-                let proposed = match result {
-                    Ok(proposed) => proposed,
-                    Err(message) => {
-                        if w.candidate.take().is_some() {
-                            self.viewport.rebuild(doc.level());
-                        }
-                        w.message.clone_from(&message);
-                        return Err(message);
-                    }
-                };
-                if action == Action::StairApply {
-                    let expected = w.expected.clone();
-                    self.document
-                        .as_mut()
-                        .ok_or("Open a project first")?
-                        .apply_checked_edit(&expected, proposed)?;
-                    self.popup = None;
-                    self.changed();
-                    self.status="Stair flight, shaft and landings applied as one undo step. Generated rooms and stairs remain editable.".into();
+                let doc = self.document.as_mut().ok_or("Open a project first")?;
+                let result = if action == Action::StairApply {
+                    w.apply(doc)
                 } else {
-                    let typed = LevelDef::from_json(&proposed.to_string())
-                        .map_err(|error| error.to_string())?;
-                    self.viewport.rebuild_draft(&typed);
-                    w.candidate = Some(proposed);
-                    w.message="PREVIEW: cuts a shaft through both rooms; lower ceiling opens here. Landings remain level; source unchanged. Apply or Cancel.".into();
+                    w.preview(doc, &self.catalog)
+                        .map(|edit| self.viewport.rebuild_draft(edit.level()))
+                };
+                if let Err(message) = result {
+                    if w.invalidate() {
+                        self.viewport.rebuild(doc.level());
+                    }
+                    w.message.clone_from(&message);
+                    return Err(message);
+                }
+                if action == Action::StairApply {
+                    let changed = doc.revision() != w.expected;
+                    self.popup = None;
+                    if changed {
+                        self.changed();
+                        self.status = "Stair flight, shaft and landings applied as one undo step. Generated rooms and stairs remain editable.".into();
+                    } else {
+                        self.viewport.rebuild(doc.level());
+                        self.status = "The stairs are unchanged.".into();
+                    }
                 }
             }
             _ => return Ok(false),
@@ -430,13 +488,17 @@ impl App {
             );
         }
         let doc = self.document.as_mut().ok_or("Open a project first")?;
-        if doc.raw() != &w.expected {
-            return Err("Scene changed; reopen the stair generator.".into());
-        }
+        w.check_revision(doc)?;
+        let width = w.width.clone();
         self.selected = Some(doc.add_upper_floor(lower)?);
         self.changed();
         self.viewport.frame_next_preview();
-        self.popup = Some(Popup::Stairs(Box::new(Wizard::new(self)?)));
+        let mut next = Wizard::new(self)?;
+        if next.width != width {
+            next.width = width;
+            next.candidate = None;
+        }
+        self.popup = Some(Popup::Stairs(Box::new(next)));
         self.status = "Upper floor added. Preview stairs to check the run and landings.".into();
         Ok(())
     }
@@ -453,19 +515,25 @@ impl App {
         };
         match event {
             Event::TextInput { text, .. } => {
-                if w.width.len() < 16 {
-                    w.width.push_str(text);
+                if text.is_empty() || w.width.len().saturating_add(text.len()) > 16 {
+                    return true;
                 }
-                w.candidate = None;
+                w.width.push_str(text);
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Backspace),
                 ..
             } => {
-                let _removed = w.width.pop();
-                w.candidate = None;
+                if w.width.pop().is_none() {
+                    return true;
+                }
             }
             _ => return false,
+        }
+        if w.invalidate()
+            && let Some(doc) = &self.document
+        {
+            self.viewport.rebuild(doc.level());
         }
         true
     }
@@ -522,12 +590,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, w: 
     };
     for (x, label, action, enabled) in [
         (128.0, preview.0, preview.1, true),
-        (
-            240.0,
-            "Apply preview",
-            Action::StairApply,
-            w.candidate.is_some(),
-        ),
+        (240.0, "Apply preview", Action::StairApply, w.previewing),
         (352.0, "Cancel", Action::ClosePopup, true),
     ] {
         ui::button(

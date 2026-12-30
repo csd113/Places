@@ -2,6 +2,7 @@
 //! owner or distant geometry never consume quadratic triangle-pair work.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Triangle, bounds_overlap};
 use crate::engine::spatial::Aabb;
@@ -22,7 +23,15 @@ struct Node {
     owner: Owner,
 }
 
-fn build(triangles: &mut [Triangle], start: usize, nodes: &mut Vec<Node>) -> usize {
+fn build(
+    triangles: &mut [Triangle],
+    start: usize,
+    nodes: &mut Vec<Node>,
+    cancel: &AtomicBool,
+) -> Option<usize> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let bounds = triangles.iter().fold(Aabb::EMPTY, |bounds, triangle| {
         bounds.union(&triangle.bounds)
     });
@@ -43,8 +52,8 @@ fn build(triangles: &mut [Triangle], start: usize, nodes: &mut Vec<Node>) -> usi
         });
         let (left, right) = triangles.split_at_mut(middle);
         Some([
-            build(left, start, nodes),
-            build(right, start.saturating_add(middle), nodes),
+            build(left, start, nodes, cancel)?,
+            build(right, start.saturating_add(middle), nodes, cancel)?,
         ])
     } else {
         None
@@ -56,7 +65,7 @@ fn build(triangles: &mut [Triangle], start: usize, nodes: &mut Vec<Node>) -> usi
         children,
         owner,
     });
-    index
+    Some(index)
 }
 
 fn extent(bounds: Aabb, axis: usize) -> f32 {
@@ -76,17 +85,20 @@ fn centre(bounds: Aabb, axis: usize) -> f32 {
 pub(super) fn visit(
     triangles: &mut [Triangle],
     budget: usize,
+    cancel: &AtomicBool,
     mut candidate: impl FnMut(&Triangle, &Triangle),
 ) -> (usize, bool) {
     if triangles.is_empty() {
         return (0, true);
     }
     let mut nodes = Vec::new();
-    let root = build(triangles, 0, &mut nodes);
+    let Some(root) = build(triangles, 0, &mut nodes, cancel) else {
+        return (0, false);
+    };
     let mut stack = vec![(root, root)];
     let mut work = 0_usize;
     while let Some((a, b)) = stack.pop() {
-        if work >= budget {
+        if work >= budget || cancel.load(Ordering::Relaxed) {
             return (work, false);
         }
         work = work.saturating_add(1);

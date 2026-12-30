@@ -46,6 +46,9 @@ const MAX_CELL_M: f32 = 64.0;
 /// `1 << 20` cells is 4 MiB of cell offsets. A level that would exceed it gets
 /// a proportionally larger cell instead of a proportionally larger allocation.
 const MAX_CELLS: u64 = 1 << 20;
+/// Long diagonals can cover the entire grid in plan bounds. Bound the sparse
+/// references independently of the number of cells (64 MiB of u32 indices).
+const MAX_REFERENCES: u64 = 1 << 24;
 /// Longest ray traversal the builder is willing to sample, in steps.
 ///
 /// Past this the sawtooth would no longer be a superset, so the query falls
@@ -120,20 +123,27 @@ impl CollisionIndex {
         let count = boxes.len() as f32;
         let target = count.sqrt().max(1.0);
         let mut cell_m = (span_x.max(span_z) / target).clamp(MIN_CELL_M, MAX_CELL_M);
-        let (mut cells_x, mut cells_z) = cell_counts(span_x, span_z, cell_m);
-        // Double the cell edge until the grid fits the memory budget. The loop
-        // is bounded: every step quarters the cell count.
-        while u64::from(cells_x).saturating_mul(u64::from(cells_z)) > MAX_CELLS {
+        let grid = loop {
+            let (cells_x, cells_z) = cell_counts(span_x, span_z, cell_m);
+            let candidate = GridSpec {
+                cell_m,
+                cells_x,
+                cells_z,
+                origin_x: min_x,
+                origin_z: min_z,
+            };
+            if u64::from(cells_x).saturating_mul(u64::from(cells_z)) <= MAX_CELLS
+                && candidate.fits_references(boxes)
+            {
+                break candidate;
+            }
+            if cells_x == 1 && cells_z == 1 {
+                return Self::empty();
+            }
             cell_m *= 2.0;
-            (cells_x, cells_z) = cell_counts(span_x, span_z, cell_m);
-        }
-        let grid = GridSpec {
-            cell_m,
-            cells_x,
-            cells_z,
-            origin_x: min_x,
-            origin_z: min_z,
         };
+        let cells_x = grid.cells_x;
+        let cells_z = grid.cells_z;
 
         let slots = cell_count(cells_x, cells_z);
         let mut counts = vec![0_u32; slots];
@@ -539,6 +549,21 @@ struct GridSpec {
 }
 
 impl GridSpec {
+    fn fits_references(self, boxes: &[WallAabb]) -> bool {
+        let mut remaining = MAX_REFERENCES;
+        for wall in boxes {
+            let (left, near, right, far) =
+                self.range(wall.min_x, wall.max_x, wall.min_z, wall.max_z);
+            let width = u64::from(right.saturating_sub(left)).saturating_add(1);
+            let depth = u64::from(far.saturating_sub(near)).saturating_add(1);
+            let Some(next) = remaining.checked_sub(width.saturating_mul(depth)) else {
+                return false;
+            };
+            remaining = next;
+        }
+        true
+    }
+
     /// The clamped cell rectangle covering a world-space X/Z rectangle.
     fn range(self, min_x: f32, max_x: f32, min_z: f32, max_z: f32) -> (u32, u32, u32, u32) {
         let (x0, x1) = axis_range(min_x, max_x, self.origin_x, self.cell_m, self.cells_x);

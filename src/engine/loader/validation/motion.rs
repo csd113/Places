@@ -659,6 +659,23 @@ fn validate_door_leaf_is_clear(
 ) -> Result<(), String> {
     let base = door.base_y(level);
     let (dx, dz) = door.closed_direction();
+    if !level.wall_segments.is_empty() {
+        let leaf = crate::engine::collision::DoorCollider::from_pose(
+            [door.x, base, door.z],
+            [dx, dz],
+            door.width,
+            door.thickness,
+            door.height,
+        );
+        if solids
+            .iter()
+            .any(|wall| wall.oriented.is_some() && wall.overlaps_leaf(&leaf))
+        {
+            return Err(format!(
+                "Door {i} intersects a directed wall. Move the leaf clear of the entire wall footprint."
+            ));
+        }
+    }
     let half = door.width * 0.5;
     let samples = [
         (door.x, door.z),
@@ -670,12 +687,7 @@ fn validate_door_leaf_is_clear(
     ];
     for (sx, sz) in samples {
         for solid in solids {
-            if solid.blocks_body(base, door.height)
-                && sx > solid.min_x
-                && sx < solid.max_x
-                && sz > solid.min_z
-                && sz < solid.max_z
-            {
+            if solid.blocks_body(base, door.height) && solid.contains_strict(sx, sz, 0.0) {
                 return Err(format!(
                     "Door {i} leaf starts inside solid geometry at ({sx:.2}, {sz:.2}); \
                      cut a wall opening for it"

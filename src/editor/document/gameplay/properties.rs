@@ -5,54 +5,23 @@ use super::super::{Document, ObjectId, objects};
 use super::triggers::set_trigger_policy;
 use super::{GameplaySetting, unused_physics_group};
 use crate::engine::assets::{AssetCatalog, AssetEntry};
+use crate::engine::audio::{AudioCatalog, TimeDomain};
 use crate::engine::physics::config::{BodyMotion, PhysicsDef};
 use serde_json::{Value, json};
 
 impl Document {
-    /// Changes the fixture carrier type while retaining manual coordinates.
-    ///
-    /// # Errors
-    /// Rejects non-fixtures or invalid resulting source.
-    pub fn toggle_light_mount(&mut self, id: ObjectId) -> Result<(), String> {
-        let ObjectId::Light(index) = id else {
-            return Err("Select a light fixture".into());
-        };
-        let light = self
-            .level()
-            .ceiling_lights
-            .get(index)
-            .ok_or("Fixture no longer exists")?;
-        let mount = if light.mount == crate::engine::level::LightMount::Wall {
-            "ceiling"
-        } else {
-            "wall"
-        };
-        let mut raw = self.raw().clone();
-        super::pin_gameplay_ids(&mut raw, self.level())?;
-        let object = object_mut(&mut raw, id)?;
-        drop(object.insert("mount".into(), mount.into()));
-        drop(
-            object.insert(
-                "fixture".into(),
-                if mount == "wall" {
-                    "core:pool_light_wall"
-                } else {
-                    "core:pool_light_round"
-                }
-                .into(),
-            ),
-        );
-        drop(object.insert("align".into(), "none".into()));
-        self.accept_edit(raw)
-    }
-
     /// Reads the contextual property without replacing unsupported source data.
     #[must_use]
-    pub fn gameplay_value(&self, id: ObjectId, setting: GameplaySetting) -> Value {
+    pub fn gameplay_value(
+        &self,
+        id: ObjectId,
+        setting: GameplaySetting,
+        audio: &AudioCatalog,
+    ) -> Value {
         if let Some(value) = self
             .escalator_setting_value(id, setting)
             .or_else(|| self.spawn_zone_value(id, setting))
-            .or_else(|| self.audio_setting(id, setting))
+            .or_else(|| self.audio_setting(id, setting, audio))
             .or_else(|| self.template_setting(id, setting))
         {
             return value;
@@ -110,9 +79,7 @@ impl Document {
                 GameplaySetting::Brightness
                 | GameplaySetting::Emission
                 | GameplaySetting::Gain
-                | GameplaySetting::Mass
-                | GameplaySetting::AudioNear => json!(1.0_f32),
-                GameplaySetting::AudioFar => json!(24.0_f32),
+                | GameplaySetting::Mass => json!(1.0_f32),
                 GameplaySetting::FogFalloff => json!(crate::engine::level::DEFAULT_FOG_FALLOFF_M),
                 GameplaySetting::Range => json!(crate::engine::lighting::DEFAULT_LIGHT_RANGE_M),
                 GameplaySetting::Swing => json!(90.0_f32),
@@ -121,9 +88,10 @@ impl Document {
                 GameplaySetting::Cooldown => json!(0.0_f32),
                 GameplaySetting::Aggregate => json!("per_actor"),
                 GameplaySetting::ExitEvent => json!("enter_volume"),
-                GameplaySetting::EscalatorDirection | GameplaySetting::EscalatorInitialRunning => {
-                    Value::Null
-                }
+                GameplaySetting::EscalatorDirection
+                | GameplaySetting::EscalatorInitialRunning
+                | GameplaySetting::AudioNear
+                | GameplaySetting::AudioFar => Value::Null,
                 GameplaySetting::Red
                 | GameplaySetting::Green
                 | GameplaySetting::Blue
@@ -173,7 +141,24 @@ impl Document {
         )
     }
 
-    fn audio_setting(&self, id: ObjectId, setting: GameplaySetting) -> Option<Value> {
+    fn audio_range(&self, id: ObjectId, audio: &AudioCatalog) -> Option<[f32; 2]> {
+        let ObjectId::Audio(index) = id else {
+            return None;
+        };
+        let emitter = self.level().sound_emitters.get(index)?;
+        emitter.attenuation.or_else(|| {
+            audio
+                .hearing_profile(&emitter.sound)
+                .map(|(_, range, _)| range)
+        })
+    }
+
+    fn audio_setting(
+        &self,
+        id: ObjectId,
+        setting: GameplaySetting,
+        audio: &AudioCatalog,
+    ) -> Option<Value> {
         if !matches!(
             setting,
             GameplaySetting::AudioNear | GameplaySetting::AudioFar
@@ -182,14 +167,49 @@ impl Document {
         }
         let index = usize::from(setting == GameplaySetting::AudioFar);
         Some(
-            self.raw()
-                .get("sound_emitters")
-                .and_then(|v| v.get(id.collection().1))
-                .and_then(|v| v.get("attenuation"))
-                .and_then(|v| v.get(index))
-                .cloned()
-                .unwrap_or_else(|| json!(if index == 0 { 1.0_f32 } else { 24.0_f32 })),
+            self.audio_range(id, audio)
+                .and_then(|pair| pair.get(index).copied())
+                .map_or(Value::Null, Value::from),
         )
+    }
+
+    pub(in crate::editor) fn reset_audio_range(
+        &mut self,
+        id: ObjectId,
+        audio: &AudioCatalog,
+    ) -> Result<(), String> {
+        let ObjectId::Audio(index) = id else {
+            return Err("Select a sound emitter.".into());
+        };
+        let emitter = self
+            .level()
+            .sound_emitters
+            .get(index)
+            .ok_or("Sound emitter changed.")?;
+        if audio.hearing_profile(&emitter.sound).is_none() {
+            return Err("Choose an installed sound before using its range.".into());
+        }
+        let mut raw = self.raw().clone();
+        drop(object_mut(&mut raw, id)?.remove("attenuation"));
+        self.accept_edit(raw)
+    }
+
+    pub(in crate::editor) fn toggle_audio_clock(&mut self, id: ObjectId) -> Result<(), String> {
+        let ObjectId::Audio(index) = id else {
+            return Err("Select a sound emitter.".into());
+        };
+        let emitter = self
+            .level()
+            .sound_emitters
+            .get(index)
+            .ok_or("Sound emitter changed.")?;
+        let mut raw = self.raw().clone();
+        let clock = match emitter.time_domain {
+            TimeDomain::World => TimeDomain::Real,
+            TimeDomain::Real => TimeDomain::World,
+        };
+        drop(object_mut(&mut raw, id)?.insert("time_domain".into(), json!(clock)));
+        self.accept_edit(raw)
     }
     fn template_setting(&self, id: ObjectId, setting: GameplaySetting) -> Option<Value> {
         if let ObjectId::SpawnPoint(i) = id {
@@ -229,24 +249,25 @@ impl Document {
     }
 
     fn stage_audio_attenuation(
+        &self,
         raw: &mut Value,
         id: ObjectId,
         setting: GameplaySetting,
         value: Value,
+        audio: &AudioCatalog,
     ) -> Result<(), String> {
         if !matches!(id, ObjectId::Audio(_)) {
             return Err("Attenuation belongs to a standalone sound emitter".into());
         }
         let object = object_mut(raw, id)?;
-        let mut distances = object
-            .get("attenuation")
-            .cloned()
-            .unwrap_or_else(|| json!([1.0_f32, 24.0_f32]));
+        let mut distances = self
+            .audio_range(id, audio)
+            .ok_or("Select an installed cue before editing its range.")?;
         let component = distances
             .get_mut(usize::from(setting == GameplaySetting::AudioFar))
             .ok_or("Invalid attenuation vector")?;
-        *component = value;
-        drop(object.insert("attenuation".into(), distances));
+        *component = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        drop(object.insert("attenuation".into(), json!(distances)));
         Ok(())
     }
 
@@ -260,6 +281,7 @@ impl Document {
         setting: GameplaySetting,
         value: Value,
         catalog: &AssetCatalog,
+        audio: &AudioCatalog,
     ) -> Result<(), String> {
         if setting.is_spawn_zone() {
             return self.set_spawn_zone(id, setting, value);
@@ -275,7 +297,7 @@ impl Document {
             setting,
             GameplaySetting::AudioNear | GameplaySetting::AudioFar
         ) {
-            Self::stage_audio_attenuation(&mut raw, id, setting, value)?;
+            self.stage_audio_attenuation(&mut raw, id, setting, value, audio)?;
             return self.accept_edit(raw);
         }
         if setting == GameplaySetting::ShadowOnly {
@@ -434,6 +456,7 @@ impl Document {
             | ObjectId::ArcWall(_)
             | ObjectId::Room(_)
             | ObjectId::Wall(_)
+            | ObjectId::WallSegment(_)
             | ObjectId::Ramp(_)
             | ObjectId::FloorRegion(_)
             | ObjectId::Door(_)
@@ -587,6 +610,7 @@ fn effective_color(level: &crate::engine::level::LevelDef, id: ObjectId) -> [f32
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)

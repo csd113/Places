@@ -249,7 +249,7 @@ pub(super) fn remove(doc: &Document, index: usize) -> Result<Value, String> {
         .get(index)
         .ok_or("Select an elevator")?;
     for id in doc.level_ids().filter(|id| *id != doc.level_id()) {
-        let (_, _, level) = doc.project().read_level(Some(id))?;
+        let level = doc.member_level(id)?;
         if level.elevators.iter().any(|lift| {
             lift.stops.iter().any(|stop| {
                 stop.level.as_deref() == Some(doc.level_id())

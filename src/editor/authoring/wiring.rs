@@ -1,7 +1,7 @@
 //! A form view over ordinary event bindings. No second graph is saved.
 //! Composite bindings remain editable in the existing event inspector.
 use super::{Draft, Field, Tool, flag, number, text};
-use crate::editor::document::{Document, gameplay, objects, record_array_mut};
+use crate::editor::document::{Document, ObjectHandle, objects, record_array_mut};
 use crate::engine::entities::{
     logic::{Destination, LogicKind},
     volumes::PRESSURE_PLATE,
@@ -13,7 +13,12 @@ use serde_json::{Value, json};
 pub(super) fn node_fields() -> Vec<Field> {
     vec![
         text("/id", "Name / flag ID", ""),
-        text("/kind", "Node type", "all"),
+        super::options(
+            "/kind",
+            "Node type",
+            &["all", "any", "delay", "counter", "latch", "reset"],
+            "all",
+        ),
         number("/seconds", "Delay seconds (delay only)", "1"),
         number("/threshold", "Count to (counter only)", "2"),
     ]
@@ -36,31 +41,38 @@ pub(super) fn fields() -> Vec<Field> {
         text("/target", "Target ID or map", ""),
         flag("/once", "One shot (false = repeat)", "false"),
         text("/marker", "Exit only / arrival marker", ""),
-        text("/flags", "Exit only / comma-separated latches", ""),
     ]
 }
 
 pub(super) fn normalize_node(record: &mut Value) -> Result<(), String> {
-    let kind: LogicKind =
-        serde_json::from_value(record.clone()).map_err(|error| error.to_string())?;
-    let object = record.as_object_mut().ok_or("Invalid node")?;
-    if !matches!(kind, LogicKind::Counter { threshold: _ }) {
-        drop(object.remove("threshold"));
+    let fields = record.as_object_mut().ok_or("Invalid logic node")?;
+    if fields.get("kind").and_then(Value::as_str) != Some("counter") {
+        drop(fields.remove("threshold"));
     }
-    if !matches!(kind, LogicKind::Delay { seconds: _ }) {
-        drop(object.remove("seconds"));
+    if fields.get("kind").and_then(Value::as_str) != Some("delay") {
+        drop(fields.remove("seconds"));
     }
     Ok(())
 }
 
 pub(super) fn offers_choice(tool: Tool, path: &str) -> bool {
-    (tool == Tool::Logic && path == "/kind") || (tool == Tool::Connection && path != "/flags")
+    tool == Tool::Connection
+        && matches!(
+            path,
+            "/source" | "/event" | "/command" | "/target" | "/marker"
+        )
 }
 
 struct Endpoint {
     id: String,
-    path: String,
+    owner: (&'static str, usize),
     events: &'static [&'static str],
+}
+
+impl Endpoint {
+    fn path(&self) -> String {
+        format!("/{}/{}", self.owner.0, self.owner.1)
+    }
 }
 
 fn endpoints(level: &LevelDef) -> Vec<Endpoint> {
@@ -68,21 +80,21 @@ fn endpoints(level: &LevelDef) -> Vec<Endpoint> {
     for (i, id) in level.volume_instance_ids().into_iter().enumerate() {
         sources.push(Endpoint {
             id,
-            path: format!("/volumes/{i}"),
+            owner: ("volumes", i),
             events: &["enter_volume", "exit_volume", "dwell_volume"],
         });
     }
     for (i, node) in level.logic_nodes.iter().enumerate() {
         sources.push(Endpoint {
             id: node.id.clone(),
-            path: format!("/logic_nodes/{i}"),
+            owner: ("logic_nodes", i),
             events: &["on", "off"],
         });
     }
     for (i, timer) in level.timers.iter().enumerate() {
         sources.push(Endpoint {
             id: timer.id.clone(),
-            path: format!("/timers/{i}"),
+            owner: ("timers", i),
             events: &["timer"],
         });
     }
@@ -106,7 +118,7 @@ fn endpoints(level: &LevelDef) -> Vec<Endpoint> {
         };
         sources.push(Endpoint {
             id,
-            path: format!("/props/{i}"),
+            owner: ("props", i),
             events,
         });
     }
@@ -117,7 +129,7 @@ fn endpoints(level: &LevelDef) -> Vec<Endpoint> {
         for (i, id) in ids.into_iter().enumerate() {
             sources.push(Endpoint {
                 id,
-                path: format!("/{collection}/{i}"),
+                owner: (collection, i),
                 events: &["interact", "object_state", "spawn"],
             });
         }
@@ -188,7 +200,6 @@ pub(super) fn cycle(doc: &Document, draft: &mut Draft, index: usize) -> Result<(
     let record = draft.record()?;
     let options = |choices: &[&str]| choices.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
     let choices = match field.path.as_ref() {
-        "/kind" => options(&["all", "any", "delay", "counter", "latch", "reset"]),
         "/source" => endpoints(doc.level())
             .into_iter()
             .map(|source| source.id)
@@ -213,16 +224,15 @@ pub(super) fn cycle(doc: &Document, draft: &mut Draft, index: usize) -> Result<(
             "exit",
         ]),
         "/target" => targets(doc, value(&record, "command")),
-        "/once" => options(&["true", "false"]),
         "/marker" => {
             if value(&record, "command") != "exit" {
                 return Err("Choose exit and a project map first".into());
             }
-            let (_, _, target) = doc.project().read_level(Some(value(&record, "target")))?;
+            let target = doc.member_level(value(&record, "target"))?;
             target
                 .arrivals
-                .into_iter()
-                .map(|marker| marker.id)
+                .iter()
+                .map(|marker| marker.id.clone())
                 .collect()
         }
         _ => return Ok(()),
@@ -234,7 +244,7 @@ pub(super) fn cycle(doc: &Document, draft: &mut Draft, index: usize) -> Result<(
     let selected = choices
         .get(next)
         .or_else(|| choices.first())
-        .ok_or("No matching choices yet. Create and save a target first.")?;
+        .ok_or("No matching choices yet. Add a compatible target first.")?;
     if let Some((_, content)) = draft.fields.get_mut(index) {
         content.clone_from(selected);
     }
@@ -260,7 +270,7 @@ fn project_binding(source: &Endpoint, index: usize, binding: &Value) -> Option<V
         command @ ("open" | "close") => command,
         _ => return None,
     };
-    let event = if source.path.starts_with("/logic_nodes/") {
+    let event = if source.owner.0 == "logic_nodes" {
         value(binding, "key")
     } else if binding.get("key").is_some_and(|key| !key.is_null()) {
         return None;
@@ -279,10 +289,10 @@ fn project_binding(source: &Endpoint, index: usize, binding: &Value) -> Option<V
         (
             value(destination, "id"),
             value(destination, "marker"),
-            flags.join(", "),
+            flags,
         )
     } else {
-        (action.get("target")?.as_str()?, "", String::new())
+        (action.get("target")?.as_str()?, "", Vec::new())
     };
     Some(
         json!({"source":source.id,"index":index,"event":event,"command":command,"target":target,
@@ -290,12 +300,81 @@ fn project_binding(source: &Endpoint, index: usize, binding: &Value) -> Option<V
     )
 }
 
+pub(super) fn handle(doc: &Document, record: Option<&Value>) -> Option<ObjectHandle> {
+    let link = record?;
+    let source = endpoints(doc.level())
+        .into_iter()
+        .find(|source| source.id == value(link, "source"))?;
+    let index = usize::try_from(link.get("index")?.as_u64()?).ok()?;
+    doc.binding_handle(source.owner.0, source.owner.1, index)
+}
+
+const CARRY: &str = "/carry/";
+
+pub(super) fn latch_name(path: &str) -> Option<&str> {
+    path.strip_prefix(CARRY)
+}
+
+pub(super) fn add_latches(
+    fields: &mut Vec<(Field, String)>,
+    level: &LevelDef,
+    original: Option<&Value>,
+) {
+    let flags = original
+        .and_then(|record| record.get("flags"))
+        .and_then(Value::as_array);
+    for node in level
+        .logic_nodes
+        .iter()
+        .filter(|node| node.kind == LogicKind::Latch)
+    {
+        let enabled = flags.is_some_and(|values| {
+            values
+                .iter()
+                .any(|item| item.as_str() == Some(node.id.as_str()))
+        });
+        let mut field = flag("", "Carry latch", "false");
+        field.path = format!("{CARRY}{}", node.id).into();
+        fields.push((field, enabled.to_string()));
+    }
+}
+
+pub(super) fn write_latches(draft: &Draft, record: &mut Value) -> Result<(), String> {
+    if value(record, "command") != "exit" {
+        return Ok(());
+    }
+    let mut flags = record
+        .get("flags")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (field, enabled) in &draft.fields {
+        let Some(id) = latch_name(&field.path) else {
+            continue;
+        };
+        if enabled == "true" {
+            if !flags.iter().any(|entry| entry.as_str() == Some(id)) {
+                flags.push(id.into());
+            }
+        } else {
+            flags.retain(|entry| entry.as_str() != Some(id));
+        }
+    }
+    drop(
+        record
+            .as_object_mut()
+            .ok_or("Invalid exit")?
+            .insert("flags".into(), Value::Array(flags)),
+    );
+    Ok(())
+}
+
 pub(super) fn records(doc: &Document) -> Value {
     let mut links = Vec::new();
     for source in endpoints(doc.level()) {
         let bindings = doc
             .raw()
-            .pointer(&source.path)
+            .pointer(&source.path())
             .and_then(|object| object.get("bindings"))
             .and_then(Value::as_array);
         for (index, binding) in bindings.into_iter().flatten().enumerate() {
@@ -324,21 +403,19 @@ fn action(doc: &Document, record: &Value) -> Result<Value, String> {
             if target == doc.level_id() {
                 return Err("Choose another map for the exit".into());
             }
-            let (_, _, destination) = doc.project().read_level(Some(target))?;
-            let flags = value(record, "flags");
+            let destination = doc.member_level(target)?;
+            let flags = record.get("flags").and_then(Value::as_array);
             let level = Destination::Marker {
                 id: target.into(),
                 marker: value(record, "marker").into(),
-                flags: if flags.is_empty() {
-                    Vec::new()
-                } else {
-                    flags
-                        .split(',')
-                        .map(|flag| flag.trim().to_owned())
-                        .collect()
-                },
+                flags: flags
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
             };
-            ArrivalTargets::from(&destination).validate(doc.level_id(), &level)?;
+            ArrivalTargets::from(destination.as_ref()).validate(doc.level_id(), &level)?;
             json!({"action":"change_level","level":level})
         }
         _ => return Err("Use > to choose a supported action".into()),
@@ -350,8 +427,33 @@ fn source_path(doc: &Document, record: &Value) -> Result<String, String> {
     endpoints(doc.level())
         .into_iter()
         .find(|source| source.id == id)
-        .map(|source| source.path)
+        .map(|source| source.path())
         .ok_or_else(|| format!("Unknown source '{id}'"))
+}
+
+fn update_action(binding: &mut Value, command: Value) -> Result<(), String> {
+    let actions = record_array_mut(binding, "actions")?;
+    let Some(action) = actions.first_mut() else {
+        actions.push(command);
+        return Ok(());
+    };
+    // Rewrite the projection only. Preserve extensions on the source action,
+    // even when switching between shortcuts with different parameter sets.
+    let fields = action.as_object_mut().ok_or("Invalid connection action")?;
+    let removed: &[&str] = match fields.get("action").and_then(Value::as_str) {
+        Some("change_level") => &["level"],
+        Some("signal") => &["target", "input"],
+        Some("set_light") => &["target", "on"],
+        _ => &["target"],
+    };
+    for key in removed {
+        drop(fields.remove(*key));
+    }
+    let Value::Object(updated) = command else {
+        return Err("Expected an action".into());
+    };
+    fields.extend(updated);
+    Ok(())
 }
 
 pub(super) fn candidate(
@@ -360,6 +462,9 @@ pub(super) fn candidate(
     record: Option<&Value>,
 ) -> Result<Value, String> {
     let mut raw = doc.raw().clone();
+    if original.is_some() && original == record {
+        return Ok(raw);
+    }
     let mut binding = json!({});
     let location = if let Some(previous) = original {
         let path = source_path(doc, previous)?;
@@ -381,11 +486,21 @@ pub(super) fn candidate(
             .map(|_| raw)
             .ok_or_else(|| "No saved connection to delete".into());
     };
-    objects::pin_prop_ids(&mut raw, doc.level())?;
-    gameplay::pin_gameplay_ids(&mut raw, doc.level())?;
+    let changed = |name: &str| original.is_none_or(|old| old.get(name) != link.get(name));
     let path = source_path(doc, link)?;
-    let command = action(doc, link)?;
-    doc.declare_transition(&mut raw, &command)?;
+    let update = if changed("command") || changed("target") || changed("marker") || changed("flags")
+    {
+        let command = action(doc, link)?;
+        doc.declare_transition(&mut raw, &command)?;
+        if changed("target")
+            && let Some(target) = command.get("target").and_then(Value::as_str)
+        {
+            objects::pin_referenced_id(&mut raw, doc.level(), target)?;
+        }
+        Some(command)
+    } else {
+        None
+    };
     let owner = raw.pointer_mut(&path).ok_or("Missing source")?;
     let event = value(link, "event");
     if original.is_none()
@@ -395,19 +510,27 @@ pub(super) fn candidate(
     {
         binding = policy;
     }
-    let fields = binding.as_object_mut().ok_or("Invalid event")?;
-    drop(fields.remove("key"));
-    if path.starts_with("/logic_nodes/") {
-        drop(fields.insert("key".into(), event.into()));
-        drop(fields.insert("on".into(), "object_state".into()));
-    } else {
-        drop(fields.insert("on".into(), event.into()));
+    if let Some(command) = update {
+        update_action(&mut binding, command)?;
     }
-    drop(fields.insert(
-        "once".into(),
-        link.get("once").cloned().unwrap_or(Value::Bool(false)),
-    ));
-    drop(fields.insert("actions".into(), json!([command])));
+    let fields = binding.as_object_mut().ok_or("Invalid event")?;
+    if changed("event") || changed("source") {
+        if path.starts_with("/logic_nodes/") {
+            drop(fields.insert("key".into(), event.into()));
+            drop(fields.insert("on".into(), "object_state".into()));
+        } else {
+            if fields.get("key").is_some_and(|key| !key.is_null()) {
+                drop(fields.remove("key"));
+            }
+            drop(fields.insert("on".into(), event.into()));
+        }
+    }
+    if changed("once") {
+        drop(fields.insert(
+            "once".into(),
+            link.get("once").cloned().unwrap_or(Value::Bool(false)),
+        ));
+    }
     let bindings = record_array_mut(owner, "bindings")?;
     let index = location
         .filter(|(old, _)| *old == path)

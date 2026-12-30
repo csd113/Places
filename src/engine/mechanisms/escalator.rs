@@ -296,13 +296,21 @@ impl Lane {
     fn clear_of(self, bounds: crate::engine::collision::WallAabb) -> bool {
         let apron = if self.is_free() { 0.0 } else { APPROACH_M };
         let envelope = self.plan_bounds(-apron, self.dimensions.length + apron, SHELL_HALF_WIDTH);
+        // The slope is monotone in a cardinal direction. Its extrema on a
+        // segment crossing occur at the actual clipped footprint's limits.
+        let obstacle = if let Some(shape) = bounds.oriented {
+            let Some((min, max)) = shape.clipped_bounds(
+                Vec2::new(envelope.0, envelope.2),
+                Vec2::new(envelope.1, envelope.3),
+            ) else {
+                return true;
+            };
+            PlanBounds(min.x, max.x, min.y, max.y)
+        } else {
+            PlanBounds(bounds.min_x, bounds.max_x, bounds.min_z, bounds.max_z)
+        };
         envelope
-            .intersection(PlanBounds(
-                bounds.min_x,
-                bounds.max_x,
-                bounds.min_z,
-                bounds.max_z,
-            ))
+            .intersection(obstacle)
             .is_none_or(|rect| self.clear_vertical_band(rect, bounds.min_y, bounds.max_y))
     }
 

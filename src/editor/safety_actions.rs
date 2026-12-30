@@ -1,15 +1,10 @@
 //! On-demand analysis and source-guarded, individually previewed corrections.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
+use std::sync::Arc;
 
 use super::actions::Popup;
 use super::ui::Action;
 use super::{App, safety};
-use crate::engine::level::LevelDef;
 
 impl App {
     #[expect(
@@ -19,6 +14,7 @@ impl App {
     pub(super) fn safety_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
             Action::Safety => {
+                self.navigation.cancel();
                 self.navigation.visible = false;
                 self.navigation.pick_goal = None;
                 self.viewport.navigation_guides(Vec::new(), &[], None, None);
@@ -36,9 +32,7 @@ impl App {
             Action::IgnoredFindings => self.review_placement_ignores()?,
             Action::CancelSafety => {
                 self.cancel_safety();
-                self.status =
-                    "Cancelling Safety at the next safe analysis boundary; source unchanged."
-                        .into();
+                self.status = "Cancelling Safety. The source is unchanged.".into();
             }
             Action::ChooseFix => {
                 let index = self.safety_index;
@@ -61,29 +55,7 @@ impl App {
             Action::PreviewFix | Action::PreviewGroup => {
                 self.preview_safety(action == Action::PreviewGroup)?;
             }
-            Action::ApplyFix => {
-                let Some(Popup::Safety {
-                    index: _,
-                    preview: true,
-                }) = self.popup
-                else {
-                    return Err("Preview this correction before applying it".into());
-                };
-                let (expected, candidate, _) = self
-                    .safety_preview
-                    .as_ref()
-                    .ok_or("Preview this correction first")?
-                    .clone();
-                self.check_focused_edit(&candidate)?;
-                let document = self.document.as_mut().ok_or("Open a project first")?;
-                document.apply_checked_edit(&expected, candidate)?;
-                self.popup = None;
-                self.selected = None;
-                self.changed();
-                self.status =
-                    "Applied the reviewed correction group atomically. Cmd/Ctrl Z restores the exact source.".into();
-                self.start_safety()?;
-            }
+            Action::ApplyFix => self.apply_safety_preview()?,
             Action::CancelFix => {
                 let Some(Popup::Safety { index, preview: _ }) = self.popup else {
                     return Err("Open Safety first".into());
@@ -93,6 +65,8 @@ impl App {
                     index,
                     preview: false,
                 });
+                self.highlight_finding(index);
+                self.status = "Correction cancelled. No changes made.".into();
             }
             Action::InspectFinding => {
                 let Some(Popup::Safety { index, preview: _ }) = self.popup else {
@@ -105,6 +79,44 @@ impl App {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn apply_safety_preview(&mut self) -> Result<(), String> {
+        let Some(Popup::Safety {
+            index,
+            preview: true,
+        }) = self.popup
+        else {
+            return Err("Preview this correction before applying it".into());
+        };
+        if !self.viewport.editing_scene_ready() {
+            return Err("Wait for the correction preview to finish.".into());
+        }
+        let preview = self
+            .safety_preview
+            .take()
+            .ok_or("Preview this correction first")?;
+        let result = self
+            .check_focused_edit(preview.candidate.raw())
+            .and_then(|()| {
+                self.document
+                    .as_mut()
+                    .ok_or("Open a project first")?
+                    .commit_candidate(preview.candidate)
+            });
+        if let Err(error) = result {
+            self.restore_preview();
+            self.popup = Some(Popup::Safety {
+                index,
+                preview: false,
+            });
+            return Err(error);
+        }
+        self.popup = None;
+        self.selected = self.document.as_ref().and_then(super::Document::selection);
+        self.changed();
+        self.status = "Applied the reviewed corrections. Undo restores the previous map.".into();
+        self.start_safety()
     }
 
     fn navigate_finding(&mut self, forward: bool) -> Result<(), String> {
@@ -142,12 +154,17 @@ impl App {
         };
         let document = self.document.as_ref().ok_or("Open a project first")?;
         let report = self.safety_report.as_ref().ok_or("Run Safety first")?;
-        let (candidate, explanation) = if group {
+        let (proposal, explanation) = if group {
             let findings = self
                 .safety_choices
                 .iter()
-                .filter_map(|i| report.findings.get(*i))
-                .collect::<Vec<_>>();
+                .map(|i| {
+                    report
+                        .findings
+                        .get(*i)
+                        .ok_or("A chosen correction is stale. Run Safety again.")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             (
                 safety::preview_group(document.raw(), &findings)?,
                 format!(
@@ -165,13 +182,16 @@ impl App {
                     .map_or_else(String::new, |f| f.explanation.clone()),
             )
         };
-        self.check_focused_edit(&candidate)?;
-        let expected = document.raw().clone();
-        let level: LevelDef =
-            serde_json::from_value(candidate.clone()).map_err(|e| e.to_string())?;
-        crate::engine::loader::validate_level(&level)?;
-        self.safety_preview = Some((expected, candidate, explanation));
-        self.viewport.rebuild_draft(&level);
+        self.check_focused_edit(&proposal)?;
+        if &proposal == document.raw() {
+            return Err("The selected correction would make no changes.".into());
+        }
+        let candidate = document.prepare_candidate(proposal)?;
+        self.viewport.rebuild_draft(candidate.level());
+        self.safety_preview = Some(safety::Preview {
+            candidate,
+            explanation,
+        });
         self.popup = Some(Popup::Safety {
             index,
             preview: true,
@@ -190,11 +210,10 @@ impl App {
             .safety_report
             .as_ref()
             .and_then(|report| report.findings.get(index))
-            .cloned()
             .ok_or("Run Safety again to review the current placement")?;
         let document = self.document.as_mut().ok_or("Open a project first")?;
         if ignore {
-            document.ignore_safety_finding(&finding)?;
+            document.ignore_safety_finding(finding)?;
         } else {
             let key = finding
                 .placement_ignore
@@ -202,8 +221,7 @@ impl App {
                 .ok_or("No saved ignore for this finding")?;
             document.clear_safety_ignore(&key.key)?;
         }
-        self.safety_report = None;
-        self.safety_index = 0;
+        self.changed();
         self.start_safety()?;
         self.popup = Some(Popup::Safety {
             index: 0,
@@ -246,19 +264,14 @@ impl App {
     pub(super) fn start_safety(&mut self) -> Result<(), String> {
         if self.safety_job.is_none() && self.safety_report.is_none() {
             let document = self.document.as_ref().ok_or("Open a project first")?;
+            let revision = document.revision();
             let level = document.level().clone();
-            let raw = document.raw().clone();
-            let (sender, receiver) = mpsc::channel();
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.safety_cancel = Some(Arc::clone(&cancel));
-            let _worker = std::thread::Builder::new()
-                .name("places-editor-safety".into())
-                .spawn(move || {
-                    let report = safety::analyze_cancellable(&level, &raw, &cancel);
-                    let _sent = sender.send((raw, report));
-                })
-                .map_err(|error| format!("Cannot start safety analysis: {error}"))?;
-            self.safety_job = Some(receiver);
+            let raw = Arc::new(document.raw().clone());
+            self.safety_job = Some(safety::Job::start("safety", move |cancel| {
+                Ok((revision, safety::review(&level, &raw, cancel)))
+            })?);
+            self.safety_index = 0;
+            self.safety_choices.clear();
         }
         Ok(())
     }
@@ -277,56 +290,60 @@ impl App {
     }
 
     pub(super) fn poll_safety(&mut self) {
-        let Some(receiver) = &self.safety_job else {
+        let Some(result) = safety::Job::poll(&mut self.safety_job) else {
             return;
         };
-        match receiver.try_recv() {
-            Ok((raw, report)) => {
-                self.safety_job = None;
-                if self
-                    .safety_cancel
-                    .take()
-                    .is_some_and(|token| token.load(Ordering::Relaxed))
-                {
-                    self.status = "Safety cancelled; source and history unchanged. Open Safety to run it again.".into();
-                    return;
+        self.invalidate_chrome();
+        let open = matches!(
+            self.popup,
+            Some(Popup::Safety {
+                index: _,
+                preview: _
+            })
+        );
+        let (revision, report) = match result {
+            Ok(Some(review)) => review,
+            Ok(None) => {
+                if open {
+                    self.status = "Safety cancelled. Run checks to retry.".into();
                 }
-                if self
-                    .document
-                    .as_ref()
-                    .is_some_and(|document| document.raw() == &raw)
-                {
-                    let ignored = report
-                        .findings
-                        .iter()
-                        .filter(|finding| finding.placement_ignore.is_some())
-                        .count();
-                    self.status = format!(
-                        "Safety review: {} active entries, {ignored} saved placement ignores, {} detail(s) omitted. Checks are bounded; review in context.",
-                        report.total_findings.saturating_sub(ignored),
-                        report.omitted_findings
-                    );
-                    self.safety_choices.clear();
-                    self.safety_report = Some(report);
-                    if matches!(
-                        self.popup,
-                        Some(Popup::Safety {
-                            index: _,
-                            preview: _
-                        })
-                    ) {
-                        self.highlight_finding(0);
-                    }
-                } else {
-                    self.status = "Scene changed during safety analysis. Open Safety to analyze the current revision.".into();
-                }
+                return;
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.safety_job = None;
-                self.status =
-                    "Safety analysis stopped; source unchanged. Reopen Safety to retry.".into();
+            Err(error) => {
+                self.status = format!("Safety stopped. {error}");
+                return;
             }
-            Err(mpsc::TryRecvError::Empty) => {}
+        };
+        if self
+            .document
+            .as_ref()
+            .is_none_or(|doc| doc.revision() != revision)
+        {
+            if open {
+                self.status = "The scene changed. Run checks again to review this revision.".into();
+            }
+            return;
+        }
+        let ignored = report
+            .findings
+            .iter()
+            .filter(|finding| finding.placement_ignore.is_some())
+            .count();
+        let suppressed = report
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.placement_ignore.is_some() && finding.check != "saved-placement-ignore"
+            })
+            .count();
+        self.status = format!(
+            "Safety found {} active entries, {ignored} saved ignores and {} omitted details.",
+            report.total_findings.saturating_sub(suppressed),
+            report.omitted_findings
+        );
+        self.safety_report = Some(report);
+        if open {
+            self.highlight_finding(0);
         }
     }
 
@@ -336,11 +353,22 @@ impl App {
             .as_ref()
             .and_then(|report| report.findings.get(index))
         {
-            if finding.category == safety::SafetyCategory::Review {
+            if finding.category == safety::SafetyCategory::Review && finding.objects.is_empty() {
                 self.viewport.highlight(None, &[]);
                 return;
             }
-            self.selected = finding.objects.first().copied();
+            let visible = finding.objects.iter().copied().find(|id| {
+                self.document
+                    .as_ref()
+                    .is_some_and(|doc| self.focus.included(doc.level(), *id))
+            });
+            if visible.is_none() && !finding.objects.is_empty() {
+                self.viewport.highlight(None, &[]);
+                self.status =
+                    "This finding is hidden. Choose Layers > Show all to inspect it.".into();
+                return;
+            }
+            self.selected = visible;
             self.viewport.select(self.selected);
             self.viewport
                 .highlight(Some(finding.bounds), &finding.surfaces);
@@ -349,8 +377,8 @@ impl App {
     }
 
     pub(super) fn cancel_safety(&self) {
-        if let Some(token) = &self.safety_cancel {
-            token.store(true, Ordering::Relaxed);
+        if let Some(job) = &self.safety_job {
+            job.cancel();
         }
     }
 
@@ -369,18 +397,17 @@ impl App {
     }
 
     pub(super) fn close_popup(&mut self) {
+        if matches!(self.popup, Some(Popup::PropHunt(_))) {
+            self.clear_prop_hunt_preview();
+        }
         if matches!(self.popup, Some(Popup::TrimFinish { draft: _, page: _ })) {
             if let Some(Popup::TrimFinish { draft, page: _ }) = self.popup.take() {
                 self.popup = Some(Popup::AuthoringForm(draft));
             }
             return;
         }
-        if self.lighting.painting || (self.popup.is_none() && self.lighting.preview_off) {
-            self.lighting.painting = false;
-            self.lighting.preview_off = false;
-            if let Some(document) = &self.document {
-                self.viewport.rebuild(document.level());
-            }
+        if self.popup.is_none() {
+            self.cancel_circuit_pick();
         }
         if matches!(
             self.popup,
@@ -393,26 +420,34 @@ impl App {
         }
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
-        if let Some(Popup::AuthoringForm(draft)) = &self.popup {
-            self.viewport
-                .set_environment_preview(draft.environment_before);
+        if matches!(self.popup, Some(Popup::AuthoringForm(_))) {
+            self.discard_authoring_preview();
+            self.status = "Cancelled. The map is unchanged.".into();
+        }
+        if matches!(self.popup, Some(Popup::Mount(_))) {
+            self.status = "Mount cancelled. The original pose is unchanged.".into();
+        }
+        if matches!(self.popup, Some(Popup::Duct(_) | Popup::Stairs(_))) {
+            self.status = "Cancelled. The map is unchanged.".into();
+        }
+        if let Some(Popup::Reuse(draft)) = &self.popup
+            && draft.previewing()
+        {
+            self.status = "Preview cancelled. The map is unchanged.".into();
         }
         self.restore_preview();
         if matches!(
             self.popup,
             Some(
                 Popup::Transform(_)
+                    | Popup::Mount(_)
                     | Popup::Duct(_)
                     | Popup::Reuse(_)
-                    | Popup::AuthoringForm(_)
                     | Popup::Stairs(_)
             )
         ) && let Some(document) = &self.document
         {
             self.viewport.rebuild(document.level());
-        }
-        if matches!(self.popup, Some(Popup::AuthoringForm(_))) {
-            self.viewport.navigation_guides(Vec::new(), &[], None, None);
         }
         self.popup = None;
     }

@@ -16,6 +16,7 @@ pub(super) fn fields() -> Vec<Field> {
         number("/min/1", "Underside Y / world m", ""),
         text("/deck_material", "Top material / blank = floor", ""),
         text("/material", "Fascia material / blank = wall", ""),
+        text("/id", "Deck ID / optional", ""),
     ]
 }
 

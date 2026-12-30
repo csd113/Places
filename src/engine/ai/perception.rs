@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use glam::Vec3;
 
-use crate::engine::collision::{DoorCollider, WallAabb, ray_aabb_entry};
+use crate::engine::collision::{DoorCollider, WallAabb};
 use crate::engine::collision_index::CollisionIndex;
 use crate::engine::door::{DoorRuntime, Doors};
 use crate::engine::entities::WorldContext;
@@ -392,12 +392,8 @@ pub fn sight_clear_with_leaves(
     };
     let mut nearest = distance;
     index.for_each_ray(from, direction, distance, walls, |wall| {
-        if let Some(entry) = ray_aabb_entry(
-            from,
-            direction,
-            [wall.min_x, wall.min_y, wall.min_z],
-            [wall.max_x, wall.max_y, wall.max_z],
-        ) && entry < nearest
+        if let Some(entry) = wall.ray_entry(from, direction)
+            && entry < nearest
         {
             nearest = entry;
         }
@@ -451,12 +447,9 @@ pub fn sight_clear_with_ignored_body(
 ) -> bool {
     sight_clear_except(index, walls, leaves, solids, from, to, |_, solid| {
         body_anchor.is_some_and(|anchor| {
-            anchor.x >= solid.min_x
-                && anchor.x <= solid.max_x
-                && anchor.y >= solid.min_y
+            anchor.y >= solid.min_y
                 && anchor.y <= solid.max_y
-                && anchor.z >= solid.min_z
-                && anchor.z <= solid.max_z
+                && solid.supports_center(anchor.x, anchor.z)
         })
     })
 }
@@ -493,15 +486,10 @@ fn sight_clear_except(
     ignored: impl Fn(usize, &WallAabb) -> bool,
 ) -> bool {
     sight_clear_with_leaves(index, walls, leaves, from, to)
-        && !solids.iter().enumerate().any(|(slot, solid)| {
-            !ignored(slot, solid)
-                && crate::engine::collision::segment_overlaps_aabb(
-                    from,
-                    to,
-                    [solid.min_x, solid.min_y, solid.min_z],
-                    [solid.max_x, solid.max_y, solid.max_z],
-                )
-        })
+        && !solids
+            .iter()
+            .enumerate()
+            .any(|(slot, solid)| !ignored(slot, solid) && solid.segment_intersects(from, to))
 }
 
 /// The unit facing direction of a yaw in degrees.

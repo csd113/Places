@@ -5,8 +5,9 @@ Places started as a small experiment in making spaces worth walking through. The
 ## Where to start
 
 - **Playing Places?** See the [game controls](../README.md#controls) and [installation and map imports](INSTALLATION.md). Editable projects belong in the editor. The player loads compiled `.placesmap` files.
-- **Building a map?** Start with the illustrated beginner’s guide and editable example linked from [0.13.1](0.13.1/README.md). The [editor reference](EDITOR.md) covers project settings, saving, Quick Test and export.
-- **Checking an export?** The [map distribution guide](../maps/levels/README.md) shows how to export a complete project and verify it with `places-map-compiler`. The [installation guide](INSTALLATION.md#desktop-verification-from-source) covers source and installation checks.
+- **Building a map?** Follow [the 0.15.0 development workflow](../README.md#make-a-map-and-play-together) and the [editor guide](EDITOR.md) for saving, Test Map, real-time lighting and export. The illustrated guide linked from [0.13.1](0.13.1/README.md) describes that earlier release.
+- **Working with an AI agent?** Give it the [native map-building guide](ai-levelbuild-doc.md) and a description of your map.
+- **Checking an export?** The [map distribution guide](../maps/levels/README.md) shows how to export a complete project and verify it with `places-editor compile`. The [installation guide](INSTALLATION.md#desktop-verification-from-source) covers source and installation checks.
 - **Learning how Places is built?** Start with the [architecture overview](ARCHITECTURE.md), then read the [engine](ENGINE.md), [game](GAME.md), [editor](EDITOR.md) and [Map Compiler](MAP_COMPILER.md) guides.
 - **Reading the code?** The guides link to the owning modules and types; the shared engine starts at [`src/engine/mod.rs`](../src/engine/mod.rs) and the offline compiler pipeline at [`src/map_compiler/mod.rs`](../src/map_compiler/mod.rs).
 - **Following development?** The [changelog](../CHANGELOG.md) records the larger changes. The summaries below describe the version they came from, not what is necessarily current. Several early milestones were never published as downloadable releases.
@@ -23,7 +24,8 @@ Places started as a small experiment in making spaces worth walking through. The
 
 | Version | What changed |
 | --- | --- |
-| [0.14.0](0.14.0/README.md) · in development | Opt-in health, a map-granted crowbar, the customizable mannequin, the encounter lab and per-map visual/filtering locks. |
+| [0.15.0](../CHANGELOG.md#0150--unreleased) · in development | Real-time lighting, a shared map compiler inside Places Editor and a single prepared world per level. |
+| [0.14.0](0.14.0/README.md) · prerelease | Opt-in health, a map-granted crowbar, the customizable mannequin, the encounter lab and per-map visual/filtering locks. |
 | [0.13.1](0.13.1/README.md) | The Long Way Home, Feltling and Tall Guest authoring, checkpoints and the illustrated editor guide. |
 | [0.13.0](0.13.0/README.md) | A live main menu, per-level builds, fixed-step movement and articulated ragdolls. |
 | [0.12.0](0.12.0/README.md) | The native editor, multi-map projects, Luau and the connected Quiet Collection. |

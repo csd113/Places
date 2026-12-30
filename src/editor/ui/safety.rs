@@ -11,8 +11,13 @@ pub(in crate::editor) fn safety_popup(
     index: usize,
     preview: bool,
 ) {
-    if preview && let Some((_, _, explanation)) = &app.safety_preview {
-        fix_preview(v, hits, explanation);
+    if preview && let Some(correction) = &app.safety_preview {
+        fix_preview(
+            v,
+            hits,
+            &correction.explanation,
+            app.viewport.editing_scene_ready(),
+        );
         return;
     }
     super::dim_window(app, v, 0.6);
@@ -26,7 +31,7 @@ pub(in crate::editor) fn safety_popup(
         Action::ClosePopup,
         true,
     );
-    if app.safety_job.is_some() {
+    if let Some(job) = &app.safety_job {
         text(
             v,
             "Checking geometry and placed model surfaces...",
@@ -47,9 +52,13 @@ pub(in crate::editor) fn safety_popup(
             v,
             hits,
             [128.0, 112.0, 116.0, 13.0],
-            "Cancel analysis",
+            if job.cancelling() {
+                "Cancelling..."
+            } else {
+                "Cancel analysis"
+            },
             Action::CancelSafety,
-            true,
+            !job.cancelling(),
         );
         return;
     }
@@ -104,7 +113,7 @@ pub(in crate::editor) fn safety_popup(
     group_controls(app, v, hits, finding, index);
 }
 
-fn fix_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>, explanation: &str) {
+fn fix_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>, explanation: &str, ready: bool) {
     rect(v, [118.0, 178.0, 356.0, 60.0], PANEL);
     text(
         v,
@@ -135,9 +144,13 @@ fn fix_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>, explanation: &str) {
         v,
         hits,
         [252.0, 220.0, 116.0, 13.0],
-        "Apply preview",
+        if ready {
+            "Apply preview"
+        } else {
+            "Waiting for preview"
+        },
         Action::ApplyFix,
-        true,
+        ready,
     );
 }
 
@@ -195,7 +208,7 @@ fn finding_details(
         v,
         hits,
         [128.0, 182.0, 116.0, 13.0],
-        if finding.category == SafetyCategory::Review {
+        if finding.category == SafetyCategory::Review && finding.objects.is_empty() {
             "Return to viewport"
         } else {
             "View in viewport"

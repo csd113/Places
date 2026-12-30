@@ -37,16 +37,11 @@ fn main() -> io::Result<()> {
         println!("cargo:rerun-if-changed={directory}");
         collect(Path::new(directory), &mut paths)?;
     }
-    paths.retain(|path| {
-        !matches!(
-            path.to_str(),
-            Some(
-                "src/map_compiler/application.rs"
-                    | "src/map_compiler/events.rs"
-                    | "src/map_compiler/progress.rs"
-            )
-        )
-    });
+    // Match path components on both platforms. These adapters select jobs or
+    // present progress and cannot change the prepared records.
+    let adapters = ["application.rs", "events.rs", "progress.rs", "job.rs"]
+        .map(|name| Path::new("src/map_compiler").join(name));
+    paths.retain(|path| !adapters.contains(path));
     paths.extend(
         [
             "build.rs",
@@ -75,7 +70,7 @@ fn main() -> io::Result<()> {
     }
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
-        hash.update(path.to_string_lossy().as_bytes());
+        hash.update(path.to_string_lossy().replace('\\', "/").as_bytes());
         hash.update([0]);
         hash.update(fs::read(path)?);
         hash.update([0]);

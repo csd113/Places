@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/shared/branding/places.png" alt="Places" width="180">
+  <img src="https://raw.githubusercontent.com/csd113/Places/main/assets/shared/branding/places.png" alt="Places" width="180">
 </p>
 
 <h1 align="center">Places</h1>
@@ -13,8 +13,9 @@ happens when someone opens a door or flips a switch.
 
 **Download Places 0.14.0** · [Mac (Apple silicon)](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-macOS-arm64.zip) · [Windows x64](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Windows.zip)
 
-Each ZIP includes the game, level editor and command-line compiler.
-Choose a demo below or [build the 0.15.0 development version](#build-0150-from-source).
+Each 0.14.0 ZIP includes the game, level editor and command-line compiler.
+Choose a [published demo](#install-and-play-0140) or
+[build the 0.15.0 development version](#build-0150-from-source).
 
 ## Videos
 
@@ -89,13 +90,16 @@ dependencies for your platform.
 ```sh
 git clone --branch 0.15.0-dev https://github.com/csd113/Places.git
 cd Places
-cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
+cargo build --locked --release --no-default-features --bin places --bin places-editor
 ```
 
-By default, Cargo puts `places`, `places-editor` and `places-map-compiler` in
-`target/release/` (with `.exe` on Windows). Keep the matching `assets/` directory
-in the checkout. If you build outside the checkout, set `PLACES_ASSET_ROOT` to
-the absolute path of that directory.
+Cargo puts `places` and `places-editor` in `target/release/` by default
+(with `.exe` on Windows). Keep the matching `assets/` directory in the checkout.
+For a build outside the checkout, set `PLACES_ASSET_ROOT` to its absolute path.
+The editor includes the [map compiler](docs/MAP_COMPILER.md). Run
+`./target/release/places-editor compile --help` on Mac or
+`.\target\release\places-editor.exe compile --help` in PowerShell for its
+headless commands.
 
 Production builds leave the development `visual-diagnostics` and experimental
 `parallel-physics` features off. The [native checks](docs/INSTALLATION.md#desktop-verification-from-source)
@@ -103,21 +107,30 @@ use the same feature selection.
 
 ### Make a map and play together
 
+Start with the [Places Wiki](https://github.com/csd113/Places/wiki) for a guided
+first room, or follow these steps with the 0.15.0 development build.
+To work with an AI agent, ask it to read the
+[native map-building guide](https://github.com/csd113/Places/blob/0.15.0-dev/docs/ai-levelbuild-doc.md)
+and describe the place you want it to build.
+
 1. Choose **Build/Edit Levels** on the 0.15.0 main menu or open `places-editor`.
    Choose **New Map**, enter a name and pick a folder.
-   The room starts with a floor, a ceiling and a light. Choose **Wall** and
-   click two points along the far edge of the floor. Choose **Test Map** to
-   walk up to the wall before saving. Press **Esc** to return to editing.
-2. Choose **Build Map** to prepare the player package. When it completes, click
-   **Open Map Folder** to find the `.placesmap` beside the level source.
+   Check the room and its light in **Authored lighting**. Choose **Test Map**
+   to walk around before saving. Press **Esc** to return to editing.
+2. Choose **Save Map** to keep your editable project. **Build Map** prepares
+   the selected level for play. When it finishes, open **Project/Export**
+   and choose **Show folder** to find the `.placesmap`. **Play export**
+   tries that file in a separate player profile.
 3. In `places`, choose **Explore → Import file**, select the `.placesmap`,
    then open the map in **Explore**.
 4. To host, press **Esc** and choose **Open Map to Local Multiplayer**.
    Guests on the same build choose **Explore → Search for Local Games**.
 
-To share all levels and their editable sources, use **Project/Export →
-Export complete project**. See [saving and building](docs/EDITOR.md#saving-and-building)
-for export options and [installation](docs/INSTALLATION.md) for import paths.
+For linked levels, choose **Project/Export → Export complete project**.
+The resulting `.placesmap` includes every level and its editable sources.
+Lighting runs in real time in both the editor and the game. See
+[saving and building](docs/EDITOR.md#saving-and-building) for export options
+and [installation](docs/INSTALLATION.md) for import paths.
 
 ## Controls
 
@@ -141,6 +154,7 @@ In a LAN session the world keeps running while the pause menu is open.
 
 ## Documentation
 
+- [Editor guide](docs/EDITOR.md) · Basic and Advanced tools, lighting, play and export.
 - [Installation, map imports and storage](docs/INSTALLATION.md)
 - [Level editor](docs/EDITOR.md) · [Luau scripting](docs/EDITOR.md#luau-source-workflow) · [Map compiler](docs/MAP_COMPILER.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Engine](docs/ENGINE.md) · [Game](docs/GAME.md)
@@ -164,6 +178,6 @@ mkdir Places && git clone --depth 1 --branch main https://github.com/csd113/Plac
 ```
 
 Open `Places/target/local-app/Places.app` to play or choose **Build/Edit Levels**.
-The compiler is in `Places.app/Contents/MacOS/places-map-compiler`. This local
-build is ad-hoc signed and has no Apple notarization. GitHub Actions builds
-the official downloads.
+The bundled editor also accepts `compile` from Terminal. This local build is
+ad-hoc signed without Apple notarization. GitHub Actions builds the official
+downloads.

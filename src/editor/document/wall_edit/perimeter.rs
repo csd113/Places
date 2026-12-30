@@ -69,17 +69,36 @@ impl Edge<'_> {
         spans
     }
 
-    fn coverage(self, walls: &[WallDef], (low, high): Span) -> Option<Span> {
+    fn coverage(self, level: &LevelDef, (low, high): Span) -> Option<Span> {
         // The full host counts, including every cutout. Reserve unexplained
         // breaks between existing pieces too. Only the outside tails are clear.
-        walls
+        let rectangles = level
+            .walls
             .iter()
-            .filter_map(|wall| {
-                if wall.axis() != self.axis || (wall.y - self.room.floor_y).abs() > EPS {
+            .filter(|wall| wall.axis() == self.axis)
+            .map(|wall| (wall.y, wall_thickness_span(wall), wall_length_span(wall)));
+        let directed = level.wall_segments.iter().filter_map(|wall| {
+            let frame = wall.frame()?;
+            let (a, b, cross, side) = match self.axis {
+                WallAxis::X => (frame.start.x, frame.end.x, frame.start.y, frame.end.y),
+                WallAxis::Z => (frame.start.y, frame.end.y, frame.start.x, frame.end.x),
+            };
+            // An oblique contact at a corner is not coverage along the edge.
+            if (cross - side).abs() > f32::EPSILON {
+                return None;
+            }
+            Some((
+                wall.y,
+                (cross - frame.half_thickness, cross + frame.half_thickness),
+                (a.min(b), a.max(b)),
+            ))
+        });
+        rectangles
+            .chain(directed)
+            .filter_map(|(base, (min, max), (start, end))| {
+                if (base - self.room.floor_y).abs() > EPS {
                     return None;
                 }
-                let (min, max) = wall_thickness_span(wall);
-                let (start, end) = wall_length_span(wall);
                 (self.plane >= min - EPS
                     && self.plane <= max + EPS
                     && end > low + EPS
@@ -141,7 +160,7 @@ impl Edge<'_> {
 
 // Consecutive pieces can have different ceiling heights or a divider at
 // their join. Keep that edit boundary, but solve gaps and corners across it.
-fn plan_runs(runs: &mut [(Edge<'_>, Span)], walls: &[WallDef]) -> Result<Vec<Draft>, String> {
+fn plan_runs(runs: &mut [(Edge<'_>, Span)], level: &LevelDef) -> Result<Vec<Draft>, String> {
     runs.sort_unstable_by(|(a, _), (b, _)| {
         (a.axis == WallAxis::X, a.positive)
             .cmp(&(b.axis == WallAxis::X, b.positive))
@@ -162,7 +181,7 @@ fn plan_runs(runs: &mut [(Edge<'_>, Span)], walls: &[WallDef]) -> Result<Vec<Dra
                 continue;
             };
             let line = (low, high);
-            let covered = first.coverage(walls, line);
+            let covered = first.coverage(level, line);
             for &(edge, (start, end)) in group {
                 if let Some((a, b)) = covered {
                     for tail in [(start, end.min(a)), (start.max(b), end)] {
@@ -257,43 +276,52 @@ impl Document {
         &mut self,
         selected: &BTreeSet<usize>,
     ) -> Result<usize, String> {
-        if selected.is_empty() {
-            return Err("Select one or more floor rooms first.".into());
+        let mut raw = self.raw().clone();
+        let count = append(self.level(), &mut raw, selected)?;
+        if count > 0 {
+            self.accept_edit(raw)?;
         }
-        let level = self.level();
-        let rooms = selected
-            .iter()
-            .map(|&i| level.rooms.get(i).ok_or("Room selection expired."))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut runs = Vec::new();
-        for (owner, &room) in rooms.iter().enumerate() {
-            for axis in [WallAxis::X, WallAxis::Z] {
-                let (length, (min, max)) = axes(room, axis);
-                for (plane, positive) in [(min, true), (max, false)] {
-                    let edge = Edge {
-                        room,
-                        axis,
-                        plane,
-                        positive,
-                        length,
-                    };
-                    runs.extend(
-                        edge.exposed(owner, &rooms)
-                            .into_iter()
-                            .map(|span| (edge, span)),
-                    );
-                }
+        Ok(count)
+    }
+}
+
+pub(in crate::editor::document) fn append(
+    level: &LevelDef,
+    raw: &mut serde_json::Value,
+    selected: &BTreeSet<usize>,
+) -> Result<usize, String> {
+    if selected.is_empty() {
+        return Err("Select one or more floor rooms first.".into());
+    }
+    let rooms = selected
+        .iter()
+        .map(|&i| level.rooms.get(i).ok_or("Room selection expired."))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut runs = Vec::new();
+    for (owner, &room) in rooms.iter().enumerate() {
+        for axis in [WallAxis::X, WallAxis::Z] {
+            let (length, (min, max)) = axes(room, axis);
+            for (plane, positive) in [(min, true), (max, false)] {
+                let edge = Edge {
+                    room,
+                    axis,
+                    plane,
+                    positive,
+                    length,
+                };
+                runs.extend(
+                    edge.exposed(owner, &rooms)
+                        .into_iter()
+                        .map(|span| (edge, span)),
+                );
             }
         }
-        let mut drafts = plan_runs(&mut runs, &level.walls)?;
-        if drafts.is_empty() {
-            return Ok(0);
-        }
-        solve_corners(level, &mut drafts)?;
-        let mut raw = self.raw().clone();
-        objects::array_mut(&mut raw, "walls")?
-            .extend(drafts.iter().map(|draft| wall_record(&draft.wall)));
-        self.accept_edit(raw)?;
-        Ok(drafts.len())
     }
+    let mut drafts = plan_runs(&mut runs, level)?;
+    if drafts.is_empty() {
+        return Ok(0);
+    }
+    solve_corners(level, &mut drafts)?;
+    objects::array_mut(raw, "walls")?.extend(drafts.iter().map(|draft| wall_record(&draft.wall)));
+    Ok(drafts.len())
 }

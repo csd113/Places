@@ -82,7 +82,8 @@ impl FrameLoop<'_> {
                 self.close_console();
             }
         }
-        if !self.settings.developer_console
+        if self.prop_hunt_active()
+            || !self.settings.developer_console
             || self.game.app_state() != AppState::Playing
             || self.load_intent.is_some()
         {
@@ -92,6 +93,9 @@ impl FrameLoop<'_> {
 
     pub(crate) fn handle_console_event(&mut self, event: &Event) -> bool {
         self.reconcile_console();
+        if self.prop_hunt_active() {
+            return false;
+        }
         if self.handle_form_event(event) {
             return true;
         }

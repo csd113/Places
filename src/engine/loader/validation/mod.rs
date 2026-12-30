@@ -1,6 +1,9 @@
 //! Ordered level-admission facade. Domain checks preserve the historical first error.
 
 mod entities;
+pub use entities::{
+    BindingRole, BindingTarget, binding_targets, collect_sequence_owners, named_spawn_ids,
+};
 mod environment;
 mod geometry;
 mod lighting;
@@ -16,9 +19,9 @@ use crate::engine::level::LevelDef;
 use crate::engine::loader::validate_prop_physics;
 use crate::engine::package::collision::CompiledCollision;
 use entities::{
-    collect_sequence_owners, validate_audio_references, validate_bindings, validate_effects,
-    validate_instance_ids, validate_sequences, validate_sound_emitters, validate_spawns,
-    validate_timers, validate_volumes, validate_zero_delay_cycles,
+    validate_audio_references, validate_bindings, validate_effects, validate_instance_ids,
+    validate_sequences, validate_sound_emitters, validate_spawns, validate_timers,
+    validate_volumes, validate_zero_delay_cycles,
 };
 use environment::{
     validate_animated_emissions, validate_element_limits, validate_fog_regions,
@@ -70,6 +73,7 @@ fn validate_using(level: &LevelDef, geometry: &motion::Geometry<'_>) -> Result<(
     validate_ladders(level)?;
     validate_walls(level)?;
     crate::engine::level::zombie_horde::validate_authoring(level)?;
+    crate::engine::game_mode::validate_authoring(level)?;
     crate::engine::level::construction::validate(level)?;
     timing.step("rooms-walls-construction");
     validate_architecture(level)?;

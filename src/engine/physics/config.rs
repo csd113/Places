@@ -26,6 +26,13 @@ pub const MAX_DISPLACED_VOLUME_M3: f32 = 1000.0;
 /// Supported floats have density at least 10 kg/m³ (at most 100 times water lift).
 pub const MAX_DISPLACED_VOLUME_PER_KG: f32 = 0.1;
 
+/// Authored body coefficients used by source validation and numeric inputs.
+pub(crate) const MASS_KG: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
+pub(crate) const FRICTION: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+pub(crate) const RESTITUTION: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+pub(crate) const DAMPING: std::ops::RangeInclusive<f32> = 0.0..=100.0;
+pub(crate) const WATER_DRAG: std::ops::RangeInclusive<f32> = 0.0..=100.0;
+
 /// Material-independent response to the level's enabled swimming water.
 ///
 /// Mass remains in `PhysicsDef::mass_kg`; an explicit displaced volume can
@@ -66,9 +73,11 @@ impl WaterPhysicsDef {
             ("linear_drag", self.linear_drag),
             ("angular_drag", self.angular_drag),
         ] {
-            if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+            if !WATER_DRAG.contains(&value) {
                 return Err(format!(
-                    "physics water {name} must be finite and between 0 and 100"
+                    "physics water {name} must be finite and between {} and {}",
+                    WATER_DRAG.start(),
+                    WATER_DRAG.end()
                 ));
             }
         }
@@ -434,16 +443,18 @@ impl PhysicsDef {
     /// Returns a field-specific error for invalid coefficients, dimensions or
     /// pickup or NPC-only movement on a body that is not dynamic.
     pub fn validate(&self) -> Result<(), String> {
-        for (name, value, minimum, maximum) in [
-            ("mass_kg", self.mass_kg, 0.001, 1000.0),
-            ("friction", self.friction, 0.0, 2.0),
-            ("restitution", self.restitution, 0.0, 1.0),
-            ("linear_damping", self.linear_damping, 0.0, 100.0),
-            ("angular_damping", self.angular_damping, 0.0, 100.0),
+        for (name, value, range) in [
+            ("mass_kg", self.mass_kg, MASS_KG),
+            ("friction", self.friction, FRICTION),
+            ("restitution", self.restitution, RESTITUTION),
+            ("linear_damping", self.linear_damping, DAMPING),
+            ("angular_damping", self.angular_damping, DAMPING),
         ] {
-            if !value.is_finite() || !(minimum..=maximum).contains(&value) {
+            if !range.contains(&value) {
                 return Err(format!(
-                    "physics {name} must be finite and between {minimum} and {maximum}"
+                    "physics {name} must be finite and between {} and {}",
+                    range.start(),
+                    range.end()
                 ));
             }
         }

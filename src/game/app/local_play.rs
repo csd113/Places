@@ -27,6 +27,9 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn sync_player_mannequin(&mut self, delta: f32) {
+        if self.prop_hunt_active() {
+            return;
+        }
         let wave_available = self.player_wave_available();
         let model = &mut self.console_runtime.player_model;
         let wave_requested = model.take_wave_request(self.game);
@@ -62,6 +65,10 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn sync_local_avatar(&mut self, delta: f32) {
+        if self.prop_hunt_active() {
+            self.sync_hunt_avatars(delta);
+            return;
+        }
         // Sample and advance once, even when hosting multiple visitors.
         let tool = self.game.equipped_tool();
         let hands = self.sync_player_hands(tool, delta);
@@ -127,6 +134,9 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn draw_local_play(&mut self, camera: RenderCamera, drawable: DrawableSize) {
+        if self.prop_hunt_active() {
+            return;
+        }
         self.draw_local_roster();
         let presence = &mut self.multiplayer.presence;
         presence.draw_chat(self.ui_scratch);
@@ -230,7 +240,8 @@ impl FrameLoop<'_> {
     }
 
     fn local_play_overlay_available(&self) -> bool {
-        self.game.app_state() == AppState::Playing
+        !self.prop_hunt_active()
+            && self.game.app_state() == AppState::Playing
             && self.load_intent.is_none()
             && !self.console.is_open()
             && !self.gameplay_controls_blocked()
@@ -329,6 +340,9 @@ impl FrameLoop<'_> {
         let Some(loaded) = self.current_level.as_ref() else {
             return Ok(None);
         };
+        if self.prop_hunt_active() && self.shared_role().is_some() {
+            return Err("Leave LAN Prop Hunt before changing maps".into());
+        }
         if loaded.level.id != member
             && self.game.entities().has_horde()
             && self.shared_role().is_some()
@@ -410,6 +424,9 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn request_local_regroup(&mut self) {
+        if self.prop_hunt_active() {
+            return;
+        }
         if self.multiplayer.presence.regroup != RegroupRequest::Idle {
             return;
         }

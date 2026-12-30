@@ -17,9 +17,23 @@ while the engine owns the scene, collision, entities and drawing.
 
 [`game::run`](../src/game/mod.rs) resolves installation and user paths, loads
 `settings.json`, creates the window and renderer, and starts the application
-loop in [`src/game/app/`](../src/game/app/). The main menu is static and loads no
-world. The [previous editable menu project](../maps/archive/projects/menu.zip)
-is archived.
+loop in [`src/game/app/`](../src/game/app/). The menu loads no world.
+The [previous editable menu project](../maps/archive/projects/menu.zip)
+remains archived.
+
+The [menu background](../src/game/menu_background.rs) decodes a matching
+poster and a silent eight-second WebP loop from
+[`assets/shared/frontend/`](../assets/shared/frontend/). Controls accept
+input while the poster loads. The movie starts when frames are available,
+using three reusable buffers. A slow start, stall or decode error leaves
+the poster in place or restores it. If neither image can be read, the
+controls remain usable against a plain background.
+
+The effective graphics preset determines playback independently of the
+lighting tier. Low loads the poster alone. Switching to Low retires the
+current movie and discards pending uploads. Raising quality starts a fresh
+decoder asynchronously. Entering a map or leaving for the editor releases
+the menu media.
 
 The game does not compile level JSON. It discovers packages through the engine
 [`LevelManager`](../src/engine/loader/manager.rs), imports a package when asked,
@@ -31,8 +45,10 @@ executable leaves the menu open. A valid request stops the frame loop once,
 joins workers and releases the window, audio and renderer. The game passes its
 path and asset root as separate arguments and exits when the editor signals
 readiness. If startup fails or takes longer than a minute, the game retires
-the failed process and restores a static menu with an error, bypassing any
-startup map request.
+the failed process and restores the menu at the current quality setting
+with an error. It skips the startup map request. When the editor launched
+this player through **Play export**, choosing **Build/Edit Levels** returns
+to the original editor and its open document.
 
 **Credits** sits above **Back** at the bottom of **Settings**. Dismissing it
 returns to the same Settings screen. License notices accompany the installation.
@@ -253,12 +269,38 @@ filtering: map lock**. The value is presentation-only; it does not change
 resolution, screen mode, graphics quality, lighting, anti-aliasing or
 performance preferences.
 
+## Prop Hunt
+
+Open a [configured map](EDITOR.md#prop-hunt), pause and choose **Open Map
+to Local Multiplayer**. A guest opens **Explore**, chooses **Search for Local
+Games** and selects the host. The map stays covered until the host can
+assign teams. A player joining during a round waits for the next assignment.
+
+- **Props** have a head start. Aim at an allowed stationary object within
+  2.2 m and press the bound **Use** key. Leave space for the entire model.
+  Copying keeps its orientation, scale, materials and emission. A refusal
+  leaves the previous disguise intact.
+- **Hunters** wait behind a covered view during setup. When the hunt clock
+  starts, aim at a live Prop within 4 m and press **Use**. Walls and other
+  objects block the aim. An eliminated Prop can only follow a living Hunter.
+- The [host](../src/game/multiplayer/prop_hunt/host.rs) checks the visit,
+  round, role, motion, sight line and action sequence. It sends each guest
+  a separate view. Hunters receive visible bodies without a roster of secret
+  roles or spectator targets. Normal tools and free cameras stay unavailable.
+
+Finding the last Prop before the deadline wins for Hunters. A surviving Prop
+at the deadline wins for Props, even when a tag arrives in that same update.
+After a five-second result and one-second reset, players change sides and
+respawn in the same lobby. Losing a team returns the remaining players to
+waiting. A guest who loses the host leaves the session.
+
 ## LAN play
 
-A Horde host can accept up to three guests on the same network. Other local
-maps support one guest. Each guest matches an installed package or accepts
-an exact download. The host owns the shared world and every Horde player's
-gameplay state. Clients own input, audio and renderer settings.
+Ordinary maps accept one guest. A Horde host can accept up to three guests
+on the same network. [Prop Hunt](#prop-hunt) admits one or three guests
+according to the available starts. Each guest matches an installed package
+or accepts an exact download. The host owns the shared world and the Horde
+and Prop Hunt rounds. Clients own input, audio and renderer settings.
 
 For co-resident players the host evaluates shared trigger and logic bindings.
 Fresh positions from a matching visit contribute to player volumes that
@@ -275,8 +317,8 @@ observers receive host-driven replicas. A departure reclaims that guest's
 leases and leaves the other visits and the shared run intact.
 
 All computers need matching LAN builds. Discovery revision 8 advertises
-available Horde seats. Session revision 10 adds other guest poses and robot
-ammunition and ragdoll poses to the recipient's Horde scene. A connected player who quits sends Leave
+available seats. [Session revision 11](../src/game/multiplayer/transport.rs)
+carries bounded level, Horde and Prop Hunt messages. A connected player who quits sends Leave
 after any partially written frame. Cancelling an unfinished join stops it
 without entering gameplay.
 
@@ -408,7 +450,7 @@ Relevant implementation areas:
   [`src/game/app/local_join.rs`](../src/game/app/local_join.rs).
 
 Leaving a session stops the session, unloads the map, and clears the map policy
-before the static menu returns. A transferred package is not a second
+before the menu returns. A transferred package is not a second
 source of player preferences.
 
 ## Paths and content

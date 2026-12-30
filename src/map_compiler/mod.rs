@@ -1,8 +1,8 @@
 //! The offline map compiler.
 //!
-//! Map Compiler owns the source-to-package pipeline and its command-line
-//! application. The editor is its visual interface. The player loads the resulting records;
-//! source preparation stays here. All three applications share the record layouts.
+//! The compiler owns the source-to-package pipeline. Places Editor invokes the
+//! same operations from a background job or a headless command. The player
+//! consumes the prepared records through the shared engine readers.
 //!
 //! What a build does, in order:
 //!
@@ -27,6 +27,7 @@ mod asset_inputs;
 pub mod distribution;
 pub mod events;
 pub mod geometry_check;
+pub(crate) mod job;
 pub mod navigation;
 mod navigation_cache;
 mod package_debug;
@@ -43,7 +44,7 @@ pub mod trim {
 }
 mod verification;
 
-pub use application::run;
+pub use application::run as run_cli;
 pub use source::prepare_level;
 pub use verification::{
     ProjectVerifyReport, SourceDifference, verify, verify_project, verify_selected,
@@ -60,9 +61,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::level::LevelDef;
 use crate::engine::materials::{MaterialTable, TextureCache};
-use crate::engine::package::archive::{OwnedStaging, PendingEntry};
-use crate::engine::package::collision::{CompiledCollision, write_collision};
-use crate::engine::package::hash::sha256_hex;
+use crate::engine::package::archive::PendingEntry;
+use crate::engine::package::collision::CompiledCollision;
+use crate::engine::package::hash::{sha256_checked, sha256_hex};
 use crate::engine::package::manifest::{
     DependencyKind, Manifest, PackageDependency, PackageEntry, WorldEntries,
 };
@@ -73,9 +74,9 @@ use crate::engine::package::{FORMAT_VERSION, PACKAGE_EXTENSION};
 use crate::engine::render::{GEOMETRY_REVISION, prepare_compiled_level_geometry};
 
 /// The compiler's product identity, for `created_by`.
-pub const COMPILER_NAME: &str = concat!("places-map-compiler ", env!("CARGO_PKG_VERSION"));
+pub const COMPILER_NAME: &str = concat!("places-editor compile ", env!("CARGO_PKG_VERSION"));
 
-/// Shared maximum CPU allocation for one offline compiler process.
+/// Shared maximum CPU allocation for a compiler job.
 pub const MAX_WORKERS: usize = 12;
 
 /// One map build request.
@@ -123,6 +124,9 @@ pub struct BuildReport {
     /// Validated cache decisions, with actionable input or integrity reasons.
     #[serde(default)]
     pub cache_decisions: Vec<CacheDecision>,
+    /// Private source handles for Open. Absent from logs, receipts and protocol output.
+    #[serde(skip)]
+    pub(crate) recovered: Vec<crate::engine::package::project::RecoveredSource>,
 }
 
 /// A hit, miss or explicit bypass of one existing compiler cache stage.
@@ -136,22 +140,19 @@ pub struct CacheDecision {
     pub reasons: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BuildInputs {
-    revision: u32,
-    source_sha256: String,
-    catalog_sha256: String,
-    #[serde(default)]
-    catalog_inputs: Option<crate::engine::package::catalog_inputs::CatalogInputs>,
-    #[serde(default)]
-    compiler_code_sha256: Option<String>,
-    tool_sha256: String,
-    #[serde(default)]
-    compact: bool,
+use crate::engine::package::catalog_inputs::BuildInputs;
+
+impl BuildInputs {
+    fn matches_preparation(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.source_sha256 == other.source_sha256
+            && self.catalog_inputs == other.catalog_inputs
+            && self.compiler_code_sha256 == other.compiler_code_sha256
+            && self.compact == other.compact
+    }
 }
 
-const BUILD_INPUTS_ENTRY: &str = "build-inputs.json";
+const BUILD_INPUTS_ENTRY: &str = BuildInputs::ENTRY;
 
 /// Wall time of one compiler phase, excluding phases it does not invoke.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -232,176 +233,213 @@ pub struct VerifyReport {
 /// encoded, or the archive cannot be published. A failed build never replaces
 /// an existing package.
 pub fn build(request: &BuildRequest) -> Result<BuildReport, String> {
-    // Direct editor/API builds must use the same resource tree as fixture and
-    // renderer consumers, just as compiler CLI builds do.
-    crate::engine::paths::configure_assets(&request.asset_root)?;
-    let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
-    let result = crate::engine::paths::assets()
+    job::check_assets(&request.asset_root)?;
+    crate::engine::paths::assets()
         .and_then(AssetInputs::read)
-        .and_then(|assets| build_inner(request, &assets, None));
-    scope.finish(&result);
-    result
+        .and_then(|assets| build_inner(request, &assets))
 }
 
-fn build_captured_member(
-    request: &BuildRequest,
-    assets: &AssetInputs,
+impl BuildReport {
+    fn for_request(request: &BuildRequest) -> Self {
+        Self {
+            source: request.source.display().to_string(),
+            out: request.out.display().to_string(),
+            rebuilt: true,
+            reuse_reason: String::new(),
+            bytes: 0,
+            millis: 0.0,
+            warnings: Vec::new(),
+            fingerprint: String::new(),
+            phases: Vec::new(),
+            cache_decisions: Vec::new(),
+            recovered: Vec::new(),
+        }
+    }
+
+    fn finish_package(&mut self, path: &Path, started: Instant) {
+        self.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
+        // Publication cannot be rolled back or reclassified by a late cancel
+        // or a filesystem change while collecting receipt details.
+        match std::fs::metadata(path) {
+            Ok(metadata) => self.bytes = metadata.len(),
+            Err(error) => self
+                .warnings
+                .push(format!("Could not read final package size: {error}")),
+        }
+    }
+}
+
+/// Prepared once from a bounded source capture. Cache checks borrow this plan;
+/// only a real miss moves it into world preparation and storage.
+struct MemberPlan {
+    hunt: Option<std::sync::Arc<crate::engine::prop_hunt::Forms>>,
     snapshot: project::SourceSnapshot,
-    staging: &OwnedStaging,
-) -> Result<BuildReport, String> {
-    let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
-    let result = build_inner(request, assets, Some((snapshot, staging)));
-    scope.finish(&result);
-    result
+    dependencies: Vec<PackageDependency>,
+    inputs: BuildInputs,
+    fingerprint: String,
 }
 
-enum BuildPublication<'a> {
-    Live(publication::Guard),
-    Staged(publication::Destination, &'a OwnedStaging),
+impl MemberPlan {
+    fn resolve(
+        mut snapshot: project::SourceSnapshot,
+        assets: &AssetInputs,
+        compact: bool,
+        warnings: &mut Vec<String>,
+        phases: &mut Vec<BuildPhase>,
+    ) -> Result<Self, String> {
+        let started = Instant::now();
+        progress::check_cancelled()?;
+        let level = &mut snapshot.level;
+        admit_build_level(level, assets.catalog())?;
+        progress::stage("resolving assets and dependency identities");
+        let dependencies = collect_dependencies(level, assets, warnings)?;
+        let hunt = assets.with_prepared(|models, textures| {
+            models.synchronize_dependencies(&dependencies);
+            validate_runtime_assets(level, assets, models)?;
+            resolve_hunt(level, assets, models, textures)
+        })?;
+        record_phase(phases, "load_validate_prepare_dependencies", started);
+        let tool_started = Instant::now();
+        progress::stage("hashing compiler identity");
+        let inputs = build_inputs(level, assets, &snapshot.source_hash, compact)?;
+        record_phase(phases, "compiler_tool_identity", tool_started);
+        let phase_started = Instant::now();
+        let fingerprint =
+            package_fingerprint(&fingerprint(&snapshot.source_hash, &dependencies), &inputs)?;
+        record_phase(phases, "fingerprints", phase_started);
+        Ok(Self {
+            hunt,
+            snapshot,
+            dependencies,
+            inputs,
+            fingerprint,
+        })
+    }
 }
 
-impl BuildPublication<'_> {
-    fn check(&self) -> Result<(), String> {
-        match self {
-            Self::Live(guard) => guard.check(),
-            Self::Staged(destination, staging) => staging.with_path(|_| destination.check()),
-        }
+/// Keep the measured level-owned variants until the navigation gate. A
+/// non-Hunt job does not allocate a form registry or resolve extra materials.
+fn resolve_hunt(
+    level: &LevelDef,
+    assets: &AssetInputs,
+    models: &mut crate::engine::props::PropAssets,
+    textures: &mut TextureCache,
+) -> Result<Option<std::sync::Arc<crate::engine::prop_hunt::Forms>>, String> {
+    if !crate::engine::game_mode::prop_hunt_enabled(level) {
+        return Ok(None);
     }
-
-    fn check_assets(&self, assets: &AssetInputs) -> Result<(), String> {
-        // Private staged members depend on the outer export's live asset guard.
-        if matches!(self, Self::Live(_)) {
-            assets.check()?;
-        }
-        self.check()?;
-        assets.check_reads()
-    }
-
-    fn project(&self) -> Option<&publication::ProjectInputs> {
-        match self {
-            Self::Live(guard) => guard.project(),
-            Self::Staged(..) => None,
-        }
-    }
+    let characters =
+        crate::engine::render::CharacterScene::spawn_characters(level, assets.catalog(), models);
+    crate::engine::game_mode::validate_hunt_seats(level, characters.characters().len())?;
+    let materials = resolve_build_materials(level, assets.catalog(), assets.root(), textures)?;
+    crate::engine::prop_hunt::Forms::load(level, assets.catalog(), models, &materials)
 }
 
-#[expect(clippy::too_many_lines, reason = "one cohesive build pipeline")]
-fn build_inner(
-    request: &BuildRequest,
-    asset_inputs: &AssetInputs,
-    captured: Option<(project::SourceSnapshot, &OwnedStaging)>,
-) -> Result<BuildReport, String> {
+fn build_inner(request: &BuildRequest, assets: &AssetInputs) -> Result<BuildReport, String> {
     progress::check_cancelled()?;
     let started = Instant::now();
-    let mut phases = Vec::new();
     if request.workers == 0 {
         return Err("--workers must be at least 1".to_string());
     }
-    let mut warnings = Vec::new();
-
-    let _asset_scope = asset_inputs.scope();
-    let (snapshot, publication) = if let Some((snapshot, staging)) = captured {
-        let destination = publication::Destination::new(&request.out)?;
-        (snapshot, BuildPublication::Staged(destination, staging))
-    } else {
-        let (guard, mut members) =
-            publication::Guard::capture(&request.source, &request.out, |manifest, id| {
-                id == request
-                    .project_level
-                    .as_deref()
-                    .unwrap_or(&manifest.entry_level)
-            })?;
-        let snapshot = guard.member(request.project_level.as_deref(), &mut members)?;
-        (snapshot, BuildPublication::Live(guard))
-    };
+    let _asset_scope = assets.scope();
+    let (guard, mut members) =
+        publication::Guard::capture(&request.source, &request.out, |manifest, id| {
+            id == request
+                .project_level
+                .as_deref()
+                .unwrap_or(&manifest.entry_level)
+        })?;
+    let snapshot = guard.member(request.project_level.as_deref(), &mut members)?;
     publication::check_map_destination(&request.out, &snapshot.level.id, &snapshot.package_id)?;
-    publication.check()?;
-    let mut level = snapshot.level;
-    let catalog = asset_inputs.catalog();
-    admit_build_level(&mut level, catalog)?;
-    let source_hash = snapshot.source_hash;
-    let asset_root = asset_inputs.root();
-    let mut assets = crate::engine::props::PropAssets::with_root(asset_root);
-    let check_publication = || publication.check_assets(asset_inputs);
-    let exported_cache = publication
-        .project()
-        .map(|inputs| project::exported_cache(&inputs.folder));
-
-    progress::stage("resolving assets and dependency identities");
-    let dependencies = collect_dependencies(&level, asset_inputs, &mut warnings)?;
-    validate_appearance_textures(&level, catalog, asset_root)?;
-    record_phase(&mut phases, "load_validate_prepare_dependencies", started);
-    let tool_started = Instant::now();
-    progress::stage("hashing compiler identity");
-    let build_inputs = build_inputs(&level, asset_inputs, &source_hash, request.compact)?;
-    record_phase(&mut phases, "compiler_tool_identity", tool_started);
-    let phase_started = Instant::now();
-    let fingerprint = package_fingerprint(&fingerprint(&source_hash, &dependencies), &build_inputs);
-    record_phase(&mut phases, "fingerprints", phase_started);
+    guard.check()?;
+    let mut report = BuildReport::for_request(request);
+    record_phase(&mut report.phases, "capture_source", started);
+    let plan = MemberPlan::resolve(
+        snapshot,
+        assets,
+        request.compact,
+        &mut report.warnings,
+        &mut report.phases,
+    )?;
     let integrity_started = Instant::now();
     progress::stage("checking current package integrity");
-
-    let mut cache_decisions = Vec::new();
     let current = if request.force {
         Err(vec!["forced rebuild requested".to_string()])
     } else {
-        reuse_current(
-            &request.out,
-            &fingerprint,
-            &build_inputs,
-            &dependencies,
-            (&snapshot.package_id, snapshot.package_version),
-            &level,
-        )
+        reuse_current(&request.out, &plan)
     };
-    if let Ok(reason) = current.as_ref() {
-        check_publication()?;
-        cache_decisions.push(CacheDecision {
-            stage: "package".to_string(),
-            status: "hit".to_string(),
-            reasons: vec![reason.clone()],
-        });
-        record_phase(&mut phases, "current_package_integrity", integrity_started);
-        return Ok(BuildReport {
-            source: request.source.display().to_string(),
-            out: request.out.display().to_string(),
-            rebuilt: false,
-            reuse_reason: reason.clone(),
-            bytes: std::fs::metadata(&request.out).map_or(0, |metadata| metadata.len()),
-            millis: started.elapsed().as_secs_f64() * 1000.0,
-            warnings,
-            fingerprint,
-            phases,
-            cache_decisions,
-        });
+    record_phase(
+        &mut report.phases,
+        "current_package_integrity",
+        integrity_started,
+    );
+    report.fingerprint.clone_from(&plan.fingerprint);
+    match current {
+        Ok(reason) => {
+            guard.check_assets(assets)?;
+            report.cache_decisions.push(CacheDecision {
+                stage: "package".to_string(),
+                status: "hit".to_string(),
+                reasons: vec![reason.clone()],
+            });
+            report.rebuilt = false;
+            report.reuse_reason = reason;
+        }
+        Err(reasons) => {
+            report.cache_decisions.push(CacheDecision {
+                stage: "package".to_string(),
+                status: if request.force { "bypass" } else { "miss" }.to_string(),
+                reasons,
+            });
+            let exported = guard
+                .project()
+                .map(|inputs| project::exported_cache(&inputs.folder));
+            let entries = prepare_entries(request, assets, plan, exported.as_deref(), &mut report)?;
+            let publication_started = Instant::now();
+            progress::check_cancelled()?;
+            progress::stage("compressing and publishing archive");
+            crate::engine::package::archive::write_archive_with_level_guarded(
+                &request.out,
+                entries,
+                progress::check_cancelled,
+                || guard.check_assets(assets),
+                if request.compact { 19 } else { 6 },
+            )?;
+            record_phase(
+                &mut report.phases,
+                "archive_compress_publish",
+                publication_started,
+            );
+        }
     }
-    if let Err(reasons) = current {
-        cache_decisions.push(CacheDecision {
-            stage: "package".to_string(),
-            status: if request.force { "bypass" } else { "miss" }.to_string(),
-            reasons,
-        });
-    }
-    record_phase(&mut phases, "current_package_integrity", integrity_started);
-    let semantics_started = Instant::now();
+    report.finish_package(&request.out, started);
+    Ok(report)
+}
 
-    // Canonical bytes: the semantic record is part of the package's identity
-    // and two builds of the same content must publish identical archives.
-    let semantics = crate::engine::canonical_json::canonical_json_bytes(&level)
-        .map_err(|error| format!("could not serialize semantics: {error}"))?;
-    record_phase(&mut phases, "semantics", semantics_started);
+fn prepare_world(
+    request: &BuildRequest,
+    asset_inputs: &AssetInputs,
+    level: &LevelDef,
+    hunt: Option<&crate::engine::prop_hunt::Forms>,
+    exported_cache: Option<&Path>,
+    report: &mut BuildReport,
+) -> Result<(WorldEntries, BlobMap), String> {
     let mut blobs: BlobMap = BTreeMap::new();
     let navigation_started = Instant::now();
     progress::check_cancelled()?;
     progress::stage("preparing navigation and collision inputs");
-    let (navigation_bytes, _navigation_report, navigation_inputs, navigation_collision) =
-        navigation_cache::prepare(
-            request,
-            exported_cache.as_deref(),
-            &level,
-            &mut warnings,
-            &mut cache_decisions,
-        )?;
+    let navigation_cache::Prepared {
+        bytes: navigation_bytes,
+        inputs: navigation_inputs,
+        solids,
+    } = navigation_cache::prepare(
+        request,
+        exported_cache,
+        level,
+        hunt,
+        &mut report.warnings,
+        &mut report.cache_decisions,
+    )?;
     // Optional cache diagnostics must not make an otherwise valid large map
     // exceed the compiler-metadata record limit.
     if navigation_cache::fits_provenance_record(navigation_inputs.len()) {
@@ -410,73 +448,105 @@ fn build_inner(
             navigation_cache::ENTRY,
             navigation_inputs,
             "compiler-inputs",
-        ));
+        )?);
     }
-    let navigation_name = insert_blob(&mut blobs, navigation_bytes, ".navigation", "navigation");
+    let navigation_name = insert_blob(&mut blobs, navigation_bytes, ".navigation", "navigation")?;
     record_phase(
-        &mut phases,
+        &mut report.phases,
         "navigation_collision_inputs",
         navigation_started,
     );
     progress::check_cancelled()?;
     progress::stage("preparing geometry and fixture placement");
     let geometry_started = Instant::now();
-    let materials = resolve_build_materials(&level, catalog, asset_root)?;
-    let build = prepare_compiled_level_geometry(&level, catalog, &mut assets, &materials)?;
-    record_phase(&mut phases, "geometry", geometry_started);
+    let catalog = asset_inputs.catalog();
+    let asset_root = asset_inputs.root();
+    let build = asset_inputs.with_prepared(|assets, textures| {
+        let materials = resolve_build_materials(level, catalog, asset_root, textures)?;
+        let prepared = prepare_compiled_level_geometry(level, catalog, assets, &materials)?;
+        if std::env::var_os("PLACES_COMPILER_MEMORY").is_some() {
+            let stats = assets.stats();
+            crate::engine::logging::info(format_args!(
+                "[compiler-memory] stage=geometry_prepared model_geometry_skin_bytes={} model_texture_bytes={} encoded_input_bytes={}",
+                stats.geometry_and_skin_bytes, stats.texture_bytes, stats.encoded_input_bytes,
+            ));
+        }
+        Ok(prepared)
+    })?;
+    record_phase(&mut report.phases, "geometry", geometry_started);
     progress::check_cancelled()?;
     progress::stage("encoding world records");
     let encoding_started = Instant::now();
-    let mesh = insert_blob(&mut blobs, write_mesh(&build.mesh)?, ".mesh", "mesh");
+    let mesh = insert_blob(&mut blobs, write_mesh(&build.mesh)?, ".mesh", "mesh")?;
     let (props_bytes, stats) = write_props_with_stats(&build.batches)?;
-    let props = insert_blob(&mut blobs, props_bytes, ".props", "props");
-    let collision = insert_blob(
-        &mut blobs,
-        write_collision(&navigation_collision)?,
-        ".collision",
-        "collision",
-    );
+    let props = insert_blob(&mut blobs, props_bytes, ".props", "props")?;
+    let (collision, oriented_collision) = solids.publish(&mut blobs);
     let mut world = WorldEntries {
         mesh,
         props,
         collision,
+        oriented_collision,
         navigation: navigation_name,
     };
     report_record_storage(&world, &blobs, stats);
     drop(build);
-    drop(materials);
-    record_phase(&mut phases, "encode_records", encoding_started);
-    if std::env::var_os("PLACES_COMPILER_MEMORY").is_some() {
-        let asset_stats = assets.stats();
-        crate::engine::logging::info(format_args!(
-            "[compiler-memory] stage=build_assets_released model_geometry_skin_bytes={} model_texture_bytes={} encoded_input_bytes={}",
-            asset_stats.geometry_and_skin_bytes,
-            asset_stats.texture_bytes,
-            asset_stats.encoded_input_bytes,
-        ));
-    }
-    drop(assets);
+    record_phase(&mut report.phases, "encode_records", encoding_started);
 
     let sharing_started = Instant::now();
     progress::check_cancelled()?;
     progress::stage("sharing prepared prop records");
     factor_prepared_props(&mut world, &mut blobs, &request.out, request.compact)?;
     profile_blobs("factored_records", &blobs);
-    record_phase(&mut phases, "share_prepared_props", sharing_started);
+    record_phase(&mut report.phases, "share_prepared_props", sharing_started);
 
+    Ok((world, blobs))
+}
+
+/// The ordinary writer and complete-project spool consume identical records.
+fn prepare_entries(
+    request: &BuildRequest,
+    assets: &AssetInputs,
+    plan: MemberPlan,
+    exported_cache: Option<&Path>,
+    report: &mut BuildReport,
+) -> Result<Vec<PendingEntry>, String> {
+    let MemberPlan {
+        hunt,
+        snapshot,
+        dependencies,
+        inputs,
+        fingerprint,
+    } = plan;
+    let level = snapshot.level;
+    let semantics_started = Instant::now();
+
+    // Canonical bytes: the semantic record is part of the package's identity
+    // and two builds of the same content must publish identical archives.
+    let semantics = crate::engine::canonical_json::canonical_json_bytes(&level)
+        .map_err(|error| format!("could not serialize semantics: {error}"))?;
+    record_phase(&mut report.phases, "semantics", semantics_started);
+    let (world, mut blobs) = prepare_world(
+        request,
+        assets,
+        &level,
+        hunt.as_deref(),
+        exported_cache,
+        report,
+    )?;
     let manifest_started = Instant::now();
     progress::stage("hashing records and validating manifest");
-    let input_bytes = crate::engine::canonical_json::canonical_json_bytes(&build_inputs)
+    let input_bytes = crate::engine::canonical_json::canonical_json_bytes(&inputs)
         .map_err(|error| format!("could not serialize compiler input provenance: {error}"))?;
     drop(insert_plain_blob(
         &mut blobs,
         BUILD_INPUTS_ENTRY,
         input_bytes,
         "compiler-inputs",
-    ));
+    )?);
     let mut entries: Vec<PendingEntry> = Vec::with_capacity(blobs.len().saturating_add(2));
     let mut package_entries: Vec<PackageEntry> = Vec::with_capacity(blobs.len().saturating_add(2));
     for (name, record) in blobs {
+        progress::check_cancelled()?;
         let BlobRecord {
             bytes,
             role,
@@ -494,13 +564,56 @@ fn build_inner(
         name: "semantics.json".to_string(),
         role: "semantics".to_string(),
         bytes: u64::try_from(semantics.len()).unwrap_or(u64::MAX),
-        sha256: sha256_hex(&semantics),
+        sha256: sha256_checked(&semantics)?,
     });
     entries.push(PendingEntry {
         name: "semantics.json".to_string(),
         bytes: semantics,
     });
 
+    let required = required_capabilities(&level, &entries)?;
+    let manifest = Manifest {
+        schema: crate::engine::package::PACKAGE_SCHEMA.to_string(),
+        package_format: FORMAT_VERSION,
+        id: level.id,
+        package_id: snapshot.package_id,
+        package_version: snapshot.package_version,
+        places_version: crate::engine::package::release::PLACES_VERSION.into(),
+        name: level.name,
+        author: level.author,
+        presentation: level.presentation,
+        created_by: COMPILER_NAME.to_string(),
+        compiler_fingerprint: fingerprint,
+        required_capabilities: required,
+        dependencies,
+        entries: package_entries,
+        world,
+    };
+    let manifest_bytes = manifest.to_json()?;
+    let mut all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+    all_names.push("manifest.json".to_string());
+    all_names.sort();
+    manifest.validate(&all_names)?;
+    entries.push(PendingEntry {
+        name: "manifest.json".to_string(),
+        bytes: manifest_bytes,
+    });
+    record_phase(
+        &mut report.phases,
+        "record_hashes_manifest",
+        manifest_started,
+    );
+    Ok(entries)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "enumerate the complete manifest contract in a single pass"
+)]
+fn required_capabilities(
+    level: &LevelDef,
+    entries: &[PendingEntry],
+) -> Result<Vec<String>, String> {
     let mut required = vec![
         "zip-zstd-v1".to_string(),
         "geometry".to_string(),
@@ -511,7 +624,7 @@ fn build_inner(
     if level.stairs.iter().any(|stair| stair.reverse) {
         required.push("reverse-stairs-v1".into());
     }
-    if crate::engine::escalator::requires_fit_capability(&level) {
+    if crate::engine::escalator::requires_fit_capability(level) {
         required.push(crate::engine::escalator::CAPABILITY.into());
     }
     if level.encounter.is_some() || level.spawn_points.iter().any(|p| p.zone.is_some()) {
@@ -524,22 +637,11 @@ fn build_inner(
     {
         required.push("encounter-groups-v1".into());
     }
-    if level.game_mode.is_some() {
-        required.push("game-modes-v1".into());
-    }
-    if crate::engine::level::zombie_horde::enabled(&level) {
-        required.push(crate::engine::level::zombie_horde::RUNTIME_CAPABILITY.into());
-    }
-    if crate::engine::level::zombie_horde::requires_economy(&level) {
-        required.push(crate::engine::level::zombie_horde::ECONOMY_CAPABILITY.into());
-    }
-    if crate::engine::level::zombie_horde::requires_progression(&level) {
-        required.push(crate::engine::level::zombie_horde::PROGRESSION_CAPABILITY.into());
-    }
+    required.extend(crate::engine::package::world::mode_capabilities(level).map(str::to_owned));
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
     }
-    if crate::engine::entities::npc_pistol::required(&level) {
+    if crate::engine::entities::npc_pistol::required(level) {
         required.push(crate::engine::rules::pistol::CAPABILITY.into());
     }
     if level.requires_entity_health_rules() {
@@ -554,7 +656,7 @@ fn build_inner(
     }
     if level.saving
         || !level.script_sources.is_empty()
-        || crate::engine::loader::validation_has_checkpoints(&level)
+        || crate::engine::loader::validation_has_checkpoints(level)
     {
         required.push("gameplay-checkpoints-v1".to_string());
     }
@@ -617,7 +719,7 @@ fn build_inner(
     if !level.transitions.is_empty() {
         required.push("project-transitions-v1".into());
     }
-    if crate::engine::entities::logic::required(&level) {
+    if crate::engine::entities::logic::required(level) {
         required.push(crate::engine::entities::logic::CAPABILITY.into());
     }
     if level
@@ -643,7 +745,10 @@ fn build_inner(
     {
         required.push("item-receipts-v1".into());
     }
-    required.extend(crate::engine::package::world::audio_capabilities(&level).map(str::to_owned));
+    if !level.wall_segments.is_empty() {
+        required.push(crate::engine::package::manifest::ORIENTED_WALLS.into());
+    }
+    required.extend(crate::engine::package::world::audio_capabilities(level).map(str::to_owned));
     if !level.water.is_empty() {
         required.push("water-motion-v1".into());
     }
@@ -651,7 +756,7 @@ fn build_inner(
         required.push("animated-door-v1".into());
         required.push("animated-door-actions-v1".into());
     }
-    if crate::engine::electrical_panel::present(&level) {
+    if crate::engine::electrical_panel::present(level) {
         required.push(crate::engine::electrical_panel::CAPABILITY.into());
     }
     if level.props.iter().any(|prop| {
@@ -671,60 +776,10 @@ fn build_inner(
     if level.props.iter().any(|prop| prop.feltling.is_some()) {
         required.push("feltling-v1".into());
     }
-    if crate::engine::ai::authoring::level_requires_shared_ai(&level) {
+    if crate::engine::ai::authoring::level_requires_shared_ai(level) {
         required.push("shared-ai-v1".into());
     }
-    let manifest = Manifest {
-        schema: crate::engine::package::PACKAGE_SCHEMA.to_string(),
-        package_format: FORMAT_VERSION,
-        id: level.id.clone(),
-        package_id: snapshot.package_id,
-        package_version: snapshot.package_version,
-        places_version: crate::engine::package::release::PLACES_VERSION.into(),
-        name: level.name.clone(),
-        author: level.author.clone(),
-        presentation: level.presentation,
-        created_by: COMPILER_NAME.to_string(),
-        compiler_fingerprint: fingerprint.clone(),
-        required_capabilities: required,
-        dependencies,
-        entries: package_entries,
-        world,
-    };
-    let manifest_bytes = manifest.to_json()?;
-    let mut all_names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
-    all_names.push("manifest.json".to_string());
-    all_names.sort();
-    manifest.validate(&all_names)?;
-    entries.push(PendingEntry {
-        name: "manifest.json".to_string(),
-        bytes: manifest_bytes,
-    });
-    record_phase(&mut phases, "record_hashes_manifest", manifest_started);
-    let publication_started = Instant::now();
-    progress::check_cancelled()?;
-    progress::stage("compressing and publishing archive");
-    crate::engine::package::archive::write_archive_with_level_guarded(
-        &request.out,
-        entries,
-        progress::check_cancelled,
-        check_publication,
-        if request.compact { 19 } else { 6 },
-    )?;
-    record_phase(&mut phases, "archive_compress_publish", publication_started);
-    let bytes = std::fs::metadata(&request.out).map_or(0, |metadata| metadata.len());
-    Ok(BuildReport {
-        source: request.source.display().to_string(),
-        out: request.out.display().to_string(),
-        rebuilt: true,
-        reuse_reason: String::new(),
-        bytes,
-        millis: started.elapsed().as_secs_f64() * 1000.0,
-        warnings,
-        fingerprint,
-        phases,
-        cache_decisions,
-    })
+    Ok(required)
 }
 
 fn admit_build_level(
@@ -733,6 +788,7 @@ fn admit_build_level(
 ) -> Result<(), String> {
     crate::engine::level::zombie_horde::validate_playable(level)?;
     prepare_level(level, catalog.assets(), None);
+    crate::engine::game_mode::validate_playable(level)?;
     level.check_prepared_decals()?;
     // Even an exact join changes the floor cut list and collision ordinals.
     // Keep prepared sections in source order. Rendering can group their faces.
@@ -756,9 +812,9 @@ fn build_inputs(
     compact: bool,
 ) -> Result<BuildInputs, String> {
     Ok(BuildInputs {
-        revision: 2,
-        catalog_inputs: Some(assets.catalog_inputs(level)),
-        compiler_code_sha256: Some(env!("PLACES_COMPILER_CODE_SHA256").into()),
+        revision: BuildInputs::REVISION,
+        catalog_inputs: assets.catalog_inputs(level),
+        compiler_code_sha256: env!("PLACES_COMPILER_CODE_SHA256").into(),
         source_sha256: source_hash.into(),
         catalog_sha256: assets.catalog_hash().into(),
         tool_sha256: compiler_tool_sha256()?.into(),
@@ -825,12 +881,30 @@ fn validate_reader(
     let mut warnings = Vec::new();
     let level = world::read_semantic_level(&mut reader, manifest)?;
     world::validate_semantics(&reader, manifest, &level)?;
+    check_dependencies(manifest, &mut warnings);
+    let hunt = if crate::engine::game_mode::prop_hunt_enabled(&level) && warnings.is_empty() {
+        let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
+        // Populate the same confined read set as preparation before measuring
+        // the installed meshes. A missing receipt cannot authorize a new read.
+        let dependencies = collect_dependencies(&level, &assets, &mut warnings)?;
+        if dependencies != manifest.dependencies {
+            return Err("Prop Hunt dependencies disagree with the packaged level".into());
+        }
+        let _scope = assets.scope();
+        let forms = assets.with_prepared(|models, textures| {
+            models.synchronize_dependencies(&dependencies);
+            resolve_hunt(&level, &assets, models, textures)
+        })?;
+        assets.check()?;
+        forms
+    } else {
+        None
+    };
+    world::prepared::inspect(&mut reader, manifest, Some(&level), hunt.as_deref())?;
     drop(level);
-    world::prepared::inspect(&mut reader, manifest)?;
     let mut checked = prepared_records(manifest);
     let _inserted = checked.insert("semantics.json");
     let bytes = verify_remaining_entries(&mut reader, manifest, &checked)?;
-    check_dependencies(manifest, &mut warnings);
     Ok(ValidationReport {
         package: path.display().to_string(),
         id: manifest.id.clone(),
@@ -876,13 +950,14 @@ fn resolve_build_materials(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     asset_root: &Path,
+    textures: &mut TextureCache,
 ) -> Result<MaterialTable, String> {
     let materials = crate::engine::materials::resolve_materials(
         level,
         catalog.assets(),
         None,
         Some(asset_root),
-        &mut TextureCache::new(),
+        textures,
     )?;
     crate::engine::materials::check_texture_budget(&materials)
         .map_err(|error| format!("level `{}`: {error}", level.id))?;
@@ -984,7 +1059,8 @@ fn report_record_storage(entries: &WorldEntries, blobs: &BlobMap, props: PropsEn
         "[compile-storage] mesh_bytes={} props_bytes={} collision_bytes={} navigation_bytes={} prop_input_slots={} prop_stored_slots={} prop_duplicate_slots={} unique_record_bytes={}",
         size(&entries.mesh),
         size(&entries.props),
-        size(&entries.collision),
+        size(&entries.collision)
+            .saturating_add(entries.oriented_collision.as_deref().map_or(0, size)),
         size(&entries.navigation),
         props.input_vertex_slots,
         props.stored_vertex_slots,
@@ -998,15 +1074,15 @@ fn insert_blob(
     bytes: Vec<u8>,
     suffix: &str,
     role: impl Into<String>,
-) -> String {
-    let sha256 = sha256_hex(&bytes);
-    insert_record(
+) -> Result<String, String> {
+    let sha256 = sha256_checked(&bytes)?;
+    Ok(insert_record(
         blobs,
         format!("blobs/{sha256}{suffix}"),
         bytes,
         role,
         sha256,
-    )
+    ))
 }
 
 fn insert_plain_blob(
@@ -1014,9 +1090,9 @@ fn insert_plain_blob(
     name: impl Into<String>,
     bytes: Vec<u8>,
     role: impl Into<String>,
-) -> String {
-    let sha256 = sha256_hex(&bytes);
-    insert_record(blobs, name.into(), bytes, role, sha256)
+) -> Result<String, String> {
+    let sha256 = sha256_checked(&bytes)?;
+    Ok(insert_record(blobs, name.into(), bytes, role, sha256))
 }
 
 fn insert_record(
@@ -1058,12 +1134,14 @@ fn validate_appearance_textures(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     asset_root: &Path,
+    assets: &mut crate::engine::props::PropAssets,
 ) -> Result<(), String> {
-    let mut assets = crate::engine::props::PropAssets::with_root(asset_root);
     for id in character_texture_ids(level) {
+        progress::check_cancelled()?;
         let _validated_image = assets.character_texture(catalog.assets(), id)?;
     }
     for id in celestial_texture_ids(level) {
+        progress::check_cancelled()?;
         let path = catalog
             .assets()
             .texture_path(id)
@@ -1073,7 +1151,62 @@ fn validate_appearance_textures(
     Ok(())
 }
 
-pub(crate) fn companion_models<'a>(
+/// Models and fitted appearances common to editable previews and compilation.
+/// Runtime-only requirements (including player tools, audio and Horde checks)
+/// stay in the compiler. Missing preview assets may use engine placeholders.
+pub(crate) struct SceneAssets<'a> {
+    pub(crate) models: BTreeSet<String>,
+    pub(crate) appearances: BTreeSet<&'a str>,
+}
+
+pub(crate) fn scene_assets<'a>(
+    level: &'a LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+) -> SceneAssets<'a> {
+    // Spawn actions can choose any template, including an override. A model
+    // dependency covers its embedded images and geometry, with separate paths
+    // for motion supplements and generated parts.
+    let mut models: BTreeSet<_> = level
+        .props
+        .iter()
+        .map(|prop| prop.model.as_str())
+        .chain(
+            level
+                .spawn_templates
+                .iter()
+                .map(|template| template.model.as_str()),
+        )
+        .chain(
+            level
+                .ceiling_lights
+                .iter()
+                .filter_map(|light| crate::engine::lighting::fixture_model_id(&light.fixture)),
+        )
+        .filter_map(|id| catalog.get(id).model)
+        .collect();
+    models.extend(companion_models(level, catalog).map(str::to_owned));
+    if crate::engine::electrical_panel::present(level) {
+        models.extend(crate::engine::electrical_panel::asset_paths().map(str::to_owned));
+    }
+    if !level.elevators.is_empty() {
+        models.extend(
+            crate::engine::elevator::MODEL_IDS
+                .into_iter()
+                .filter_map(|id| {
+                    catalog
+                        .assets()
+                        .get(id)
+                        .and_then(|entry| entry.model.clone())
+                }),
+        );
+    }
+    SceneAssets {
+        models,
+        appearances: character_texture_ids(level).collect(),
+    }
+}
+
+fn companion_models<'a>(
     level: &'a LevelDef,
     catalog: &'a crate::engine::loader::PropCatalog,
 ) -> impl Iterator<Item = &'static str> + 'a {
@@ -1114,6 +1247,7 @@ fn collect_dependencies(
     let catalog = assets.catalog();
     let mut identities = BTreeMap::new();
     let mut add = |kind: DependencyKind, path: &str| -> Result<(), String> {
+        progress::check_cancelled()?;
         let key = (dependency_kind_name(kind), path.to_owned());
         if let std::collections::btree_map::Entry::Vacant(entry) = identities.entry(key) {
             let _inserted = entry.insert(assets.dependency(kind, path, warnings)?);
@@ -1121,36 +1255,11 @@ fn collect_dependencies(
         Ok(())
     };
 
-    // All templates are eligible for a spawn action, including an override
-    // different from a point's default. The runtime uses the placement lookup
-    // for both routes. GLBs embed their PNGs and reject external images, so one
-    // model identity covers its complete runtime texture/mesh closure.
-    for path in level
-        .props
-        .iter()
-        .map(|prop| &prop.model)
-        .chain(level.spawn_templates.iter().map(|template| &template.model))
-        .filter_map(|id| catalog.get(id).model)
-        .chain(companion_models(level, catalog).map(str::to_owned))
-    {
+    let scene = scene_assets(level, catalog);
+    for path in scene.models {
         add(DependencyKind::Model, &path)?;
     }
     collect_fixed_runtime_dependencies(level, catalog, assets.root(), &mut add)?;
-    if crate::engine::props::extractor_hood::present(level) {
-        validate_hood_assets(assets)?;
-    }
-    if crate::engine::electrical_panel::present(level) {
-        let mut models = crate::engine::props::PropAssets::with_root(assets.root());
-        for path in crate::engine::electrical_panel::asset_paths() {
-            add(DependencyKind::Model, path)?;
-            let part = models
-                .resolve(path)
-                .map_err(|error| format!("Electrical panel part '{path}': {error}"))?;
-            if part.model.is_animatable() || part.model.bounds().is_none() {
-                return Err(format!("Electrical panel part '{path}' needs a fixed mesh"));
-            }
-        }
-    }
     let mut add_appearance = |id: &str| {
         let path = catalog
             .assets()
@@ -1158,7 +1267,10 @@ fn collect_dependencies(
             .ok_or_else(|| format!("Missing appearance texture '{id}'"))?;
         add(DependencyKind::Texture, path)
     };
-    character_texture_ids(level).try_for_each(&mut add_appearance)?;
+    scene
+        .appearances
+        .into_iter()
+        .try_for_each(&mut add_appearance)?;
     celestial_texture_ids(level).try_for_each(add_appearance)?;
     let mut material_ids = crate::engine::materials::referenced_material_ids(level);
     material_ids.sort();
@@ -1182,11 +1294,6 @@ fn collect_dependencies(
         }
     }
     for light in &level.ceiling_lights {
-        if let Some(model_id) = crate::engine::lighting::fixture_model_id(&light.fixture)
-            && let Some(path) = catalog.get(model_id).model
-        {
-            add(DependencyKind::Model, &path)?;
-        }
         if let Some(path) = catalog.assets().fixture_sheet_path(&light.fixture) {
             add(DependencyKind::Texture, path)?;
         }
@@ -1219,7 +1326,10 @@ fn collect_dependencies(
     Ok(dependencies)
 }
 
-fn validate_hood_assets(assets: &AssetInputs) -> Result<(), String> {
+fn validate_hood_assets(
+    assets: &AssetInputs,
+    models: &mut crate::engine::props::PropAssets,
+) -> Result<(), String> {
     use crate::engine::props::extractor_hood as hood;
     let catalog = assets.catalog().assets();
     for (id, path, placeable) in [
@@ -1234,9 +1344,7 @@ fn validate_hood_assets(assets: &AssetInputs) -> Result<(), String> {
             ));
         }
     }
-    hood::validate_models(&mut crate::engine::props::PropAssets::with_root(
-        assets.root(),
-    ))
+    hood::validate_models(models)
 }
 
 fn collect_fixed_runtime_dependencies(
@@ -1255,23 +1363,13 @@ fn collect_fixed_runtime_dependencies(
         for (kind, path) in zombie_horde::zombie_dependencies(level) {
             add(kind, path)?;
         }
-        // New exports pin the clip. Older packages use the installed supplement.
         add(DependencyKind::Model, zombie_horde::CLAMBER_MOTION)?;
         if root.join(pistol::NPC_MOTION).is_file() {
             add(DependencyKind::Model, pistol::NPC_MOTION)?;
         }
-        let mut models = crate::engine::props::PropAssets::with_root(root);
-        zombie_horde::validate_zombie_assets(level, catalog.assets(), &mut models)?;
     }
     if zombie_horde::has_boards(level) {
         add(DependencyKind::Model, zombie_horde::BOARD_MODEL_PATH)?;
-        let mut models = crate::engine::props::PropAssets::with_root(root);
-        zombie_horde::validate_board_mounts(
-            level,
-            &CompiledCollision::from_level(level),
-            catalog.assets(),
-            &mut models,
-        )?;
     }
     for id in level
         .elevators
@@ -1289,21 +1387,70 @@ fn collect_fixed_runtime_dependencies(
     if !npc_pistol::required(level) {
         return Ok(());
     }
-    let mut assets = crate::engine::props::PropAssets::with_root(root);
+    for path in pistol_parts(level) {
+        add(DependencyKind::Model, path)?;
+    }
+    if npc_pistol::used(level) {
+        add(DependencyKind::Model, pistol::NPC_MOTION)?;
+    }
+    add(DependencyKind::Texture, pistol::IMPACT_TEXTURE)
+}
+
+fn pistol_parts(level: &LevelDef) -> impl Iterator<Item = &'static str> {
+    use crate::engine::{entities::npc_pistol, rules::pistol};
     let player_models = level
         .tools
         .pistol
         .then_some(pistol::PLAYER_MODELS)
         .into_iter()
         .flatten();
-    let npc_models = npc_pistol::used(level)
-        .then_some(pistol::NPC_MODEL)
-        .into_iter();
-    for path in std::iter::once(pistol::CASING_MODEL)
+    let npc_models = npc_pistol::used(level).then_some(pistol::NPC_MODEL);
+    std::iter::once(pistol::CASING_MODEL)
         .chain(player_models)
         .chain(npc_models)
-    {
-        add(DependencyKind::Model, path)?;
+}
+
+/// Resolve live assets only after their complete identity set is captured.
+/// Validation and geometry share successful decodes from the same job.
+fn validate_runtime_assets(
+    level: &LevelDef,
+    inputs: &AssetInputs,
+    assets: &mut crate::engine::props::PropAssets,
+) -> Result<(), String> {
+    use crate::engine::{entities::npc_pistol, level::zombie_horde, rules::pistol};
+    let catalog = inputs.catalog();
+    let root = inputs.root();
+    validate_appearance_textures(level, catalog, root, assets)?;
+    if crate::engine::props::extractor_hood::present(level) {
+        validate_hood_assets(inputs, assets)?;
+    }
+    if crate::engine::electrical_panel::present(level) {
+        for path in crate::engine::electrical_panel::asset_paths() {
+            progress::check_cancelled()?;
+            let part = assets
+                .resolve(path)
+                .map_err(|error| format!("Electrical panel part '{path}': {error}"))?;
+            if part.model.is_animatable() || part.model.bounds().is_none() {
+                return Err(format!("Electrical panel part '{path}' needs a fixed mesh"));
+            }
+        }
+    }
+    if zombie_horde::enabled(level) {
+        zombie_horde::validate_zombie_assets(level, catalog.assets(), assets)?;
+    }
+    if zombie_horde::has_boards(level) {
+        zombie_horde::validate_board_mounts(
+            level,
+            &CompiledCollision::from_level(level),
+            catalog.assets(),
+            assets,
+        )?;
+    }
+    if !npc_pistol::required(level) {
+        return Ok(());
+    }
+    for path in pistol_parts(level) {
+        progress::check_cancelled()?;
         let model = assets.resolve(path)?;
         if model.model.bounds().is_none() || model.model.is_animatable() {
             return Err(format!(
@@ -1312,7 +1459,6 @@ fn collect_fixed_runtime_dependencies(
         }
     }
     if npc_pistol::used(level) {
-        add(DependencyKind::Model, pistol::NPC_MOTION)?;
         let model = assets.resolve("entities/mannequin/model/mannequin.glb")?;
         if !["pistol_idle", "pistol_walk"].into_iter().all(|clip| {
             model
@@ -1326,7 +1472,6 @@ fn collect_fixed_runtime_dependencies(
             );
         }
     }
-    add(DependencyKind::Texture, pistol::IMPACT_TEXTURE)?;
     let image = crate::engine::materials::load_image_relative(root, pistol::IMPACT_TEXTURE)?;
     if image.width != 128
         || image.height != 128
@@ -1362,25 +1507,16 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 /// navigable cell for its class is reported as a build warning naming it,
 /// because an actor that cannot navigate is an authoring defect, not a load
 /// failure of an otherwise valid map.
-pub(crate) fn bake_navigation(
-    level: &LevelDef,
-    workers: usize,
-    warnings: &mut Vec<String>,
-) -> Result<(Vec<u8>, crate::map_compiler::navigation::NavBakeReport), String> {
-    let collision = CompiledCollision::from_level(level);
-    bake_navigation_with_collision(level, &collision, workers, warnings)
-}
-
 #[expect(
     clippy::too_many_lines,
-    reason = "one cohesive offline bake plus its diagnostics"
+    reason = "navigation preparation and its per-placement diagnostics share the resolved classes"
 )]
-pub(crate) fn bake_navigation_with_collision(
+pub(crate) fn prepare_navigation(
     level: &LevelDef,
     collision: &CompiledCollision,
     workers: usize,
     warnings: &mut Vec<String>,
-) -> Result<(Vec<u8>, crate::map_compiler::navigation::NavBakeReport), String> {
+) -> Result<(crate::engine::nav::NavMesh, navigation::NavBakeReport), String> {
     use crate::engine::level::ComponentDef;
     let doors = crate::engine::door::Doors::from_level(level);
     let surfaces = crate::engine::level::LevelSurfaces::new(level);
@@ -1515,66 +1651,64 @@ pub(crate) fn bake_navigation_with_collision(
     }
     // Placement diagnostics: every actor body and spawn point must have a
     // navigable cell, or the encounter that uses it can never move.
-    if let Ok(mesh) = crate::engine::nav::NavMesh::from_record(grid.clone()) {
-        let no_doors = crate::engine::nav::NoDoors;
-        let check =
-            |what: &str, profile: &crate::engine::nav::NavAgentProfile, position: glam::Vec3| {
-                let mut placement_warnings = Vec::new();
-                let Some(class) = mesh.class_index(&profile.class()) else {
-                    placement_warnings.push(format!(
-                        "{} navigation has no baked class for {what}",
-                        level.id
-                    ));
-                    return placement_warnings;
-                };
-                if mesh
-                    .nearest(class, position, 2.0, 2.0, &no_doors, profile.can_open_doors)
-                    .is_none()
-                {
-                    placement_warnings.push(format!(
-                        "{} navigation: {what} at ({:.2}, {:.2}) has no navigable placement",
-                        level.id, position.x, position.z
-                    ));
-                }
-                placement_warnings
+    let mesh = crate::engine::nav::NavMesh::from_record(grid)?;
+    let no_doors = crate::engine::nav::NoDoors;
+    let check =
+        |what: &str, profile: &crate::engine::nav::NavAgentProfile, position: glam::Vec3| {
+            let mut placement_warnings = Vec::new();
+            let Some(class) = mesh.class_index(&profile.class()) else {
+                placement_warnings.push(format!(
+                    "{} navigation has no baked class for {what}",
+                    level.id
+                ));
+                return placement_warnings;
             };
-        let ids = level.prop_instance_ids();
-        for (index, prop) in level.props.iter().enumerate() {
-            let Some(profile) = prop.components.iter().find_map(&profile_of) else {
-                continue;
-            };
-            let id = ids.get(index).map_or(prop.model.as_str(), String::as_str);
-            let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y;
-            warnings.extend(check(
-                &format!("`{id}`"),
-                &profile,
-                glam::Vec3::new(prop.x, base_y, prop.z),
-            ));
-        }
-        for point in &level.spawn_points {
-            let Some(template) = level
-                .spawn_templates
-                .iter()
-                .find(|template| template.id == point.template)
-            else {
-                continue;
-            };
-            let Some(profile) = template.components.iter().find_map(&profile_of) else {
-                continue;
-            };
-            let base_y = point
-                .y
-                .filter(|y| y.is_finite())
-                .unwrap_or_else(|| surfaces.floor_y_at(point.x, point.z).unwrap_or(0.0));
-            warnings.extend(check(
-                &format!("spawn point `{}`", point.id),
-                &profile,
-                glam::Vec3::new(point.x, base_y, point.z),
-            ));
-        }
+            if mesh
+                .nearest(class, position, 2.0, 2.0, &no_doors, profile.can_open_doors)
+                .is_none()
+            {
+                placement_warnings.push(format!(
+                    "{} navigation: {what} at ({:.2}, {:.2}) has no navigable placement",
+                    level.id, position.x, position.z
+                ));
+            }
+            placement_warnings
+        };
+    let ids = level.prop_instance_ids();
+    for (index, prop) in level.props.iter().enumerate() {
+        let Some(profile) = prop.components.iter().find_map(&profile_of) else {
+            continue;
+        };
+        let id = ids.get(index).map_or(prop.model.as_str(), String::as_str);
+        let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y;
+        warnings.extend(check(
+            &format!("`{id}`"),
+            &profile,
+            glam::Vec3::new(prop.x, base_y, prop.z),
+        ));
     }
-    let bytes = crate::engine::package::navigation::write_navigation(&grid)?;
-    Ok((bytes, report))
+    for point in &level.spawn_points {
+        let Some(template) = level
+            .spawn_templates
+            .iter()
+            .find(|template| template.id == point.template)
+        else {
+            continue;
+        };
+        let Some(profile) = template.components.iter().find_map(&profile_of) else {
+            continue;
+        };
+        let base_y = point
+            .y
+            .filter(|y| y.is_finite())
+            .unwrap_or_else(|| surfaces.floor_y_at(point.x, point.z).unwrap_or(0.0));
+        warnings.extend(check(
+            &format!("spawn point `{}`", point.id),
+            &profile,
+            glam::Vec3::new(point.x, base_y, point.z),
+        ));
+    }
+    Ok((mesh, report))
 }
 
 /// Versioned catalogue identity surrounds both complete and reusable stage
@@ -1617,24 +1751,15 @@ fn compiler_tool_sha256() -> Result<&'static str, String> {
         .map_err(Clone::clone)
 }
 
-fn package_fingerprint(input: &str, inputs: &BuildInputs) -> String {
-    let catalog_identity = inputs
-        .catalog_inputs
-        .as_ref()
-        .and_then(|closure| closure.identity().ok())
-        .unwrap_or_else(|| inputs.catalog_sha256.clone());
-    let catalogued = fingerprint_with_catalog(input, &catalog_identity);
-    sha256_hex(
+fn package_fingerprint(input: &str, inputs: &BuildInputs) -> Result<String, String> {
+    let catalogued = fingerprint_with_catalog(input, &inputs.catalog_inputs.identity()?);
+    Ok(sha256_hex(
         format!(
             "compiler_inputs_v{}\ninput {catalogued}\ntool {}\n",
-            inputs.revision,
-            inputs
-                .compiler_code_sha256
-                .as_deref()
-                .unwrap_or(&inputs.tool_sha256),
+            inputs.revision, inputs.compiler_code_sha256,
         )
         .as_bytes(),
-    )
+    ))
 }
 
 fn fingerprint(source_sha256: &str, dependencies: &[PackageDependency]) -> String {
@@ -1665,10 +1790,11 @@ fn fingerprint(source_sha256: &str, dependencies: &[PackageDependency]) -> Strin
     );
     let _formatted_records_mesh = writeln!(
         canonical,
-        "records mesh {} props {} collision {} navigation {}",
+        "records mesh {} props {} collision {} oriented {} navigation {}",
         crate::engine::package::mesh::MESH_RECORD_VERSION,
         crate::engine::package::props::PROPS_RECORD_VERSION,
         crate::engine::package::collision::COLLISION_RECORD_VERSION,
+        crate::engine::package::collision::SEGMENT_RECORD_VERSION,
         crate::engine::package::navigation::NAVIGATION_RECORD_VERSION,
     );
     // The emitted static geometry is a function of the emitter as well as of
@@ -1704,19 +1830,22 @@ fn check_prepared_source(manifest: &Manifest, level: &LevelDef) -> Result<(), St
     Ok(())
 }
 
-fn reuse_current(
-    out: &Path,
-    fingerprint: &str,
-    inputs: &BuildInputs,
-    dependencies: &[PackageDependency],
-    release: (&str, crate::engine::package::release::ReleaseVersion),
-    level: &LevelDef,
-) -> Result<String, Vec<String>> {
+fn reuse_current(out: &Path, plan: &MemberPlan) -> Result<String, Vec<String>> {
+    let MemberPlan {
+        snapshot,
+        inputs,
+        dependencies,
+        fingerprint,
+        hunt,
+    } = plan;
+    let level = &snapshot.level;
     if !out.exists() {
         return Err(vec!["no previous package".to_string()]);
     }
     let manifest = inspect(out).map_err(|error| vec![error])?;
-    if manifest.package_id != release.0 || manifest.package_version != release.1 {
+    if manifest.package_id != snapshot.package_id
+        || manifest.package_version != snapshot.package_version
+    {
         return Err(vec![
             "package release metadata differs from authored source".into(),
         ]);
@@ -1741,7 +1870,7 @@ fn reuse_current(
     // A fingerprint match is not enough: a package whose declared entry hashes
     // no longer match its bytes (a corrupt or half-written artifact) must be
     // rebuilt, never reused.
-    match verify_prepared_entries(out, &manifest) {
+    match verify_prepared_entries(out, &manifest, level, hunt.as_deref()) {
         Ok(()) => Ok(format!(
             "{} is current for this source and asset identity",
             out.display()
@@ -1780,12 +1909,7 @@ fn read_build_inputs_from<R: std::io::Read + std::io::Seek>(
         return Err("compiler input provenance exceeds the manifest byte limit".to_string());
     }
     let bytes = read_declared_entry(reader, entry)?;
-    let inputs: BuildInputs = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("compiler input provenance is invalid: {error}"))?;
-    if !matches!(inputs.revision, 1 | 2) {
-        return Err("compiler input provenance revision is unsupported".to_string());
-    }
-    Ok(inputs)
+    BuildInputs::decode(&bytes)
 }
 
 fn package_input_differences(
@@ -1876,20 +2000,20 @@ fn verify_declared_entries(path: &Path, manifest: &Manifest) -> Result<(), Strin
     verify_remaining_entries(&mut reader, manifest, &BTreeSet::new()).map(drop)
 }
 
-fn verify_prepared_entries(path: &Path, manifest: &Manifest) -> Result<(), String> {
+fn verify_prepared_entries(
+    path: &Path,
+    manifest: &Manifest,
+    level: &LevelDef,
+    hunt: Option<&crate::engine::prop_hunt::Forms>,
+) -> Result<(), String> {
     let mut reader = open_package(path)?;
     crate::engine::package::project::select(&mut reader, Some(&manifest.id))?;
-    world::prepared::inspect(&mut reader, manifest)?;
+    world::prepared::inspect(&mut reader, manifest, Some(level), hunt)?;
     verify_non_world_entries(&mut reader, manifest)
 }
 
 fn prepared_records(manifest: &Manifest) -> BTreeSet<&str> {
-    manifest
-        .world
-        .records()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+    manifest.world.records().map(|(name, _)| name).collect()
 }
 
 /// The prepared reader has already verified every direct world record.

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Protect Luau's foreign-unwind boundary in the actual production executable.
 
-Cargo's test harness uses unwind even when release binaries use abort. This
-unique regression runs tiny deliberately invalid modules through the direct
-release compiler, before any geometry/asset bake. The optional finished-project
-checks validate their actual source ownership and initialization without baking.
+Exercise the optimized editor's compile command directly. Tiny deliberately
+invalid modules must fail before geometry preparation or publication. Optional
+finished-project checks validate source ownership and initialization.
 All adversarial inputs stay in one temporary local project.
 """
 import argparse
@@ -19,13 +18,13 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    compiler_name = 'places-map-compiler.exe' if os.name == 'nt' else 'places-map-compiler'
-    parser.add_argument('--compiler', type=Path, default=Path('target/release') / compiler_name)
+    editor_name = 'places-editor.exe' if os.name == 'nt' else 'places-editor'
+    parser.add_argument('--editor', type=Path, default=Path('target/release') / editor_name)
     parser.add_argument('--asset-root', type=Path, default=Path('assets'))
     parser.add_argument('--project', type=Path, action='append', default=[])
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    compiler, assets = args.compiler.resolve(), args.asset_root.resolve()
+    editor, assets = args.editor.resolve(strict=True), args.asset_root.resolve(strict=True)
     environment = os.environ.copy()
     environment.pop('PLACES_ASSET_ROOT', None)
     cases = [
@@ -42,8 +41,8 @@ def main():
         ('sparse_table_move', "table.move({},1,10000000,-10000000); error('Sparse move unexpectedly allowed')", 'range exceeds 8192'),
     ]
     report = {
-        'compiler': str(compiler),
-        'compiler_sha256': hashlib.sha256(compiler.read_bytes()).hexdigest(),
+        'editor': str(editor),
+        'editor_sha256': hashlib.sha256(editor.read_bytes()).hexdigest(),
         'asset_root': str(assets),
         'scope': 'Source initialization and production exception boundary. Handler query cost is outside this check.',
         'projects': [], 'refusals': [],
@@ -54,7 +53,7 @@ def main():
                   for path in selected.rglob('*') if path.is_file()}
         started = time.monotonic()
         result = subprocess.run([
-            str(compiler), 'check-project', str(selected), '--asset-root', str(assets),
+            str(editor), 'compile', 'check-project', str(selected), '--asset-root', str(assets),
         ], cwd=tempfile.gettempdir(), env=environment, capture_output=True, text=True, timeout=30, check=False)
         after = {str(path.relative_to(selected)): hashlib.sha256(path.read_bytes()).hexdigest()
                  for path in selected.rglob('*') if path.is_file()}
@@ -86,7 +85,7 @@ def main():
             (project / 'scripts/guard.luau').write_text(source)
             started = time.monotonic()
             result = subprocess.run([
-                str(compiler), 'build', str(project), '--asset-root', str(assets),
+                str(editor), 'compile', 'build', str(project), '--asset-root', str(assets),
                 '--progress', 'off', '--json',
             ], cwd=directory, env=environment, capture_output=True, text=True, timeout=15, check=False)
             combined = result.stdout + result.stderr
@@ -102,7 +101,7 @@ def main():
     report['passed'] = True
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'Luau production error boundary: {len(cases)} bounded refusals and {len(args.project)} finished-project checks passed; no map baked')
+    print(f'Luau production error boundary passed {len(cases)} bounded refusals and {len(args.project)} finished-project checks')
 
 
 if __name__ == '__main__':

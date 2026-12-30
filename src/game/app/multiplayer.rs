@@ -94,6 +94,7 @@ impl FrameLoop<'_> {
             }
         });
         if was_hosting {
+            self.prop_hunt_reset();
             self.shared_departed_guest();
             self.multiplayer.world.members.clear();
             self.multiplayer.member_sights.clear();
@@ -154,9 +155,23 @@ impl FrameLoop<'_> {
         } else {
             None
         };
+        let seats = self
+            .current_level
+            .as_ref()
+            .and_then(|loaded| crate::engine::game_mode::prop_hunt(&loaded.level))
+            .map_or_else(
+                || {
+                    if self.game.entities().has_horde() {
+                        4
+                    } else {
+                        2
+                    }
+                },
+                |(_, starts)| starts.capacity(),
+            );
         if let Err(error) = self.multiplayer.poll_host(
             now,
-            self.game.entities().has_horde(),
+            seats,
             source,
             &self.settings.multiplayer_name,
             self.settings.player_colour,

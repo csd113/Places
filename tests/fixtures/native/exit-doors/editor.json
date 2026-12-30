@@ -32,21 +32,21 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "DockTab(Assets)"
+        "action": "tab.assets"
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "DockCatalog(Doors)"
+        "action": "catalog.doors"
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "BrowserSearch"
+        "action": "catalog.search"
       }
     },
     {
@@ -87,14 +87,27 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "DockChoose(0)"
+        "action": "catalog.choose",
+        "target": "core:hollow_metal_exit_door_single"
       }
     },
     {
       "delay_ms": 120,
       "action": {
         "kind": "control",
-        "action": "Asset(Place)"
+        "action": "catalog.place",
+        "target": "core:hollow_metal_exit_door_single"
+      }
+    },
+    {
+      "delay_ms": 180,
+      "action": {
+        "kind": "world_click",
+        "position": [
+          0,
+          0,
+          3
+        ]
       }
     },
     {
@@ -127,14 +140,27 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "DockChoose(1)"
+        "action": "catalog.choose",
+        "target": "core:hollow_metal_exit_door_double"
       }
     },
     {
       "delay_ms": 120,
       "action": {
         "kind": "control",
-        "action": "Asset(Place)"
+        "action": "catalog.place",
+        "target": "core:hollow_metal_exit_door_double"
+      }
+    },
+    {
+      "delay_ms": 180,
+      "action": {
+        "kind": "world_click",
+        "position": [
+          0,
+          0,
+          4
+        ]
       }
     },
     {
@@ -154,7 +180,7 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Focus"
+        "action": "view.frame"
       }
     },
     {
@@ -186,14 +212,14 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Undo"
+        "action": "history.undo"
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Undo"
+        "action": "history.undo"
       }
     },
     {
@@ -207,14 +233,14 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Redo"
+        "action": "history.redo"
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Redo"
+        "action": "history.redo"
       }
     },
     {
@@ -228,7 +254,7 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Save"
+        "action": "map.save"
       }
     },
     {
@@ -242,7 +268,7 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Play"
+        "action": "test.map"
       }
     },
     {
@@ -318,7 +344,7 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Play"
+        "action": "test.map"
       }
     },
     {

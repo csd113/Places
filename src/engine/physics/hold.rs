@@ -434,6 +434,65 @@ impl ItemWorld {
             .is_none()
     }
 
+    /// Continuous clearance for an upright actor without moving the local
+    /// player proxy. The controller owns level contacts. This sweep covers
+    /// live and dormant bodies, including those not currently held.
+    pub(crate) fn actor_path_clear(&self, from: Vec3, to: Vec3, height: f32, half: f32) -> bool {
+        if !from.is_finite()
+            || !to.is_finite()
+            || !(0.06..=4.0).contains(&height)
+            || !(0.03..=3.0).contains(&half)
+        {
+            return false;
+        }
+        let Some(runtime) = self.runtime.as_ref() else {
+            return true;
+        };
+        let center = |feet: Vec3| {
+            pose(
+                Vec3::new(feet.x, height.mul_add(0.5, feet.y), feet.z),
+                Quat::IDENTITY,
+            )
+        };
+        let skin = crate::engine::collision::CONTACT_EPS;
+        let hull = Cuboid::new(Vector::new(
+            half - skin,
+            height.mul_add(0.5, -skin),
+            half - skin,
+        ));
+        let only_items = |handle, collider: &Collider| {
+            collider.is_enabled()
+                && (runtime.key_for_collider(handle).is_some()
+                    || collider.collision_groups().memberships == NPC_BODY_GROUP)
+        };
+        let filter = query_filter()
+            .predicate(&only_items)
+            .exclude_rigid_body(runtime.player);
+        if runtime
+            .world
+            .intersect_shape(center(to), &hull, filter)
+            .next()
+            .is_some()
+        {
+            return false;
+        }
+        from == to
+            || runtime
+                .world
+                .cast_shape(
+                    &center(from),
+                    vector(subtract(to, from)),
+                    &hull,
+                    ShapeCastOptions {
+                        max_time_of_impact: 1.0,
+                        stop_at_penetration: false,
+                        ..ShapeCastOptions::default()
+                    },
+                    filter,
+                )
+                .is_none()
+    }
+
     /// Sweeps a camera sphere against physical items and installed scenery.
     /// Invalid vectors or a radius outside `0 < radius <= 0.5` are rejected.
     #[must_use]

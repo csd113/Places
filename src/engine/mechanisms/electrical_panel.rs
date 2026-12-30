@@ -206,6 +206,21 @@ fn has_wall_span(
                 bottom,
                 top,
             )
+    }) || level.wall_segments.iter().any(|wall| {
+        let Some(frame) = wall.frame() else {
+            return false;
+        };
+        let facing = frame.normal.dot(Vec2::new(forward.x, forward.z));
+        let at = frame.local(Vec2::new(cabinet.x, cabinet.z));
+        let side = if facing >= 0.0 { at.y } else { -at.y };
+        facing.abs() >= 1.0 - CONTACT_EPS
+            && (-CONTACT_EPS..=2.0 * MOUNT_GAP).contains(&(side - frame.half_thickness))
+            && surfaces.segment_supports_footprint(
+                wall,
+                facing >= 0.0,
+                (at.x - half_width, at.x + half_width),
+                (bottom, top),
+            )
     })
 }
 

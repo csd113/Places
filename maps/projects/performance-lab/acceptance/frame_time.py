@@ -67,7 +67,7 @@ def digest(path: Path) -> str:
 
 def package_manifest_identity(package: Path, level: str, reader: Path | None = None) -> str:
     """Match the runtime's member-manifest identity, including project archives."""
-    with PackageZip(package, compiler=reader) as archive:
+    with PackageZip(package, editor=reader) as archive:
         def metadata(name: str) -> bytes:
             if archive.getinfo(name).file_size > 2 * 1024 ** 2:
                 raise ValueError(f"package index/manifest exceeds the runtime bound: {name}")
@@ -190,7 +190,7 @@ def main() -> None:
     binary = args.binary.resolve(strict=True)
     asset_root = args.asset_root.resolve(strict=True)
     package = (args.package or asset_root / "assets/levels" / f"{args.level}.placesmap").resolve(strict=True)
-    manifest_identity = package_manifest_identity(package, args.level, args.binary.resolve().parent / ("places-map-compiler.exe" if os.name == "nt" else "places-map-compiler"))
+    manifest_identity = package_manifest_identity(package, args.level, args.binary.resolve().parent / ("places-editor.exe" if os.name == "nt" else "places-editor"))
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     if args.package:

@@ -1,4 +1,5 @@
-//! Beginner-facing copied presets; advanced scripting/import UI is intentionally separate future work.
+//! Presets copy portable gameplay rules. Each map owns its starts and props.
+use super::ui::components::{Page, Section};
 use super::{
     App,
     ui::{self, Action, Hit, Paint},
@@ -99,43 +100,60 @@ pub(super) fn save_preset(
 }
 
 impl App {
+    fn save_mode_preset(&mut self) -> Result<(), String> {
+        let mode = GameMode::from_level(self.document.as_ref().ok_or("Open a project")?.level());
+        let directory = crate::engine::paths::user()?.data.join("game_modes");
+        save_preset(&directory, &mode, &self.mode_presets)?;
+        self.mode_presets = read_presets(&directory)?;
+        self.status = format!(
+            "Saved preset '{}'. Existing map copies are unchanged.",
+            mode.mode.name
+        );
+        Ok(())
+    }
+
+    fn apply_mode_preset(&mut self, index: usize) -> Result<(), String> {
+        let preset = self
+            .mode_presets
+            .get(index)
+            .ok_or("Choose a listed preset")?;
+        let hunt = preset.mode.mode.prop_hunt.is_some();
+        self.document
+            .as_mut()
+            .ok_or("Open a project")?
+            .apply_game_mode(&preset.mode)?;
+        self.changed();
+        self.component_selection.page = Section::Modes.first();
+        if hunt {
+            self.prop_hunt_action(super::prop_hunt::Command::Open)?;
+            self.status =
+                "Prop Hunt rules copied. Check this level's starts and placed models.".into();
+        } else {
+            self.popup = Some(super::actions::Popup::Components {
+                page: Section::Modes.first(),
+            });
+            self.status =
+                "Preset copied to this map. Save the map to keep its independent copy.".into();
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "Only Game Modes commands belong to this dispatcher."
     )]
     pub(super) fn game_mode_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
-            Action::Components(page) if matches!(page % 100, 17 | 18) => {
+            Action::Components(page)
+                if matches!(page.section, Section::Modes | Section::Presets) =>
+            {
                 self.mode_presets =
                     read_presets(&crate::engine::paths::user()?.data.join("game_modes"))?;
                 return Ok(false);
             }
-            Action::SaveGameModePreset => {
-                let mode =
-                    GameMode::from_level(self.document.as_ref().ok_or("Open a project")?.level());
-                let directory = crate::engine::paths::user()?.data.join("game_modes");
-                save_preset(&directory, &mode, &self.mode_presets)?;
-                self.mode_presets = read_presets(&directory)?;
-                self.status = format!(
-                    "Saved preset '{}'. Existing map copies are unchanged.",
-                    mode.mode.name
-                );
-            }
-            Action::ApplyGameModePreset(index) => {
-                let preset = self
-                    .mode_presets
-                    .get(index)
-                    .ok_or("Choose a listed preset")?;
-                self.document
-                    .as_mut()
-                    .ok_or("Open a project")?
-                    .apply_game_mode(&preset.mode)?;
-                self.changed();
-                self.component_selection.page = 17;
-                self.popup = Some(super::actions::Popup::Components { page: 17 });
-                self.status =
-                    "Preset copied to this map. Save the map to keep its independent copy.".into();
-            }
+            Action::PropHunt(command) => self.prop_hunt_action(command)?,
+            Action::SaveGameModePreset => self.save_mode_preset()?,
+            Action::ApplyGameModePreset(index) => self.apply_mode_preset(index)?,
             Action::SetZombieHorde(enabled) => {
                 self.document
                     .as_mut()
@@ -261,7 +279,7 @@ impl App {
                 }
                 self.selected = Some(id);
                 self.viewport.select(self.selected);
-                return self.component_action(Action::Components(ui::components::HORDE_ECONOMY));
+                return self.component_action(Action::Components(Section::Economy.first()));
             }
             Action::HordeSpawnWindows { spawn, page } => {
                 self.popup = Some(super::actions::Popup::HordeSpawnWindows { spawn, page });
@@ -279,13 +297,20 @@ impl App {
                     .ok_or("Choose an existing Horde spawn again")?
                     .position;
                 let raw = doc.horde_spawn_candidate(wall, opening, Some(spawn), position)?;
-                doc.apply_authoring_edit(&doc.raw().clone(), raw)?;
-                self.changed();
+                let changed = doc.raw() != &raw;
+                if changed {
+                    doc.accept_edit(raw)?;
+                    self.changed();
+                }
                 self.popup = Some(super::actions::Popup::Components {
                     page: ui::components::horde_spawns::spawn_page(spawn),
                 });
-                self.status =
-                    "Horde spawn linked. Quick Test checks the approach and inside landing.".into();
+                self.status = if changed {
+                    "Horde spawn linked. Quick Test checks the approach and inside landing."
+                } else {
+                    "This spawn already uses that window."
+                }
+                .into();
             }
             Action::RemoveHordeSpawn(index) => {
                 self.document
@@ -301,12 +326,12 @@ impl App {
     }
 }
 
-pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, page: usize) {
+pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, page: Page) {
     let Some(doc) = app.document.as_ref() else {
         return;
     };
-    if page % 100 == 18 {
-        draw_presets(app, vertices, hits, page / 100);
+    if page.section == Section::Presets {
+        draw_presets(app, vertices, hits, page.offset);
         return;
     }
     let mode = GameMode::from_level(doc.level());
@@ -319,11 +344,28 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, pag
         68,
     );
     for (row, (label, action)) in [
-        ("Name and movement speed >", Action::Components(19)),
-        ("Health, recovery and display >", Action::Components(14)),
-        ("Tools >", Action::Components(16)),
-        ("Zombie Horde >", Action::Components(21)),
-        ("Choose saved preset >", Action::Components(18)),
+        (
+            "Name and movement speed >",
+            Action::Components(Section::Movement.first()),
+        ),
+        (
+            "Health, recovery and display >",
+            Action::Components(Section::Health.first()),
+        ),
+        ("Tools >", Action::Components(Section::Tools.first())),
+        (
+            if mode.mode.prop_hunt.is_some() {
+                "Prop Hunt (enabled) >"
+            } else {
+                "Prop Hunt >"
+            },
+            Action::PropHunt(super::prop_hunt::Command::Open),
+        ),
+        ("Zombie Horde >", Action::Components(Section::Horde.first())),
+        (
+            "Choose saved preset >",
+            Action::Components(Section::Presets.first()),
+        ),
         (
             if app.mode_presets.iter().any(|preset| {
                 preset
@@ -349,7 +391,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, pag
             hits,
             [
                 140.0,
-                f32::from(u16::try_from(row).unwrap_or(0)).mul_add(12.0, 107.0),
+                f32::from(u16::try_from(row).unwrap_or(0)).mul_add(10.5, 106.0),
                 240.0,
                 10.0,
             ],
@@ -404,7 +446,7 @@ fn draw_presets(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, offset
     ui::components::pagination(
         vertices,
         hits,
-        18,
+        Section::Presets,
         offset,
         app.mode_presets.len().div_ceil(5),
     );

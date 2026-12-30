@@ -1,7 +1,7 @@
 //! Authoring adjustments applied once before a map is compiled.
 
 use crate::engine::assets::AssetCatalog;
-use crate::engine::level::trim::{BASEBOARD_OVERLAP_M, attached_baseboards, baseboard_segments_at};
+use crate::engine::level::trim::{BASEBOARD_OVERLAP_M, Carrier, Face, attached_baseboards};
 use crate::engine::level::{
     BASEBOARD_DEFAULT_HEIGHT_M, BASEBOARD_DEFAULT_THICKNESS_M, BaseboardDef, LevelDef,
     LevelSurfaces, WallAxis, WallDef,
@@ -88,7 +88,8 @@ fn walls_stitch(first: &WallDef, second: &WallDef) -> bool {
 /// Compilation preserves the records, even when a continuous face can be
 /// rendered, because section boundaries also define cuts and collider indices.
 /// Returns the number of joined sections. Only consecutive, isolated, rigid
-/// runs on one flat floor without dependent attachments qualify.
+/// runs on one flat floor without dependent attachments qualify. Contacts
+/// with a directed wall keep their existing seam and paint ownership.
 pub fn stitch_wall_sections(level: &mut LevelDef) -> usize {
     if !level.baseboards.is_empty()
         || !level.floor_regions.is_empty()
@@ -139,6 +140,7 @@ fn next_join(level: &LevelDef, index: usize) -> Option<(f32, f32)> {
         || near > z0
         || far < z1
         || (low + (high - low)).to_bits() != high.to_bits()
+        || touches_segment(level, [x0, x1, z0, z1], a.y, a.height?)
         || level.walls.iter().enumerate().any(|(i, other)| {
             let (start, end) = wall_length_span(other);
             let extends =
@@ -159,32 +161,29 @@ fn next_join(level: &LevelDef, index: usize) -> Option<(f32, f32)> {
     Some((low, high))
 }
 
-/// One wall length face a baseboard run can sit on: the face's `faces` name,
-/// the run's start point on the face, and the run's yaw.
-///
-/// The direction and across vectors follow [`BaseboardDef::direction`] and
-/// [`BaseboardDef::across`] exactly, so a generated run and the emitter agree
-/// on which way the board faces.
-#[derive(Clone, Copy)]
-struct BaseboardFace {
-    name: &'static str,
-    start: (f32, f32),
-    rotation_degrees: f32,
-}
-
-impl BaseboardFace {
-    /// Run direction as an `(x, z)` unit vector; 0 runs +X.
-    fn direction(self) -> (f32, f32) {
-        let radians = self.rotation_degrees.to_radians();
-        (radians.cos(), -radians.sin())
-    }
-
-    /// Across-the-board direction as an `(x, z)` unit vector, pointing out of
-    /// the wall's face into the room.
-    fn across(self) -> (f32, f32) {
-        let radians = self.rotation_degrees.to_radians();
-        (radians.sin(), radians.cos())
-    }
+fn touches_segment(level: &LevelDef, [x0, x1, z0, z1]: [f32; 4], base: f32, height: f32) -> bool {
+    use crate::engine::collision::WallAabb;
+    use crate::engine::level::WALL_SLICE_EPS as EPS;
+    // The collision predicate tests strict overlap. Pad only the candidate
+    // seam by the wall tolerance so flush end and edge contacts count too.
+    let seam = WallAabb::with_y(
+        x0 - EPS,
+        base - EPS,
+        z0 - EPS,
+        EPS.mul_add(2.0, x1 - x0),
+        EPS.mul_add(2.0, height),
+        EPS.mul_add(2.0, z1 - z0),
+    );
+    let surfaces = LevelSurfaces::new(level);
+    level.wall_segments.iter().any(|wall| {
+        let Some(frame) = wall.frame() else {
+            return true;
+        };
+        surfaces
+            .segment_slices(wall)
+            .iter()
+            .any(|slice| seam.overlaps_box(&WallAabb::segment(frame, slice)))
+    })
 }
 
 /// The offline source preparation pass, run after validation and before the
@@ -237,8 +236,8 @@ fn generate_automatic_baseboards(level: &mut LevelDef, catalog: &AssetCatalog) -
         // `authored_count` was captured from this same array, so the prefix is
         // always present; the empty fallback only satisfies the no-slicing rule.
         let authored = level.baseboards.get(..authored_count).unwrap_or_default();
-        for wall in &level.walls {
-            if wall.trim.is_some() {
+        for wall in Carrier::all(level) {
+            if wall.trim().is_some() {
                 continue;
             }
             if remaining == 0 {
@@ -266,59 +265,22 @@ fn generate_automatic_baseboards(level: &mut LevelDef, catalog: &AssetCatalog) -
 fn generate_wall_baseboards(
     level: &LevelDef,
     surfaces: &LevelSurfaces<'_>,
-    wall: &WallDef,
+    wall: Carrier<'_>,
     catalog: &AssetCatalog,
     authored: &[BaseboardDef],
     generated: &mut Vec<BaseboardDef>,
     remaining: &mut u64,
 ) {
-    let (x0, x1) = (
-        wall.x.min(wall.x + wall.width),
-        wall.x.max(wall.x + wall.width),
-    );
-    let (z0, z1) = (
-        wall.z.min(wall.z + wall.depth),
-        wall.z.max(wall.z + wall.depth),
-    );
-    let length = wall.length();
-    if !length.is_finite() || length <= 0.0 {
-        return;
-    }
-    // Deterministic order: the + face then the - face. An X-axis wall's + face
-    // is south (normal +Z), a Z-axis wall's is east (+X).
-    let faces: [BaseboardFace; 2] = match wall.axis() {
-        WallAxis::X => [
-            BaseboardFace {
-                name: "south",
-                start: (x0, z1),
-                rotation_degrees: 0.0,
-            },
-            BaseboardFace {
-                name: "north",
-                start: (x1, z0),
-                rotation_degrees: 180.0,
-            },
-        ],
-        WallAxis::Z => [
-            BaseboardFace {
-                name: "east",
-                start: (x1, z1),
-                rotation_degrees: 90.0,
-            },
-            BaseboardFace {
-                name: "west",
-                start: (x0, z0),
-                rotation_degrees: 270.0,
-            },
-        ],
-    };
+    let Some(faces) = wall.faces() else { return };
     for face in faces {
         if *remaining == 0 {
             return;
         }
-        let material = wall
-            .face_ref(face.name)
-            .map_or(level.defaults.wall.as_str(), |reference| reference.id);
+        let length = face.length();
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let material = wall.material(face.name, &level.defaults.wall);
         let Some(baseboard) = catalog
             .material(material)
             .and_then(|entry| entry.baseboard.as_deref())
@@ -329,14 +291,7 @@ fn generate_wall_baseboards(
             continue;
         };
         let (dx, dz) = face.direction();
-        let along_positive = {
-            let (ax, az) = match wall.axis() {
-                WallAxis::X => (1.0, 0.0),
-                WallAxis::Z => (0.0, 1.0),
-            };
-            dx.mul_add(ax, dz * az) > 0.0
-        };
-        for (low, high) in baseboard_segments(wall, length, along_positive) {
+        for (low, high) in wall.spans(face, wall.base(), wall.base() + BASEBOARD_DEFAULT_HEIGHT_M) {
             let run = BaseboardDef {
                 generated: true,
                 miters: None,
@@ -371,8 +326,8 @@ fn generate_wall_baseboards(
 /// floor that the wall's own base meets.
 fn baseboard_face_floor(
     surfaces: &LevelSurfaces<'_>,
-    wall: &WallDef,
-    face: BaseboardFace,
+    wall: Carrier<'_>,
+    face: Face,
     length: f32,
 ) -> Option<f32> {
     let (dx, dz) = face.direction();
@@ -382,46 +337,22 @@ fn baseboard_face_floor(
         let along = length * fraction;
         let x = dx.mul_add(along, ax.mul_add(BASEBOARD_FLOOR_PROBE_M, face.start.0));
         let z = dz.mul_add(along, az.mul_add(BASEBOARD_FLOOR_PROBE_M, face.start.1));
-        let sample = surfaces.wall_floor_y_at(wall, x, z)?;
+        let sample = wall.floor_at(surfaces, x, z)?;
         if floor.is_some_and(|previous| (sample - previous).abs() > BASEBOARD_FLOOR_AGREEMENT_M) {
             return None;
         }
         floor = Some(sample);
     }
     let floor_y = floor?;
-    // The wall's own base is its absolute world `y`; a non-finite value falls
-    // back to the room floor under the footprint centre.
-    let base = if wall.y.is_finite() {
-        wall.y
-    } else {
-        surfaces
-            .floor_y_at(
-                f32::midpoint(wall.x, wall.x + wall.width),
-                f32::midpoint(wall.z, wall.z + wall.depth),
-            )
-            .unwrap_or(0.0)
-    };
-    ((base - floor_y).abs() <= BASEBOARD_BASE_AGREEMENT_M).then_some(floor_y)
+    ((wall.base() - floor_y).abs() <= BASEBOARD_BASE_AGREEMENT_M).then_some(floor_y)
 }
 
-/// The run spans of one face with every floor-reaching opening removed.
-///
-/// `along_positive` says whether the face's run direction is the wall's own
-/// positive length axis; the other faces measure their span from the far end.
-/// Spans ascend along the run.
-fn baseboard_segments(wall: &WallDef, length: f32, along_positive: bool) -> Vec<(f32, f32)> {
-    baseboard_segments_at(
-        wall,
-        length,
-        along_positive,
-        wall.y,
-        wall.y + BASEBOARD_DEFAULT_HEIGHT_M,
-    )
-}
-
-/// True when a run's midpoint lies inside a wall solid: a perpendicular wall
-/// crossing the face would hide the board there, so the segment is skipped.
+/// In a mixed layout a diagonal crossing can cover a tiny part of the
+/// midpoint. Keep that run for exact contact clipping at emission.
 fn baseboard_run_is_hidden(level: &LevelDef, run: &BaseboardDef) -> bool {
+    if !level.wall_segments.is_empty() {
+        return false;
+    }
     let (x, z) = run.point_at(0.5, run.thickness() * 0.5);
     let y = run
         .height()

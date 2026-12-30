@@ -87,53 +87,97 @@ pub(super) fn validate_rooms(level: &LevelDef) -> Result<(), String> {
 /// exactly the kind of mistake the loader exists to surface. A level that
 /// authors no shine passes unchanged.
 pub(super) fn validate_surface_shine(level: &LevelDef) -> Result<(), String> {
-    let check = |label: &str, shine: Option<f32>| -> Result<(), String> {
+    fn check(label: impl std::fmt::Display, shine: Option<f32>) -> Result<(), String> {
         let Some(coefficient) = shine else {
             return Ok(());
         };
-        if !coefficient.is_finite() || !(0.0..=1.0).contains(&coefficient) {
+        if !crate::engine::level::valid_shine(coefficient) {
             return Err(format!(
                 "{label} shine must be a finite number between 0.0 and 1.0, found {coefficient:?}"
             ));
         }
         Ok(())
-    };
+    }
     check("Level default wall", level.defaults.wall_shine)?;
     check("Level default floor", level.defaults.floor_shine)?;
     check("Level default ceiling", level.defaults.ceiling_shine)?;
     for (i, room) in level.room_iter().enumerate() {
-        check(&format!("Room {i} floor"), room.shine)?;
-        check(&format!("Room {i} ceiling"), room.ceiling_shine)?;
+        check(format_args!("Room {i} floor"), room.shine)?;
+        check(format_args!("Room {i} ceiling"), room.ceiling_shine)?;
     }
     for (i, wall) in level.walls.iter().enumerate() {
-        check(&format!("Wall {i}"), wall.shine)?;
+        check(format_args!("Wall {i}"), wall.shine)?;
         // Stable order also makes the first rejected face reproducible.
         let mut faces: Vec<_> = wall.face_shine.iter().collect();
         faces.sort_unstable_by_key(|(face, _)| *face);
         for (face, shine) in faces {
-            check(&format!("Wall {i} face `{face}`"), Some(*shine))?;
+            check(format_args!("Wall {i} face `{face}`"), Some(*shine))?;
         }
         for (j, opening) in wall.openings.iter().enumerate() {
-            check(&format!("Wall {i} opening {j} glass"), opening.glass_shine)?;
+            check(
+                format_args!("Wall {i} opening {j} glass"),
+                opening.glass_shine,
+            )?;
+        }
+    }
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        check(format_args!("Wall segment {index}"), wall.shine)?;
+        for face in ["left", "right", "start", "end", "top"] {
+            check(
+                format_args!("Wall segment {index} face `{face}`"),
+                wall.face_shine.get(face).copied(),
+            )?;
         }
     }
     for (i, patch) in level.floor_patches.iter().enumerate() {
-        check(&format!("Floor patch {i}"), patch.shine)?;
+        check(format_args!("Floor patch {i}"), patch.shine)?;
     }
     for (i, region) in level.floor_regions.iter().enumerate() {
-        check(&format!("Floor region {i} floor"), region.shine)?;
-        check(&format!("Floor region {i} edge"), region.edge_shine)?;
+        check(format_args!("Floor region {i} floor"), region.shine)?;
+        check(format_args!("Floor region {i} edge"), region.edge_shine)?;
+    }
+    for (i, ramp) in level.ramps.iter().enumerate() {
+        check(format_args!("Ramp {i} floor"), ramp.shine)?;
+        check(format_args!("Ramp {i} edge"), ramp.edge_shine)?;
+    }
+    for (i, stair) in level.stairs.iter().enumerate() {
+        check(format_args!("Stair {i} tread"), stair.shine)?;
+        check(format_args!("Stair {i} riser"), stair.riser_shine)?;
+        check(format_args!("Stair {i} side"), stair.side_shine)?;
+    }
+    for (i, piece) in level.half_walls.iter().enumerate() {
+        check(format_args!("Half wall {i}"), piece.shine)?;
+        check(format_args!("Half wall {i} end"), piece.end_shine)?;
+        check(format_args!("Half wall {i} cap"), piece.cap_shine)?;
+    }
+    for (i, piece) in level.columns.iter().enumerate() {
+        check(format_args!("Column {i}"), piece.shine)?;
+        check(format_args!("Column {i} cap"), piece.cap_shine)?;
+    }
+    for (i, piece) in level.archways.iter().enumerate() {
+        check(format_args!("Archway {i}"), piece.shine)?;
+        check(format_args!("Archway {i} reveal"), piece.reveal_shine)?;
+    }
+    for (i, rail) in level.guardrails.iter().enumerate() {
+        check(format_args!("Guardrail {i}"), rail.shine)?;
+        check(format_args!("Guardrail {i} post"), rail.post_shine)?;
+    }
+    for (i, piece) in level.thresholds.iter().enumerate() {
+        check(format_args!("Threshold {i}"), piece.shine)?;
+    }
+    for (i, piece) in level.baseboards.iter().enumerate() {
+        check(format_args!("Baseboard {i}"), piece.shine)?;
     }
     for (i, piece) in level.arc_walls.iter().enumerate() {
-        check(&format!("Arc wall {i}"), piece.shine)?;
-        check(&format!("Arc wall {i} inner"), piece.inner_shine)?;
-        check(&format!("Arc wall {i} outer"), piece.outer_shine)?;
-        check(&format!("Arc wall {i} cap"), piece.cap_shine)?;
-        check(&format!("Arc wall {i} end"), piece.end_shine)?;
+        check(format_args!("Arc wall {i}"), piece.shine)?;
+        check(format_args!("Arc wall {i} inner"), piece.inner_shine)?;
+        check(format_args!("Arc wall {i} outer"), piece.outer_shine)?;
+        check(format_args!("Arc wall {i} cap"), piece.cap_shine)?;
+        check(format_args!("Arc wall {i} end"), piece.end_shine)?;
     }
     for (i, piece) in level.pillars.iter().enumerate() {
-        check(&format!("Pillar {i}"), piece.shine)?;
-        check(&format!("Pillar {i} cap"), piece.cap_shine)?;
+        check(format_args!("Pillar {i}"), piece.shine)?;
+        check(format_args!("Pillar {i} cap"), piece.cap_shine)?;
     }
     Ok(())
 }
@@ -1317,6 +1361,25 @@ pub fn point_buried_in_wall(level: &LevelDef, x: f32, z: f32, y: f32) -> Option<
             }
         }
     }
+    let point = glam::Vec2::new(x, z);
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        let Some(frame) = wall.frame() else { continue };
+        let local = frame.local(point);
+        if local.y.abs() >= frame.half_thickness - WALL_SLICE_EPS
+            || local.x <= WALL_SLICE_EPS
+            || local.x >= frame.length - WALL_SLICE_EPS
+        {
+            continue;
+        }
+        if surfaces.segment_slices(wall).into_iter().any(|slice| {
+            local.x >= slice.start
+                && local.x <= slice.end
+                && y > slice.bottom + WALL_SLICE_EPS
+                && y < slice.top_at(point) - WALL_SLICE_EPS
+        }) {
+            return Some(level.walls.len().saturating_add(index));
+        }
+    }
     None
 }
 
@@ -1440,6 +1503,87 @@ pub(super) fn validate_walls(level: &LevelDef) -> Result<(), String> {
                     "{prefix} extends beyond this wall (wall {i}: opening ends at {:.2} m, wall is {:.2} m long)",
                     opening.end(),
                     w.length()
+                ));
+            }
+        }
+    }
+    validate_segments(level)
+}
+
+fn validate_segments(level: &LevelDef) -> Result<(), String> {
+    use crate::engine::level::{FLOOR_CUT_EPS, MAX_ROOM_EXTENT_M, MAX_ROOM_HEIGHT_M};
+    let surfaces = LevelSurfaces::new(level);
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        crate::engine::progress::check_cancelled()?;
+        let Some(frame) = wall.frame() else {
+            return Err(format!(
+                "Wall segment {index} needs two distinct finite endpoints and positive finite thickness"
+            ));
+        };
+        // At very large world offsets, a valid-looking width may round both
+        // long faces to one plane. Reserve representable space on each side.
+        let extent = frame
+            .corners()
+            .into_iter()
+            .map(|p| p.abs().max_element())
+            .fold(0.0_f32, f32::max);
+        let precision = FLOOR_CUT_EPS.max(4.0 * f32::EPSILON * extent);
+        if frame.length < precision
+            || wall.thickness < precision
+            || wall.thickness > MAX_ROOM_EXTENT_M
+        {
+            return Err(format!(
+                "Wall segment {index} needs length and thickness of at least {precision:.5} m at this position. Maximum thickness is {MAX_ROOM_EXTENT_M} m."
+            ));
+        }
+        if !wall.y.is_finite()
+            || wall
+                .height
+                .is_some_and(|h| !h.is_finite() || h <= WALL_SLICE_EPS || h > MAX_ROOM_HEIGHT_M)
+        {
+            return Err(format!(
+                "Wall segment {index} needs a finite base and an optional height above {WALL_SLICE_EPS} and at most {MAX_ROOM_HEIGHT_M} m"
+            ));
+        }
+        if let Some(face) = wall
+            .faces
+            .keys()
+            .chain(wall.face_shine.keys())
+            .filter(|key| !matches!(key.as_str(), "left" | "right" | "start" | "end" | "top"))
+            .min()
+        {
+            return Err(format!(
+                "Wall segment {index} has unknown face '{face}'. Choose left, right, start, end or top."
+            ));
+        }
+        if wall
+            .material
+            .iter()
+            .chain(wall.faces.values())
+            .any(|id| id.trim().is_empty())
+        {
+            return Err(format!(
+                "Wall segment {index} has an empty material reference"
+            ));
+        }
+        let parts = surfaces.segment_slices(wall);
+        if parts.is_empty() {
+            return Err(format!("Wall segment {index} has no solid run"));
+        }
+        for slice in parts {
+            if slice.room.is_none() && slice.end - slice.start > FLOOR_CUT_EPS {
+                return Err(format!(
+                    "Wall segment {index} has no room at its base from {:.3} to {:.3} m. Move it onto a floor on this storey.",
+                    slice.start, slice.end
+                ));
+            }
+            if !slice.top.is_finite()
+                || !slice.low_top.is_finite()
+                || slice.low_top <= slice.bottom + WALL_SLICE_EPS
+            {
+                return Err(format!(
+                    "Wall segment {index} has no clearance under the roof at {:.3} m",
+                    slice.start
                 ));
             }
         }

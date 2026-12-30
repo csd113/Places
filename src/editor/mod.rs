@@ -1,4 +1,4 @@
-//! Native basic authoring application. Engine data, geometry and rendering are
+//! Native authoring application. Engine data, geometry and rendering are
 //! shared; documents, history, panels and child-process lifetimes belong here.
 
 mod actions;
@@ -25,15 +25,19 @@ mod geometry_actions;
 mod input;
 mod layout;
 mod lighting;
+mod logic;
+mod mounting;
 mod navigation;
 mod operation_feedback;
 mod package_session;
 mod performance;
+mod physical;
 mod play_here;
 pub mod process;
 #[doc(hidden)]
 pub mod profiling;
 mod projects;
+mod prop_hunt;
 mod railings;
 mod reuse;
 pub mod safety;
@@ -41,6 +45,7 @@ mod safety_actions;
 mod scripting;
 mod selection;
 mod signs;
+mod spawns;
 mod stairs;
 mod templates;
 mod test_prepare;
@@ -102,7 +107,12 @@ struct App {
     tools: ToolPaths,
     catalog: assets::AssetCatalog,
     compile: Option<CompileJob>,
-    play_floor_pick: bool,
+    close_after_job: bool,
+    chrome: ui::Chrome,
+    last_package: Option<package_session::Published>,
+    complete_export: Option<PathBuf>,
+    player: Option<process::PlayJob>,
+    play_floor_pick: Option<play_here::FloorTarget>,
     escalator: Option<escalators::Draft>,
     project_operation: Option<projects::Operation>,
     project_import: Option<PathBuf>,
@@ -130,12 +140,14 @@ struct App {
     browser: browser::Browser,
     build_status: build_status::Planner,
     sound_cues: Vec<String>,
+    sound_catalog: crate::engine::audio::AudioCatalog,
     preview_audio: crate::engine::audio::AudioSystem,
     audio_capture: Option<crate::game::audio::Capture>,
     sound_preview_until: Option<std::time::Instant>,
     popup: Option<Popup>,
     mode_presets: Vec<game_modes::Preset>,
     script_feedback: String,
+    script_status: scripting::CheckStatus,
     behavior: Option<behavior::Draft>,
     cinematics: Option<cinematics::Draft>,
     template: Option<templates::Draft>,
@@ -143,11 +155,10 @@ struct App {
     lighting: lighting::Draft,
     component_selection: component_actions::Selection,
     safety_report: Option<safety::SafetyReport>,
-    safety_job: Option<Receiver<(serde_json::Value, safety::SafetyReport)>>,
+    safety_job: Option<safety::Job>,
     safety_index: usize,
-    safety_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     safety_choices: std::collections::BTreeSet<usize>,
-    safety_preview: Option<(serde_json::Value, serde_json::Value, String)>,
+    safety_preview: Option<safety::Preview>,
     opening_rect: Option<[f32; 4]>,
     dialog_open: bool,
     dialog_sender: Sender<DialogResult>,
@@ -163,17 +174,23 @@ impl App {
         }
     }
     fn load(&mut self, path: &Path) -> Result<(), String> {
+        let _selected = self.outside_package_work(path)?;
         let document = Document::open_with_recovery(path)?;
         self.install_document(document);
         Ok(())
     }
 
     fn install_document(&mut self, document: Document) {
+        self.script_feedback.clear();
+        self.script_status = scripting::CheckStatus::Unchecked;
         self.package_session = None;
+        self.last_package = None;
+        self.complete_export = None;
         self.operation_failure = None;
         self.export_retry = None;
-        self.play_floor_pick = false;
+        self.play_floor_pick = None;
         self.escalator = None;
+        self.reset_circuit_view();
         self.lighting = lighting::Draft::default();
         self.build_status.invalidate();
         self.preview_audio.clear_world();
@@ -212,7 +229,11 @@ impl App {
     // Object indices and authoring drafts belong to one map identity. Layer
     // visibility is a session preference, but isolation never crosses maps.
     fn reset_map_selection(&mut self) {
+        self.clear_script_feedback();
         self.focus.isolated = None;
+        if let Some(document) = self.document.as_mut() {
+            document.remember_focus(&self.focus);
+        }
         self.selected = None;
         self.object_scroll = 0;
         self.object_query.clear();
@@ -233,36 +254,98 @@ impl App {
         self.sound_preview_until = None;
     }
 
-    fn changed(&mut self) {
-        self.play_floor_pick = false;
-        self.escalator = None;
-        self.lighting.preview_off = false;
-        self.lighting.painting = false;
-        self.viewport.set_focus(self.focus.clone());
-        self.invalidate_navigation();
-        self.build_status.invalidate();
-        self.cancel_safety();
-        self.safety_choices.clear();
-        self.safety_preview = None;
-        self.safety_report = None;
-        self.safety_index = 0;
-        self.opening_rect = None;
-        self.viewport.highlight(None, &[]);
-        if let Some(document) = &self.document {
-            self.viewport.rebuild(document.level());
+    fn remember_edit_context(&mut self) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.remember_wall_mounts(&self.catalog, &self.viewport);
+            doc.remember_selection(self.selected);
+            doc.remember_focus(&self.focus);
         }
-        self.viewport.select(self.selected);
+    }
+
+    fn switch_member(&mut self, id: &str) -> Result<(), String> {
+        self.remember_edit_context();
+        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        if doc.level_id() == id {
+            self.popup = None;
+            return Ok(());
+        }
+        doc.select_level(id)?;
+        let selected = doc.selection();
+        let _previous = doc.take_changes();
+        self.reset_map_selection();
+        self.selected = selected;
+        self.viewport.frame_next_preview();
+        self.changed();
+        self.status = format!("Editing {id}. Unsaved changes in other levels are kept.");
+        Ok(())
+    }
+
+    fn changed(&mut self) {
+        let changes = self.document.as_mut().and_then(Document::take_changes);
+        self.apply_changes(changes.as_ref());
+    }
+
+    fn apply_changes(&mut self, changes: Option<&document::ChangeSet>) {
+        if changes.is_some() {
+            self.clear_script_feedback();
+        }
+        self.invalidate_chrome();
+        if changes.is_none_or(document::ChangeSet::navigation) {
+            self.invalidate_navigation();
+        }
+        if changes.is_none_or(document::ChangeSet::build) {
+            self.build_status.invalidate();
+        }
+        if changes.is_none_or(document::ChangeSet::safety) {
+            self.cancel_safety();
+            self.safety_choices.clear();
+            self.safety_preview = None;
+            self.safety_report = None;
+            self.safety_index = 0;
+            self.opening_rect = None;
+            self.viewport.highlight(None, &[]);
+        }
+        if changes.is_none_or(document::ChangeSet::preview) {
+            self.play_floor_pick = None;
+            self.escalator = None;
+            self.reset_circuit_view();
+            self.viewport.set_focus(self.focus.clone());
+            if let Some(document) = &self.document {
+                self.viewport.rebuild(document.level());
+            }
+        }
+        if changes.is_none_or(|set| {
+            set.selection_changed()
+                || set.preview()
+                || self.selected.is_some_and(|id| set.objects().contains(&id))
+        }) {
+            self.viewport.select(self.selected);
+        }
     }
 
     fn report(&mut self, result: Result<(), String>) {
         if let Err(error) = result {
             logging::warn(&error);
+            if self
+                .popup
+                .as_ref()
+                .and_then(Popup::draft_issue)
+                .is_some_and(|(_, message, _)| message == error)
+            {
+                return;
+            }
             self.retain_operation_failure(operation_feedback::Kind::Operation, error.clone());
             self.status = error;
         }
     }
 
     fn visible_status(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(status) = self.runtime_status() {
+            return std::borrow::Cow::Borrowed(status);
+        }
+        if let Some((_, message, _)) = self.popup.as_ref().and_then(Popup::draft_issue) {
+            return std::borrow::Cow::Borrowed(message);
+        }
         self.viewport.status_text(&self.status)
     }
 
@@ -347,10 +430,21 @@ impl App {
     }
 
     fn update_window(&self, window: &sdl3::video::Window, video: &sdl3::VideoSubsystem) {
-        let wants_text = (matches!(self.popup, Some(Popup::SceneSearch(_)))
-            && self.focused_action() == Some(ui::Action::SceneSearch))
-            || self.focused_action() == Some(ui::Action::ProjectInput)
-            || (self.browser_page().is_some() && self.dock.search)
+        let wants_text = matches!(&self.popup, Some(Popup::PropHunt(panel)) if panel.wants_text())
+            || matches!(&self.popup, Some(Popup::Logic(draft)) if draft.wants_text())
+            || matches!(&self.popup, Some(Popup::Spawns(draft)) if draft.wants_text())
+            || matches!(&self.popup, Some(Popup::ScriptScope(scope)) if scope.wants_text())
+            || matches!(&self.popup, Some(Popup::Physical(draft)) if draft.wants_text())
+            || matches!(self.popup, Some(Popup::Workspace))
+            || (matches!(self.popup, Some(Popup::SceneSearch(_)))
+                && self.focused_action() == Some(ui::Action::SceneSearch))
+            || matches!(
+                self.focused_action(),
+                Some(ui::Action::ProjectInput | ui::Action::ProjectFilter)
+            )
+            || (self.dock.search && self.browser_page().is_some())
+            || (matches!(self.popup, Some(Popup::Components { page: _ }))
+                && self.component_selection.picker.is_some())
             || matches!(self.popup, Some(Popup::Stairs(_)))
             || matches!(
                 self.popup,
@@ -396,16 +490,18 @@ impl App {
                 format!(
                     "{}{} - Places Editor",
                     d.editor_title(),
-                    if d.is_dirty() { " *" } else { "" }
+                    if self.has_unsaved_changes() { " *" } else { "" }
                 )
             },
         );
-        let _title = window.set_title(&title);
+        if window.title() != title {
+            let _title = window.set_title(&title);
+        }
     }
 
     fn draw(&mut self, window: &sdl3::video::Window) -> bool {
         let browser_images = self.browser_images();
-        let (mut vertices, _hits) = ui::build(self);
+        self.refresh_chrome();
         let images = if matches!(self.popup, Some(Popup::Thumbnail)) {
             self.thumbnail_image
                 .iter()
@@ -424,20 +520,55 @@ impl App {
         let workspace = (!self.runtime_active() && !self.runtime_preparing())
             .then(|| self.viewport.layout().viewport());
         let grid_floor = (workspace.is_some() && self.view.grid).then(|| self.placement_floor());
-        let presented = self.viewport.draw(
-            window,
-            &mut vertices,
-            &mut self.preview_audio,
-            workspace,
-            grid_floor,
-        );
+        let count = self.chrome.vertices.len();
+        let presented =
+            self.viewport
+                .draw(window, &mut self.chrome.vertices, workspace, grid_floor);
+        self.chrome.vertices.truncate(count);
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);
         }
         presented
     }
 
+    fn background_active(&self) -> bool {
+        self.compile.is_some()
+            || self.dialog_open
+            || self.viewport.is_preparing()
+            || self.runtime_preparing()
+            || self.runtime_active()
+            || self.build_status.busy()
+            || self.safety_job.is_some()
+            || self.navigation.is_baking()
+            || self.sound_preview_until.is_some()
+            || self.needs_ui_tick()
+            || self.capture.as_ref().is_some_and(|capture| capture.pending)
+    }
+
+    fn update_background(&mut self) {
+        if (self.popup.is_some()
+            && !matches!(
+                self.popup,
+                Some(Popup::Safety {
+                    index: _,
+                    preview: true
+                })
+            ))
+            || self.dialog_open
+        {
+            self.viewport.cancel_navigation();
+        }
+        if self.background_active() {
+            self.invalidate_chrome();
+        }
+        self.dialogs();
+        self.poll_background();
+    }
+
     fn poll_background(&mut self) {
+        if let Some(changes) = self.document.as_mut().and_then(Document::take_changes) {
+            self.apply_changes(Some(&changes));
+        }
         if !self.runtime_active() {
             self.update_audio_preview();
         }
@@ -461,7 +592,7 @@ impl App {
                         let result = match purpose {
                             DialogPurpose::Project(Some(level)) => {
                                 if let Err(message) = self
-                                    .new_project_parent(path)
+                                    .outside_package_work(path)
                                     .and_then(|parent| level.check_folder(&parent))
                                 {
                                     self.project_field_error(projects::Field::NewMap, message)
@@ -474,9 +605,7 @@ impl App {
                             DialogPurpose::Project(None) => self.load(path),
                             DialogPurpose::MapFile => self.open_map_file(path.clone()),
                             DialogPurpose::Thumbnail => self
-                                .document
-                                .as_mut()
-                                .ok_or_else(|| "Open a project first".to_owned())
+                                .project_write()
                                 .and_then(|document| document.attach_thumbnail(path))
                                 .map(|()| self.refresh_thumbnail_preview()),
                             DialogPurpose::BuildLog(_) => continue,
@@ -497,7 +626,6 @@ struct Options {
     project: Option<PathBuf>,
     new: bool,
     level: Option<String>,
-    compiler: Option<PathBuf>,
     game: Option<PathBuf>,
     asset_root: Option<PathBuf>,
     capture_dir: Option<PathBuf>,
@@ -514,7 +642,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
                 use std::io::Write;
                 let _written = writeln!(
                     std::io::stdout(),
-                    "places-editor [PROJECT] [--new PROJECT] [--level ID] [--compiler PATH] [--game PATH] [--asset-root PATH] [--notify-ready] [--performance-test]\nplaces-editor --debug profile|responsiveness <project>\nplaces-editor --debug document-session|preview-audit <project> <level>\nNative project editor. Built-in assets only. See docs/EDITOR.md in the application package or source checkout for controls."
+                    "places-editor [PROJECT] [--new PROJECT] [--level ID] [--game PATH] [--asset-root PATH] [--notify-ready] [--performance-test]\nplaces-editor compile --help\nplaces-editor --debug profile|responsiveness <project>\nplaces-editor --debug document-session|preview-audit <project> <level>\nNative project editor. Use ./compile for a project named compile. Built-in assets only. See docs/EDITOR.md in the application package or source checkout for controls."
                 );
                 return Ok(None);
             }
@@ -527,10 +655,6 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
             }
             "--level" => {
                 options.level = Some(args.next().ok_or("--level needs an exact level ID")?);
-            }
-            "--compiler" => {
-                options.compiler =
-                    Some(PathBuf::from(args.next().ok_or("--compiler needs a path")?));
             }
             "--game" => {
                 options.game = Some(PathBuf::from(args.next().ok_or("--game needs a path")?));
@@ -563,9 +687,6 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
 
 fn configured_tools(options: &Options) -> Result<ToolPaths, String> {
     let mut tools = ToolPaths::discover()?;
-    if let Some(path) = &options.compiler {
-        tools.set_compiler(path)?;
-    }
     if let Some(path) = &options.game {
         tools.set_game(path)?;
     }
@@ -599,7 +720,8 @@ fn create_app(
     let catalog = assets::AssetCatalog::load_default();
     let browser = browser::Browser::new(&catalog);
     pump()?;
-    let sound_cues = crate::engine::audio::AudioCatalog::load(startup_audio.asset_root())?
+    let sound_catalog = crate::engine::audio::AudioCatalog::load(startup_audio.asset_root())?;
+    let sound_cues = sound_catalog
         .cue_ids()
         .filter(|cue| *cue != "ambience_hvac")
         .map(str::to_string)
@@ -614,8 +736,13 @@ fn create_app(
         browser,
         build_status: build_status::Planner::default(),
         compile: None,
+        close_after_job: false,
+        chrome: ui::Chrome::default(),
+        last_package: None,
+        complete_export: None,
+        player: None,
         mode_presets: Vec::new(),
-        play_floor_pick: false,
+        play_floor_pick: None,
         escalator: None,
         project_operation: None,
         project_import: None,
@@ -645,11 +772,13 @@ fn create_app(
         object_scroll: 0,
         object_query: String::new(),
         sound_cues,
+        sound_catalog,
         preview_audio,
         audio_capture: crate::game::audio::Capture::new(),
         sound_preview_until: None,
         popup: None,
         script_feedback: String::new(),
+        script_status: scripting::CheckStatus::Unchecked,
         behavior: None,
         cinematics: None,
         template: None,
@@ -659,7 +788,6 @@ fn create_app(
         safety_report: None,
         safety_job: None,
         safety_index: 0,
-        safety_cancel: None,
         safety_choices: std::collections::BTreeSet::new(),
         safety_preview: None,
         opening_rect: None,
@@ -680,9 +808,64 @@ fn sync_test_pointer(sdl: &sdl3::Sdl, window: &sdl3::video::Window, active: bool
     }
 }
 
+/// Coalesce only absolute tool positions. Every relative view movement, new
+/// device, modifier edge, press and release is still delivered in order.
+fn drain_events(
+    app: &mut App,
+    events: &mut sdl3::EventPump,
+    first: Option<sdl3::event::Event>,
+    window: &sdl3::video::Window,
+) {
+    use sdl3::event::Event;
+    let mut queue = first.into_iter().chain(events.poll_iter()).peekable();
+    while let Some(event) = queue.next() {
+        if (app.placement.is_some() || app.translation.is_some() || app.wall_drag.is_some())
+            && !app.runtime_active()
+            && !app.runtime_preparing()
+            && app.viewport.absolute_pointer()
+            && let Event::MouseMotion {
+                window_id,
+                which,
+                mousestate,
+                timestamp: _,
+                x: _,
+                y: _,
+                xrel: _,
+                yrel: _,
+            } = &event
+            && let Some(Event::MouseMotion {
+                window_id: next_window,
+                which: next_device,
+                mousestate: next_buttons,
+                timestamp: _,
+                x: _,
+                y: _,
+                xrel: _,
+                yrel: _,
+            }) = queue.peek()
+            && window_id == next_window
+            && which == next_device
+            && mousestate.to_sdl_state() == next_buttons.to_sdl_state()
+        {
+            continue;
+        }
+        app.dispatch_event(&event, window);
+    }
+}
+
 fn retire_app(mut app: App, events: &mut sdl3::EventPump, trace: &mut performance::FrameTrace) {
     trace.stage("shutdown_requested");
-    while !app.viewport.retire_startup_pipelines() {
+    app.cancel_safety();
+    app.navigation.cancel();
+    if let Some(job) = &app.compile {
+        job.cancel();
+    }
+    if let Some(player) = &mut app.player {
+        player.stop();
+    }
+    while app.compile.is_some() || app.player.is_some() || !app.viewport.retire_startup_pipelines()
+    {
+        app.poll_jobs();
         let _closing_events = trace.bootstrap_pump(events);
         std::thread::sleep(Duration::from_millis(16));
     }
@@ -789,30 +972,16 @@ fn application(options: Options) -> Result<(), String> {
         let _sent = output.write_all(b"ready\n").and_then(|()| output.flush());
     }
     let mut outcome = Ok(());
+    let mut first = None;
     while !app.closing {
+        let started = std::time::Instant::now();
         trace.pump(&app.viewport, &window);
-        for event in events.poll_iter() {
-            let hits = ui::hits(&app);
-            app.event(&event, &window, &hits);
-        }
-        if (app.popup.is_some()
-            && !matches!(
-                app.popup,
-                Some(Popup::Safety {
-                    index: _,
-                    preview: true
-                })
-            ))
-            || app.dialog_open
-        {
-            app.viewport.cancel_navigation();
-        }
-        app.dialogs();
-        app.poll_background();
+        drain_events(&mut app, &mut events, first.take(), &window);
+        app.update_background();
         sync_test_pointer(&sdl, &window, app.runtime_active());
         app.update_window(&window, &video);
         app.viewport.sync_window(&window);
-        let presented = app.draw(&window);
+        let presented = app.viewport.update(&mut app.preview_audio) && app.draw(&window);
         trace.present(&app.viewport, &window, presented);
         app.capture_frame();
         if let Some(driver) = &mut verification
@@ -821,8 +990,25 @@ fn application(options: Options) -> Result<(), String> {
             outcome = Err(error);
             break;
         }
-        if !options.performance_test {
-            std::thread::sleep(Duration::from_millis(16));
+        if !options.performance_test && !app.closing {
+            let active = verification.is_some()
+                || app.background_active()
+                || app.viewport.animating()
+                || !presented;
+            let wait = if active {
+                Duration::from_millis(16).saturating_sub(started.elapsed())
+            } else if app.player.is_some() {
+                // Playback lives in the child. Check exit promptly while the
+                // editor is idle without repainting its controls at video rate.
+                Duration::from_millis(120)
+            } else {
+                // SDL wakes immediately on input, expose, display and resize events.
+                // Keep the pump alive for the platform even in a quiet workspace.
+                Duration::from_secs(1)
+            };
+            if !wait.is_zero() {
+                first = events.wait_event_timeout(wait);
+            }
         }
     }
     app.stop_runtime();
@@ -834,8 +1020,15 @@ fn application(options: Options) -> Result<(), String> {
 
 /// Starts the separate native editor application.
 #[must_use = "use the editor exit status to report success or failure"]
-pub fn run() -> std::process::ExitCode {
-    let mut args = std::env::args().skip(1).peekable();
+pub fn run(arguments: impl Iterator<Item = std::ffi::OsString>) -> std::process::ExitCode {
+    let Ok(native) = arguments
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        logging::warn("Editor arguments must be valid UTF-8");
+        return std::process::ExitCode::from(2);
+    };
+    let mut args = native.into_iter().peekable();
     let outcome = if args.next_if(|argument| argument == "--debug").is_some() {
         profiling::debug_cli(&args.collect::<Vec<_>>())
     } else {

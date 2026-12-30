@@ -7,13 +7,12 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::publication::ProjectInputs;
-use crate::engine::package::{PackageReader, archive, hash, project as package_project, world};
+use crate::engine::package::{PackageReader, hash, project as package_project, world};
 use crate::engine::project::{ProjectManifest, ProjectPath};
 
 use super::{
-    AssetInputs, Manifest, VerifyReport, build_inputs, collect_dependencies, fingerprint,
-    open_package, package_fingerprint, package_input_differences, progress, project,
-    read_build_inputs_from, validate_appearance_textures, verify_non_world_entries,
+    AssetInputs, Manifest, MemberPlan, VerifyReport, package_input_differences, progress, project,
+    read_build_inputs_from, verify_non_world_entries,
 };
 
 /// Recomputes the build fingerprint of `source` and compares it with a package.
@@ -32,36 +31,28 @@ pub fn verify_selected(
     package: &Path,
     asset_root: &Path,
 ) -> Result<VerifyReport, String> {
-    crate::engine::paths::configure_assets(asset_root)?;
+    super::job::check_assets(asset_root)?;
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
-    let report = verify_selected_with_assets(source, selected, package, &assets)?;
-    assets.check()?;
+    let _asset_scope = assets.scope();
+    let report = project::with_verified_package(package, |file| {
+        project::with_source(source, selected, |snapshot| {
+            let report = verify_snapshot(source, package, &assets, snapshot, file)?;
+            assets.check()?;
+            Ok(report)
+        })
+    })?;
+    progress::check_cancelled()?;
     Ok(report)
 }
 
-pub(super) fn verify_selected_with_assets(
-    source: &Path,
-    selected: Option<&str>,
-    package: &Path,
-    assets: &AssetInputs,
-) -> Result<VerifyReport, String> {
-    let _asset_scope = assets.scope();
-    verify_snapshot(
-        source,
-        package,
-        assets,
-        project::read_source(source, selected)?,
-    )
-}
-
-pub(super) fn verify_snapshot(
+fn verify_snapshot(
     source: &Path,
     package: &Path,
     assets: &AssetInputs,
     snapshot: project::SourceSnapshot,
+    file: std::fs::File,
 ) -> Result<VerifyReport, String> {
-    let _asset_scope = assets.scope();
-    let mut reader = open_package(package)?;
+    let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
     package_project::select(&mut reader, Some(&snapshot.level.id))?;
     let manifest = world::read_manifest(&mut reader)?;
     if manifest.id != snapshot.level.id {
@@ -181,11 +172,19 @@ pub fn verify_project(
     package: &Path,
     asset_root: &Path,
 ) -> Result<ProjectVerifyReport, String> {
-    crate::engine::paths::configure_assets(asset_root)?;
+    super::job::check_assets(asset_root)?;
+    project::with_verified_package(package, |file| verify_distribution(source, package, file))
+}
+
+fn verify_distribution(
+    source: &Path,
+    package: &Path,
+    file: std::fs::File,
+) -> Result<ProjectVerifyReport, String> {
     let (inputs, mut members) = ProjectInputs::capture(source, |_, _| true)?;
     let folder = &inputs.folder;
-    let (mut reader, project_index) = PackageReader::new_indexed(archive::open_file(package)?)
-        .map_err(|error| error.to_string())?;
+    let (mut reader, project_index) =
+        PackageReader::new_indexed(file).map_err(|error| error.to_string())?;
     let index = project_index.ok_or("verify-project requires a compiled project package")?;
     crate::engine::package::release::admit_places_version(&index.places_version)?;
     check_project_membership(folder.manifest(), &index.project)?;
@@ -205,6 +204,7 @@ pub fn verify_project(
         .iter()
         .map(|level| {
             progress::check_cancelled()?;
+            let _budget = crate::engine::resources::batch_member_scope();
             let snapshot = inputs.member(Some(&level.id), &mut members)?;
             let member = package_project::select_index(&mut reader, &index, Some(&level.id))?;
             let manifest = world::read_manifest(&mut reader)?;
@@ -214,6 +214,9 @@ pub fn verify_project(
         })
         .collect::<Result<_, _>>()?;
     assets.check()?;
+    if !inputs.unchanged()? {
+        return Err(project::CHANGED.into());
+    }
     progress::check_cancelled()?;
     Ok(ProjectVerifyReport {
         current: source_differences.is_empty() && reports.iter().all(|report| report.current),
@@ -268,23 +271,22 @@ impl Verification<'_> {
         reader: &mut Reader,
         verify_hashes: impl FnOnce(&mut Reader, &Manifest) -> Result<(), String>,
     ) -> Result<VerifyReport, String> {
-        let mut level = snapshot.level;
-        let mut warnings = Vec::new();
-        let catalog = self.assets.catalog();
-        super::admit_build_level(&mut level, catalog)?;
-        let dependencies = collect_dependencies(&level, self.assets, &mut warnings)?;
-        validate_appearance_textures(&level, catalog, self.assets.root())?;
         let previous = read_build_inputs_from(reader, &manifest);
-        let build_inputs = build_inputs(
-            &level,
+        let mut warnings = Vec::new();
+        let MemberPlan {
+            hunt,
+            snapshot: prepared,
+            dependencies,
+            inputs: build_inputs,
+            fingerprint: current_fingerprint,
+        } = MemberPlan::resolve(
+            snapshot,
             self.assets,
-            &snapshot.source_hash,
             previous.as_ref().is_ok_and(|inputs| inputs.compact),
+            &mut warnings,
+            &mut Vec::new(),
         )?;
-        let current_fingerprint = package_fingerprint(
-            &fingerprint(&build_inputs.source_sha256, &dependencies),
-            &build_inputs,
-        );
+        let level = prepared.level;
         let mut differences = warnings
             .into_iter()
             .filter(|warning| warning.starts_with("dependency "))
@@ -296,12 +298,18 @@ impl Verification<'_> {
             &dependencies,
             &current_fingerprint,
         ));
-        if manifest.package_id != snapshot.package_id
-            || manifest.package_version != snapshot.package_version
+        if manifest.package_id != prepared.package_id
+            || manifest.package_version != prepared.package_version
         {
             differences.push("package release metadata differs from authored source".into());
         }
-        let integrity = world::prepared::inspect(reader, &manifest)
+        let (known, forms) =
+            if differences.is_empty() && super::check_prepared_source(&manifest, &level).is_ok() {
+                (Some(&level), hunt.as_deref())
+            } else {
+                (None, None)
+            };
+        let integrity = world::prepared::inspect(reader, &manifest, known, forms)
             .and_then(|()| verify_hashes(reader, &manifest));
         let integrity_valid = integrity.is_ok()
             && !differences.iter().any(|reason| {

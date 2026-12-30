@@ -1,18 +1,12 @@
-//! Small bounded pipe readers and child lifetime management.
+//! Bounded diagnostics and process-tree ownership for the isolated player.
 
-use std::io::{Read, Write as _};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::io::Read;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::map_compiler::BuildReport;
-use crate::map_compiler::events::{Event, Outcome, PROTOCOL, Progress};
-
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
-const EVENT_BYTES: usize = 4 * 1024 * 1024;
-const JSON_BYTES: usize = 1024 * 1024;
-const CANCEL_GRACE: Duration = Duration::from_secs(8);
 const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 #[cfg(unix)]
@@ -36,70 +30,12 @@ impl<R: containment::Pipe> Read for InterruptiblePipe<R> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum StopPolicy {
-    Cooperative,
-    Terminate,
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Capture {
-    pub progress: Option<Progress>,
-    pub terminal: Option<(Outcome, Option<Box<BuildReport>>, Option<String>)>,
-    pub started: bool,
-    pub protocol_error: Option<String>,
     pub diagnostics: String,
-    pub output: Vec<u8>,
 }
 
 impl Capture {
-    fn event(&mut self, line: &[u8]) {
-        let event = match serde_json::from_slice::<Event>(line) {
-            Ok(event) => event,
-            Err(error) => {
-                let _recorded = self
-                    .protocol_error
-                    .get_or_insert_with(|| format!("Invalid JSON event: {error}"));
-                return;
-            }
-        };
-        if self.terminal.is_some() {
-            let _recorded = self
-                .protocol_error
-                .get_or_insert_with(|| "Received events after final result".into());
-            return;
-        }
-        match event {
-            Event::Started {
-                protocol,
-                source: _,
-                output: _,
-            } => {
-                if self.started || protocol != PROTOCOL {
-                    let _recorded = self.protocol_error.get_or_insert_with(|| {
-                        "Duplicate start or unsupported event protocol".into()
-                    });
-                }
-                self.started = true;
-            }
-            Event::Progress(progress) => {
-                if !self.started {
-                    let _recorded = self
-                        .protocol_error
-                        .get_or_insert_with(|| "Progress arrived before start".into());
-                }
-                self.progress = Some(progress);
-            }
-            Event::Finished {
-                outcome,
-                report,
-                message,
-            } => {
-                self.terminal = Some((outcome, report, message));
-            }
-        }
-    }
-
     fn diagnostic(&mut self, line: &[u8]) {
         let text = String::from_utf8_lossy(line);
         self.diagnostics.extend(text.chars().map(|character| {
@@ -123,56 +59,20 @@ impl Capture {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Output {
-    Events,
-    Diagnostics,
-    Json,
-}
-
 pub(super) struct CapturedChild {
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
     capture: Arc<Mutex<Capture>>,
     readers: Vec<std::thread::JoinHandle<()>>,
     reader_stop: Arc<AtomicBool>,
     tree: Option<containment::Containment>,
+    stop_requested: Option<Instant>,
     exited: Option<Instant>,
     terminated: Option<Instant>,
-    policy: StopPolicy,
-    stopped: Option<Instant>,
 }
 
 impl CapturedChild {
-    pub fn spawn(
-        command: &mut Command,
-        policy: StopPolicy,
-        protocol: bool,
-    ) -> Result<Self, String> {
-        Self::spawn_output(
-            command,
-            policy,
-            if protocol {
-                Output::Events
-            } else {
-                Output::Diagnostics
-            },
-        )
-    }
-
-    pub fn spawn_json(command: &mut Command) -> Result<Self, String> {
-        Self::spawn_output(command, StopPolicy::Terminate, Output::Json)
-    }
-
-    fn spawn_output(
-        command: &mut Command,
-        policy: StopPolicy,
-        output_kind: Output,
-    ) -> Result<Self, String> {
-        let _configured = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+    pub fn spawn(command: &mut Command) -> Result<Self, String> {
+        let _configured = command.stdout(Stdio::piped()).stderr(Stdio::piped());
         containment::configure(command);
         let mut child = command
             .spawn()
@@ -185,34 +85,24 @@ impl CapturedChild {
                 return Err(format!("Could not contain tool: {error}"));
             }
         };
-        let input = child.stdin.take();
         let output = child.stdout.take();
         let errors = child.stderr.take();
         let mut process = Self {
             child: Some(child),
-            stdin: input,
             capture: Arc::new(Mutex::new(Capture::default())),
             readers: Vec::with_capacity(2),
             reader_stop: Arc::new(AtomicBool::new(false)),
             tree: Some(tree),
+            stop_requested: None,
             exited: None,
             terminated: None,
-            policy,
-            stopped: None,
         };
-        process.reader(output.ok_or("Tool stdout was not piped")?, output_kind)?;
-        process.reader(
-            errors.ok_or("Tool stderr was not piped")?,
-            Output::Diagnostics,
-        )?;
+        process.reader(output.ok_or("Player stdout was not piped")?)?;
+        process.reader(errors.ok_or("Player stderr was not piped")?)?;
         Ok(process)
     }
 
-    fn reader(
-        &mut self,
-        stream: impl containment::Pipe + Send + 'static,
-        output: Output,
-    ) -> Result<(), String> {
+    fn reader(&mut self, stream: impl containment::Pipe + Send + 'static) -> Result<(), String> {
         // Windows polls the existing pipe with PeekNamedPipe, without setup.
         #[cfg(not(windows))]
         containment::configure_pipe(&stream)
@@ -224,11 +114,7 @@ impl CapturedChild {
         let capture = Arc::clone(&self.capture);
         let reader = std::thread::Builder::new()
             .name("editor-tool-output".into())
-            .spawn(move || match output {
-                Output::Json => read_json(interruptible, &capture),
-                Output::Events => read_stream(interruptible, true, &capture),
-                Output::Diagnostics => read_stream(interruptible, false, &capture),
-            })
+            .spawn(move || read_stream(interruptible, &capture))
             .map_err(|error| format!("Could not read tool output: {error}"))?;
         self.readers.push(reader);
         Ok(())
@@ -237,30 +123,20 @@ impl CapturedChild {
     pub fn capture(&self) -> Capture {
         self.capture.lock().map_or_else(
             |_| Capture {
-                protocol_error: Some("Tool feedback lock failed".into()),
-                ..Capture::default()
+                diagnostics: "Player feedback lock failed".into(),
             },
             |capture| capture.clone(),
         )
     }
 
-    pub const fn stopping(&self) -> bool {
-        self.stopped.is_some()
-    }
-
     pub fn stop(&mut self) {
-        if self.stopped.is_some() {
-            return;
-        }
-        self.stopped = Some(Instant::now());
-        if matches!(self.policy, StopPolicy::Cooperative) {
-            if let Some(input) = self.stdin.as_mut() {
-                let _sent = input.write_all(b"{\"command\":\"cancel\"}\n");
+        if self.stop_requested.is_none() {
+            self.stop_requested = Some(Instant::now());
+            // Play export owns the sole writer. EOF becomes a normal SDL Quit
+            // in the player. Let an in-flight single-shot import finish first.
+            if let Some(child) = &mut self.child {
+                drop(child.stdin.take());
             }
-            drop(self.stdin.take());
-        } else {
-            // Termination itself is nonblocking; poll drains and joins readers.
-            let _terminated = self.terminate();
         }
     }
 
@@ -286,16 +162,21 @@ impl CapturedChild {
         {
             self.exited = Some(Instant::now());
         }
+        // Containment is a last resort for an unresponsive external player.
+        if self.exited.is_none()
+            && self
+                .stop_requested
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(10))
+        {
+            self.terminate()?;
+        }
         let readers_done = self
             .readers
             .iter()
             .all(std::thread::JoinHandle::is_finished);
         if self
-            .stopped
-            .is_some_and(|stopped| stopped.elapsed() >= CANCEL_GRACE)
-            || self
-                .exited
-                .is_some_and(|exited| readers_done || exited.elapsed() >= OUTPUT_DRAIN_GRACE)
+            .exited
+            .is_some_and(|exited| readers_done || exited.elapsed() >= OUTPUT_DRAIN_GRACE)
         {
             self.terminate()?;
         }
@@ -305,8 +186,6 @@ impl CapturedChild {
                 .is_some_and(|terminated| terminated.elapsed() >= OUTPUT_DRAIN_GRACE)
         {
             if let Ok(mut capture) = self.capture.lock() {
-                let _recorded = capture.protocol_error.get_or_insert_with(||
-                    "Tool output remained open after operation termination; output forcibly closed".into());
                 capture.diagnostic(b"Tool output forcibly closed after bounded drain; captured diagnostics may be incomplete");
             }
             self.reader_stop.store(true, Ordering::Release);
@@ -323,7 +202,6 @@ impl CapturedChild {
                 .map_err(|error| format!("Could not reap tool: {error}"))?;
             drop(self.child.take());
             self.tree = None;
-            drop(self.stdin.take());
             for reader in self.readers.drain(..) {
                 reader
                     .join()
@@ -336,113 +214,25 @@ impl CapturedChild {
     }
 }
 
-struct Cleanup {
-    child: Child,
-    tree: Option<containment::Containment>,
-    readers: Vec<std::thread::JoinHandle<()>>,
-    reader_stop: Arc<AtomicBool>,
-    stopped: Instant,
-}
-impl Cleanup {
-    fn retire(mut self) {
-        // All reads are interruptible, and only this bounded reaper owns them.
-        // The UI never joins a live reader or waits through cancellation grace.
-        loop {
-            let exited = self.tree.as_ref().is_none_or(|tree| {
-                containment::Containment::exited(tree, &mut self.child).unwrap_or(true)
-            });
-            if exited || self.stopped.elapsed() >= CANCEL_GRACE {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+impl Drop for CapturedChild {
+    fn drop(&mut self) {
+        // Shutdown cannot leave a player writing into this editor's private
+        // profile. Read ends are interruptible even if descendants inherited a pipe.
+        self.stop();
+        if let Some(mut child) = self.child.take() {
+            let _killed = child.kill();
+            let _reaped = child.wait();
         }
-        if let Some(tree) = &self.tree {
-            let _terminated = tree.terminate();
-        }
-        // Direct kill is also a fallback for an OS containment failure.
-        let _killed = self.child.kill();
-        let _reaped = self.child.wait();
         self.reader_stop.store(true, Ordering::Release);
-        for reader in self.readers {
+        for reader in self.readers.drain(..) {
             let _joined = reader.join();
         }
     }
 }
 
-impl Drop for CapturedChild {
-    fn drop(&mut self) {
-        self.stop();
-        if let Some(child) = self.child.take() {
-            let pending_cleanup = Cleanup {
-                child,
-                tree: self.tree.take(),
-                readers: std::mem::take(&mut self.readers),
-                reader_stop: Arc::clone(&self.reader_stop),
-                stopped: self.stopped.unwrap_or_else(Instant::now),
-            };
-            // Preserve ownership if starting the bounded cleanup thread fails.
-            let pending = Arc::new(Mutex::new(Some(pending_cleanup)));
-            let background = Arc::clone(&pending);
-            let reaper = std::thread::Builder::new()
-                .name("editor-tool-reaper".into())
-                .spawn(move || {
-                    if let Ok(mut owned) = background.lock()
-                        && let Some(cleanup) = owned.take()
-                    {
-                        cleanup.retire();
-                    }
-                });
-            if reaper.is_err()
-                && let Ok(mut owned) = pending.lock()
-                && let Some(mut cleanup) = owned.take()
-            {
-                // Rare OS thread-start failure: force immediate cleanup rather
-                // than wait through the normal cooperative grace on the UI.
-                cleanup.stopped = Instant::now()
-                    .checked_sub(CANCEL_GRACE)
-                    .unwrap_or_else(Instant::now);
-                cleanup.retire();
-            }
-        }
-    }
-}
-
-fn read_json(mut stream: impl Read, capture: &Mutex<Capture>) {
-    let mut buffer = [0_u8; 8192];
-    loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                if let Ok(mut state) = capture.lock() {
-                    let remaining = JSON_BYTES.saturating_sub(state.output.len());
-                    state
-                        .output
-                        .extend_from_slice(buffer.get(..count.min(remaining)).unwrap_or_default());
-                    if count > remaining {
-                        state.protocol_error = Some("Tool JSON exceeds 1 MiB limit".into());
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
-                if let Ok(mut state) = capture.lock() {
-                    state.protocol_error = Some(format!("Could not read tool JSON: {error}"));
-                }
-                break;
-            }
-        }
-    }
-}
-
-pub(super) fn read_stream(mut stream: impl Read, protocol: bool, capture: &Mutex<Capture>) {
-    let limit = if protocol {
-        EVENT_BYTES
-    } else {
-        DIAGNOSTIC_BYTES
-    };
+fn read_stream(mut stream: impl Read, capture: &Mutex<Capture>) {
     let mut buffer = [0_u8; 8192];
     let mut line = Vec::new();
-    let mut overflow = false;
     loop {
         let count = match stream.read(&mut buffer) {
             Ok(0) => break,
@@ -451,42 +241,24 @@ pub(super) fn read_stream(mut stream: impl Read, protocol: bool, capture: &Mutex
             Err(error) => {
                 if let Ok(mut state) = capture.lock() {
                     state.diagnostic(format!("Could not read tool output: {error}").as_bytes());
-                    if protocol {
-                        state.protocol_error = Some("Event stream read failed".into());
-                    }
                 }
                 break;
             }
         };
         for byte in buffer.get(..count).unwrap_or_default() {
             if *byte == b'\n' {
-                consume_line(&line, overflow, protocol, capture);
+                if let Ok(mut state) = capture.lock() {
+                    state.diagnostic(&line);
+                }
                 line.clear();
-                overflow = false;
-            } else if line.len() < limit {
+            } else if line.len() < DIAGNOSTIC_BYTES {
                 line.push(*byte);
-            } else {
-                overflow = true;
             }
         }
     }
-    if !line.is_empty() || overflow {
-        consume_line(&line, overflow, protocol, capture);
-    }
-}
-
-fn consume_line(line: &[u8], overflow: bool, protocol: bool, capture: &Mutex<Capture>) {
-    if let Ok(mut state) = capture.lock() {
-        if protocol {
-            if overflow {
-                let _recorded = state
-                    .protocol_error
-                    .get_or_insert_with(|| "Compiler event exceeds size limit".into());
-            } else {
-                state.event(line);
-            }
-        } else {
-            state.diagnostic(line);
-        }
+    if !line.is_empty()
+        && let Ok(mut state) = capture.lock()
+    {
+        state.diagnostic(&line);
     }
 }

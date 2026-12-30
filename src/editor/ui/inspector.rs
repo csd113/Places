@@ -13,7 +13,20 @@ const WIDTH: f32 = 96.0;
 const ROW: f32 = 10.4;
 
 pub(in crate::editor) fn inspector(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    text(vertices, "PROPERTIES", LEFT, 41.0, ACCENT, 24);
+    text(
+        vertices,
+        if app.selected.is_some() {
+            "PROPERTIES"
+        } else if app.view.simple && app.viewport.selected_rooms.is_none() {
+            "NEXT STEP"
+        } else {
+            "SELECTION"
+        },
+        LEFT,
+        41.0,
+        ACCENT,
+        15,
+    );
     button(
         vertices,
         hits,
@@ -26,12 +39,8 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Paint<'_>, hits: &m
         floor_tools(app, vertices, hits);
         return;
     };
-    if matches!(vertices, Paint::Draw(_)) {
-        let object_name = document
-            .objects()
-            .iter()
-            .find(|object| object.id == id)
-            .map_or("Placed object", |object| object.label.as_str());
+    {
+        let object_name = app.selected_label().unwrap_or("Placed object");
         text(vertices, object_name, LEFT, 54.0, INK, 24);
         text(
             vertices,
@@ -80,38 +89,74 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Paint<'_>, hits: &m
             top += ROW;
         }
     }
+    let (exact_label, exact) = if matches!(id, ObjectId::Wall(_) | ObjectId::WallSegment(_)) {
+        (
+            "Endpoints / angle >",
+            Action::Author(crate::editor::authoring::Command::Open(
+                crate::editor::authoring::Tool::WallSegment,
+            )),
+        )
+    } else {
+        ("Exact transform >", Action::Transform)
+    };
     row_button(
         vertices,
         hits,
         &mut top,
-        "Exact transform >",
-        Action::Transform,
+        exact_label,
+        exact,
         app.editable(id),
     );
-    top += 2.0;
-    row_button(
-        vertices,
-        hits,
-        &mut top,
-        if app.dock.advanced {
-            "[-] Advanced"
-        } else {
-            "[+] Advanced"
-        },
-        Action::Advanced,
-        true,
-    );
     advanced_controls(app, vertices, hits, id, pose, &mut top);
-    row_button(
-        vertices,
-        hits,
-        &mut top,
-        "All tools >",
-        Action::Workspace,
-        true,
-    );
-    if app.popup.is_none() && matches!(vertices, Paint::Draw(_)) {
+    behavior_controls(vertices, hits, id, &mut top, app.editable(id));
+    if app.popup.is_none() {
         draw_focused_value(app, vertices);
+    }
+}
+
+fn behavior_controls(
+    v: &mut Paint<'_>,
+    hits: &mut Vec<Hit>,
+    id: ObjectId,
+    top: &mut f32,
+    editable: bool,
+) {
+    use super::components::Section;
+    if matches!(id, ObjectId::Light(_)) {
+        row_button(
+            v,
+            hits,
+            top,
+            "Fixture settings >",
+            Action::Gameplay,
+            editable,
+        );
+    }
+    if matches!(id, ObjectId::Prop(_)) {
+        row_button(
+            v,
+            hits,
+            top,
+            "Physics & placement >",
+            Action::Physical(crate::editor::physical::Command::Open),
+            editable,
+        );
+    }
+    if Section::Events.supports(Some(id)) {
+        for (x, label, action) in [
+            (
+                LEFT,
+                "Events >",
+                Action::Components(Section::Events.first()),
+            ),
+            (
+                428.0,
+                "Logic >",
+                Action::Logic(crate::editor::logic::Command::Open),
+            ),
+        ] {
+            button(v, hits, [x, *top, 47.0, 10.0], label, action, editable);
+        }
     }
 }
 
@@ -173,16 +218,11 @@ pub(in crate::editor) fn asset_value(app: &App, action: Action) -> Option<(&'sta
             ("Light fixture", object_value(app, "fixture")?)
         }
         Action::WallSideMaterials(side) => {
-            let (document, ObjectId::Wall(index)) = app.document.as_ref().zip(app.selected)? else {
-                return None;
-            };
+            let (document, id) = app.document.as_ref().zip(app.selected)?;
+            let (_, faces) = crate::editor::asset_actions::wall_faces(document.level(), id)?;
             (
                 "Wall face material",
-                document
-                    .level()
-                    .walls
-                    .get(index)?
-                    .faces
+                faces
                     .get(side.key())
                     .map_or("Inherited wall material", String::as_str),
             )
@@ -216,7 +256,7 @@ fn advanced_controls(
     pose: Transform,
     top: &mut f32,
 ) {
-    if app.dock.advanced {
+    if !app.view.simple {
         for (index, label, value) in transform_fields(Some(id), pose) {
             if supported(id, index) && !essential(id, index) {
                 scalar(app, vertices, hits, index, *top, label, value);
@@ -267,6 +307,7 @@ fn advanced_controls(
                 ObjectId::Decal(_)
                 | ObjectId::Room(_)
                 | ObjectId::Wall(_)
+                | ObjectId::WallSegment(_)
                 | ObjectId::Prop(_)
                 | ObjectId::Ramp(_)
                 | ObjectId::FloorRegion(_)
@@ -280,6 +321,22 @@ fn advanced_controls(
             }
         };
         row_button(vertices, hits, top, label, action, app.editable(id));
+    } else if matches!(
+        id,
+        ObjectId::Prop(_)
+            | ObjectId::Door(_)
+            | ObjectId::Audio(_)
+            | ObjectId::Trigger(_)
+            | ObjectId::SpawnPoint(_)
+    ) {
+        row_button(
+            vertices,
+            hits,
+            top,
+            "Object settings >",
+            Action::Gameplay,
+            app.editable(id),
+        );
     }
 }
 
@@ -299,48 +356,106 @@ fn floor_tools(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         room_picker(app, vertices, hits, rooms);
         return;
     }
-    text(vertices, "Select an object", LEFT, 69.0, INK, 24);
-    text(vertices, "Click in the scene or", LEFT, 84.0, MUTED, 24);
-    text(vertices, "choose one in Scene.", LEFT, 94.0, MUTED, 24);
-    if app.view.simple && app.document.is_some() {
-        text(vertices, "PERIMETER WALLS", LEFT, 120.0, ACCENT, 24);
-        button(
-            vertices,
-            hits,
-            [LEFT, 132.0, WIDTH, 12.0],
-            "Select rooms >",
-            Action::SelectRooms,
-            true,
-        );
-    }
+    let perimeter = if app.view.simple {
+        basic_next_step(app, vertices, hits);
+        174.0
+    } else {
+        text(vertices, "Select an object", LEFT, 69.0, INK, 24);
+        text(vertices, "Click in the scene or", LEFT, 84.0, MUTED, 24);
+        text(vertices, "choose one in Scene.", LEFT, 94.0, MUTED, 24);
+        120.0
+    };
+    text(vertices, "PERIMETER WALLS", LEFT, perimeter, ACCENT, 24);
+    button(
+        vertices,
+        hits,
+        [LEFT, perimeter + 12.0, WIDTH, 12.0],
+        "Select rooms >",
+        Action::SelectRooms,
+        true,
+    );
 }
 
-fn room_controls(
-    app: &App,
-    vertices: &mut Paint<'_>,
-    hits: &mut Vec<Hit>,
-    top: &mut f32,
-    editable: bool,
-) {
-    row_button(vertices, hits, top, "Room shape >", Action::Shape, editable);
-    if app.view.simple {
-        row_button(
-            vertices,
-            hits,
-            top,
-            "Select rooms >",
-            Action::SelectRooms,
-            true,
-        );
-        row_button(
-            vertices,
-            hits,
-            top,
-            "Add perimeter walls",
-            Action::PerimeterWalls,
-            editable,
+fn basic_next_step(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    if app.play_floor_pick.is_some() {
+        text(v, "Click a clear floor.", LEFT, 58.0, INK, 24);
+        text(v, "Esc cancels the pick.", LEFT, 70.0, MUTED, 24);
+        return;
+    }
+    if app
+        .placement
+        .as_ref()
+        .is_some_and(|draft| draft.tool == crate::editor::construction::Tool::Prop)
+    {
+        text(v, "Click a visible floor.", LEFT, 58.0, INK, 24);
+        text(v, "Esc cancels placement.", LEFT, 70.0, MUTED, 24);
+        return;
+    }
+    if app.placement.is_some() || app.elevators.mode.is_some() || app.escalator.is_some() {
+        text(v, "Follow the preview.", LEFT, 58.0, INK, 24);
+        text(v, "Esc cancels placement.", LEFT, 70.0, MUTED, 24);
+        return;
+    }
+    if app.compile.is_some() {
+        text(v, "See progress below.", LEFT, 58.0, INK, 24);
+    } else if !app.viewport.environment_preview() {
+        text(v, "Click Neutral inspection", LEFT, 58.0, INK, 24);
+        text(v, "for Authored lighting.", LEFT, 68.0, INK, 24);
+        text(v, "Then use Test Map.", LEFT, 78.0, MUTED, 24);
+    } else {
+        text(v, "Walk through your map.", LEFT, 58.0, INK, 24);
+        text(
+            v,
+            if cfg!(target_os = "macos") {
+                "Use Test Map or Cmd P."
+            } else {
+                "Use Test Map or Ctrl P."
+            },
+            LEFT,
+            70.0,
+            MUTED,
+            24,
         );
     }
+    text(v, "REFINE THE ROOM", LEFT, 93.0, ACCENT, 24);
+    button(
+        v,
+        hits,
+        [LEFT, 105.0, WIDTH, 13.0],
+        "Change finishes >",
+        Action::Components(super::components::Section::Finishes.first()),
+        true,
+    );
+    button(
+        v,
+        hits,
+        [LEFT, 121.0, WIDTH, 13.0],
+        "Move Player Start",
+        Action::PlayerPick,
+        true,
+    );
+    text(v, "Select an object to", LEFT, 141.0, MUTED, 24);
+    text(v, "edit its properties.", LEFT, 151.0, MUTED, 24);
+}
+
+fn room_controls(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, top: &mut f32, editable: bool) {
+    row_button(vertices, hits, top, "Room shape >", Action::Shape, editable);
+    row_button(
+        vertices,
+        hits,
+        top,
+        "Select rooms >",
+        Action::SelectRooms,
+        true,
+    );
+    row_button(
+        vertices,
+        hits,
+        top,
+        "Add perimeter walls",
+        Action::PerimeterWalls,
+        editable,
+    );
 }
 
 fn room_picker(
@@ -430,17 +545,7 @@ fn object_essentials(
     top: &mut f32,
 ) {
     let editable = app.editable(id);
-    if matches!(
-        id,
-        ObjectId::Room(_)
-            | ObjectId::Wall(_)
-            | ObjectId::Door(_)
-            | ObjectId::Column(_)
-            | ObjectId::Pillar(_)
-            | ObjectId::ArcWall(_)
-            | ObjectId::Ramp(_)
-            | ObjectId::FloorRegion(_)
-    ) {
+    if crate::editor::Document::supports_surface_material(id) {
         let material = object_value(app, "material").unwrap_or("Default");
         let name = app
             .catalog
@@ -457,18 +562,10 @@ fn object_essentials(
     }
     match id {
         ObjectId::Room(_) => {
-            room_controls(app, vertices, hits, top, editable);
+            room_controls(vertices, hits, top, editable);
         }
-        ObjectId::Wall(index) => {
-            wall_side_controls(app, vertices, hits, index, top, editable);
-            row_button(
-                vertices,
-                hits,
-                top,
-                "Make doorway",
-                Action::Place(crate::editor::construction::Tool::Doorway),
-                editable,
-            );
+        ObjectId::Wall(_) | ObjectId::WallSegment(_) => {
+            wall_side_controls(app, vertices, hits, id, top, editable);
         }
         ObjectId::Door(_) => {
             row_button(
@@ -494,12 +591,27 @@ fn object_essentials(
                 .document
                 .as_ref()
                 .and_then(|document| document.level().props.get(index));
+            let mechanism = selected_prop.and_then(|prop| {
+                if prop.animated_door.is_some() {
+                    Some("Door mechanism >")
+                } else if prop.electrical_panel.is_some() {
+                    Some("Panel power >")
+                } else {
+                    None
+                }
+            });
+            let action = if mechanism.is_some() {
+                use crate::editor::physical::{Command, Mechanism};
+                Action::Physical(Command::Mechanism(Mechanism::Inspect))
+            } else {
+                Action::Assets
+            };
             row_button(
                 vertices,
                 hits,
                 top,
-                "Replace model >",
-                Action::Assets,
+                mechanism.unwrap_or("Replace model >"),
+                action,
                 editable,
             );
             if let Some(definition) = selected_prop.and_then(|prop| prop.escalator.as_ref()) {
@@ -513,6 +625,9 @@ fn object_essentials(
                 editable,
             );
         }
+        ObjectId::SpawnPoint(_) => {
+            spawn_tools(vertices, hits, top, editable);
+        }
         ObjectId::Decal(_)
         | ObjectId::Column(_)
         | ObjectId::Pillar(_)
@@ -523,27 +638,44 @@ fn object_essentials(
         | ObjectId::Audio(_)
         | ObjectId::Trigger(_)
         | ObjectId::FogRegion(_)
-        | ObjectId::GroundFog(_)
-        | ObjectId::SpawnPoint(_) => {}
+        | ObjectId::GroundFog(_) => {}
     }
+}
+
+fn spawn_tools(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, top: &mut f32, editable: bool) {
+    row_button(
+        vertices,
+        hits,
+        top,
+        "Spawns & groups >",
+        Action::Spawns,
+        editable,
+    );
+    row_button(
+        vertices,
+        hits,
+        top,
+        "Template components >",
+        Action::Components(super::components::Section::Manage.first()),
+        editable,
+    );
 }
 
 fn wall_side_controls(
     app: &App,
     vertices: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
-    index: usize,
+    id: ObjectId,
     top: &mut f32,
     editable: bool,
 ) {
-    if let Some(wall) = app
+    if let Some((sides, faces)) = app
         .document
         .as_ref()
-        .and_then(|doc| doc.level().walls.get(index))
+        .and_then(|doc| crate::editor::asset_actions::wall_faces(doc.level(), id))
     {
-        use crate::editor::document::wall_edit::WallSide;
-        for side in WallSide::length_faces(wall.axis()) {
-            let name = wall.faces.get(side.key()).map_or("Inherit", |material_id| {
+        for &side in sides {
+            let name = faces.get(side.key()).map_or("Inherit", |material_id| {
                 app.catalog
                     .get(material_id)
                     .map_or(material_id.as_str(), |entry| entry.display_name.as_str())
@@ -557,6 +689,26 @@ fn wall_side_controls(
                 editable,
             );
         }
+    }
+    row_button(
+        vertices,
+        hits,
+        top,
+        "Wall trim >",
+        Action::Author(crate::editor::authoring::Command::Open(
+            crate::editor::authoring::Tool::WallTrim,
+        )),
+        editable,
+    );
+    if matches!(id, ObjectId::Wall(_)) {
+        row_button(
+            vertices,
+            hits,
+            top,
+            "Make doorway",
+            Action::Place(crate::editor::construction::Tool::Doorway),
+            editable,
+        );
     }
 }
 
@@ -615,7 +767,7 @@ fn prop_mount_control(
             hits,
             top,
             "Lever actions >",
-            Action::Components(4),
+            Action::Components(super::components::Section::Actions.first()),
             editable,
         );
     }
@@ -660,9 +812,9 @@ fn light_essentials(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, to
         hits,
         top,
         if object_value(app, "mount") == Some("wall") {
-            "Mount: Wall >"
+            "Wall > ceiling..."
         } else {
-            "Mount: Ceiling >"
+            "Ceiling > wall..."
         },
         Action::ToggleLightMount,
         editable,
@@ -692,7 +844,7 @@ fn setting_display(app: &App, setting: Setting) -> String {
     let Some((document, id)) = app.document.as_ref().zip(app.selected) else {
         return "-".into();
     };
-    let value = document.gameplay_value(id, setting);
+    let value = document.gameplay_value(id, setting, &app.sound_catalog);
     value.as_f64().map_or_else(
         || {
             value.as_bool().map_or_else(
@@ -753,6 +905,7 @@ const fn essential(id: ObjectId, index: usize) -> bool {
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::FloorRegion(_)
         | ObjectId::Door(_)
         | ObjectId::Trigger(_)
@@ -786,6 +939,7 @@ const fn transform_fields(
     let region = matches!(id, Some(ObjectId::FloorRegion(_)));
     let prop = matches!(id, Some(ObjectId::Prop(_)));
     let circle = matches!(id, Some(ObjectId::Pillar(_)));
+    let directed = matches!(id, Some(ObjectId::WallSegment(_)));
     let [pos_x, pos_y, pos_z] = pose.position;
     let [width, height, depth] = pose.size;
     [
@@ -806,6 +960,8 @@ const fn transform_fields(
             3,
             if prop {
                 "Scale"
+            } else if directed {
+                "Length"
             } else if circle {
                 "Diameter"
             } else {
@@ -816,7 +972,7 @@ const fn transform_fields(
         (4, if ramp { "Rise" } else { "Height" }, height),
         (
             5,
-            if matches!(id, Some(ObjectId::Door(_))) {
+            if directed || matches!(id, Some(ObjectId::Door(_))) {
                 "Thick"
             } else {
                 "Depth"
@@ -825,7 +981,9 @@ const fn transform_fields(
         ),
         (
             6,
-            if ramp {
+            if directed {
+                "Angle"
+            } else if ramp {
                 "Turn"
             } else if matches!(id, Some(ObjectId::Decal(_))) {
                 "Spin"
@@ -843,6 +1001,7 @@ const fn heading(id: ObjectId) -> &'static str {
     match id {
         ObjectId::Room(_) => "Room",
         ObjectId::Wall(_) => "Wall",
+        ObjectId::WallSegment(_) => "Wall / centreline",
         ObjectId::Prop(_) => "Prop / entity",
         ObjectId::Door(_) => "Door / hinge",
         ObjectId::Light(_) => "Light / mount plane",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage one levels-only release ZIP from current, explicitly allowlisted projects.
+"""Check allowlisted project exports or stage a local levels-only archive.
 
 Never builds maps or uploads anything. Runtime assets and applications belong to
 their platform distributions. Every map retains its editable project recovery.
@@ -74,7 +74,7 @@ def check_packaged_climate(archive: zipfile.ZipFile, level: dict, source: Path) 
             raise ValueError(f'{level["id"]}: packaged {field} ground materials differ from authored source')
 
 
-def collect(source: Path, compiler: Path, assets: Path) -> dict:
+def collect(source: Path, editor: Path, assets: Path) -> dict:
     inventory = json.loads((ROOT / 'release/release-projects.json').read_text(encoding='utf8'))
     selected = {row['package'] for row in inventory['projects']}
     if len(selected) != len(inventory['projects']):
@@ -100,7 +100,7 @@ def collect(source: Path, compiler: Path, assets: Path) -> dict:
         if package.is_symlink():
             raise ValueError(f'Refusing redirected map: {package}')
         # The native validator decodes every record and verifies runtime dependencies.
-        validated = subprocess.run([str(compiler), 'validate', str(package), '--asset-root', str(assets), '--json'],
+        validated = subprocess.run([str(editor), 'compile', 'validate', str(package), '--asset-root', str(assets), '--json'],
                                    check=True, text=True, capture_output=True, creationflags=NATIVE_FLAGS)
         report = json.loads(validated.stdout)
         if not report['dependencies_intact']:
@@ -113,37 +113,46 @@ def collect(source: Path, compiler: Path, assets: Path) -> dict:
             check_recoverable_sources(project, index)
             # Compiler-authored manifests and semantics are Deflate records;
             # native validation handles large prepared records (including method 93).
-            variants = {}
+            prepared = {}
             for level in index['levels']:
                 manifest = json.loads(archive.read(level['records']['manifest.json']))
-                qualities = {value['lightmap_quality']: value for value in manifest['variants']}
-                if set(qualities) != {'off', 'full'} or qualities['full'].get('lightmap_failure') or not qualities['full']['entries'].get('lightmaps'):
-                    raise ValueError(f'{name}/{level["id"]}: requires intact Static and Full lighting')
+                world = manifest['world']
+                roles = {entry['name']: entry['role'] for entry in manifest['entries']}
+                capabilities = manifest['required_capabilities']
+                if (manifest['package_format'] != 3 or manifest['id'] != level['id']
+                        or manifest['package_id'] != maintained['id']
+                        or manifest['package_version'] != maintained['package_version']
+                        or not {'geometry', 'props', 'collision', 'navigation'}.issubset(capabilities)
+                        or any(world.get(role) not in level['records'] or roles.get(world[role]) != role
+                               for role in ('mesh', 'props', 'collision', 'navigation'))):
+                    raise ValueError(f'{name}/{level["id"]}: requires an intact prepared world for this release')
                 source_record = next(value for value in maintained['levels'] if value['id'] == level['id'])
                 authored_level = project / source_record['source']
                 check_packaged_climate(archive, level, authored_level)
-                variants[level['id']] = dict(compiler_fingerprint=manifest['compiler_fingerprint'],
-                                            source_sha256=digest(authored_level), qualities=['off', 'full'])
+                prepared[level['id']] = dict(compiler_fingerprint=manifest['compiler_fingerprint'],
+                                             source_sha256=digest(authored_level), world=world,
+                                             required_capabilities=capabilities,
+                                             dependencies=manifest['dependencies'])
         for identity in expected:
             if identity in members:
                 raise ValueError(f'Duplicate release level ID: {identity}')
             members.add(identity)
-        subprocess.run([str(compiler), 'verify-project', str(project), '--package', str(package),
+        subprocess.run([str(editor), 'compile', 'verify-project', str(project), '--package', str(package),
                         '--asset-root', str(assets), '--require-current', '--json'],
                        check=True, text=True, capture_output=True, creationflags=NATIVE_FLAGS)
         records[name] = dict(bytes=package.stat().st_size, sha256=digest(package),
-                             project=maintained['id'], members=variants)
-    return dict(version=inventory['version'], scope='One cross-platform levels-only ZIP; no apps or shared runtime assets.',
+                             project=maintained['id'], members=prepared)
+    return dict(version=inventory['version'], scope='Local project archive with exact recoverable sources.',
                 source_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                 source_worktree_status=subprocess.check_output(['git', 'status', '--porcelain=v1'], cwd=ROOT, text=True).splitlines(),
-                compiler_sha256=digest(compiler), catalog_sha256=digest(assets / 'catalog.json'),
-                excluded=inventory['excluded'], member_count=len(members), variant_count=2 * len(members), packages=records)
+                editor_sha256=digest(editor), catalog_sha256=digest(assets / 'catalog.json'),
+                excluded=inventory['excluded'], member_count=len(members), packages=records)
 
 
-def package_levels(source: Path, output: Path, compiler: Path, assets: Path) -> dict:
+def package_levels(source: Path, output: Path, editor: Path, assets: Path) -> dict:
     if output.exists() or output.is_symlink():
         raise ValueError(f'Output already exists; preserve it and choose a new path: {output}')
-    receipt = collect(source, compiler, assets)
+    receipt = collect(source, editor, assets)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.places-levels-', dir=output.parent) as temporary:
         staged = Path(temporary) / 'levels.zip'
@@ -159,7 +168,7 @@ def package_levels(source: Path, output: Path, compiler: Path, assets: Path) -> 
                 'levels directory shown by places --paths. Keep shared runtime assets\n'
                 'with the application. Do not extract the individual .placesmap archives.\n'
                 'Each package contains recoverable editable project sources; use\n'
-                'places-map-compiler import-project <package> --out <new-project-folder>.\n'
+                'places-editor compile import-project <package> --out <new-project-folder>.\n'
                 'Archived projects and developer fixtures are excluded.\n'
                 'This archive contains no application binaries.\n')
         # A hard-link publication is atomic and refuses a concurrent existing file.
@@ -172,16 +181,17 @@ def main() -> int:
     parser.add_argument('maps', type=Path)
     parser.add_argument('output', nargs='?', type=Path)
     parser.add_argument('--check-only', action='store_true', help='Verify prepared levels without creating a ZIP')
-    parser.add_argument('--compiler', type=Path, default=ROOT / ('target/release/places-map-compiler.exe' if os.name == 'nt' else 'target/release/places-map-compiler'))
+    parser.add_argument('--editor', type=Path, default=ROOT / 'target/release' / (
+        'places-editor.exe' if os.name == 'nt' else 'places-editor'))
     parser.add_argument('--asset-root', type=Path, default=ROOT / 'assets')
     args = parser.parse_args()
     if args.check_only and args.output is not None:
         parser.error('--check-only does not take an output path')
     if not args.check_only and args.output is None:
         parser.error('supply an output ZIP path or --check-only')
-    source, compiler, assets = (path.resolve() for path in (args.maps, args.compiler, args.asset_root))
-    receipt = collect(source, compiler, assets) if args.check_only else package_levels(
-        source, args.output.absolute(), compiler, assets)
+    source, editor, assets = (path.resolve(strict=True) for path in (args.maps, args.editor, args.asset_root))
+    receipt = collect(source, editor, assets) if args.check_only else package_levels(
+        source, args.output.absolute(), editor, assets)
     print(json.dumps(receipt, indent=2))
     return 0
 

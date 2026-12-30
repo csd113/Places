@@ -5,6 +5,8 @@ use super::{
     BaseboardDef, BaseboardUvProjection, LevelDef, LevelSurfaces, TrimDef, TrimPlacement, WallAxis,
     WallDef,
 };
+mod carrier;
+pub use carrier::{Carrier, Face};
 
 /// Run overlap under which two collinear runs do not suppress each other.
 pub const BASEBOARD_OVERLAP_M: f32 = 1.0e-3;
@@ -193,27 +195,22 @@ fn plan_arcs(level: &LevelDef, surfaces: &LevelSurfaces<'_>, out: &mut Plan) {
 }
 
 fn plan_walls(level: &LevelDef, surfaces: &LevelSurfaces<'_>, out: &mut Plan) {
-    for (index, wall) in level.walls.iter().enumerate() {
-        let Some(trim) = &wall.trim else { continue };
-        let owner = format!("Wall {}", index.saturating_add(1));
+    for (index, wall) in Carrier::all(level).enumerate() {
+        let Some(trim) = wall.trim() else { continue };
+        let owner = match wall {
+            Carrier::Axis(_) => format!("Wall {}", index.saturating_add(1)),
+            Carrier::Directed(_) => format!(
+                "Wall segment {}",
+                index.saturating_sub(level.walls.len()).saturating_add(1)
+            ),
+        };
         if !valid(trim, &owner, &mut out.issues) || trim.placement == TrimPlacement::None {
             continue;
         }
-        let (x, z) = wall.min_corner();
-        let (right, far) = (x + wall.width.abs(), z + wall.depth.abs());
-        let faces = match wall.axis() {
-            WallAxis::X => [
-                ("south", (x, far), (right, far)),
-                ("north", (right, z), (x, z)),
-            ],
-            WallAxis::Z => [
-                ("east", (right, far), (right, z)),
-                ("west", (x, z), (x, far)),
-            ],
-        };
+        let Some(faces) = wall.faces() else { continue };
         let mut visible = false;
-        for (name, start, end) in faces {
-            visible |= wall_face(level, surfaces, out, wall, trim, &owner, (name, start, end));
+        for face in faces {
+            visible |= wall_face(level, surfaces, out, wall, trim, &owner, face);
         }
         if !visible {
             out.issues.push(format!(
@@ -227,68 +224,58 @@ fn wall_face(
     level: &LevelDef,
     surfaces: &LevelSurfaces<'_>,
     out: &mut Plan,
-    wall: &WallDef,
+    wall: Carrier<'_>,
     trim: &TrimDef,
     owner: &str,
-    (name, start, end): (&str, (f32, f32), (f32, f32)),
+    face: Face,
 ) -> bool {
-    let material = wall
-        .face_ref(name)
-        .map_or(level.defaults.wall.as_str(), |r| r.id);
-    let probe = board(trim, start, end, wall.y, material);
-    let samples: Vec<_> = surface_fractions(level, &probe)
+    let name = face.name;
+    let material = wall.material(name, &level.defaults.wall);
+    let probe = board(trim, face.start, face.end, wall.base(), material);
+    let distance = trim.thickness + 0.001;
+    let samples: Vec<_> = surface_fractions(level, &probe, distance)
         .into_iter()
         .map(|fraction| {
-            let (px, pz) = probe.point_at(fraction, trim.thickness + 0.001);
-            (
-                surfaces.wall_floor_y_at(wall, px, pz),
-                surfaces.wall_room_at(wall, px, pz).map_or_else(
-                    || surfaces.ceiling_y_at(px, pz),
-                    |room| room.ceiling_y_at(px, pz),
-                ),
-            )
+            let (px, pz) = probe.point_at(fraction, distance);
+            let room = wall.room_at(surfaces, px, pz)?;
+            Some((
+                room.floor_y + surfaces.walkable_offset_in(room, px, pz),
+                room.ceiling_y_at(px, pz),
+                room.ceiling.is_flat(),
+            ))
         })
         .collect();
-    if samples.iter().all(|(floor, _)| floor.is_none()) {
+    if samples.iter().all(Option::is_none) {
         return false;
     }
 
-    let Some((Some(floor), ceiling)) = samples.first().copied() else {
+    let Some((floor, ceiling, _)) = samples.first().copied().flatten() else {
         out.issues.push(format!(
             "{owner} {name} trim: incomplete floor support; split the wall at the surface boundary"
         ));
         return false;
     };
-    let top = wall.height.map_or(ceiling, |height| wall.y + height);
+    let top = wall.height().map_or(ceiling, |height| wall.base() + height);
     let bottom_requested = matches!(trim.placement, TrimPlacement::Bottom | TrimPlacement::Both);
     let top_requested = matches!(trim.placement, TrimPlacement::Top | TrimPlacement::Both);
-    if top_requested
-        && surface_fractions(level, &probe)
-            .into_iter()
-            .any(|fraction| {
-                let (px, pz) = probe.point_at(fraction, trim.thickness + 0.001);
-                surfaces
-                    .wall_room_at(wall, px, pz)
-                    .is_some_and(|room| !room.ceiling.is_flat())
-            })
-    {
+    if top_requested && samples.iter().flatten().any(|(_, _, flat)| !flat) {
         out.issues.push(format!("{owner} {name} trim: ceiling trim requires a flat closed ceiling; keep bottom trim or split the wall"));
         return false;
     }
-    if samples.iter().any(|(sample_floor, sample_ceiling)| {
-        sample_floor.is_none()
-            || (bottom_requested
-                && sample_floor.is_some_and(|value| {
-                    (value - wall.y).abs() > FIT_EPS || (value - floor).abs() > FIT_EPS
-                }))
-            || (top_requested
-                && (!sample_ceiling.is_finite() || (*sample_ceiling - top).abs() > FIT_EPS))
+    if samples.iter().any(|sample| {
+        sample.is_none_or(|(sample_floor, sample_ceiling, _)| {
+            (bottom_requested
+                && ((sample_floor - wall.base()).abs() > FIT_EPS
+                    || (sample_floor - floor).abs() > FIT_EPS))
+                || (top_requested
+                    && (!sample_ceiling.is_finite() || (sample_ceiling - top).abs() > FIT_EPS))
+        })
     }) {
         out.issues.push(format!("{owner} {name} trim: wall must meet one flat floor/ceiling exactly; split at steps, slopes or open ceilings"));
         return false;
     }
-    let band_top = surfaces.wall_band_top(wall, top);
-    if band_top - wall.y
+    let band_top = wall.band_top(surfaces, top);
+    if band_top - wall.base()
         <= trim.height
             * if trim.placement == TrimPlacement::Both {
                 2.0
@@ -301,14 +288,8 @@ fn wall_face(
         ));
         return false;
     }
-    for base in band_bases(trim, wall.y, band_top) {
-        let forward = match wall.axis() {
-            WallAxis::X => end.0 > start.0,
-            WallAxis::Z => end.1 > start.1,
-        };
-        for (low, high) in
-            baseboard_segments_at(wall, probe.length, forward, base, base + trim.height)
-        {
+    for base in band_bases(trim, wall.base(), band_top) {
+        for (low, high) in wall.spans(face, base, base + trim.height) {
             let a = probe.point_at(low / probe.length, 0.0);
             let b = probe.point_at(high / probe.length, 0.0);
             let mut run = board(trim, a, b, base, material);
@@ -441,8 +422,11 @@ fn check_perimeter(
     }
 }
 
-fn surface_fractions(level: &LevelDef, run: &BaseboardDef) -> Vec<f32> {
+fn surface_fractions(level: &LevelDef, run: &BaseboardDef, across: f32) -> Vec<f32> {
     let (dx, dz) = run.direction();
+    // An oblique face crosses a room boundary at a different fraction on
+    // the probe line than on the back edge of the board.
+    let (probe_x, probe_z) = run.point_at(0.0, across);
     let mut cuts = vec![0.0, 1.0];
     for (x0, x1, z0, z1) in level
         .rooms
@@ -467,7 +451,7 @@ fn surface_fractions(level: &LevelDef, run: &BaseboardDef) -> Vec<f32> {
                 .map(crate::engine::level::StairDef::bounds),
         )
     {
-        for (edges, direction, origin) in [([x0, x1], dx, run.x), ([z0, z1], dz, run.z)] {
+        for (edges, direction, origin) in [([x0, x1], dx, probe_x), ([z0, z1], dz, probe_z)] {
             if direction.abs() < 0.00001 {
                 continue;
             }

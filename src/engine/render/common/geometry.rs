@@ -22,6 +22,8 @@ use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice, constructio
 use crate::engine::lighting::FixturePlacement;
 use crate::engine::spatial::SpatialBuckets;
 
+mod segment;
+
 /// Directional shade multiplier applied to the top of a wall face.
 pub const WALL_TOP_GRADIENT: f32 = 1.05;
 /// Directional shade multiplier applied to the bottom of a wall face.
@@ -150,10 +152,7 @@ fn emit_floors(
         if !room_is_tessellatable(room) {
             continue;
         }
-        let base_material = room
-            .floor_ref()
-            .unwrap_or_else(|| context.level.defaults.floor_ref());
-        let base_key = context.materials.key(MaterialSlot::Floor, base_material);
+        let base_material = room.floor_ref(&context.level.defaults);
         let room_patches = context.surfaces.patches_for_room(room);
         let belts: Vec<_> = lanes
             .iter()
@@ -175,7 +174,7 @@ fn emit_floors(
             let (floor_surfaces, labels) = floor_surfaces(
                 &grid,
                 context.surfaces,
-                base_key,
+                base_material,
                 &room_patches,
                 context.materials,
                 &super::FloorPlates {
@@ -235,8 +234,7 @@ fn emit_ceilings(
         }
         let ceiling_key = context.materials.key(
             MaterialSlot::Ceiling,
-            room.ceiling_ref()
-                .unwrap_or_else(|| context.level.defaults.ceiling_ref()),
+            room.ceiling_ref(&context.level.defaults),
         );
         // Cut the merged planes against the actual wall prisms below.
         // Crossing every wall X with every wall Z builds a dense lattice
@@ -291,6 +289,8 @@ fn emit_walls(
         emit_wall_unit(context, buckets, scratch, unit);
         tops.add(scratch);
     }
+    segment::emit(context, buckets, scratch, &mut tops);
+    tops.finish();
     tops
 }
 

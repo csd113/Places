@@ -21,6 +21,7 @@ pub use json::check_editable_source;
 pub use path::ProjectPath;
 
 pub const MANIFEST_NAME: &str = "places.project.json";
+pub(crate) const PENDING_EDITOR_SAVE: &str = ".places-editor-save.json";
 pub const PROJECT_SCHEMA: &str = "places-project";
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 262_144;

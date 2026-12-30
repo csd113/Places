@@ -79,6 +79,7 @@ impl StockBox {
             min_z,
             max_z,
             step_up: 0.0,
+            oriented: None,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Versioned newline-delimited JSON for editor/compiler subprocesses.
+//! Versioned newline-delimited JSON for terminal clients.
 //!
 //! Stdout contains only events; diagnostics stay on stderr. Stdin accepts one
 //! `{"command":"cancel"}` line. Closing stdin also requests safe cancellation.
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::job::{self, Operation};
 use super::progress::{Failure, Session, Snapshot};
 use super::{BuildReport, BuildRequest};
 
@@ -89,10 +90,7 @@ pub(super) fn emit(event: &Event) -> Result<(), String> {
         .map_err(|error| format!("could not flush compiler event: {error}"))
 }
 
-pub(super) fn build(
-    request: &BuildRequest,
-    operation: impl FnOnce() -> Result<BuildReport, String> + Send,
-) -> Result<BuildReport, Failure> {
+pub(super) fn build(request: &BuildRequest, operation: Operation) -> Result<BuildReport, Failure> {
     emit(&Event::Started {
         protocol: PROTOCOL,
         source: request.source.display().to_string(),
@@ -127,13 +125,13 @@ pub(super) fn build(
         })
         .map_err(|error| Failure::Failed(format!("could not start compiler control: {error}")))?;
     std::thread::scope(|scope| {
-        let build = scope.spawn(operation);
+        let build = scope.spawn(|| job::execute(request, operation, session.context()));
         let mut stream_error = None;
         while !build.is_finished() {
-            if let Some(snapshot) = session.snapshot() {
+            if let Some(snapshot) = session.context().snapshot() {
                 let progress = Progress::from(snapshot);
                 if let Err(error) = emit(&Event::Progress(progress)) {
-                    session.cancel();
+                    session.context().cancel();
                     stream_error = Some(error);
                     break;
                 }
@@ -150,6 +148,6 @@ pub(super) fn build(
         if let Some(error) = stream_error {
             return Err(Failure::Failed(error));
         }
-        session.classify(completed)
+        completed
     })
 }

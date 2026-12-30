@@ -360,6 +360,28 @@ fn clearance(doc: &Document, placement: &Placement) -> Result<(), String> {
             }
         }
     }
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        let Some(frame) = wall.frame() else { continue };
+        for part in surfaces.segment_slices(wall) {
+            let solid = crate::engine::collision::WallAabb::segment(frame, &part);
+            if sections.iter().any(|&(low, high)| {
+                let origin = def.point(low.x, 0.0, f32::midpoint(low.z, high.z));
+                let (sin, cos) = def.rotation_degrees.to_radians().sin_cos();
+                let cabin = crate::engine::collision::UprightRect {
+                    start: glam::Vec2::new(origin.x, origin.z),
+                    tangent: glam::Vec2::new(cos, -sin),
+                    length: high.x - low.x,
+                    half_thickness: (high.z - low.z) * 0.5,
+                };
+                solid.overlaps_box(&cabin.solid(low.y + EPSILON, high.y - EPSILON))
+            }) {
+                return Err(format!(
+                    "Wall segment {} intersects the elevator cabin. Move the run or widen the shaft.",
+                    index.saturating_add(1)
+                ));
+            }
+        }
+    }
     check_other_hosts(doc, placement, &def, &sections)?;
 
     Ok(())

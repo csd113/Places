@@ -1,7 +1,7 @@
 //! Deterministic construction attachments, shared by rendering, collision and Safety.
 use super::{
-    ArchitectureBox, GuardrailDef, LevelDef, LevelSurfaces, MaterialRef, OpeningFacet,
-    OpeningShape, RoomDef, WallAxis, WallDef, WallOpeningDef,
+    ArchitectureBox, GuardrailDef, LevelDef, LevelDefaults, LevelSurfaces, MaterialRef,
+    OpeningFacet, OpeningShape, RoomDef, WallAxis, WallDef, WallOpeningDef,
 };
 use crate::engine::collision::{CROUCH_HEIGHT, PLAYER_HEIGHT, PLAYER_RADIUS};
 use serde::{Deserialize, Serialize};
@@ -96,20 +96,30 @@ fn wall_piece<'a>(
 }
 
 pub fn wall_pieces(wall: &WallDef) -> Vec<Piece<'_>> {
+    wall_attachments(wall, wall.material_ref())
+}
+
+/// Resolve the carrier finish before applying the opening's material choices.
+/// Explicit linings, frames, sills and trim keep their own material defaults.
+pub fn resolved_wall_pieces<'a>(wall: &'a WallDef, defaults: &'a LevelDefaults) -> Vec<Piece<'a>> {
+    wall_attachments(wall, Some(wall.resolved_body(defaults.wall_ref())))
+}
+
+fn wall_attachments<'a>(wall: &'a WallDef, body: Option<MaterialRef<'a>>) -> Vec<Piece<'a>> {
     let mut result = Vec::new();
     for opening in &wall.openings {
         let [a, b] = [opening.offset, opening.end()];
         let [bottom, top] = [opening.bottom(wall.y), opening.top(wall.y)];
         let thickness = wall.thickness();
         if let Some(recess) = &opening.recess {
-            result.extend(recess_pieces(wall, opening, recess));
+            result.extend(recess_pieces(wall, opening, recess, body));
         }
         if let Some(frame) = &opening.surround {
             let w = frame.width;
             let window = opening.kind == "window";
             let axis = wall.axis();
             let jamb = |positive| window.then_some(WindowFace::Jamb { axis, positive });
-            let mat = material(frame.material.as_ref()).or_else(|| wall.material_ref());
+            let mat = material(frame.material.as_ref()).or(body);
             let faces: &[bool] = opening.recess.as_ref().map_or(&[false, true], |r| {
                 if r.positive_face { &[true] } else { &[false] }
             });
@@ -178,6 +188,7 @@ fn recess_pieces<'a>(
     wall: &'a WallDef,
     opening: &WallOpeningDef,
     recess: &'a RecessDef,
+    body: Option<MaterialRef<'a>>,
 ) -> Vec<Piece<'a>> {
     let mut result = Vec::new();
     let [a, b] = [opening.offset, opening.end()];
@@ -202,15 +213,12 @@ fn recess_pieces<'a>(
         )
     };
     for (across, mat) in [
-        (
-            back,
-            material(recess.back_material.as_ref()).or_else(|| wall.material_ref()),
-        ),
-        (bulk, wall.material_ref()),
+        (back, material(recess.back_material.as_ref()).or(body)),
+        (bulk, body),
     ] {
         result.extend(wall_piece(wall, [a, b], [bottom, top], across, mat));
     }
-    let side = material(recess.side_material.as_ref()).or_else(|| wall.material_ref());
+    let side = material(recess.side_material.as_ref()).or(body);
     for (along, vertical) in [
         ([a, a + lining], [bottom, top]),
         ([b - lining, b], [bottom, top]),
@@ -329,7 +337,11 @@ pub fn mesh_pieces(level: &LevelDef) -> Vec<Piece<'_>> {
 }
 
 fn construction_pieces(level: &LevelDef, faceted: bool) -> Vec<Piece<'_>> {
-    let mut pieces: Vec<_> = level.walls.iter().flat_map(wall_pieces).collect();
+    let mut pieces: Vec<_> = level
+        .walls
+        .iter()
+        .flat_map(|wall| resolved_wall_pieces(wall, &level.defaults))
+        .collect();
     for room in &level.rooms {
         for tunnel in &room.tunnels {
             pieces.extend(tunnel.shell(room, faceted));
@@ -340,33 +352,31 @@ fn construction_pieces(level: &LevelDef, faceted: bool) -> Vec<Piece<'_>> {
 
 /// The actual backing slabs as ordinary wall carriers for the existing fitted
 /// fixture operation. These are derived views, never serialized child objects.
-pub fn recess_mount_carriers(level: &LevelDef) -> Vec<WallDef> {
+pub fn recess_mount_carriers(wall: &WallDef) -> Vec<WallDef> {
     let mut result = Vec::new();
-    for wall in &level.walls {
-        for opening in &wall.openings {
-            let Some(recess) = &opening.recess else {
-                continue;
-            };
-            let mut isolated = wall.clone();
-            isolated.openings = vec![opening.clone()];
-            let Some(bounds) = wall_pieces(&isolated).first().map(|p| p.bounds) else {
-                continue;
-            };
-            let mut carrier = wall.clone();
-            carrier.x = bounds.min[0];
-            carrier.y = bounds.min[1];
-            carrier.z = bounds.min[2];
-            carrier.width = bounds.max[0] - bounds.min[0];
-            carrier.depth = bounds.max[2] - bounds.min[2];
-            carrier.height = Some(bounds.max[1] - bounds.min[1]);
-            carrier.openings.clear();
-            carrier.trim = None;
-            carrier.material = recess
-                .back_material
-                .clone()
-                .or_else(|| wall.material.clone());
-            result.push(carrier);
-        }
+    for opening in &wall.openings {
+        let Some(recess) = &opening.recess else {
+            continue;
+        };
+        let mut isolated = wall.clone();
+        isolated.openings = vec![opening.clone()];
+        let Some(bounds) = wall_pieces(&isolated).first().map(|p| p.bounds) else {
+            continue;
+        };
+        let mut carrier = wall.clone();
+        carrier.x = bounds.min[0];
+        carrier.y = bounds.min[1];
+        carrier.z = bounds.min[2];
+        carrier.width = bounds.max[0] - bounds.min[0];
+        carrier.depth = bounds.max[2] - bounds.min[2];
+        carrier.height = Some(bounds.max[1] - bounds.min[1]);
+        carrier.openings.clear();
+        carrier.trim = None;
+        carrier.material = recess
+            .back_material
+            .clone()
+            .or_else(|| wall.material.clone());
+        result.push(carrier);
     }
     result
 }
@@ -880,6 +890,25 @@ fn overlaps(a: ArchitectureBox, b: ArchitectureBox) -> bool {
         && a.max[2] > b.min[2] + 0.0001
 }
 
+fn overlaps_solid(piece: ArchitectureBox, solid: &crate::engine::collision::WallAabb) -> bool {
+    let bounds = ArchitectureBox {
+        min: [solid.min_x, solid.min_y, solid.min_z],
+        max: [solid.max_x, solid.max_y, solid.max_z],
+    };
+    if !overlaps(piece, bounds) {
+        return false;
+    }
+    if solid.oriented.is_none() {
+        return true;
+    }
+    // Apply the same contact allowance to a true segment crossing.
+    let inset = ArchitectureBox {
+        min: piece.min.map(|v| v + 0.0001),
+        max: piece.max.map(|v| v - 0.0001),
+    };
+    solid.overlaps_box(&inset.to_wall_aabb())
+}
+
 fn validate_tunnel(level: &LevelDef, room: &RoomDef, tunnel: &TunnelDef) -> Result<(), String> {
     validate_tunnel_profile(tunnel)?;
     let dx = (tunnel.end[0] - tunnel.start[0]).abs();
@@ -925,11 +954,7 @@ fn validate_tunnel(level: &LevelDef, room: &RoomDef, tunnel: &TunnelDef) -> Resu
         other.tunnels.clear();
     }
     for collider in obstacle_level.collision_aabbs() {
-        let solid = ArchitectureBox {
-            min: [collider.min_x, collider.min_y, collider.min_z],
-            max: [collider.max_x, collider.max_y, collider.max_z],
-        };
-        if overlaps(envelope, solid) {
+        if overlaps_solid(envelope, &collider) {
             return Err("route or landing intersects existing collision; move the endpoints or obstacle explicitly".into());
         }
     }
@@ -1165,16 +1190,9 @@ fn validate_path_fit(
     obstacles.guardrails.clear();
     let colliders = obstacles.collision_aabbs();
     if rail_collision(rail, level).iter().any(|piece| {
-        colliders.iter().any(|c| {
-            c.max_y > piece.min[1] + 0.21
-                && overlaps(
-                    *piece,
-                    ArchitectureBox {
-                        min: [c.min_x, c.min_y, c.min_z],
-                        max: [c.max_x, c.max_y, c.max_z],
-                    },
-                )
-        })
+        colliders
+            .iter()
+            .any(|c| c.max_y > piece.min[1] + 0.21 && overlaps_solid(*piece, c))
     }) {
         return Err("Railing path intersects existing collision; move its path clear of walls, props and passage shells".into());
     }

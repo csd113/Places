@@ -1,4 +1,5 @@
-//! Test the unsaved scene in the editor. Temporary poses never enter the document.
+//! Player Start and Play Here share support and clearance checks. Only the
+//! explicit Start command writes authored coordinates.
 use super::{
     App,
     ui::{self, Action, Hit, Paint},
@@ -7,42 +8,139 @@ use crate::game::{CollisionWorld, Game, play_spawn::Pose};
 
 pub(super) const TEST_STOPPED_PREFIX: &str = "Test stopped: ";
 
+use crate::engine::{assets::AssetCatalog, collision::STEP_EPS, level::LevelDef};
+use glam::Vec3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FloorTarget {
+    Test,
+    Start,
+}
+
+fn standing_world(mut level: LevelDef, catalog: &AssetCatalog) -> (Game, Vec3) {
+    crate::map_compiler::prepare_level(&mut level, catalog, None);
+    // Before native item preparation, conservatively reserve authored movable bounds.
+    for prop in &mut level.props {
+        if prop.is_physics_movable() {
+            prop.physics = None;
+            prop.solid = true;
+        }
+    }
+    let eye = crate::game::spawn_position(&level);
+    (
+        Game::new(
+            eye,
+            level.spawn.yaw_degrees.to_radians(),
+            CollisionWorld::from_level(&level),
+        ),
+        eye,
+    )
+}
+
+impl super::Document {
+    pub(super) fn apply_player_start(
+        &mut self,
+        raw: serde_json::Value,
+        catalog: &AssetCatalog,
+        picked: Option<Vec3>,
+    ) -> Result<(), String> {
+        let edit = self.prepare_candidate(raw)?;
+        let level = edit.level();
+        let (world, eye) = standing_world(level.clone(), catalog);
+        let feet = Vec3::new(eye.x, eye.y - crate::game::EYE_HEIGHT, eye.z);
+        if picked.is_some_and(|hit| (feet.y - hit.y).abs() > STEP_EPS) {
+            return Err(
+                "This X and Z resolve to another floor. Pick a clear point on the resolved storey."
+                    .into(),
+            );
+        }
+        let pose = world
+            .play_pose_on_floor(feet, level.spawn.yaw_degrees.to_radians(), 0.0)
+            .map_err(|problem| problem.replace("Play here:", "Player Start:"))?;
+        if (pose.eye.y - eye.y).abs() > STEP_EPS || !world.standing_floor_supports(feet) {
+            return Err("Player Start needs level support under the entire standing body.".into());
+        }
+        self.commit_candidate(edit)
+    }
+}
+
 impl App {
     fn play_world(&self) -> Result<Game, String> {
-        let mut level = self
+        let level = self
             .document
             .as_ref()
             .ok_or("Open a project first")?
             .level()
             .clone();
-        crate::map_compiler::prepare_level(&mut level, &self.catalog, None);
-        // Before native item preparation, conservatively reserve authored movable props' bounds.
-        for prop in &mut level.props {
-            if prop.is_physics_movable() {
-                prop.physics = None;
-                prop.solid = true;
-            }
-        }
-        Ok(Game::new(
-            crate::game::spawn_position(&level),
-            level.spawn.yaw_degrees.to_radians(),
-            CollisionWorld::from_level(&level),
-        ))
+        Ok(standing_world(level, &self.catalog).0)
     }
+
+    pub(super) fn aim_player_start(&mut self) -> Result<(), String> {
+        let camera = self.viewport.play_camera()?;
+        self.set_player_start(None, camera.yaw)
+    }
+
+    fn set_player_start(&mut self, picked: Option<Vec3>, yaw: f32) -> Result<(), String> {
+        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        let mut raw = doc.raw().clone();
+        let spawn = raw
+            .get_mut("spawn")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("This level has no player start.")?;
+        if let Some(hit) = picked {
+            drop(spawn.insert("x".into(), hit.x.into()));
+            drop(spawn.insert("z".into(), hit.z.into()));
+        }
+        let degrees = yaw.to_degrees().rem_euclid(360.0);
+        drop(spawn.insert("yaw_degrees".into(), degrees.into()));
+        doc.apply_player_start(raw, &self.catalog, picked)?;
+        self.play_floor_pick = None;
+        self.changed();
+        self.status =
+            format!("Player Start  /  clear, facing {degrees:.1} deg. Use Test Map to try it.");
+        Ok(())
+    }
+
     pub(super) fn play_camera(&mut self) -> Result<(), String> {
-        self.play_floor_pick = false;
+        self.play_floor_pick = None;
         let pose = self
             .play_world()?
             .validate_play_pose(self.viewport.play_camera()?)?;
         self.start_play(Some(pose))
     }
     pub(super) fn play_floor_click(&mut self, point: [f32; 2]) -> Result<(), String> {
-        let floor = self.viewport.play_floor(point)?;
         let camera = self.viewport.play_camera()?;
+        if self.play_floor_pick == Some(FloorTarget::Start) {
+            let mut floor = self
+                .viewport
+                .pick_walkable_floor(point)
+                .map_err(|reason| format!("Player Start: {reason}"))?;
+            if self.view.snap {
+                floor.x = (floor.x / self.step).round() * self.step;
+                floor.z = (floor.z / self.step).round() * self.step;
+                let level = self
+                    .document
+                    .as_ref()
+                    .ok_or("Open a project first.")?
+                    .level();
+                let surfaces = crate::engine::level::LevelSurfaces::new(level);
+                let snapped = surfaces.floor_near(floor.x, floor.z, floor.y).ok_or(
+                    "The snapped start is unsupported. Move into the room or turn Snap off.",
+                )?;
+                if (snapped - floor.y).abs() > crate::engine::collision::PLAYER_STEP_HEIGHT {
+                    return Err(
+                        "The snap point is on another storey. Move inward or turn Snap off.".into(),
+                    );
+                }
+                floor.y = snapped;
+            }
+            return self.set_player_start(Some(floor), camera.yaw);
+        }
+        let floor = self.viewport.play_floor(point)?;
         let pose = self
             .play_world()?
             .play_pose_on_floor(floor, camera.yaw, camera.pitch)?;
-        self.play_floor_pick = false;
+        self.play_floor_pick = None;
         self.start_play(Some(pose))
     }
     pub(super) fn start_play(&mut self, pose: Option<Pose>) -> Result<(), String> {
@@ -56,7 +154,7 @@ impl App {
         let level = document.level_with_scripts()?;
         self.retire_construction();
         self.translation = None;
-        self.play_floor_pick = false;
+        self.play_floor_pick = None;
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
         self.viewport.start_test(level, pose);
@@ -125,7 +223,26 @@ impl App {
     pub(super) fn runtime_warning(&self) -> Option<&str> {
         self.viewport.runtime_warning()
     }
+    pub(super) fn runtime_dead(&self) -> bool {
+        self.viewport
+            .runtime_health()
+            .is_some_and(|(health, settings)| settings.enabled && health.is_dead())
+    }
     pub(super) fn runtime_status(&self) -> Option<&str> {
+        if self.runtime_active() {
+            if self.runtime_dead() {
+                return Some("Health depleted. Press Esc to return to editing.");
+            }
+            if self.viewport.runtime_cinematic() {
+                return Some("Cinematic playing. Movement paused.");
+            }
+            return Some(
+                self.viewport
+                    .runtime_status()
+                    .filter(|status| !status.is_empty())
+                    .unwrap_or("Test Map active. F1 for a hint. Esc to return."),
+            );
+        }
         self.viewport.runtime_status()
     }
     pub(super) fn stop_runtime(&mut self) {
@@ -150,6 +267,7 @@ impl App {
             self.stop_runtime();
             self.status = format!("{TEST_STOPPED_PREFIX}{error}");
             self.script_feedback.clone_from(&self.status);
+            self.script_status = super::scripting::CheckStatus::Error;
         }
     }
     #[expect(

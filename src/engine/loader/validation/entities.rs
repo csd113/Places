@@ -1227,6 +1227,92 @@ fn authored_bindings(level: &LevelDef) -> Vec<AuthoredBindings<'_>> {
     records
 }
 
+/// Capability filters for explicit targets. The same validated instance
+/// namespace drives the chooser and admission, including implicit IDs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BindingRole {
+    Any,
+    Door,
+    Switch,
+    Light,
+    Sound,
+    Timer,
+    Node,
+    Volume,
+    Interaction,
+    Label,
+    State,
+    Animation,
+    Agent,
+    Carry,
+    Template,
+    Material,
+    Pins,
+}
+
+pub struct BindingTarget {
+    roles: Vec<BindingRole>,
+    pub(crate) states: Vec<String>,
+}
+
+impl BindingTarget {
+    pub(crate) fn allows(&self, role: BindingRole) -> bool {
+        self.roles.contains(&role)
+    }
+}
+
+pub fn binding_targets(
+    level: &LevelDef,
+) -> Result<std::collections::BTreeMap<String, BindingTarget>, String> {
+    let index = validate_instance_ids(level)?;
+    // Match facts_of when a template and a live object share an identifier.
+    // BTreeMap collection keeps the last value for a duplicate key.
+    Ok(index
+        .spawn_templates
+        .into_iter()
+        .chain(index.entities)
+        .map(|(id, facts)| {
+            use BindingRole as Role;
+            let light = facts.light_capable() && facts.light_switchable;
+            let roles = [
+                (Role::Any, true),
+                (Role::Door, facts.is_door),
+                (Role::Light, light),
+                (Role::Switch, light || facts.is_door),
+                (Role::Sound, facts.has_audio),
+                (Role::Timer, facts.is_timer),
+                (Role::Node, facts.logic.is_some()),
+                (Role::Volume, facts.is_volume),
+                (
+                    Role::Interaction,
+                    facts.has_interactable && facts.interactable_enabled,
+                ),
+                (Role::Label, facts.is_prop && facts.has_interactable),
+                (
+                    Role::State,
+                    facts.logic.is_none()
+                        && (!facts.state_names.is_empty() || facts.is_timer || facts.is_volume),
+                ),
+                (Role::Animation, facts.has_animation),
+                (Role::Agent, facts.has_ai),
+                (Role::Carry, facts.has_carry),
+                (Role::Template, facts.is_spawn_template),
+                (
+                    Role::Material,
+                    facts.is_spawn_template && facts.has_material,
+                ),
+                (Role::Pins, facts.state_names.contains("miniatures")),
+            ]
+            .into_iter()
+            .filter_map(|(role, enabled)| enabled.then_some(role))
+            .collect();
+            let mut states: Vec<_> = facts.state_names.into_iter().map(str::to_owned).collect();
+            states.sort_unstable();
+            (id, BindingTarget { roles, states })
+        })
+        .collect())
+}
+
 /// Every authored binding, on every record that carries one.
 pub(super) fn validate_bindings(level: &LevelDef, index: &LevelIndex<'_>) -> Result<(), String> {
     for record in authored_bindings(level) {
@@ -1646,7 +1732,7 @@ fn validate_action(
                 || !(0.1..=4.0).contains(scale)
                 || model
                     .as_ref()
-                    .is_some_and(|id| !crate::game::representation::is_eligible(id))
+                    .is_some_and(|id| !crate::engine::representation::is_eligible(id))
             {
                 return Err(
                     "player_form requires an eligible model and finite scale 0.1..=4".into(),
@@ -2242,7 +2328,7 @@ fn record_sequence_owner(
 /// target; a sequence step starts one on the sequence's own owner. The sites
 /// form a bounded fixpoint, so a sequence that starts another with an omitted
 /// target propagates its own owners.
-pub(super) fn collect_sequence_owners(level: &LevelDef) -> HashMap<String, Vec<String>> {
+pub fn collect_sequence_owners(level: &LevelDef) -> HashMap<String, Vec<String>> {
     let mut owners: HashMap<String, Vec<String>> = HashMap::new();
     for sequence in &level.sequences {
         let _owner_slots = owners.entry(sequence.id.trim().to_string()).or_default();
@@ -2924,7 +3010,7 @@ pub(super) fn validate_sound_emitters(level: &LevelDef) -> Result<(), String> {
     Ok(())
 }
 
-fn named_spawn_ids(level: &LevelDef) -> HashSet<&str> {
+pub fn named_spawn_ids(level: &LevelDef) -> HashSet<&str> {
     let mut names = HashSet::new();
     for bindings in level.all_bindings() {
         for action in bindings.iter().flat_map(|binding| &binding.actions) {
@@ -2961,6 +3047,7 @@ fn validate_volume_filter(
     level: &LevelDef,
     filter: &crate::engine::level::TriggerFilterDef,
     level_index: &LevelIndex<'_>,
+    catalog: &mut Option<PropCatalog>,
 ) -> Result<(), String> {
     if let crate::engine::level::TriggerFilterDef::Entity { instance } = filter {
         if !level_index.named_spawns.contains(instance.as_str())
@@ -2984,7 +3071,7 @@ fn validate_volume_filter(
         return Ok(());
     };
     if let Some(asset_id) = asset {
-        validate_filter_asset(context, asset_id, &PropCatalog::load_default())?;
+        validate_filter_asset(context, asset_id, catalog)?;
     }
     if let Some(instance_id) = instance {
         let ids = level.prop_instance_ids();
@@ -3013,9 +3100,13 @@ fn validate_volume_filter(
 fn validate_filter_asset(
     context: &str,
     asset_id: &str,
-    catalog: &PropCatalog,
+    catalog: &mut Option<PropCatalog>,
 ) -> Result<(), String> {
-    if !crate::engine::assets::is_valid_asset_id(asset_id) || !catalog.contains(asset_id) {
+    if !crate::engine::assets::is_valid_asset_id(asset_id)
+        || !catalog
+            .get_or_insert_with(PropCatalog::load_default)
+            .contains(asset_id)
+    {
         return Err(format!(
             "{context} filter names unknown item asset `{asset_id}`"
         ));
@@ -3033,11 +3124,7 @@ pub fn validate_installed_item_filters(level: &LevelDef) -> Result<(), String> {
         } = &volume.filter
         {
             let context = format!("Trigger volume {index} (`{}`)", volume.instance_id(index));
-            validate_filter_asset(
-                &context,
-                asset_id,
-                catalog.get_or_insert_with(PropCatalog::load_default),
-            )?;
+            validate_filter_asset(&context, asset_id, &mut catalog)?;
         }
     }
     Ok(())
@@ -3068,9 +3155,12 @@ pub(super) fn validate_volumes(level: &LevelDef, index: &LevelIndex<'_>) -> Resu
             crate::engine::level::MAX_LEVEL_AREA_TRIGGERS
         ));
     }
+    // Share one lazy lookup within this pass. Commit and save must still
+    // recheck the current installation independently of the draft.
+    let mut catalog = None;
     for (i, volume) in level.volumes.iter().enumerate() {
         let context = format!("Trigger volume {i} (`{}`)", volume.instance_id(i));
-        validate_volume_filter(&context, level, &volume.filter, index)?;
+        validate_volume_filter(&context, level, &volume.filter, index, &mut catalog)?;
         if volume
             .dwell_seconds
             .is_some_and(|s| !s.is_finite() || s <= 0.0 || s > 3600.0)

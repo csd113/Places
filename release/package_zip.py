@@ -1,7 +1,7 @@
 """ZIP views for explicit developer tools, using bounded Rust for method 93.
 
-Legacy reads and all writes retain stdlib behavior. A Zstandard payload read
-creates one temporary exact-record Deflate copy through the map compiler, then
+Stored and Deflate reads and all writes retain stdlib behavior. A Zstandard payload read
+creates one temporary exact-record Deflate copy through places-editor compile, then
 reuses it until close. Accounting still observes original names, sizes and
 compression methods. This is tooling compatibility, not the game's loader or
 a performance measurement of the temporary re-encoding. Close entry streams
@@ -46,8 +46,8 @@ def archive_path_identity(path):
 class PackageZip(zipfile.ZipFile):
     """Preserve original ZIP metadata and bound all method-93 decompression."""
 
-    def __init__(self, file, mode="r", *args, compiler: Path | None = None, **kwargs):
-        self._compiler = compiler
+    def __init__(self, file, mode="r", *args, editor: Path | None = None, **kwargs):
+        self._editor = editor
         self._decoded = None
         self._scratch = None
         self._source = None
@@ -89,10 +89,10 @@ class PackageZip(zipfile.ZipFile):
             return self._decoded
         if not self.filename or not Path(self.filename).is_file():
             raise zipfile.BadZipFile("bounded Zstandard tooling requires a saved package path")
-        executable = "places-map-compiler.exe" if os.name == "nt" else "places-map-compiler"
-        reader = self._compiler or Path(os.environ.get("PLACES_COMPILER", ROOT / "target/release" / executable))
+        executable = "places-editor.exe" if os.name == "nt" else "places-editor"
+        reader = (self._editor or ROOT / "target/release" / executable).absolute()
         if not reader.is_file():
-            raise zipfile.BadZipFile("build places-map-compiler or set PLACES_COMPILER for bounded Zstandard reads")
+            raise zipfile.BadZipFile(f"bounded Zstandard reads require Places Editor at {reader}")
         scratch = tempfile.TemporaryDirectory(prefix="places-package-read-")
         decoded = None
         try:
@@ -100,7 +100,7 @@ class PackageZip(zipfile.ZipFile):
             source = Path(self.filename).resolve()
             if self._source is not None and archive_path_identity(source) != self._identity:
                 raise zipfile.BadZipFile("package path changed since opening the archive")
-            result = subprocess.run([str(reader), "--debug", "repack", str(source), str(output), "1"],
+            result = subprocess.run([str(reader), "compile", "--debug", "repack", str(source), str(output), "1"],
                                     capture_output=True, text=True, check=False)
             self.verify_source_identity()
             if self._source is not None and archive_path_identity(source) != self._identity:

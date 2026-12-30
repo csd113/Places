@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Compare every map record, including numeric lighting bytes and probe mips.
+"""Compare every map record, including exact neutral world bytes.
 
-Byte equality is stronger than a numeric tolerance: no geometry, collision,
-navigation, HDR texel, probe coefficient, material reference or mip can change.
-Exceptions are explicit: stage-key upgrades, or compiler input-key upgrades
-with independently verified added texture dependencies. Other metadata differs
-only by failing the comparison.
+Geometry, collision, navigation, prop streams and material references must
+match byte for byte. An explicit exception can allow a compiler fingerprint
+change or independently verified additions to texture dependencies.
 """
 from __future__ import annotations
 
@@ -67,11 +65,10 @@ def compare(before: Path, after: Path, allow_stage_key=False, asset_root=None):
                 continue
             if name == "manifest.json" and (allow_stage_key or asset_root):
                 original, updated = json.loads(manifest_bytes), json.loads(right.read(name))
-                old_key, new_key = original.pop("lighting_fingerprint", None), updated.pop("lighting_fingerprint", None)
+                old_key = original.pop("compiler_fingerprint", None)
+                new_key = updated.pop("compiler_fingerprint", None)
                 if asset_root:
-                    keys = dict(lighting_fingerprint=dict(before=old_key, after=new_key),
-                                compiler_fingerprint=dict(before=original.pop("compiler_fingerprint", None),
-                                                          after=updated.pop("compiler_fingerprint", None)))
+                    keys = dict(compiler_fingerprint=dict(before=old_key, after=new_key))
                     old_dependencies = original.pop("dependencies", [])
                     new_dependencies = updated.pop("dependencies", [])
                     added = [dependency for dependency in new_dependencies if dependency not in old_dependencies]
@@ -103,7 +100,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
-    parser.add_argument("--allow-stage-key", action="store_true")
+    parser.add_argument("--allow-stage-key", action="store_true",
+                        help="allow a change to the compiler fingerprint alone")
     parser.add_argument("--allow-input-keys", type=Path, metavar="ASSET_ROOT",
                         help="allow only revised keys and verified added texture identities")
     parser.add_argument("--out", type=Path)

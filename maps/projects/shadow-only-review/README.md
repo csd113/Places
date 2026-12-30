@@ -23,9 +23,10 @@ Rebuild with direct executables if needed:
 
 ```sh
 cargo build --locked --release --workspace --all-features
-target/release/places-map-compiler export-project maps/projects/shadow-only-review --out /tmp/Shadow-Gallery.placesmap --asset-root assets --workers 8
-PLACES_ASSET_ROOT="$PWD/assets" PLACES_STATE_ROOT=/tmp/places-shadow-review target/release/places --import /tmp/Shadow-Gallery.placesmap
-PLACES_ASSET_ROOT="$PWD/assets" PLACES_STATE_ROOT=/tmp/places-shadow-review PLACES_LEVEL=room_1792320687064 target/release/places
+review=$(mktemp -d) || exit 1
+target/release/places-editor compile export-project maps/projects/shadow-only-review --out "$review/Shadow-Gallery.placesmap" --asset-root assets --workers 8
+PLACES_ASSET_ROOT="$PWD/assets" PLACES_STATE_ROOT="$review/state" target/release/places --import "$review/Shadow-Gallery.placesmap"
+PLACES_ASSET_ROOT="$PWD/assets" PLACES_STATE_ROOT="$review/state" PLACES_LEVEL=room_1792320687064 target/release/places
 ```
 
 The native editor created the room, six walls, five mannequins, fixture and
@@ -37,5 +38,5 @@ bytes after toggle/undo/save, and displays models in Inspect preview; Environmen
 preview and Play apply invisibility. No artwork or accepted game was replaced.
 
 Use the prepared package in the native player to revisit the gallery controls.
-This is explicit desktop validation. Cargo and CI do not bake this map. See
+This is explicit desktop validation. Cargo and CI do not build this map. See
 [stage evidence](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#editor-0120-shadow-only).

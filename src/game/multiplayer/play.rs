@@ -176,6 +176,10 @@ impl Pose {
         self.yaw
     }
 
+    pub(super) const fn pitch(self) -> f32 {
+        self.pitch
+    }
+
     pub(in crate::game) const fn tool(self) -> crate::game::tools::EquippedTool {
         self.tool
     }

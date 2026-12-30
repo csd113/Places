@@ -6,6 +6,7 @@ pub(super) mod horde;
 mod package;
 mod play;
 mod presence;
+pub(super) mod prop_hunt;
 mod protocol;
 pub(super) mod scene;
 mod session;
@@ -143,6 +144,7 @@ pub(super) struct GuestLink {
 }
 
 pub(super) struct LocalMultiplayer {
+    pub(super) hunt: prop_hunt::State,
     pub(super) others: [GuestLink; 2],
     next_connection: u64,
     install_location: Result<crate::engine::package::archive::InstallLocation, String>,
@@ -289,6 +291,7 @@ impl LocalMultiplayer {
         });
         Self {
             install_location,
+            hunt: prop_hunt::State::default(),
             others: [GuestLink::new(1), GuestLink::new(2)],
             next_connection: 0,
             lifecycle: LanLifecycle::Closed,
@@ -345,7 +348,7 @@ impl LocalMultiplayer {
     pub(super) fn poll_host(
         &mut self,
         now: std::time::Instant,
-        horde: bool,
+        seats: usize,
         source: Option<(
             &crate::engine::loader::LevelEntry,
             &crate::engine::package::world::PackageRevision,
@@ -360,13 +363,13 @@ impl LocalMultiplayer {
                 .filter(|link| link.session.is_some())
                 .count(),
         );
-        let (availability, here) = if horde && source.is_some() {
+        let (availability, here) = if seats == 4 && source.is_some() {
             (
                 match occupied {
-                    0 => Availability::HordeOne,
-                    1 => Availability::HordeTwo,
-                    2 => Availability::HordeThree,
-                    _ => Availability::HordeFull,
+                    0 => Availability::FourSeatOne,
+                    1 => Availability::FourSeatTwo,
+                    2 => Availability::FourSeatThree,
+                    _ => Availability::FourSeatFull,
                 },
                 None,
             )
@@ -399,13 +402,12 @@ impl LocalMultiplayer {
                 .next_connection
                 .checked_add(1)
                 .ok_or("Connection identity exhausted")?;
+            if occupied.saturating_add(1) >= seats {
+                return Ok(());
+            }
             let (slot, delivery) = if self.session.is_none() {
                 (&mut self.session, &mut self.world.delivery)
-            } else if let Some(link) = self
-                .others
-                .iter_mut()
-                .find(|link| link.session.is_none() && horde)
-            {
+            } else if let Some(link) = self.others.iter_mut().find(|link| link.session.is_none()) {
                 (&mut link.session, &mut link.delivery)
             } else {
                 return Ok(());

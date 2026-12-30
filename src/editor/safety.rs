@@ -11,7 +11,15 @@ use corrections::Correction;
 pub use corrections::preview_group;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod items;
+mod job;
 mod models;
+pub(super) use job::Worker;
+pub(super) type Job = Worker<(super::document::EditRevision, SafetyReport)>;
+
+pub(super) struct Preview {
+    pub(super) candidate: super::document::PreparedEdit,
+    pub(super) explanation: String,
+}
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -157,12 +165,23 @@ pub fn analyze(level: &LevelDef, raw: &Value) -> SafetyReport {
 #[must_use]
 pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -> SafetyReport {
     if cancel.load(Ordering::Relaxed) {
-        return SafetyReport {
-            findings: Vec::new(),
-            total_findings: 0,
-            omitted_findings: 0,
-            limitations: "Analysis cancelled; no corrections generated.".into(),
-        };
+        return cancelled_review();
+    }
+    review(level, &Arc::new(raw.clone()), cancel)
+}
+
+fn cancelled_review() -> SafetyReport {
+    SafetyReport {
+        findings: Vec::new(),
+        total_findings: 0,
+        omitted_findings: 0,
+        limitations: "Analysis cancelled. No corrections generated.".into(),
+    }
+}
+
+pub(super) fn review(level: &LevelDef, raw: &Arc<Value>, cancel: &AtomicBool) -> SafetyReport {
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled_review();
     }
     if let Some(reason) = complexity_limit(level) {
         return budget_report(&reason);
@@ -170,18 +189,16 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
     let mut prepared = level.clone();
     let catalog = crate::engine::loader::PropCatalog::load_default();
     crate::map_compiler::prepare_level(&mut prepared, catalog.assets(), None);
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled_review();
+    }
     if let Some(reason) = complexity_limit(&prepared) {
         return budget_report(&reason);
     }
     let checked =
         geometry_check::check_level_cancellable(&prepared, "editor document", true, cancel);
     if cancel.load(Ordering::Relaxed) {
-        return SafetyReport {
-            findings: Vec::new(),
-            total_findings: 0,
-            omitted_findings: 0,
-            limitations: "Analysis cancelled; no corrections generated.".into(),
-        };
+        return cancelled_review();
     }
     let checked_total = checked.total_findings;
     let checked_retained = checked.findings.len();
@@ -203,27 +220,27 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
         );
     }
     structural_clearance_fixes(level, raw, &mut report);
-    duplicate_wall_fixes(level, raw, &mut report);
-    items::check(&prepared, &mut report);
-    boundaries::check(&prepared, &mut report);
+    duplicate_wall_fixes(level, raw, &mut report, cancel);
     if cancel.load(Ordering::Relaxed) {
-        return SafetyReport {
-            findings: Vec::new(),
-            total_findings: 0,
-            omitted_findings: 0,
-            limitations: "Analysis cancelled; no corrections generated.".into(),
-        };
+        return cancelled_review();
     }
-    models::check(&prepared, &mut report, cancel);
+    let mut assets = crate::engine::props::PropAssets::load_default();
+    items::check(&prepared, &mut report, cancel, &catalog, &mut assets);
     if cancel.load(Ordering::Relaxed) {
-        return SafetyReport {
-            findings: Vec::new(),
-            total_findings: 0,
-            omitted_findings: 0,
-            limitations: "Analysis cancelled; no corrections generated.".into(),
-        };
+        return cancelled_review();
     }
-    integrity::corrections(level, raw, &mut report, cancel);
+    boundaries::check(&prepared, &mut report, cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled_review();
+    }
+    models::check(&prepared, &mut report, cancel, &catalog, &mut assets);
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled_review();
+    }
+    integrity::corrections(level, raw, &mut report, cancel, &catalog, &mut assets);
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled_review();
+    }
     construction_review(level, &mut report);
     let editor_extras = report.findings.len().saturating_sub(checked_retained);
     report.total_findings = report.total_findings.saturating_add(editor_extras);
@@ -351,6 +368,7 @@ fn complexity_limit(level: &LevelDef) -> Option<String> {
     let count = [
         level.rooms.len(),
         level.walls.len(),
+        level.wall_segments.len(),
         level.props.len(),
         level.doors.len(),
         level.ramps.len(),
@@ -467,13 +485,20 @@ fn category(check: &str) -> SafetyCategory {
     }
 }
 
-fn duplicate_wall_fixes(level: &LevelDef, raw: &Value, report: &mut SafetyReport) {
-    let Some(walls) = raw.get("walls").and_then(Value::as_array) else {
+fn duplicate_wall_fixes(
+    level: &LevelDef,
+    expected: &Arc<Value>,
+    report: &mut SafetyReport,
+    cancel: &AtomicBool,
+) {
+    let Some(walls) = expected.get("walls").and_then(Value::as_array) else {
         return;
     };
-    let expected = Arc::new(raw.clone());
     let mut first_records = BTreeMap::new();
     for (remove, wall) in walls.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let mut comparable = wall.clone();
         if let Some(record) = comparable.as_object_mut() {
             drop(record.remove("editor_instance_id"));
@@ -521,7 +546,7 @@ fn duplicate_wall_fixes(level: &LevelDef, raw: &Value, report: &mut SafetyReport
             fix: safe.then(|| SafetyFix {
                 title: format!("Remove duplicate wall {}", remove.saturating_add(1)),
                 explanation: format!("Removes only wall {}; keeps identical wall {}. Apply creates one undo step. Any source edit invalidates this preview.", remove.saturating_add(1), keep.saturating_add(1)),
-                expected: Arc::clone(&expected),
+                expected: Arc::clone(expected),
                 correction: Correction::RemoveWall(remove),
             }),
         });
@@ -541,6 +566,7 @@ fn references(level: &LevelDef, id: &str, point: [f32; 3]) -> Vec<ObjectId> {
         let candidate = match *kind {
             "room" => Some(ObjectId::Room(index)),
             "wall" => Some(ObjectId::Wall(index)),
+            "segment" | "wall_segment" => Some(ObjectId::WallSegment(index)),
             "prop" => Some(ObjectId::Prop(index)),
             "door" => Some(ObjectId::Door(index)),
             "ramp" => Some(ObjectId::Ramp(index)),
@@ -591,6 +617,17 @@ pub(super) fn reference_bounds(level: &LevelDef, objects: &[ObjectId]) -> Option
                     min: [x0, room.floor_y, z0],
                     max: [x1, room.eave_y(), z1],
                 }
+            }),
+            ObjectId::WallSegment(index) => level.wall_segments.get(index).and_then(|wall| {
+                let frame = wall.frame()?;
+                let mut bounds = Aabb::EMPTY;
+                for slice in surfaces.segment_slices(wall) {
+                    for point in slice.corners(frame) {
+                        bounds.expand([point.x, slice.bottom, point.y]);
+                        bounds.expand([point.x, slice.top, point.y]);
+                    }
+                }
+                Some(bounds)
             }),
             ObjectId::Wall(index) => level.walls.get(index).map(|wall| {
                 let (x0, z0) = wall.min_corner();
@@ -663,7 +700,7 @@ fn marker_bounds(position: [f32; 3]) -> Aabb {
     }
 }
 
-fn structural_clearance_fixes(level: &LevelDef, raw: &Value, report: &mut SafetyReport) {
+fn structural_clearance_fixes(level: &LevelDef, expected: &Arc<Value>, report: &mut SafetyReport) {
     let issues = crate::engine::structure::clearances(level);
     if issues.is_empty() {
         return;
@@ -679,7 +716,6 @@ fn structural_clearance_fixes(level: &LevelDef, raw: &Value, report: &mut Safety
     }
     // All findings share one source snapshot; full candidates are created only
     // when selected for Preview, rather than cloning the map for every pair.
-    let expected = Arc::new(raw.clone());
     for issue in issues.into_iter().take(MAX_FINDINGS) {
         let proposed = level.rooms.get(issue.lower).map_or(0.0, |r| {
             r.height - (crate::engine::level::MIN_STRUCTURE_M - issue.gap)
@@ -691,7 +727,7 @@ fn structural_clearance_fixes(level: &LevelDef, raw: &Value, report: &mut Safety
                     "Lowers room {} ceiling to {proposed:.3} m, retaining nearby flush-fixture mount offsets. Preserves upper floor/routes/openings. Review headroom and fixtures; Cancel changes nothing and Apply is one undo step.",
                     issue.lower
                 ),
-                expected: Arc::clone(&expected),
+                expected: Arc::clone(expected),
                 correction: Correction::Ceiling(issue.lower, proposed),
             })
         } else {

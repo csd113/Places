@@ -16,19 +16,28 @@ import stat
 import subprocess
 import sys
 
+from export_maps import stage_asset, verify_frontend
+
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def verify(installation: Path, project: Path, package: Path, output: Path) -> None:
+    if any(output.is_relative_to(source_dir) for source_dir in (installation, project)):
+        raise ValueError('Choose an evidence directory outside the installation and project')
     output.mkdir(parents=True, exist_ok=True)
     work = output / 'cases'
     work.mkdir()  # Never reuse, overwrite or remove an earlier acceptance run.
-    installed = work / 'Installed Places ü'
+    app = installation.suffix == '.app'
+    installed = work / ('Installed Places ü.app' if app else 'Installed Places ü')
     shutil.copytree(installation, installed)
-    player = installed / ('places.exe' if sys.platform == 'win32' else 'places')
-    compiler = installed / ('places-map-compiler.exe' if sys.platform == 'win32' else 'places-map-compiler')
+    binaries = installed / 'Contents/MacOS' if app else installed
+    resources = installed / 'Contents/Resources' if app else installed
+    assets = resources / 'assets'
+    verify_frontend(assets)
+    player = binaries / ('places.exe' if sys.platform == 'win32' else 'places')
+    editor = binaries / ('places-editor.exe' if sys.platform == 'win32' else 'places-editor')
     state = work / 'User Data ü'
     launch = work / 'empty launch'
     launch.mkdir()
@@ -82,13 +91,13 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
             if expected_level:
                 assert any(row['event'] == 'present' and row['detail'] == 'ready' for row in rows), (label, 'world was not presented')
             else:
-                assert any(row['event'] == 'menu_ready' for row in rows), (label, 'static menu was not presented')
+                assert any(row['event'] == 'menu_ready' for row in rows), (label, 'main menu was not presented')
         checks.append({'check': label, 'exit_code': result.returncode})
         return result
 
     try:
         paths = json.loads(run('paths-empty', [player, '--paths']).stdout)
-        assert Path(paths['assets']) == (installed / 'assets').resolve()
+        assert Path(paths['assets']).samefile(assets)
         assert Path(paths['data']) == state
         for key in ('levels', 'import', 'projects', 'cache', 'saves'):
             assert Path(paths[key]).is_dir()
@@ -97,11 +106,14 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         run('native-empty-explore', [player], changes={'PLACES_SCREEN': 'explore'}, native=True)
         settings = state / 'settings.json'
         saved_settings = settings.read_bytes()
-        save_file = Path(paths['saves']) / 'preservation-probe.save'
+        saves = Path(paths['saves']).resolve(strict=True)
+        if not saves.is_relative_to(state):
+            raise ValueError('The installed player did not isolate saves under the acceptance directory')
+        save_file = saves / 'preservation-probe.save'
         save_file.write_bytes(b'user save data must survive first-run initialization\n')
         saved_data = save_file.read_bytes()
         run('paths-overrides', [player, '--paths'], changes={
-            'PLACES_ASSET_ROOT': str(installed), 'PLACES_CONFIG_ROOT': str(work / 'Config ü'),
+            'PLACES_ASSET_ROOT': str(resources), 'PLACES_CONFIG_ROOT': str(work / 'Config ü'),
             'PLACES_CACHE_ROOT': str(work / 'Cache ü')})
         assert json.loads((output / 'paths-overrides.log').read_text())['config'] == str(work / 'Config ü')
         run('bad-asset-override', [player, '--paths'], changes={'PLACES_ASSET_ROOT': str(work / 'absent-assets')}, expected=1)
@@ -109,14 +121,14 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         obstruction = work / 'state-is-file'
         obstruction.write_text('keep')
         run('invalid-user-root', [player, '--paths'], changes={'PLACES_STATE_ROOT': str(obstruction)}, expected=1)
-        run('assets-as-user-root', [player, '--paths'], changes={'PLACES_STATE_ROOT': str(installed / 'assets')}, expected=1)
-        run('compiler-explicit-precedence', [compiler, 'validate', original, '--asset-root', installed / 'assets', '--json'],
+        run('assets-as-user-root', [player, '--paths'], changes={'PLACES_STATE_ROOT': str(assets)}, expected=1)
+        run('compiler-explicit-precedence', [editor, 'compile', 'validate', original, '--asset-root', assets, '--json'],
             changes={'PLACES_ASSET_ROOT': str(work / 'absent-assets')})
-        run('compiler-invalid-explicit', [compiler, 'validate', original, '--asset-root', work / 'absent-assets'], expected=1)
+        run('compiler-invalid-explicit', [editor, 'compile', 'validate', original, '--asset-root', work / 'absent-assets'], expected=1)
         built = work / 'new-output.placesmap'
-        run('installed-compiler-project', [compiler, 'build', source, '--out', built,
-                                         '--variants', 'static', '--workers', '2', '--progress', 'off', '--json'])
-        run('installed-compiler-verify', [compiler, 'verify', source, '--package', built, '--require-current', '--json'])
+        run('installed-compiler-project', [editor, 'compile', 'build', source, '--out', built,
+                                           '--workers', '2', '--progress', 'off', '--json'])
+        run('installed-compiler-verify', [editor, 'compile', 'verify', source, '--package', built, '--require-current', '--json'])
         shutil.copyfile(original, state / 'import' / original.name)
         actions = work / 'import-actions.json'
         actions.write_text(json.dumps([
@@ -160,14 +172,14 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         assert not (installed / 'settings.json').exists()
         # Remove one dependency in our private copy; restoration happens even
         # on failure. Existing user maps must remain untouched after rejection.
-        catalog = json.loads((installed / 'assets/catalog.json').read_text())
+        catalog = json.loads((assets / 'catalog.json').read_text(encoding='utf-8'))
         chair_resource = next(asset['model'] for asset in catalog['assets'] if asset['id'] == 'core:chair')
-        missing = installed / 'assets' / chair_resource
+        missing = stage_asset(assets, chair_resource)
         backup = work / 'chair.glb.saved'
         missing.rename(backup)
         try:
             run('missing-required-model', [player, '--paths'], expected=1)
-            rejected = run('missing-dependency-validation', [compiler, 'validate', original, '--json'])
+            rejected = run('missing-dependency-validation', [editor, 'compile', 'validate', original, '--json'])
             dependency_report = json.loads(rejected.stdout)
             assert not dependency_report['dependencies_intact']
             assert any(chair_resource in warning for warning in dependency_report['warnings'])
@@ -175,13 +187,20 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         finally:
             backup.rename(missing)
         bare = work / 'bare-binary'
-        bare.mkdir()
+        if app:
+            bare = bare / 'Contents/MacOS'
+        bare.mkdir(parents=True)
         shutil.copyfile(player, bare / player.name)
         (bare / player.name).chmod(player.stat().st_mode)
         # Keep the relocated macOS loader dependency so this case reaches
         # Places' missing-assets error, rather than failing in dyld first.
-        if (installed / 'lib').is_dir():
+        if app:
+            shutil.copytree(installed / 'Contents/Frameworks', bare.parent / 'Frameworks')
+        elif (installed / 'lib').is_dir():
             shutil.copytree(installed / 'lib', bare / 'lib')
+        elif os.name == 'nt':
+            for library in installed.glob('*.dll'):
+                shutil.copyfile(library, bare / library.name)
         run('missing-resource-payload', [bare / player.name, '--paths'], expected=1)
         if os.name == 'posix':
             owned = [installed, *installed.rglob('*')]
@@ -224,7 +243,7 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--installation', type=Path, required=True, help='map-free flat payload exported with --with-compiler')
+    parser.add_argument('--installation', type=Path, required=True, help='map-free Places.app or flat payload exported with --with-editor')
     parser.add_argument('--project', type=Path, required=True, help='tiny revision-one project directory')
     parser.add_argument('--package', type=Path, required=True, help='compiled tiny package with built-in chair dependency')
     parser.add_argument('--out', type=Path, required=True, help='evidence directory; cases/ must not exist')

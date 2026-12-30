@@ -1,13 +1,22 @@
 //! SHA-256 helpers for package integrity and content-addressed blob names.
 
 use sha2::{Digest, Sha256};
-use std::io::Read as _;
 
 /// Lowercase hex SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest_hex(&digest)
+}
+
+/// Preparation and package verification can process very large records.
+pub(crate) fn sha256_checked(bytes: &[u8]) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    for chunk in bytes.chunks(64 * 1024) {
+        crate::engine::progress::check_cancelled()?;
+        digest.update(chunk);
+    }
+    Ok(digest_hex(&digest.finalize()))
 }
 
 pub(crate) fn authored_slot(id: &str) -> u64 {
@@ -52,14 +61,17 @@ pub fn sha256_from_blob_name(name: &str) -> Option<String> {
 /// # Errors
 /// Returns an error when the file cannot be opened or read.
 pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path)
+    let file = std::fs::File::open(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    sha256_reader(file).map_err(|error| format!("could not read {}: {error}", path.display()))
+}
+
+pub(crate) fn sha256_reader(mut file: impl std::io::Read) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 8_192];
     loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        crate::engine::progress::check_cancelled()?;
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
             break;
         }

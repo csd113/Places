@@ -1,17 +1,17 @@
-//! A shared native form for fixture/circuit switching and asset-wide glow.
+//! Fixture and circuit controllers, with direct links to asset appearance.
 use super::{
     App,
     actions::Popup,
-    document::{Document, ObjectId, flicker::Flicker},
+    document::{Document, EditRevision, ObjectHandle, ObjectId, flicker::Flicker},
     ui::{self, Action, Hit, Paint},
 };
 use sdl3::{event::Event, keyboard::Keycode};
-use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Open,
     Tab,
+    GlowPreset(usize),
     Enabled,
     Scope,
     Auto,
@@ -27,31 +27,33 @@ pub(super) struct Draft {
     level: String,
     label: String,
     id: ObjectId,
-    expected: Value,
+    expected: EditRevision,
+    owner: ObjectHandle,
     config: Flicker,
-    glow: bool,
-    glow_enabled: bool,
-    values: [String; 9],
+    values: [String; 5],
     active: Option<usize>,
-    dirty: [bool; 2],
+    dirty: bool,
     preset: usize,
 }
+pub(super) const FIELDS: [(&str, &str); 5] = [
+    ("steady", "Steady seconds"),
+    ("dark", "Dark seconds"),
+    ("pulses", "Burst count"),
+    ("gap", "Burst gap seconds"),
+    ("delay", "Start delay seconds"),
+];
+
 impl Draft {
+    pub(super) fn field_info(&self, index: usize) -> Option<ui::FieldInfo> {
+        let (_, label) = *FIELDS.get(index)?;
+        let role = "number";
+        Some(ui::FieldInfo::new(label, role, self.values.get(index)?))
+    }
     fn new(doc: &Document, id: ObjectId) -> Result<Self, String> {
         let ObjectId::Light(index) = id else {
             return Err("Select a light fixture to author flicker".into());
         };
-        let light = doc
-            .level()
-            .ceiling_lights
-            .get(index)
-            .ok_or("Missing fixture")?;
         let config = doc.flicker_config(id)?;
-        let emission = doc
-            .level()
-            .animated_emissions
-            .iter()
-            .find(|e| e.material == light.fixture);
         Ok(Self {
             root: doc.root().into(),
             level: doc.level_id().into(),
@@ -62,57 +64,34 @@ impl Draft {
                 .cloned()
                 .ok_or("Missing fixture identity")?,
             id,
-            expected: doc.raw().clone(),
+            expected: doc.revision(),
+            owner: doc.handle(id).ok_or("Select an existing fixture")?,
             values: [
                 config.steady.to_string(),
                 config.dark.to_string(),
                 config.pulses.to_string(),
                 config.gap.to_string(),
                 config.delay.to_string(),
-                light.fixture.clone(),
-                emission.and_then(|e| e.hz).unwrap_or(9.5).to_string(),
-                emission.and_then(|e| e.depth).unwrap_or(0.55).to_string(),
-                emission.and_then(|e| e.phase).unwrap_or(0.0).to_string(),
             ],
             config,
-            glow: false,
-            glow_enabled: emission.is_some(),
             active: None,
-            dirty: [false; 2],
+            dirty: false,
             preset: 0,
         })
     }
-    const fn set_dirty(&mut self, value: bool) {
-        if self.glow {
-            self.dirty[1] = value;
-        } else {
-            self.dirty[0] = value;
-        }
-    }
     fn cycle_preset(&mut self) {
         self.preset = self.preset.saturating_add(1) % 3;
-        if self.glow {
-            let (hz, depth): (f32, f32) = match self.preset {
-                1 => (7.5, 0.6),
-                2 => (2.0, 0.8),
-                _ => (9.5, 0.55),
-            };
-            self.values[6] = hz.to_string();
-            self.values[7] = depth.to_string();
-            self.glow_enabled = true;
-        } else {
-            let (steady, dark, pulses, gap): (f32, f32, u8, f32) = match self.preset {
-                1 => (2.0, 0.08, 3, 0.1),
-                2 => (8.0, 1.2, 1, 0.1),
-                _ => (3.0, 0.12, 1, 0.1),
-            };
-            self.values[0] = steady.to_string();
-            self.values[1] = dark.to_string();
-            self.values[2] = pulses.to_string();
-            self.values[3] = gap.to_string();
-            self.config.enabled = true;
-        }
-        self.set_dirty(true);
+        let (steady, dark, pulses, gap): (f32, f32, u8, f32) = match self.preset {
+            1 => (2.0, 0.08, 3, 0.1),
+            2 => (8.0, 1.2, 1, 0.1),
+            _ => (3.0, 0.12, 1, 0.1),
+        };
+        self.values[0] = steady.to_string();
+        self.values[1] = dark.to_string();
+        self.values[2] = pulses.to_string();
+        self.values[3] = gap.to_string();
+        self.config.enabled = true;
+        self.dirty = true;
     }
     fn number(&self, index: usize, label: &str) -> Result<f32, String> {
         self.values
@@ -149,30 +128,54 @@ impl App {
             return Ok(true);
         }
         let draft = self.flicker.as_mut().ok_or("Open Light flicker first")?;
+        if draft.expected != doc.revision()
+            || doc.handle(draft.id) != Some(draft.owner)
+            || selected != draft.id
+        {
+            return Err(
+                "The scene or selected fixture changed. Reload to use the current fixture.".into(),
+            );
+        }
         draft.active = None;
         match command {
             Command::Open | Command::Reload => {}
-            Command::Tab => draft.glow = !draft.glow,
+            Command::Tab | Command::GlowPreset(_) => {
+                if draft.dirty {
+                    return Err("Apply the pending illumination changes or Reload before opening asset glow.".into());
+                }
+                let ObjectId::Light(index) = draft.id else {
+                    return Err("Choose a fixture first".into());
+                };
+                let fixture = doc
+                    .level()
+                    .ceiling_lights
+                    .get(index)
+                    .ok_or("The fixture was removed")?
+                    .fixture
+                    .clone();
+                let preset = if let Command::GlowPreset(which) = command {
+                    Some(GLOW_PRESETS.get(which).ok_or("Unknown glow preset")?.1)
+                } else {
+                    None
+                };
+                self.edit_animated_emission(&fixture, preset)?;
+            }
             Command::Field(index) => draft.active = Some(index),
             Command::Enabled => {
-                if draft.glow {
-                    draft.glow_enabled = !draft.glow_enabled;
-                } else {
-                    draft.config.enabled = !draft.config.enabled;
-                }
-                draft.set_dirty(true);
+                draft.config.enabled = !draft.config.enabled;
+                draft.dirty = true;
             }
             Command::Scope => {
                 draft.config.circuit = !draft.config.circuit;
-                draft.set_dirty(true);
+                draft.dirty = true;
             }
             Command::Auto => {
                 draft.config.autostart = !draft.config.autostart;
-                draft.set_dirty(true);
+                draft.dirty = true;
             }
             Command::Preset => draft.cycle_preset(),
             Command::Edit => {
-                if draft.dirty.iter().any(|v| *v) {
+                if draft.dirty {
                     return Err(
                         "Apply pending flicker fields or Reload before editing its script".into(),
                     );
@@ -192,42 +195,19 @@ impl App {
                 if self.compile.is_some() {
                     return Err("Finish the build before changing flicker".into());
                 }
-                if draft.root != doc.root()
-                    || draft.level != doc.level_id()
-                    || draft.expected != *doc.raw()
-                {
-                    return Err("Scene changed; pending flicker values retained. Reload before applying to current references.".into());
-                }
-                if draft.glow {
-                    let asset = &draft.values[5];
-                    if !self
-                        .catalog
-                        .get(asset)
-                        .is_some_and(|entry| entry.is_material() || entry.is_light())
-                    {
-                        return Err(
-                            "Glow target must be a catalog material or fixture asset ID".into()
-                        );
-                    }
-                    doc.apply_glow(
-                        asset,
-                        draft.glow_enabled,
-                        draft.number(6, "Frequency")?,
-                        draft.number(7, "Depth")?,
-                        draft.number(8, "Phase")?,
-                    )?;
-                    self.status="Asset-wide glow saved in the document. Every matching surface/fixture shares it; room illumination stays unchanged.".into();
+                let settings = draft.settings()?;
+                doc.apply_flicker(draft.id, &settings, command == Command::Replace)?;
+                draft.config = settings;
+                draft.dirty = false;
+                if draft.expected == doc.revision() {
+                    self.status = "No illumination changes. Existing module kept.".into();
                 } else {
-                    let settings = draft.settings()?;
-                    doc.apply_flicker(draft.id, &settings, command == Command::Replace)?;
-                    draft.config = settings;
+                    draft.expected = doc.revision();
+                    self.script_feedback.clear();
+                    self.changed();
                     self.status =
-                        "Flicker applied. Use Test Map to see the effect. Existing scripts kept."
-                            .into();
+                        "Illumination controller updated. Test Map uses the draft source.".into();
                 }
-                draft.expected = doc.raw().clone();
-                draft.set_dirty(false);
-                self.changed();
             }
         }
         Ok(true)
@@ -240,12 +220,7 @@ impl App {
             let same = self.flicker.as_ref().is_some_and(|d| {
                 d.root == doc.root() && d.level == doc.level_id() && d.id == selected
             });
-            if !same
-                && self
-                    .flicker
-                    .as_ref()
-                    .is_some_and(|d| d.dirty.iter().any(|v| *v))
-            {
+            if !same && self.flicker.as_ref().is_some_and(|d| d.dirty) {
                 self.popup = Some(Popup::Flicker);
                 self.status = "Pending fields belong to the previous fixture. Apply there, or Reload to discard and use this selection.".into();
                 return Ok(());
@@ -254,7 +229,7 @@ impl App {
                 || self
                     .flicker
                     .as_ref()
-                    .is_some_and(|d| !d.dirty.iter().any(|v| *v) && d.expected != *doc.raw())
+                    .is_some_and(|d| !d.dirty && d.expected != doc.revision())
             {
                 self.flicker = Some(Draft::new(doc, selected)?);
             }
@@ -293,7 +268,7 @@ impl App {
             Event::TextInput { text, .. } => {
                 if value.len().saturating_add(text.len()) <= 96 {
                     value.push_str(text);
-                    draft.set_dirty(true);
+                    draft.dirty = true;
                 }
             }
             Event::KeyDown {
@@ -302,19 +277,28 @@ impl App {
                 ..
             } if super::input::command(*keymod) => {
                 value.clear();
-                draft.set_dirty(true);
+                draft.dirty = true;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Backspace),
                 ..
             } => {
                 let _removed = value.pop();
-                draft.set_dirty(true);
+                draft.dirty = true;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Return | Keycode::Tab),
                 ..
-            } => draft.active = None,
+            } => {
+                draft.active = None;
+                return !matches!(
+                    event,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::Tab),
+                        ..
+                    }
+                );
+            }
             Event::MouseButtonUp { .. } => return false,
             _ => {}
         }
@@ -324,14 +308,10 @@ impl App {
 fn button(v: &mut Paint<'_>, hits: &mut Vec<Hit>, rect: [f32; 4], label: &str, command: Command) {
     ui::popup_button(v, hits, rect, label, Action::Flicker(command));
 }
-fn field(
-    v: &mut Paint<'_>,
-    hits: &mut Vec<Hit>,
-    draft: &Draft,
-    index: usize,
-    rect: [f32; 3],
-    label: &str,
-) {
+fn field(v: &mut Paint<'_>, hits: &mut Vec<Hit>, draft: &Draft, index: usize, rect: [f32; 3]) {
+    let Some(&(_, label)) = FIELDS.get(index) else {
+        return;
+    };
     button(
         v,
         hits,
@@ -349,6 +329,12 @@ fn field(
         Command::Field(index),
     );
 }
+const GLOW_PRESETS: [(&str, (f32, f32)); 3] = [
+    ("Subtle fault", (9.5, 0.55)),
+    ("Stutter", (7.5, 0.6)),
+    ("Slow", (2.0, 0.8)),
+];
+
 pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     ui::rect(v, [0.0, 38.0, 480.0, 204.0], [0.055, 0.08, 0.11, 1.0]);
     ui::text(
@@ -380,88 +366,35 @@ pub(super) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     button(
         v,
         hits,
-        [8.0, 58.0, 290.0, 14.0],
-        if d.glow {
-            "Effect: GLOW ONLY / all matching assets >"
-        } else {
-            "Effect: ACTUAL ILLUMINATION >"
-        },
+        [8.0, 58.0, 110.0, 14.0],
+        "Asset glow / Pulse >",
         Command::Tab,
     );
+    for (which, (title, _)) in GLOW_PRESETS.iter().enumerate() {
+        let x = f32::from(u16::try_from(which).unwrap_or_default()).mul_add(61.0, 122.0);
+        button(
+            v,
+            hits,
+            [x, 58.0, 58.0, 14.0],
+            title,
+            Command::GlowPreset(which),
+        );
+    }
     button(
         v,
         hits,
         [310.0, 58.0, 162.0, 14.0],
-        if if d.glow {
-            d.glow_enabled
+        if d.config.enabled {
+            "Illumination flicker on"
         } else {
-            d.config.enabled
-        } {
-            "Flicker enabled: Yes"
-        } else {
-            "Flicker enabled: No"
+            "Illumination flicker off"
         },
         Command::Enabled,
     );
-    if d.glow {
-        draw_glow(d, v, hits);
-    } else {
-        draw_illumination(d, doc, v, hits);
-    }
+    draw_illumination(d, doc, v, hits);
     draw_footer(d, v, hits);
 }
-fn draw_glow(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    ui::text(
-        v,
-        "GLOBAL ASSET SCOPE: every matching material or fixture face.",
-        8.0,
-        79.0,
-        ui::INK,
-        125,
-    );
-    ui::text(
-        v,
-        "Glow changes the visible face only. Circuit power stays unchanged.",
-        8.0,
-        89.0,
-        ui::MUTED,
-        125,
-    );
-    field(
-        v,
-        hits,
-        d,
-        5,
-        [8.0, 104.0, 464.0],
-        "Material / fixture asset",
-    );
-    field(v, hits, d, 6, [8.0, 124.0, 222.0], "Frequency Hz");
-    field(
-        v,
-        hits,
-        d,
-        7,
-        [242.0, 124.0, 230.0],
-        "Depth (drop fraction)",
-    );
-    field(v, hits, d, 8, [8.0, 144.0, 222.0], "Phase cycles");
-    ui::text(
-        v,
-        "Depth 0.6 falls to 40% face glow. Switches still gate the face.",
-        8.0,
-        166.0,
-        ui::MUTED,
-        125,
-    );
-    ui::text(
-        v,
-        "Apply replaces only this asset's emission entry; Off removes that global entry.",
-        8.0,
-        176.0,
-        ui::MUTED,
-        125,
-    );
-}
+
 fn draw_illumination(d: &Draft, doc: &Document, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let label = doc.flicker_members(d.id, d.config.circuit).map_or_else(
         |e| e,
@@ -484,11 +417,11 @@ fn draw_illumination(d: &Draft, doc: &Document, v: &mut Paint<'_>, hits: &mut Ve
         &format!("Scope > {label}"),
         Command::Scope,
     );
-    field(v, hits, d, 0, [8.0, 104.0, 222.0], "Steady seconds");
-    field(v, hits, d, 1, [242.0, 104.0, 230.0], "Dark seconds");
-    field(v, hits, d, 2, [8.0, 124.0, 222.0], "Burst count");
-    field(v, hits, d, 3, [242.0, 124.0, 230.0], "Burst gap seconds");
-    field(v, hits, d, 4, [8.0, 144.0, 222.0], "Start delay seconds");
+    field(v, hits, d, 0, [8.0, 104.0, 222.0]);
+    field(v, hits, d, 1, [242.0, 104.0, 230.0]);
+    field(v, hits, d, 2, [8.0, 124.0, 222.0]);
+    field(v, hits, d, 3, [242.0, 124.0, 230.0]);
+    field(v, hits, d, 4, [8.0, 144.0, 222.0]);
     button(
         v,
         hits,
@@ -524,17 +457,10 @@ fn draw_footer(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         [8.0, 188.0, 222.0, 13.0],
         &format!(
             "Preset > {}",
-            if d.glow {
-                ["Subtle fault", "Stutter glow", "Slow glow"]
-                    .get(d.preset)
-                    .copied()
-                    .unwrap_or("Custom")
-            } else {
-                ["Brief dropouts", "Stutter burst", "Slow outage"]
-                    .get(d.preset)
-                    .copied()
-                    .unwrap_or("Custom")
-            }
+            ["Brief dropouts", "Stutter burst", "Slow outage"]
+                .get(d.preset)
+                .copied()
+                .unwrap_or("Custom")
         ),
         Command::Preset,
     );
@@ -549,44 +475,29 @@ fn draw_footer(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         v,
         hits,
         [8.0, 207.0, 222.0, 14.0],
-        if d.glow {
-            "Apply to ALL matching assets"
-        } else {
-            "Apply fixture / circuit settings"
-        },
+        "Apply fixture / circuit settings",
         Command::Apply,
     );
-    if d.glow {
-        ui::text(
-            v,
-            "Glow and actual presets are independent. Closing retains pending fields.",
-            8.0,
-            227.0,
-            ui::MUTED,
-            125,
-        );
-    } else {
-        button(
-            v,
-            hits,
-            [242.0, 207.0, 230.0, 14.0],
-            "Edit generated Luau / handlers >",
-            Command::Edit,
-        );
-        button(
-            v,
-            hits,
-            [8.0, 225.0, 222.0, 12.0],
-            "Replace link / keep source",
-            Command::Replace,
-        );
-        ui::text(
-            v,
-            "Explicit takeover; never overwrites source.",
-            242.0,
-            227.0,
-            ui::MUTED,
-            62,
-        );
-    }
+    button(
+        v,
+        hits,
+        [242.0, 207.0, 230.0, 14.0],
+        "Edit generated Luau / handlers >",
+        Command::Edit,
+    );
+    button(
+        v,
+        hits,
+        [8.0, 225.0, 222.0, 12.0],
+        "Replace link / keep source",
+        Command::Replace,
+    );
+    ui::text(
+        v,
+        "Explicit takeover; never overwrites source.",
+        242.0,
+        227.0,
+        ui::MUTED,
+        62,
+    );
 }

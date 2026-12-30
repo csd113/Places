@@ -40,7 +40,7 @@ pub(in crate::editor) fn draw_grid(
         v,
         hits,
         [123.0, 46.0, 170.0, 12.0],
-        &search_label(app, "Search assets"),
+        &search_label(app, "Search assets", &app.browser.picker.query),
         Action::BrowserSearch,
     );
     draw_material_target(app, v, hits);
@@ -181,6 +181,9 @@ fn draw_tiles<'a>(
             app.browser.compact,
         );
         popup_button(v, hits, tile.bounds, "", choice_action(choice, index));
+        if let Some(hit) = hits.last_mut() {
+            hit.label.push_str(asset_name(app, id));
+        }
         draw_tile(app, v, &tile, id);
         if app.focused_action() == Some(choice_action(choice, index)) {
             focused = Some(id.as_str());
@@ -190,9 +193,6 @@ fn draw_tiles<'a>(
 }
 
 fn draw_tile(app: &App, v: &mut Paint<'_>, tile: &Tile, id: &str) {
-    if matches!(v, Paint::HitsOnly) {
-        return;
-    }
     let [x, y, width, height] = tile.image;
     if app.browser.image(id).is_none() {
         let missing = app.browser.feedback(id) == "Preview unavailable";
@@ -259,7 +259,7 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Paint<'_>, hits: &mut Vec<
         v,
         hits,
         DockLayout::row(layout.top),
-        &search_label(app, placeholder),
+        &search_label(app, placeholder, &app.dock.filter.query),
         Action::BrowserSearch,
         true,
     );
@@ -278,8 +278,9 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Paint<'_>, hits: &mut Vec<
             v,
             hits,
             filter,
-            match app.browser_theme_label() {
-                "Retro Bowling & Arcade" if layout.compact => "Bowling/Arcade",
+            match app.theme_name(app.dock.filter.theme) {
+                "All themes" if layout.inline_pager() => "Themes",
+                "Retro Bowling & Arcade" if layout.inline_pager() => "Bowling",
                 theme => theme,
             },
             Action::BrowserTheme,
@@ -287,9 +288,6 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Paint<'_>, hits: &mut Vec<
         );
     }
     let ids = app.dock_choices();
-    if layout.compact {
-        draw_dock_pages(app, v, hits, ids.len(), layout);
-    }
     let focused = draw_dock_tiles(app, v, hits, &ids);
     if ids.is_empty() {
         let [x, y, _, _] = layout.tile(0).bounds;
@@ -297,9 +295,7 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Paint<'_>, hits: &mut Vec<
         text(v, "Clear search to browse", x, y + 12.0, MUTED, 23);
     }
     draw_dock_actions(app, v, hits, focused);
-    if !layout.compact {
-        draw_dock_pages(app, v, hits, ids.len(), layout);
-    }
+    draw_dock_pages(app, v, hits, ids.len(), layout);
     draw_dock_details(app, v, focused);
 }
 
@@ -317,11 +313,11 @@ fn draw_dock_pages(
         v,
         hits,
         prev,
-        if layout.compact { "<" } else { "Prev" },
+        if layout.inline_pager() { "<" } else { "Prev" },
         Action::Page(false),
         page > 1,
     );
-    if !layout.compact {
+    {
         let label = format!("{page}/{pages}");
         let left = (width - crate::game::ui::text_width(&label, 0.5))
             .max(0.0)
@@ -339,19 +335,19 @@ fn draw_dock_pages(
         v,
         hits,
         next,
-        if layout.compact { ">" } else { "Next" },
+        if layout.inline_pager() { ">" } else { "Next" },
         Action::Page(true),
         page < pages,
     );
 }
 
-fn search_label(app: &App, placeholder: &str) -> String {
+fn search_label(app: &App, placeholder: &str, query: &str) -> String {
     if app.dock.search && app.focused_action() == Some(Action::BrowserSearch) {
-        format!("{}|", app.browser.query)
-    } else if app.browser.query.is_empty() {
+        format!("{query}|")
+    } else if query.is_empty() {
         placeholder.into()
     } else {
-        app.browser.query.clone()
+        query.into()
     }
 }
 
@@ -379,6 +375,9 @@ fn draw_dock_tiles<'a>(
             Action::DockChoose(index),
             app.document.is_some(),
         );
+        if let Some(hit) = hits.last_mut() {
+            hit.label.push_str(asset_name(app, id));
+        }
         draw_tile(app, v, &tile, id);
         if app.focused_action() == Some(Action::DockChoose(index)) {
             focused = Some(id.as_str());
@@ -395,7 +394,7 @@ fn asset_name<'a>(app: &'a App, id: &'a str) -> &'a str {
 }
 
 fn draw_dock_details(app: &App, v: &mut Paint<'_>, focused: Option<&str>) {
-    if matches!(v, Paint::HitsOnly) || app.popup.is_some() || app.compile.is_some() {
+    if app.popup.is_some() || app.compile.is_some() {
         return;
     }
     let chosen = app.chosen_asset();

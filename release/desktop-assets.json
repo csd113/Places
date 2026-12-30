@@ -1,5 +1,9 @@
 {
   "format": 1,
+  "frontend": {
+    "shared/frontend/loop.webp": "aea7ef9781832777a63a8c732c8cca2689ebf6a6fc3f5e78e5d397dbba0f4272",
+    "shared/frontend/poster.webp": "a6267664d11614f048adc6fd6fa78f307a0ecd3c9637269e73aab2d5e42716a5"
+  },
   "exclude": {
     "audio/hrtf/kemar.bin": "11200599389c4e2c60144ab7636e4c0ba130a40c7f12acb77ae88be844456551",
     "entities/beach_crab/textures/surface_01.webp": "f7e5a0888184da9b2609921081b528121142549fb121f39486d1a8c539452283",

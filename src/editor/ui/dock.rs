@@ -3,7 +3,7 @@ use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, rect, text};
 use crate::editor::{App, browser::DockLayout, construction::Tool, document::ObjectKind};
 use crate::engine::render::Vertex;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::editor) enum Tab {
     #[default]
     Build,
@@ -11,7 +11,7 @@ pub(in crate::editor) enum Tab {
     Lighting,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::editor) enum Catalog {
     #[default]
     Materials,
@@ -33,26 +33,58 @@ impl Catalog {
 
 #[derive(Default)]
 pub(in crate::editor) struct State {
+    pub scene: crate::editor::selection::SceneIndex,
+    pub commands: super::workspace::Search,
     pub tab: Tab,
     pub catalog: Catalog,
     pub page: usize,
+    pub filter: crate::editor::browser::Filter,
+    saved_filters:
+        std::collections::BTreeMap<(Tab, Catalog), (usize, crate::editor::browser::Filter)>,
     pub room_page: usize,
+    pub script_page: usize,
+    pub diagnostic_page: usize,
     pub search: bool,
-    pub advanced: bool,
     pub numeric: bool,
     pub room_surface: crate::editor::browser::RoomSurface,
 }
 
+impl State {
+    pub fn show_catalog(&mut self, tab: Tab, catalog: Catalog) {
+        self.search = false;
+        if self.tab == tab && self.catalog == catalog {
+            return;
+        }
+        let old = (self.page, std::mem::take(&mut self.filter));
+        let _previous = self.saved_filters.insert((self.tab, self.catalog), old);
+        (self.page, self.filter) = self
+            .saved_filters
+            .remove(&(tab, catalog))
+            .unwrap_or_default();
+        self.tab = tab;
+        self.catalog = catalog;
+    }
+}
+
 pub(super) fn shell(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    if app.document.is_none() {
+        welcome(app, v, hits);
+        super::region(hits, 0, super::Region::Toolbar);
+        return;
+    }
     toolbar(app, v, hits);
+    super::region(hits, 0, super::Region::Toolbar);
+    let first_tool = hits.len();
     if app.navigation.visible {
         super::navigation::draw(app, v, hits);
     } else {
         left(app, v, hits);
     }
+    super::region(hits, first_tool, super::Region::Tools);
     let first_vertex = v.mark();
     let first_hit = hits.len();
     super::inspector::inspector(app, v, hits);
+    super::region(hits, first_hit, super::Region::Inspector);
     anchor_right(
         app,
         v.since(first_vertex),
@@ -64,6 +96,7 @@ pub(super) fn shell(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let footer_vertex = v.mark();
     let footer_hit = hits.len();
     footer(app, v, hits);
+    super::region(hits, footer_hit, super::Region::Footer);
     anchor_bottom(
         app,
         v.since(footer_vertex),
@@ -71,24 +104,116 @@ pub(super) fn shell(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    text(v, "PLACES / EDITOR", 5.0, 4.0, ACCENT, 28);
-    let title = app.document.as_ref().map_or_else(
-        || "Create or open a project".into(),
-        crate::editor::Document::editor_title,
-    );
-    text(v, &title, 122.0, 4.0, INK, 29);
-    if app.document.is_some() {
-        let quality = app.viewport.lighting_quality().label();
+fn welcome(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    let layout = app.viewport.layout();
+    let x = layout.right_offset().mul_add(0.5, 87.0);
+    let y = layout.bottom_offset().mul_add(0.5, 34.0);
+    let idle = !app.dialog_open && app.compile.is_none();
+    super::rounded_rect(v, [x, y, 306.0, 203.0], super::PANEL);
+    text(v, "PLACES / EDITOR", x + 14.0, y + 13.0, ACCENT, 40);
+    text(v, "Create or open a map", x + 14.0, y + 30.0, INK, 64);
+    for (offset, label, action) in [
+        (14.0, "New Map", Action::New),
+        (110.0, "Open Map", Action::Open),
+        (206.0, "Project / Recover >", Action::Project),
+    ] {
         button(
             v,
             hits,
-            [257.0, 2.0, 114.0, 11.0],
-            &format!("Lighting  {quality}  >"),
-            Action::PreviewQuality,
-            !app.viewport.is_preparing() && app.compile.is_none(),
+            [x + offset, y + 45.0, 86.0, 19.0],
+            label,
+            action,
+            idle,
         );
     }
+    text(
+        v,
+        "New Map starts with a lit room and a player start.",
+        x + 14.0,
+        y + 73.0,
+        MUTED,
+        68,
+    );
+    rect(v, [x + 14.0, y + 90.0, 278.0, 0.5], super::LINE);
+    for (offset, command, hint) in [
+        (101.0, "Save Map", "Keep your editable project."),
+        (114.0, "Test Map", "Walk through your latest edits."),
+        (127.0, "Build Map", "Create one playable level."),
+        (
+            140.0,
+            "Project / Export",
+            "Package linked levels and editable sources.",
+        ),
+    ] {
+        text(v, command, x + 14.0, y + offset, INK, 18);
+        text(v, hint, x + 93.0, y + offset, MUTED, 49);
+    }
+    button(
+        v,
+        hits,
+        [x + 14.0, y + 157.0, 80.0, 13.0],
+        "Editor help >",
+        Action::Help,
+        true,
+    );
+    if app.operation_failure.is_some() {
+        button(
+            v,
+            hits,
+            [x + 210.0, y + 157.0, 82.0, 13.0],
+            "Error details >",
+            Action::OperationDetails,
+            true,
+        );
+    }
+    text(v, &app.visible_status(), x + 14.0, y + 181.0, INK, 69);
+}
+
+fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    text(v, "PLACES / EDITOR", 5.0, 4.0, ACCENT, 28);
+    let Some(doc) = app.document.as_ref() else {
+        return;
+    };
+    let offset = app.viewport.layout().right_offset();
+    let project = doc.manifest().name.trim();
+    let level = if doc.level_title() == doc.level_id() {
+        doc.level().name.trim()
+    } else {
+        doc.level_title().trim()
+    };
+    if level.is_empty() || level == project || level == doc.level_id() {
+        super::text_px(v, project, 122.0, 4.0, INK, 97.0 + offset);
+    } else {
+        super::text_px(
+            v,
+            &format!("{project} / {level}"),
+            122.0,
+            4.0,
+            INK,
+            97.0 + offset,
+        );
+    }
+    let quality = app.viewport.lighting_quality().label();
+    button(
+        v,
+        hits,
+        [223.0 + offset, 2.0, 102.0, 11.0],
+        &format!("Lighting {quality} >"),
+        Action::PreviewQuality,
+        !app.viewport.is_preparing() && app.compile.is_none(),
+    );
+    button(
+        v,
+        hits,
+        [329.0 + offset, 2.0, 69.0, 11.0],
+        if cfg!(target_os = "macos") {
+            "Tools >  Cmd K"
+        } else {
+            "Tools >  Ctrl K"
+        },
+        Action::Workspace,
+        app.compile.is_none(),
+    );
     let saved_start = v.mark();
     text(
         v,
@@ -97,10 +222,10 @@ fn toolbar(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         } else {
             "Saved"
         },
-        393.0,
+        406.0,
         4.0,
         MUTED,
-        21,
+        17,
     );
     anchor_right(app, v.since(saved_start), &mut []);
     let open = app.document.is_some();
@@ -158,13 +283,7 @@ fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
                 .as_ref()
                 .is_some_and(crate::editor::Document::can_redo),
         ),
-        (
-            237.0,
-            34.0,
-            "Tools >",
-            Action::Workspace,
-            open && app.compile.is_none(),
-        ),
+        (237.0, 34.0, "Check", Action::ProjectCheck, open && idle),
         (273.0, 38.0, "Test Map", Action::Play, idle && open),
         (
             313.0,
@@ -238,6 +357,7 @@ fn left(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
 fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let open = app.document.is_some();
     match app.dock.tab {
+        Tab::Build if app.view.simple => basic_tools(app, v, hits),
         Tab::Build => {
             text(v, "GEOMETRY", 5.0, 51.0, MUTED, 23);
             for (bounds, label, action) in [
@@ -324,15 +444,69 @@ fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     }
 }
 
+fn basic_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    text(v, "BUILD A ROOM", 5.0, 51.0, MUTED, 23);
+    for (bounds, label, action) in [
+        (
+            DockLayout::pair(59.0, false),
+            "Room",
+            Action::Add(ObjectKind::Room),
+        ),
+        (
+            DockLayout::pair(59.0, true),
+            "Wall",
+            Action::Place(Tool::Wall),
+        ),
+        (
+            DockLayout::pair(73.0, false),
+            "Opening",
+            Action::Place(Tool::Doorway),
+        ),
+        (
+            DockLayout::pair(73.0, true),
+            "Door",
+            Action::Place(Tool::Door),
+        ),
+        (
+            DockLayout::pair(87.0, false),
+            "Surface >",
+            Action::DockCatalog(Catalog::Materials),
+        ),
+        (
+            DockLayout::pair(87.0, true),
+            "Prop >",
+            Action::DockCatalog(Catalog::Models),
+        ),
+        (
+            DockLayout::pair(101.0, false),
+            "Light",
+            Action::Place(Tool::Light),
+        ),
+        (
+            DockLayout::pair(101.0, true),
+            "Stairs >",
+            Action::StairWizard,
+        ),
+        (
+            DockLayout::row(115.0),
+            "Player Start >",
+            Action::Components(super::components::Section::Player.first()),
+        ),
+        (DockLayout::pair(129.0, false), "More >", Action::Geometry),
+        (
+            DockLayout::pair(129.0, true),
+            "Elevator",
+            Action::Elevator(crate::editor::elevators::Command::Place),
+        ),
+    ] {
+        button(v, hits, bounds, label, action, true);
+    }
+    crate::editor::escalators::draw_options(app, v, hits);
+}
+
 fn footer(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    if matches!(v, Paint::Draw(_)) {
-        let selected = app.selected.and_then(|id| {
-            app.document
-                .as_ref()?
-                .objects()
-                .iter()
-                .find(|object| object.id == id)
-        });
+    {
+        let selected = app.selected_label();
         text(
             v,
             selected.map_or_else(
@@ -343,7 +517,7 @@ fn footer(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                         "Open a map for map actions"
                     }
                 },
-                |object| object.label.as_str(),
+                |label| label,
             ),
             5.0,
             255.0,
@@ -428,19 +602,19 @@ pub(in crate::editor) fn help(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     rect(v, [118.0, 49.0, 268.0, 182.0], super::PANEL);
     text(v, "EDITOR HELP", 128.0, 59.0, ACCENT, 60);
     for (row, line) in [
-        "Build: Room, Elevator, Wall, Door, Stairs and openings.",
-        "Assets: choose a prop, then Place or Replace.",
-        "Choose a surface or fixture, then use Apply.",
-        "Select an object for dimensions, surfaces and settings.",
-        "Advanced / All tools keeps deeper authoring available.",
-        "Right drag orbit / middle drag pan / wheel zoom / F frame",
-        "Ctrl/Cmd S save / Z undo / Shift Z redo / D duplicate",
+        "Opening cuts a wall. Door fits a working door.",
+        "Props / Place then click a floor. Esc cancels placement.",
+        "Select a room, wall or object to inspect it. F frames it.",
+        "Right drag orbits. Hold right + WASDQE to fly.",
+        "Middle drag pans. Wheel zooms. Esc cancels a gesture.",
         "Arrows move / Page Up-Down height / R rotate / +/- scale",
+        "Cmd/Ctrl K searches all tools. Shift + Cmd/Ctrl M changes mode.",
+        "Cmd/Ctrl S save / Z undo / Shift Z redo / D duplicate",
         "Tab / Shift Tab focus / Enter activate / Esc cancel",
-        "Test Map runs the unsaved level with live lighting.",
-        "Build Map saves edits and builds the selected map.",
-        "Open Map Folder opens the map or package folder.",
-        "Project/Export > packages every level and editable sources.",
+        "Check saves and validates. Test Map plays unsaved edits.",
+        "Build Map saves and builds one playable level.",
+        "Open Map Folder shows project files or the package.",
+        "Project/Export packages all linked levels and sources.",
     ]
     .into_iter()
     .enumerate()
@@ -449,7 +623,7 @@ pub(in crate::editor) fn help(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             v,
             line,
             128.0,
-            f32::from(u16::try_from(row).unwrap_or(0)).mul_add(11.5, 78.0),
+            f32::from(u16::try_from(row).unwrap_or(0)).mul_add(10.5, 76.0),
             INK,
             63,
         );

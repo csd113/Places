@@ -1,10 +1,17 @@
 //! Focused source forms: complete records are validated before admission.
+mod circulation;
 mod creatures;
+mod details;
+mod fields;
+pub(super) use details::Detail;
+pub(super) use fields::catalog_choices;
 pub(super) mod decks;
 mod elevators;
 mod frosting;
 mod generators;
+mod routes;
 mod sheets;
+mod walls;
 mod wiring;
 use super::{
     App,
@@ -20,13 +27,19 @@ pub(super) const TRIM_FINISH_PAGE_SIZE: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Hub,
+    Section(Section),
+    Reset(usize),
+    PathPoint(bool),
     Open(Tool),
     Create(Tool),
+    EditFields,
     Field(usize),
     Page(bool),
     Cycle(usize),
     ToggleWall(usize),
+    ReverseWall,
     RibbedGlazing,
+    RemovePane,
     Frosting,
     ResetFrosting,
     Record(bool),
@@ -41,8 +54,29 @@ pub(super) enum Command {
     NativeList(&'static str),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Section {
+    Rooms,
+    Structure,
+    Effects,
+    Behavior,
+}
+
+impl Section {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Rooms => "rooms",
+            Self::Structure => "structure",
+            Self::Effects => "effects",
+            Self::Behavior => "behavior",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tool {
+    Detail(Detail),
     Wall,
+    WallSegment,
     Light,
     Shaft,
     Feltling,
@@ -79,7 +113,6 @@ pub(super) enum Tool {
 }
 #[derive(Clone, Copy)]
 enum Kind {
-    Json,
     Number,
     Text,
     Choice {
@@ -135,10 +168,31 @@ const fn choice(
         default: "",
     }
 }
+const fn options(
+    path: &'static str,
+    label: &'static str,
+    values: &'static [&'static str],
+    default: &'static str,
+) -> Field {
+    let mut field = choice(path, label, values, "");
+    field.default = default;
+    field
+}
+
+const fn colour_fields() -> [Field; 3] {
+    [
+        number("/color/0", "Red 0..1 / inherit RGB", ""),
+        number("/color/1", "Green 0..1 / inherit RGB", ""),
+        number("/color/2", "Blue 0..1 / inherit RGB", ""),
+    ]
+}
+
 impl Tool {
     const fn title(self) -> &'static str {
         match self {
-            Self::Wall => "Wall / numeric placement",
+            Self::Detail(detail) => detail.title(),
+            Self::Wall => "Wall / rectangular footprint",
+            Self::WallSegment => "Wall / exact endpoints",
             Self::Light => "Light / numeric placement",
             Self::Shaft => "Stair shaft / numeric cut",
             Self::Feltling => "Native Feltling / feet coordinates",
@@ -154,7 +208,7 @@ impl Tool {
             Self::Pillar => "Circular pillar",
             Self::ArcWall => "Curved wall",
             Self::WallTrim => "Automatic wall trim",
-            Self::Room => "New Room",
+            Self::Room => "Room / size and elevation",
             Self::Deck => "Suspended deck",
             Self::Ramp => "Ramp",
             Self::Stairs => "Staircase",
@@ -168,14 +222,32 @@ impl Tool {
             Self::LocalFloor => "Selected room override",
             Self::GlobalPatch => "GLOBAL surface patch",
             Self::GlobalRegion => "GLOBAL surface region",
-            Self::Route => "Legacy route",
+            Self::Route => "Actor route / ordered steps",
             Self::Logic => "Logic nodes",
             Self::Connection => "Wiring / linked exits",
             Self::Arrival => "Arrival markers",
         }
     }
+    const fn environment_preview(self) -> bool {
+        matches!(
+            self,
+            Self::Sky
+                | Self::Weather
+                | Self::Sun
+                | Self::Light
+                | Self::Detail(
+                    Detail::Emission
+                        | Detail::WeatherAlternate
+                        | Detail::WeatherCycle
+                        | Detail::GroundFog
+                        | Detail::FogRegion
+                )
+        )
+    }
+
     const fn collection(self) -> &'static str {
         match self {
+            Self::Detail(detail) => detail.collection(),
             Self::Light => "ceiling_lights",
             Self::Elevator => "elevators",
             Self::Recess | Self::Surround | Self::Glazing | Self::EmptyWindow => "openings",
@@ -184,6 +256,7 @@ impl Tool {
             Self::Pillar => "pillars",
             Self::ArcWall => "arc_walls",
             Self::Wall | Self::WallTrim => "walls",
+            Self::WallSegment => "wall_segments",
             Self::Feltling | Self::TallGuest => "props",
             Self::Deck => "void_walls",
             Self::Ramp => "ramps",
@@ -204,7 +277,12 @@ impl Tool {
         }
     }
     const fn singleton(self) -> bool {
-        matches!(self, Self::Sky | Self::Weather)
+        matches!(
+            self,
+            Self::Sky
+                | Self::Weather
+                | Self::Detail(Detail::WeatherAlternate | Detail::WeatherCycle)
+        )
     }
     fn pillar_fields(self) -> Vec<Field> {
         let mut fields = vec![
@@ -235,23 +313,34 @@ impl Tool {
         } else {
             fields.extend([
                 number("/radius", "Radius m", "0.35"),
-                number("/segments", "Segments 3..128", "32"),
+                number("/segments", "Segments / automatic", ""),
             ]);
         }
         fields.extend([
             number("/y", "Base Y / blank = floor", ""),
             number("/height", "Height / blank = ceiling", ""),
-            text(
-                "/material",
-                "Wall material / catalog ID",
-                "core:wallpaper_yellow_01",
-            ),
+            text("/material", "Wall finish / inherit", ""),
         ]);
         if self == Self::ArcWall {
             fields.extend([
-                number("/thickness", "Wall thickness m", "0.2"),
+                number("/thickness", "Wall thickness m", "0.3"),
                 number("/start_degrees", "Start degrees", "0"),
                 number("/sweep_degrees", "Signed sweep degrees", "90"),
+            ]);
+        }
+        fields.extend([
+            number("/shine", "Surface shine 0..1", ""),
+            text("/cap_material", "Cap / inherit", ""),
+            number("/cap_shine", "Cap shine 0..1", ""),
+        ]);
+        if self == Self::ArcWall {
+            fields.extend([
+                text("/inner_material", "Inside finish / inherit", ""),
+                number("/inner_shine", "Inside shine 0..1", ""),
+                text("/outer_material", "Outside finish / inherit", ""),
+                number("/outer_shine", "Outside shine 0..1", ""),
+                text("/end_material", "End finish / inherit", ""),
+                number("/end_shine", "End shine 0..1", ""),
             ]);
         }
         fields.extend(trim_fields());
@@ -260,7 +349,9 @@ impl Tool {
     fn fields(self) -> Vec<Field> {
         match self {
             Self::Feltling | Self::TallGuest => Vec::new(),
-            Self::Wall => wall_fields(),
+            Self::Detail(detail) => detail.fields(),
+            Self::Wall => wall_fields(None),
+            Self::WallSegment => walls::fields(),
             Self::Shaft => shaft_fields(),
             Self::Deck => decks::fields(),
             Self::Light => light_fields(),
@@ -278,12 +369,6 @@ impl Tool {
                     "1",
                 )];
                 fields.extend(trim_fields());
-                if let Some(field) = fields
-                    .iter_mut()
-                    .find(|field| field.path.as_ref() == "/trim/placement")
-                {
-                    field.default = "bottom";
-                }
                 fields
             }
             Self::Room => room_fields(),
@@ -301,30 +386,14 @@ impl Tool {
                 number("/rise", "Signed rise m", "0.5"),
                 text("/material", "Surface material", ""),
                 text("/edge_material", "Side material", ""),
+                number("/shine", "Surface shine 0..1", ""),
+                number("/edge_shine", "Side shine 0..1", ""),
             ],
             Self::Stairs => stair_fields(),
-            Self::Rail => vec![
-                number("/x", "Start X", "0"),
-                number("/z", "Start Z", "0"),
-                number("/y", "World base Y / auto", ""),
-                number("/length", "Length m", "3"),
-                number("/rotation_degrees", "Yaw degrees", "0"),
-                number("/rise", "Rise m / follow surface", ""),
-                number("/height", "Height m", "1"),
-                number("/post_spacing", "Post spacing m", "1.2"),
-                text("/material", "Rail material", ""),
-                text("/post_material", "Post material", ""),
-                text("/glass", "Glass infill / blank = open railing", ""),
-            ],
+            Self::Rail => rail_fields(),
             Self::Water => water_fields("2"),
             Self::Sky | Self::Weather | Self::Sun => self.environment_fields(),
-            Self::Ceiling => vec![
-                text("/ceiling/kind", "Ceiling: flat / open", "flat"),
-                number("/acoustics/wet", "Room reflections 0..0.5", "0.18"),
-                number("/acoustics/decay_scale", "Decay multiplier 0.25..2", "1"),
-                choice("/ambience", "Room ambience", &["quiet_air"], "Automatic"),
-                choice("/music", "Music", &["pool_spa_01"], "Off"),
-            ],
+            Self::Ceiling => ceiling_fields(),
             Self::AcousticMaterial => vec![
                 text("/material", "Existing material ID", "core:carpet_beige_01"),
                 number("/absorption/0", "Low absorption 0..1", "0.2"),
@@ -338,6 +407,7 @@ impl Tool {
                 number("/width", "Width m", "2"),
                 number("/depth", "Depth m", "2"),
                 text("/material", "Material ID", "core:carpet_beige_01"),
+                number("/shine", "Surface shine 0..1", ""),
             ],
             Self::GlobalRegion => vec![
                 number("/x", "X", "0"),
@@ -347,6 +417,8 @@ impl Tool {
                 number("/offset_y", "Offset on ALL carriers", "0"),
                 text("/material", "Surface material ID", ""),
                 text("/edge_material", "Edge material ID", ""),
+                number("/shine", "Surface shine 0..1", ""),
+                number("/edge_shine", "Edge shine 0..1", ""),
             ],
             Self::LocalFloor => vec![
                 number("/x", "X", "0"),
@@ -370,12 +442,12 @@ impl Tool {
                 ),
                 number("/brightness", "Visual brightness", "1"),
                 number("/ambient", "Ambient light", "0"),
-                number("/ambient_color/0", "Ambient red", "0.42"),
-                number("/ambient_color/1", "Ambient green", "0.52"),
-                number("/ambient_color/2", "Ambient blue", "0.72"),
+                number("/ambient_color/0", "Ambient red / inherit RGB", ""),
+                number("/ambient_color/1", "Ambient green / inherit RGB", ""),
+                number("/ambient_color/2", "Ambient blue / inherit RGB", ""),
             ],
             Self::Weather => vec![
-                text("/kind", "Kind", "snow"),
+                options("/kind", "Weather", &["snow"], "snow"),
                 number("/intensity", "Intensity", "1"),
                 number("/storm_severity", "Storm severity", "0"),
                 number("/visibility_m", "Visibility m", "5"),
@@ -385,10 +457,28 @@ impl Tool {
                 number("/radius", "Radius m", "16"),
                 number("/height", "Height m", "12"),
                 number("/opacity", "Opacity", "0.85"),
+                number("/size/0", "Minimum flake size m", "0.025"),
+                number("/size/1", "Maximum flake size m", "0.075"),
+                number("/speed/0", "Minimum speed m/s", "0.45"),
+                number("/speed/1", "Maximum speed m/s", "1.05"),
+                number("/fog_color/0", "Snow fog red", "0.68"),
+                number("/fog_color/1", "Snow fog green", "0.73"),
+                number("/fog_color/2", "Snow fog blue", "0.79"),
+                text("/material", "Snowflake material", "core:snowflake_01"),
+                flag(
+                    "/pair_weather_resources",
+                    "Copy count + finish to pair",
+                    "false",
+                ),
             ],
             Self::Sun => vec![
                 text("/id", "Source ID", "editor_moon"),
-                text("/kind", "directional / sun / moon", "moon"),
+                options(
+                    "/kind",
+                    "Source type",
+                    &["directional", "sun", "moon"],
+                    "moon",
+                ),
                 number("/azimuth_degrees", "Bearing degrees (0 = -Z)", "135"),
                 number("/elevation_degrees", "Elevation above horizon", "45"),
                 flag("/show_disc", "Show sun/moon texture", "true"),
@@ -405,9 +495,12 @@ impl Tool {
                 flag("/enabled", "Enabled", "true"),
                 flag("/cast_shadows", "Cast shadows", "true"),
                 flag("/bake", "Include in scene lighting", "true"),
+                flag("/caustics", "Underwater caustics / inherit", ""),
                 number("/angular_size_degrees", "Angular size degrees", "0.5"),
             ],
-            Self::Wall
+            Self::Detail(_)
+            | Self::Wall
+            | Self::WallSegment
             | Self::Light
             | Self::Shaft
             | Self::Feltling
@@ -454,7 +547,7 @@ fn water_fields(extent: &'static str) -> Vec<Field> {
         number("/opacity", "Opacity / material", ""),
         text("/material", "Surface material", ""),
         number("/attenuation_per_metre", "Absorption per m", "0"),
-        text("/shape", "Shape: rect / circle", "rect"),
+        options("/shape", "Water shape", &["rect", "circle"], "rect"),
         number("/radius", "Circle radius / blank rect", ""),
         number("/motion/speed", "Ripple speed (0 holds)", "1"),
         number("/motion/strength", "Ripple strength 0..1", "0.35"),
@@ -465,23 +558,25 @@ fn water_fields(extent: &'static str) -> Vec<Field> {
             "0",
         ),
         choice("/sound_profile", "Water sounds", &["quiet_pool"], "Default"),
+        number("/caustics/tint/0", "Caustics red", "1"),
+        number("/caustics/tint/1", "Caustics green", "1"),
+        number("/caustics/tint/2", "Caustics blue", "1"),
+        number("/caustics/speed", "Caustics speed", "1.35"),
+        number("/caustics/strength", "Caustics strength", "0.24"),
     ]
 }
 
 fn trim_fields() -> Vec<Field> {
     vec![
-        text(
+        choice(
             "/trim/placement",
-            "Trim: none / bottom / top / both",
-            "none",
+            "Trim / Reset to inherit",
+            &["bottom", "top", "both", "none"],
+            "Material default",
         ),
         number("/trim/height", "Trim height m", "0.09"),
         number("/trim/thickness", "Trim thickness m", "0.018"),
-        text(
-            "/trim/material",
-            "Trim material / catalog ID",
-            "home:baseboard_white_01",
-        ),
+        text("/trim/material", "Trim material / catalog ID", ""),
     ]
 }
 
@@ -494,6 +589,11 @@ fn form_index(
     Ok(if creatures::native(tool) {
         let Some(super::document::ObjectId::Prop(index)) = app.selected else {
             return Err("Select a native creature catalog prop first".into());
+        };
+        index
+    } else if tool == Tool::Detail(Detail::Door) {
+        let Some(super::document::ObjectId::Door(index)) = app.selected else {
+            return Err("Select a placed door to edit its leaf and frame".into());
         };
         index
     } else if matches!(tool, Tool::Ceiling | Tool::LocalFloor) {
@@ -510,19 +610,26 @@ fn form_index(
 
 pub(super) struct Draft {
     owner: Option<usize>,
+    wall: Option<super::document::ObjectId>,
     pub tool: Tool,
     native_cursor: usize,
     native_group: &'static str,
     index: usize,
     fields: Vec<(Field, String)>,
+    initial: std::collections::BTreeMap<Cow<'static, str>, String>,
     active: Option<usize>,
+    issue: Option<(String, Option<usize>)>,
     page: usize,
     preview: bool,
+    prepared: Option<Box<super::document::PreparedEdit>>,
+    circulation: Option<circulation::Review>,
+    frost_view: Option<Box<crate::engine::level::LevelDef>>,
     frosting: Option<crate::engine::level::GlassFrosting>,
     frost_drag: Option<frosting::Drag>,
     slice_z: bool,
     pub(super) environment_before: bool,
-    expected: Value,
+    expected: super::document::EditRevision,
+    target: Option<super::document::ObjectHandle>,
     original: Option<Value>,
 }
 impl Draft {
@@ -530,22 +637,12 @@ impl Draft {
         let doc = app.document.as_ref().ok_or("Open a project first")?;
         let owner = generators::owner(app, tool)?;
         let (index, mut original) = Self::original(app, tool, owner, requested)?;
+        let wall = matches!(tool, Tool::WallSegment | Tool::WallTrim)
+            .then(|| walls::id(doc.level(), index));
         generators::initialize(app, tool, owner, &mut original)?;
         creatures::initialize(app, tool, &mut original)?;
         if tool == Tool::Route && original.is_none() {
-            let Some(super::document::ObjectId::Prop(prop_index)) = app.selected else {
-                return Err("Select an actor before creating a route".into());
-            };
-            let prop = doc.level().props.get(prop_index).ok_or("Select an actor")?;
-            let id = doc
-                .level()
-                .prop_instance_ids()
-                .get(prop_index)
-                .cloned()
-                .ok_or("Missing actor ID")?;
-            original = Some(
-                serde_json::json!({"id":id,"loop":false,"steps":[{"step":"move_to","x":prop.x,"z":prop.z,"speed":0.5_f32}]}),
-            );
+            original = Some(routes::start(app, doc.level())?);
         }
         if matches!(tool, Tool::Column | Tool::Pillar | Tool::ArcWall) && original.is_none() {
             let [x, _, z] = app.viewport.target();
@@ -557,41 +654,26 @@ impl Draft {
         if tool == Tool::Elevator && original.is_none() {
             original = Some(elevators::new_record(app));
         }
-        let original_light = original_light(original.as_ref());
+        let source = doc
+            .level()
+            .global_illuminators
+            .get(index)
+            .filter(|_| tool == Tool::Sun);
         let mut fields = Vec::new();
         for field in form_fields(tool, original.as_ref()) {
-            let derived = if tool == Tool::Sun {
-                match field.path.as_ref() {
-                    "/azimuth_degrees" => original_light
-                        .as_ref()
-                        .map(|light| Value::from(light.celestial_angles()[0])),
-                    "/elevation_degrees" => original_light
-                        .as_ref()
-                        .map(|light| Value::from(light.celestial_angles()[1])),
-                    "/show_disc" => original.as_ref().map(|value| {
-                        Value::Bool(value.get("visual").is_some_and(|visual| !visual.is_null()))
-                    }),
-                    _ => None,
-                }
-            } else {
-                None
-            };
+            let derived = source.and_then(|light| celestial_field(light, &field.path));
             let source_value = if tool == Tool::LocalFloor && field.path.as_ref() == "/offset_y" {
                 None
             } else {
                 original
                     .as_ref()
                     .and_then(|record| record.pointer(&field.path))
-                    .filter(|v| !v.is_null() || !matches!(tool, Tool::Ceiling | Tool::Water))
+                    .filter(|v| !v.is_null())
             };
-            let content = derived.as_ref().or(source_value).map_or_else(
-                || field.default.into(),
-                |value| {
-                    value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned)
-                },
-            );
+            let content = derived
+                .as_ref()
+                .or(source_value)
+                .map_or_else(|| field.default.into(), fields::display);
             let field_content =
                 if tool == Tool::WallTrim && field.path.as_ref() == "/wall_selection" {
                     index.saturating_add(1).to_string()
@@ -600,16 +682,28 @@ impl Draft {
                 };
             fields.push((field, field_content));
         }
+        if tool == Tool::Connection {
+            wiring::add_latches(&mut fields, doc.level(), original.as_ref());
+        }
         Ok(Self {
             owner,
+            wall,
             tool,
             native_cursor: 0,
             native_group: "patrol",
             index,
+            initial: fields
+                .iter()
+                .map(|(field, value)| (field.path.clone(), value.clone()))
+                .collect(),
             fields,
             active: None,
+            issue: None,
             page: 0,
             preview: false,
+            prepared: None,
+            circulation: None,
+            frost_view: None,
             frosting: frosting::initial(doc, tool, owner, index),
             frost_drag: None,
             slice_z: false,
@@ -617,7 +711,8 @@ impl Draft {
                 Some(Popup::AuthoringForm(existing)) => existing.environment_before,
                 _ => app.viewport.environment_preview(),
             },
-            expected: doc.raw().clone(),
+            expected: doc.revision(),
+            target: Self::live_handle(doc, tool, owner, index, original.as_ref()),
             original,
         })
     }
@@ -628,6 +723,9 @@ impl Draft {
         requested: Option<usize>,
     ) -> Result<(usize, Option<Value>), String> {
         let doc = app.document.as_ref().ok_or("Open a project first")?;
+        if matches!(tool, Tool::WallSegment | Tool::WallTrim) {
+            return walls::source(app, doc, tool, requested);
+        }
         let links = (tool == Tool::Connection).then(|| wiring::records(doc));
         let collection = links
             .as_ref()
@@ -640,24 +738,87 @@ impl Draft {
         }
         .filter(|_| tool != Tool::Shaft)
         .cloned();
+        if original
+            .as_ref()
+            .is_some_and(|record| !generators::admits(tool, record))
+        {
+            return Err("This record is controlled by a different construction tool".into());
+        }
         Ok((index, original))
     }
 
+    const fn scene_target(&self) -> Option<super::document::ObjectId> {
+        use super::document::ObjectId;
+        let index = self.index;
+        match self.tool {
+            Tool::Room => Some(ObjectId::Room(index)),
+            Tool::Wall => Some(ObjectId::Wall(index)),
+            Tool::WallSegment => self.wall,
+            Tool::Column => Some(ObjectId::Column(index)),
+            Tool::Pillar => Some(ObjectId::Pillar(index)),
+            Tool::ArcWall => Some(ObjectId::ArcWall(index)),
+            Tool::Light => Some(ObjectId::Light(index)),
+            Tool::Ramp => Some(ObjectId::Ramp(index)),
+            Tool::GlobalRegion => Some(ObjectId::FloorRegion(index)),
+            Tool::Detail(Detail::Decal) => Some(ObjectId::Decal(index)),
+            Tool::Detail(Detail::FogRegion) => Some(ObjectId::FogRegion(index)),
+            Tool::Detail(Detail::GroundFog) => Some(ObjectId::GroundFog(index)),
+            Tool::Detail(_)
+            | Tool::Elevator
+            | Tool::Recess
+            | Tool::Surround
+            | Tool::Glazing
+            | Tool::EmptyWindow
+            | Tool::RailPath
+            | Tool::Tunnel
+            | Tool::WallTrim
+            | Tool::Shaft
+            | Tool::Stairs
+            | Tool::Rail
+            | Tool::Water
+            | Tool::Sky
+            | Tool::Weather
+            | Tool::Sun
+            | Tool::Ceiling
+            | Tool::AcousticMaterial
+            | Tool::LocalFloor
+            | Tool::GlobalPatch
+            | Tool::Deck
+            | Tool::Connection
+            | Tool::Arrival
+            | Tool::Logic
+            | Tool::Route
+            | Tool::Feltling
+            | Tool::TallGuest => None,
+        }
+    }
+
     fn adjacent_record(&self, doc: &super::document::Document, next: bool) -> usize {
+        if self.tool == Tool::WallSegment {
+            return if next {
+                self.index.saturating_add(1).min(walls::count(doc.level()))
+            } else {
+                self.index.saturating_sub(1)
+            };
+        }
         if self.tool == Tool::Deck {
             return decks::step(doc.level(), self.index, next);
         }
-        let records =
+        let collection =
             generators::collection(doc.raw(), self.tool, self.owner).and_then(Value::as_array);
         let maximum = if self.tool == Tool::Connection {
             wiring::records(doc).as_array().map_or(0, Vec::len)
         } else {
-            records.map_or(0, Vec::len)
+            collection.map_or(0, Vec::len)
         };
-        if self.tool == Tool::Glazing
-            && let Some(openings) = records
+        if let Some(records) = collection
+            && self.tool != Tool::Connection
         {
-            let editable = |index| openings.get(index).is_some_and(generators::glazable);
+            let editable = |index| {
+                records
+                    .get(index)
+                    .is_some_and(|record| generators::admits(self.tool, record))
+            };
             return if next {
                 (self.index.saturating_add(1)..maximum)
                     .find(|&index| editable(index))
@@ -676,32 +837,52 @@ impl Draft {
         }
     }
 
+    fn preview_status(&self) -> String {
+        if let Some(review) = &self.circulation {
+            return review.status();
+        }
+        if self.tool == Tool::Room && self.target.is_none() {
+            "Mint outline shows the new room. Apply adds the floor and ceiling. Add perimeter walls or openings next.".into()
+        } else if matches!(self.tool, Tool::GlobalPatch | Tool::GlobalRegion) {
+            "GLOBAL modifier preview: affects every overlapping storey. Use selected-room override for local ownership.".into()
+        } else {
+            "Validated preview; Apply commits, Cancel restores the scene.".into()
+        }
+    }
+
     fn check_geometry(
         &self,
         doc: &super::document::Document,
         level: &crate::engine::level::LevelDef,
     ) -> Result<(), String> {
-        if self.tool == Tool::Room {
-            validate_room_overlap(level, self.index)?;
+        if self.tool == Tool::Detail(Detail::GeometryIntent) {
+            let area = level
+                .geometry_intent
+                .get(self.index)
+                .ok_or("Missing review area")?;
+            let (x0, x1, z0, z1) = area.bounds();
+            if ![x0, x1, z0, z1].iter().all(|v| v.is_finite()) || x0 >= x1 || z0 >= z1 {
+                return Err("Use finite review bounds with a nonzero width and depth".into());
+            }
+        } else if self.tool == Tool::Room && self.target.is_none() {
+            let room = level.rooms.get(self.index).ok_or("Room draft is missing")?;
+            super::document::room_resize::check_destination(level, self.index, room)?;
         } else if self.tool == Tool::Deck {
             decks::check(level, self.index)?;
             super::railings::preserve_support(doc.level(), level)?;
+        } else if self.tool == Tool::Detail(Detail::VoidBox) {
+            super::railings::preserve_support(doc.level(), level)?;
         } else if matches!(self.tool, Tool::Rail | Tool::RailPath) {
             super::railings::validate_changed(level, doc.level(), self.index)?;
-        } else if self.tool == Tool::EmptyWindow {
+        } else if self.tool == Tool::EmptyWindow
+            || (matches!(self.tool, Tool::Detail(Detail::Opening) | Tool::Glazing)
+                && self
+                    .owner
+                    .and_then(|owner| level.walls.get(owner))
+                    .and_then(|wall| wall.openings.get(self.index))
+                    .is_some_and(|opening| opening.kind == "window"))
+        {
             generators::check_empty_window(level, self.owner, self.index)?;
-        }
-        if matches!(
-            self.tool,
-            Tool::Wall
-                | Tool::Room
-                | Tool::Ceiling
-                | Tool::LocalFloor
-                | Tool::Shaft
-                | Tool::Glazing
-                | Tool::Recess
-        ) {
-            super::document::wall_edit::validate_opening_edits(doc.level(), level)?;
         }
         Ok(())
     }
@@ -755,49 +936,28 @@ impl Draft {
                 .unwrap_or_else(|| serde_json::json!({}))
         };
         for (field, content) in &self.fields {
-            // Changing a sound must leave omitted optical, geometry and
-            // acoustic defaults alone, including the extents of a disc.
-            if matches!(self.tool, Tool::Ceiling | Tool::Water)
-                && content == field.default
-                && self
-                    .original
-                    .as_ref()
-                    .is_some_and(|source| source.pointer(&field.path).is_none_or(Value::is_null))
+            // A batch trim edit copies the selected wall's attachment.
+            // Retain its sparse overrides, including inherited dimensions.
+            if self.tool == Tool::WallTrim
+                && field.path.starts_with("/trim/")
+                && !self.changed_field(&field.path)
             {
                 continue;
             }
-            let value = if content.trim().is_empty() {
-                None
-            } else {
-                Some(match field.kind {
-                    Kind::Json => serde_json::from_str(content)
-                        .map_err(|e| format!("{}: {e}", field.label))?,
-                    Kind::Text
-                    | Kind::Choice {
-                        options: _,
-                        fallback: _,
-                    }
-                    | Kind::Level
-                    | Kind::Arrival => Value::String(content.trim().into()),
-                    Kind::Number | Kind::InitialStop => {
-                        let value: Value = serde_json::from_str(content)
-                            .map_err(|_error| format!("{} needs a finite number", field.label))?;
-                        if !value.is_number() {
-                            return Err(format!("{} needs a number", field.label));
-                        }
-                        value
-                    }
-                    Kind::Bool => Value::Bool(
-                        content
-                            .parse::<bool>()
-                            .map_err(|_error| format!("{} needs true or false", field.label))?,
-                    ),
-                })
-            };
-            set_path(&mut record, &field.path, value)?;
+            if !self.write_field(field, content) {
+                continue;
+            }
+            set_path(&mut record, &field.path, field.parse(content)?)?;
         }
-        if self.tool == Tool::Logic {
+        if self.tool == Tool::Logic
+            && (self.target.is_none()
+                || self.changed_field("/kind")
+                || self.changed_field("/threshold")
+                || self.changed_field("/seconds"))
+        {
             wiring::normalize_node(&mut record)?;
+        } else if self.tool == Tool::Connection {
+            wiring::write_latches(self, &mut record)?;
         }
         if creatures::native(self.tool) {
             creatures::normalize(self.tool, &mut record)?;
@@ -806,37 +966,14 @@ impl Draft {
             elevators::normalize(&record)?;
         }
         if self.tool == Tool::Sun {
-            let object = record.as_object_mut().ok_or("Invalid directional source")?;
-            let azimuth = serde_json::from_value::<f32>(
-                object
-                    .remove("azimuth_degrees")
-                    .ok_or("Enter bearing degrees")?,
-            )
-            .map_err(|error| error.to_string())?;
-            let elevation = serde_json::from_value::<f32>(
-                object
-                    .remove("elevation_degrees")
-                    .ok_or("Enter elevation degrees")?,
-            )
-            .map_err(|error| error.to_string())?;
-            let direction = crate::engine::level::GlobalIlluminatorDef::direction_from_angles(
-                azimuth, elevation,
-            )?;
-            drop(object.insert("direction".into(), serde_json::json!(direction)));
-            if object.remove("show_disc").and_then(|value| value.as_bool()) != Some(true) {
-                drop(object.remove("visual"));
-            }
+            self.apply_celestial_fields(&mut record)?;
         }
-        if self.tool == Tool::Glazing {
-            if record.get("glass").is_none() {
-                return Err("A glazed window needs an installed glass material".into());
-            }
-            set_path(
-                &mut record,
-                frosting::PATH,
-                self.frosting.map(frosting::source_value),
-            )?;
+        if self.tool == Tool::WallSegment {
+            walls::resolve(self, &mut record)?;
         }
+        self.finish_fields(&mut record)?;
+        self.finish_trim(&mut record)?;
+        self.finish_pane(&mut record)?;
         if self.tool == Tool::Recess
             && record.pointer("/surround/width").is_none()
             && let Some(object) = record.as_object_mut()
@@ -845,15 +982,88 @@ impl Draft {
         }
         Ok(record)
     }
-    fn candidate(&self, doc: &super::document::Document) -> Result<Value, String> {
-        if doc.raw() != &self.expected {
+
+    fn reset_attached_trim(&mut self, index: usize) {
+        if self
+            .fields
+            .get(index)
+            .is_some_and(|(field, _)| field.path.as_ref() == "/trim/placement")
+        {
+            for (field, value) in &mut self.fields {
+                if field.path.starts_with("/trim/") {
+                    field.default.clone_into(value);
+                }
+            }
+        }
+    }
+
+    fn finish_trim(&self, record: &mut Value) -> Result<(), String> {
+        if !matches!(
+            self.tool,
+            Tool::WallTrim | Tool::ArcWall | Tool::Pillar | Tool::Column
+        ) || record.pointer("/trim/placement").is_some()
+        {
+            return Ok(());
+        }
+        if !self.changed_field("/trim/placement")
+            && ["/trim/height", "/trim/thickness", "/trim/material"]
+                .iter()
+                .any(|path| self.changed_field(path))
+        {
+            return Err("Choose bottom, top or both before editing the attached trim.".into());
+        }
+        // Absent trim inherits material skirting. Explicit 'none' suppresses it.
+        if self.tool == Tool::WallTrim
+            || self.target.is_none()
+            || self.changed_field("/trim/placement")
+        {
+            drop(record.as_object_mut().ok_or("Invalid trim")?.remove("trim"));
+        }
+        Ok(())
+    }
+    fn live_handle(
+        doc: &super::Document,
+        tool: Tool,
+        owner: Option<usize>,
+        index: usize,
+        original: Option<&Value>,
+    ) -> Option<super::document::ObjectHandle> {
+        if matches!(tool, Tool::WallSegment | Tool::WallTrim) {
+            doc.handle(walls::id(doc.level(), index))
+        } else if tool == Tool::Connection {
+            wiring::handle(doc, original)
+        } else {
+            doc.form_handle(tool.collection(), owner, index)
+        }
+    }
+
+    fn check_target(&self, doc: &super::document::Document) -> Result<(), String> {
+        let live = Self::live_handle(
+            doc,
+            self.tool,
+            self.owner,
+            self.index,
+            self.original.as_ref(),
+        );
+        if doc.revision() != self.expected || self.target != live {
             return Err("Scene changed; reopen the authoring form".into());
         }
+        Ok(())
+    }
+    fn candidate(
+        &self,
+        doc: &super::document::Document,
+        catalog: &crate::engine::assets::AssetCatalog,
+    ) -> Result<Value, String> {
         let mut record = self.record()?;
+        if self.tool == Tool::WallSegment {
+            return walls::candidate(self, doc, record);
+        }
         if self.tool == Tool::Connection {
             return wiring::candidate(doc, self.original.as_ref(), Some(&record));
         }
         if self.tool == Tool::Shaft {
+            super::stairs::check_numeric_shaft(doc, &record, catalog)?;
             return super::stairs::numeric_shaft_candidate(doc, &record);
         }
         if self.tool == Tool::WallTrim {
@@ -876,25 +1086,25 @@ impl Draft {
                         })
                 })
                 .collect::<Result<_, _>>()?;
-            let trim = record.get("trim").cloned().ok_or("Choose trim placement")?;
-            let mut raw = self.expected.clone();
-            let walls = super::document::record_array_mut(&mut raw, "walls")?;
+            let mut raw = doc.raw().clone();
             for index in indices {
-                let wall = walls
-                    .get_mut(index)
-                    .and_then(Value::as_object_mut)
-                    .ok_or("A selected wall no longer exists")?;
-                drop(wall.insert("trim".into(), trim.clone()));
+                let wall =
+                    super::document::objects::object_mut(&mut raw, walls::id(doc.level(), index))?;
+                if let Some(trim) = record.get("trim") {
+                    drop(wall.insert("trim".into(), trim.clone()));
+                } else {
+                    drop(wall.remove("trim"));
+                }
             }
             return Ok(raw);
         }
         if self.tool == Tool::LocalFloor {
             return doc.local_floor_candidate(self.index, &record);
         }
-        let mut raw = self.expected.clone();
+        let mut raw = doc.raw().clone();
         if self.tool == Tool::Light {
-            if let Some(original) = self
-                .expected
+            if let Some(original) = doc
+                .raw()
                 .get("ceiling_lights")
                 .and_then(|lights| lights.get(self.index))
             {
@@ -929,7 +1139,14 @@ impl Draft {
         if self.tool == Tool::Elevator {
             elevators::link_destinations(doc, &record, &mut raw)?;
         }
+        self.pair_weather_resources(&mut raw, &record)?;
         self.store_record(&mut raw, record)?;
+        if self.tool == Tool::Wall {
+            return super::document::wall_edit::fit_record(doc.level(), self.index, raw);
+        }
+        if matches!(self.tool, Tool::Room | Tool::Ceiling) && self.index < doc.level().rooms.len() {
+            doc.fit_room_record(&mut raw, self.index, Some(catalog), 0.0)?;
+        }
         Ok(raw)
     }
 
@@ -957,10 +1174,20 @@ impl Draft {
 }
 
 fn set_path(record: &mut Value, path: &str, value: Option<Value>) -> Result<(), String> {
+    if value.is_none() && record.pointer(path).is_none() {
+        return Ok(());
+    }
     let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
     let mut target = record;
     for (index, key) in segments.iter().enumerate() {
         let last = index.saturating_add(1) == segments.len();
+        if target.is_null() {
+            *target = if key.parse::<usize>().is_ok() {
+                serde_json::json!([])
+            } else {
+                serde_json::json!({})
+            };
+        }
         if let Ok(slot) = key.parse::<usize>() {
             let values = target.as_array_mut().ok_or("Invalid vector field")?;
             while values.len() <= slot {
@@ -1002,7 +1229,7 @@ impl App {
             Tool::Room,
             None,
         )?)));
-        if !self.view.simple || self.dock.advanced {
+        if !self.view.simple {
             return Ok(());
         }
         // Keep the established east proposal first. Failed checks do not
@@ -1052,41 +1279,132 @@ impl App {
         Err("No adjacent room fits. Select a room with an open edge and click Room again.".into())
     }
 
+    pub(super) fn edit_animated_emission(
+        &mut self,
+        asset: &str,
+        preset: Option<(f32, f32)>,
+    ) -> Result<(), String> {
+        use crate::engine::assets::AssetType;
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        if !self.catalog.get(asset).is_some_and(|entry| {
+            matches!(
+                entry.asset_type.as_str(),
+                AssetType::MATERIAL | AssetType::LIGHT
+            )
+        }) {
+            return Err("Choose an installed fixture or emissive material".into());
+        }
+        let index = doc
+            .level()
+            .animated_emissions
+            .iter()
+            .position(|item| item.material == asset);
+        let mut draft = Draft::new(self, Tool::Detail(Detail::Emission), index)?;
+        if index.is_none() {
+            let (_, value) = draft
+                .fields
+                .iter_mut()
+                .find(|(field, _)| field.path == "/material")
+                .ok_or("Missing emission target field")?;
+            asset.clone_into(value);
+        }
+        if let Some((hz, depth)) = preset {
+            for (field, value) in &mut draft.fields {
+                match field.path.as_ref() {
+                    "/effect" => "flicker".clone_into(value),
+                    "/hz" => *value = hz.to_string(),
+                    "/depth" => *value = depth.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        self.popup = Some(Popup::AuthoringForm(Box::new(draft)));
+        Ok(())
+    }
+
+    fn open_authoring_form(&mut self, tool: Tool, index: Option<usize>) -> Result<(), String> {
+        self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
+            self, tool, index,
+        )?)));
+        Ok(())
+    }
+
+    /// A carrier change can require a new housing. Review the fixture,
+    /// alignment and world height together before committing the change.
+    pub(super) fn draft_light_mount(&mut self) -> Result<(), String> {
+        use crate::engine::level::LightMount;
+        let Some(super::document::ObjectId::Light(index)) = self.selected else {
+            return Err("Select a fixture first".into());
+        };
+        let level = self
+            .document
+            .as_ref()
+            .ok_or("Open a project first")?
+            .level();
+        let light = level
+            .ceiling_lights
+            .get(index)
+            .ok_or("Fixture no longer exists")?;
+        let (target, mount, housing) = match light.mount {
+            LightMount::Ceiling => (LightMount::Wall, "wall", "core:pool_light_wall"),
+            LightMount::Wall => (LightMount::Ceiling, "ceiling", "core:pool_light_round"),
+        };
+        let replacement = super::document::mounting::fixture_mount(&light.fixture) != target;
+        let mut draft = Draft::new(self, Tool::Light, Some(index))?;
+        for (field, value) in &mut draft.fields {
+            match field.path.as_ref() {
+                "/mount" => mount.clone_into(value),
+                "/fixture" if replacement => housing.clone_into(value),
+                "/align" => "none".clone_into(value),
+                "/y" if target == LightMount::Wall && light.y.is_none() => {
+                    *value = crate::engine::lighting::FixturePlacement::new(level)
+                        .wall_fixture_y(light.x, light.z, None)
+                        .to_string();
+                }
+                _ => {}
+            }
+        }
+        self.popup = Some(Popup::AuthoringForm(Box::new(draft)));
+        self.status = format!(
+            "Review the {mount} fixture and height. Apply, then Align to surface to fit it."
+        );
+        Ok(())
+    }
+
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "This handler owns only the authoring forms."
     )]
     pub(super) fn authoring_action(&mut self, action: Action) -> Result<bool, String> {
+        if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
+            draft.issue = None;
+        }
         match action {
             Action::Author(Command::EditElevator(index)) => {
-                self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
-                    self,
-                    Tool::Elevator,
-                    Some(index),
-                )?)));
+                self.open_authoring_form(Tool::Elevator, Some(index))?;
             }
-            Action::Author(Command::NativeList(operation)) => {
+            Action::Author(Command::NativeList(operation)) => self.edit_native_list(operation)?,
+            Action::Author(Command::Hub) => self.popup = Some(Popup::Authoring(Section::Rooms)),
+            Action::Author(Command::Section(section)) => {
+                self.popup = Some(Popup::Authoring(section));
+            }
+            Action::Author(Command::Reset(index)) => {
                 if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
-                    creatures::edit_list(
-                        self.document.as_ref().ok_or("Open a project")?,
-                        draft,
-                        operation,
-                    )?;
+                    draft.reset_attached_trim(index);
+                    draft.reset_field(index)?;
                 }
             }
-            Action::Author(Command::Hub) => self.popup = Some(Popup::Authoring),
+            Action::Author(Command::PathPoint(add)) => {
+                if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
+                    draft.change_path(add)?;
+                }
+            }
             Action::Author(Command::Create(tool)) => {
-                self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
-                    self, tool, None,
-                )?)));
+                self.open_authoring_form(tool, None)?;
             }
             Action::Author(Command::Open(tool)) => {
                 let index = generators::open_index(self, tool);
-                self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
-                    self,
-                    tool,
-                    Some(index),
-                )?)));
+                self.open_authoring_form(tool, Some(index))?;
             }
             Action::Author(Command::Slice) => {
                 if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
@@ -1098,6 +1416,10 @@ impl App {
                     elevators::edit_stop(draft, add)?;
                 }
             }
+            Action::Author(Command::EditFields) => {
+                self.discard_authoring_preview();
+                self.status = "Editing fields. Changes are pending until Apply.".into();
+            }
             Action::Author(Command::Field(index)) => self.select_authoring_field(index)?,
             Action::Author(Command::Cycle(index)) => self.cycle_wiring_field(index)?,
             Action::Author(Command::RibbedGlazing) => {
@@ -1105,7 +1427,13 @@ impl App {
                     generators::set_ribbed_glazing(draft);
                 }
             }
+            Action::Author(Command::RemovePane) => self.preview_pane_removal()?,
             Action::Author(Command::ResetFrosting) => self.change_frosting(None)?,
+            Action::Author(Command::ReverseWall) => {
+                if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
+                    walls::reverse(draft)?;
+                }
+            }
             Action::Author(Command::ToggleWall(index)) => {
                 if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
                     draft.toggle_wall(index);
@@ -1127,19 +1455,13 @@ impl App {
                 };
                 let doc = self.document.as_ref().ok_or("Open a project first")?;
                 let index = draft.adjacent_record(doc, next);
-                self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
-                    self,
-                    draft.tool,
-                    Some(index),
-                )?)));
+                self.open_authoring_form(draft.tool, Some(index))?;
             }
             Action::Author(Command::New) => {
                 let Some(Popup::AuthoringForm(draft)) = &self.popup else {
                     return Ok(true);
                 };
-                self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
-                    self, draft.tool, None,
-                )?)));
+                self.open_authoring_form(draft.tool, None)?;
             }
             Action::Author(Command::Preview | Command::Frosting) => {
                 self.checked_authoring_form(false)?;
@@ -1156,21 +1478,17 @@ impl App {
         let Some(Popup::TrimFinish { draft, page }) = self.popup.take() else {
             return Ok(());
         };
-        let Some(id) = self.trim_choices().get(index).cloned() else {
+        let Some(id) = catalog_choices(self, &draft).get(index).cloned() else {
             self.popup = Some(Popup::TrimFinish { draft, page });
-            return Err("Trim finish selection expired; reopen the list".into());
+            return Err("Catalog selection expired; reopen the list".into());
         };
         let mut form = *draft;
-        let Some((_, value)) = form
-            .fields
-            .iter_mut()
-            .find(|(field, _)| field.path.as_ref() == "/trim/material")
-        else {
+        let Some((_, value)) = form.fields.get_mut(form.native_cursor) else {
             self.popup = Some(Popup::TrimFinish {
                 draft: Box::new(form),
                 page,
             });
-            return Err("This form has no trim finish field".into());
+            return Err("This form no longer contains the chosen catalog field".into());
         };
         *value = id;
         form.active = None;
@@ -1189,19 +1507,29 @@ impl App {
         Ok(())
     }
 
+    fn edit_native_list(&mut self, operation: &str) -> Result<(), String> {
+        let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
+            return Err("Open the actor form first.".into());
+        };
+        creatures::edit_list(
+            self.document.as_ref().ok_or("Open a project")?,
+            draft,
+            operation,
+        )
+    }
+
     fn select_authoring_field(&mut self, index: usize) -> Result<(), String> {
-        let trim_picker = self.view.simple
-            && !self.dock.advanced
-            && matches!(
-                &self.popup,
-                Some(Popup::AuthoringForm(draft))
-                    if draft
-                        .fields
-                        .get(index)
-                        .is_some_and(|(field, _)| field.path.as_ref() == "/trim/material")
-            );
-        if trim_picker {
-            if let Some(Popup::AuthoringForm(draft)) = self.popup.take() {
+        if matches!(&self.popup, Some(Popup::AuthoringForm(draft)) if draft.preview) {
+            return Err("Choose Edit fields to change the preview.".into());
+        }
+        let catalog_picker = matches!(&self.popup, Some(Popup::AuthoringForm(draft))
+            if draft.fields.get(index).is_some_and(|(field, _)| fields::catalog_kind(field).is_some()));
+        if catalog_picker {
+            if let Some(Popup::AuthoringForm(mut draft)) = self.popup.take() {
+                draft.native_cursor = index;
+                draft.active = None;
+                draft.preview = false;
+                self.browser.reset_picker();
                 self.popup = Some(Popup::TrimFinish { draft, page: 0 });
             }
             return Ok(());
@@ -1214,6 +1542,15 @@ impl App {
         }
         if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
             draft.native_cursor = index;
+            if routes::choose(
+                self.document.as_ref().ok_or("Open a project")?.level(),
+                draft,
+                index,
+                &self.viewport,
+                &self.catalog,
+            )? {
+                return Ok(());
+            }
             if creatures::choose(
                 self.document.as_ref().ok_or("Open a project")?,
                 draft,
@@ -1222,30 +1559,24 @@ impl App {
                 return Ok(());
             }
             if let Some((field, value)) = draft.fields.get_mut(index)
-                && let Kind::Choice {
-                    options,
-                    fallback: _,
-                } = field.kind
+                && let Kind::Choice { options, fallback } = field.kind
             {
                 let next = options
                     .iter()
                     .position(|option| *option == value.as_str())
                     .map_or(0, |current| current.saturating_add(1));
                 value.clear();
-                if let Some(option) = options.get(next) {
+                if let Some(option) = options
+                    .get(next)
+                    .or_else(|| options.first().filter(|_| fallback.is_empty()))
+                {
                     value.push_str(option);
                 }
                 draft.active = None;
             } else if let Some((field, value)) = draft.fields.get_mut(index)
-                && field.path.as_ref() == "/trim/placement"
+                && matches!(field.kind, Kind::Bool)
             {
-                *value = match value.as_str() {
-                    "none" => "bottom",
-                    "bottom" => "top",
-                    "top" => "both",
-                    _ => "none",
-                }
-                .into();
+                *value = if value == "true" { "false" } else { "true" }.into();
                 draft.active = None;
             } else {
                 draft.active = Some(index);
@@ -1254,156 +1585,140 @@ impl App {
         }
         Ok(())
     }
-    fn checked_authoring_form(&mut self, apply: bool) -> Result<(), String> {
-        let result = self.apply_authoring_form(apply);
-        if result.is_err() {
-            if let Some(doc) = &self.document {
-                self.viewport.rebuild(doc.level());
-            }
-            if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
-                draft.preview = false;
-            }
-        }
-        result
-    }
-    fn apply_authoring_form(&mut self, apply: bool) -> Result<(), String> {
-        let Some(Popup::AuthoringForm(draft)) = &self.popup else {
-            return Ok(());
+    pub(super) fn discard_authoring_preview(&mut self) {
+        let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
+            return;
         };
-        let doc = self.document.as_ref().ok_or("Open a project first")?;
-        if draft.tool == Tool::Shaft {
-            super::stairs::check_numeric_shaft(doc, &draft.record()?, &self.catalog)?;
+        if !draft.preview {
+            return;
         }
-        let raw = draft.candidate(doc)?;
-        let level = doc.validate_candidate(&raw)?;
-        self.check_focused_edit(&raw)?;
-        let global_modifier = matches!(draft.tool, Tool::GlobalPatch | Tool::GlobalRegion);
-        crate::engine::project::validate_level_assets(&level, &self.catalog)?;
-        draft.check_geometry(doc, &level)?;
-        if apply {
-            self.viewport
-                .set_environment_preview(draft.environment_before);
-            self.document
-                .as_mut()
-                .ok_or("Open a project first")?
-                .apply_authoring_edit(&draft.expected, raw)?;
-            match draft.tool {
-                Tool::Light => {
-                    self.selected = Some(super::document::ObjectId::Light(draft.index));
-                }
-                Tool::Shaft => {
-                    self.selected = None;
-                }
-                Tool::Wall => {
-                    self.selected = Some(super::document::ObjectId::Wall(draft.index));
-                }
-                Tool::Feltling | Tool::TallGuest => {
-                    self.selected = Some(super::document::ObjectId::Prop(draft.index));
-                }
-                Tool::Room => self.selected = Some(super::document::ObjectId::Room(draft.index)),
-                Tool::Column => {
-                    self.selected = Some(super::document::ObjectId::Column(draft.index));
-                }
-                Tool::Pillar => {
-                    self.selected = Some(super::document::ObjectId::Pillar(draft.index));
-                }
-                Tool::ArcWall => {
-                    self.selected = Some(super::document::ObjectId::ArcWall(draft.index));
-                }
-                Tool::Elevator
-                | Tool::Recess
-                | Tool::Surround
-                | Tool::Glazing
-                | Tool::EmptyWindow
-                | Tool::RailPath
-                | Tool::Tunnel
-                | Tool::WallTrim
-                | Tool::Ramp
-                | Tool::Stairs
-                | Tool::Rail
-                | Tool::Water
-                | Tool::Sky
-                | Tool::Weather
-                | Tool::Sun
-                | Tool::Ceiling
-                | Tool::AcousticMaterial
-                | Tool::LocalFloor
-                | Tool::GlobalPatch
-                | Tool::GlobalRegion
-                | Tool::Deck
-                | Tool::Connection
-                | Tool::Arrival
-                | Tool::Logic
-                | Tool::Route => {}
-            }
-            self.popup = None;
-            self.changed();
-            self.status = "Authored record applied. Undo restores the entire edit.".into();
-        } else {
-            if matches!(draft.tool, Tool::Sky | Tool::Weather | Tool::Sun) {
-                self.viewport.set_environment_preview(true);
-            }
-            self.viewport.rebuild_draft(&level);
-            if draft.tool == Tool::Route {
-                let record = draft.record()?;
-                let path = route_preview(
-                    &level,
-                    record.get("id").and_then(Value::as_str).unwrap_or_default(),
-                );
-                self.viewport
-                    .navigation_guides(Vec::new(), &path, None, None);
-            }
-            if let Some(Popup::AuthoringForm(preview_draft)) = &mut self.popup {
-                preview_draft.preview = true;
-                preview_draft.active = None;
-            }
-            self.status = if global_modifier {
-                "GLOBAL modifier preview: affects every overlapping storey. Use selected-room override for local ownership.".into()
-            } else {
-                "Validated preview; Apply commits, Cancel restores the scene.".into()
+        let route = draft.tool == Tool::Route;
+        if draft.tool == Tool::WallSegment {
+            self.viewport.highlight(None, &[]);
+        }
+        if draft.tool == Tool::Room || draft.circulation.take().is_some() {
+            self.viewport.end_room_preview(true);
+        }
+        self.viewport
+            .set_environment_preview(draft.environment_before);
+        draft.preview = false;
+        draft.prepared = None;
+        draft.frost_view = None;
+        draft.active = None;
+        if let Some(doc) = &self.document {
+            self.viewport.rebuild(doc.level());
+        }
+        if route {
+            self.refresh_navigation_guides();
+        }
+    }
+
+    fn checked_authoring_form(&mut self, apply: bool) -> Result<(), String> {
+        if let Err(message) = self.apply_authoring_form(apply) {
+            self.discard_authoring_preview();
+            let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
+                return Err(message);
             };
+            if let Some(index) = draft.show_issue(message.clone()) {
+                self.ui_focus = Some(ui::ControlId::popup(Action::Author(Command::Field(index))));
+            }
+            return Err(message);
         }
         Ok(())
     }
-    fn edit_authoring_route(&mut self, kind: &str) -> Result<(), String> {
-        let Some(Popup::AuthoringForm(draft)) = &self.popup else {
+    fn apply_authoring_form(&mut self, apply: bool) -> Result<(), String> {
+        let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
             return Ok(());
         };
-        let mut record = draft.record()?;
-        let steps = record
-            .get_mut("steps")
-            .and_then(Value::as_array_mut)
-            .ok_or("Open a route first")?;
-        if kind == "remove" {
-            if steps.len() <= 1 {
-                return Err("A route needs at least one step".into());
-            }
-            let _removed = steps.pop();
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        draft.check_target(doc)?;
+        let candidate = if apply
+            && draft.preview
+            && let Some(edit) = draft.prepared.take()
+        {
+            *edit
         } else {
-            if steps.len() >= crate::engine::level::MAX_ROUTE_STEPS {
-                return Err("Route step limit reached".into());
+            routes::check_actor_change(doc.level(), draft, &self.viewport, &self.catalog)?;
+            let edit = doc.prepare_candidate(draft.candidate(doc, &self.catalog)?)?;
+            crate::engine::project::validate_level_assets(edit.level(), &self.catalog)?;
+            draft.check_geometry(doc, edit.level())?;
+            draft.circulation = circulation::review(draft.tool, edit.level(), draft.index);
+            edit
+        };
+        let level = candidate.level();
+        let wall_id = walls::result_id(doc, draft, level);
+        if apply {
+            self.viewport
+                .set_environment_preview(draft.environment_before);
+            let document = self.document.as_mut().ok_or("Open a project first")?;
+            if let (Some(source), Some(target)) = (draft.wall, wall_id) {
+                document.commit_wall(source, target, candidate)?;
+                if self.focus.isolated == Some(source) {
+                    self.focus.isolated = Some(target);
+                }
+                self.viewport.highlight(None, &[]);
+            } else {
+                document.commit_candidate(candidate)?;
             }
-            steps.push(match kind {
-                "move" => serde_json::json!({"step":"move_to","x":0_f32,"z":0_f32,"speed":0.5_f32}),
-                "wait" => serde_json::json!({"step":"wait","seconds":1_f32}),
-                _ => serde_json::json!({"step":"play","clip":"idle","seconds":1_f32,"loop":false}),
-            });
-        }
-        if let Some(Popup::AuthoringForm(updated)) = &mut self.popup {
-            updated.fields = route_fields(Some(&record))
-                .into_iter()
-                .map(|field| {
-                    let content = record.pointer(&field.path).map_or_else(
-                        || field.default.into(),
-                        |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-                    );
-                    (field, content)
-                })
-                .collect();
-            updated.original = Some(record);
-            updated.page = 0;
-            updated.preview = false;
-            updated.active = None;
+            let circulation = draft.circulation.take();
+            if draft.tool == Tool::Room || circulation.is_some() {
+                self.viewport.end_room_preview(false);
+            }
+            if let Some(scene) = wall_id.or_else(|| draft.scene_target()) {
+                self.selected = Some(scene);
+            } else if draft.tool == Tool::Shaft {
+                self.selected = None;
+            }
+            let previewed = draft.preview;
+            let route = draft.tool == Tool::Route;
+            self.popup = None;
+            let changes = self
+                .document
+                .as_mut()
+                .and_then(super::Document::take_changes);
+            // A non-geometric command can still be returning from a preview.
+            // Restore document picking even when no geometry was invalidated.
+            if previewed
+                && changes.as_ref().is_none_or(|change| !change.preview())
+                && let Some(current) = &self.document
+            {
+                self.viewport.rebuild(current.level());
+            }
+            if let Some(committed) = &changes {
+                self.apply_changes(Some(committed));
+                self.status = "Authored record applied. Undo restores the entire edit.".into();
+                if let Some(review) = circulation {
+                    self.status = format!("Applied. {}", review.status());
+                }
+            } else {
+                self.viewport.select(self.selected);
+                self.status = "No changes to apply.".into();
+            }
+            if previewed && route {
+                self.refresh_navigation_guides();
+            }
+        } else {
+            if draft.tool.environment_preview() {
+                self.viewport.set_environment_preview(true);
+            }
+            self.viewport.rebuild_draft(level);
+            if let Some(target) = wall_id {
+                super::construction::show_wall(&mut self.viewport, level, target, true);
+            } else if let Some(review) = &draft.circulation {
+                review.show(&mut self.viewport);
+            } else if draft.tool == Tool::Room {
+                let room = level.rooms.get(draft.index).ok_or("Missing room preview")?;
+                generators::frame_room(&mut self.viewport, room);
+            } else if draft.tool == Tool::Route {
+                let route = level.routes.get(draft.index).ok_or("Missing actor route")?;
+                let path = route_preview(level, &route.id);
+                self.viewport
+                    .navigation_guides(Vec::new(), &path, None, None);
+            }
+            draft.preview = true;
+            draft.prepared = Some(Box::new(candidate));
+            draft.active = None;
+            self.status = draft.preview_status();
         }
         Ok(())
     }
@@ -1414,40 +1729,49 @@ impl App {
         if draft.tool == Tool::EmptyWindow {
             return Err("Cancel to discard the empty-window draft".into());
         }
+        if draft.tool == Tool::Glazing {
+            return Err("Use Remove pane here or delete the opening in Wall opening.".into());
+        }
         if matches!(
             draft.tool,
-            Tool::Ceiling | Tool::LocalFloor | Tool::WallTrim | Tool::Shaft
+            Tool::Ceiling
+                | Tool::LocalFloor
+                | Tool::WallTrim
+                | Tool::Shaft
+                | Tool::Detail(Detail::Door)
         ) {
             return Err("Use scene Delete for a room".into());
         }
         let doc = self.document.as_mut().ok_or("Open a project first")?;
-        if doc.raw() != &draft.expected {
-            return Err("Scene changed; reopen the authoring form".into());
-        }
-        if draft.tool == Tool::Light {
-            doc.delete(super::document::ObjectId::Light(draft.index))?;
-            self.selected = None;
-            self.focus.isolated = None;
+        draft.check_target(doc)?;
+        if let Some(id) = draft.scene_target() {
+            doc.delete(id)?;
+            self.selected = doc.selection();
+            if self.focus.isolated == Some(id) {
+                self.focus.isolated = None;
+            }
             self.popup = None;
             self.changed();
             return Ok(());
         }
         let mut raw = if draft.tool == Tool::Water {
             doc.delete_water_candidate(draft.index)?
+        } else if draft.tool == Tool::Connection {
+            wiring::candidate(doc, draft.original.as_ref(), None)?
+        } else if draft.tool == Tool::Elevator {
+            crate::editor::elevators::remove_candidate(doc, draft.index)?
+        } else if draft.tool == Tool::Detail(Detail::Effect) {
+            doc.delete_effect_candidate(draft.index)?
         } else {
-            draft.expected.clone()
+            doc.raw().clone()
         };
-        if draft.tool == Tool::Connection {
-            raw = wiring::candidate(doc, draft.original.as_ref(), None)?;
-        } else if creatures::native(draft.tool) {
+        if creatures::native(draft.tool) {
             let prop = raw
                 .get_mut("props")
                 .and_then(|v| v.get_mut(draft.index))
                 .and_then(Value::as_object_mut)
                 .ok_or("Missing creature")?;
             drop(prop.remove(creatures::key(draft.tool)));
-        } else if draft.tool == Tool::Elevator {
-            raw = crate::editor::elevators::remove_candidate(doc, draft.index)?;
         } else if draft.tool == Tool::Surround {
             let values = generators::collection_mut(&mut raw, draft.tool, draft.owner)?;
             let opening = values
@@ -1461,21 +1785,24 @@ impl App {
                     .ok_or("Invalid level")?
                     .remove(draft.tool.collection()),
             );
-        } else if draft.tool != Tool::Water {
+        } else if !matches!(
+            draft.tool,
+            Tool::Water | Tool::Elevator | Tool::Connection | Tool::Detail(Detail::Effect)
+        ) {
             let values = generators::collection_mut(&mut raw, draft.tool, draft.owner)?;
             if draft.index >= values.len() {
                 return Err("No saved record to delete".into());
             }
             let removed = values.remove(draft.index);
-            if matches!(draft.tool, Tool::Glazing | Tool::Recess) {
+            if matches!(draft.tool, Tool::Recess | Tool::Detail(Detail::Opening)) {
                 super::document::zombie_horde::unlink_window(&mut raw, &removed);
             }
         }
-        if draft.tool == Tool::Deck {
-            let level = doc.validate_candidate(&raw)?;
-            super::railings::preserve_support(doc.level(), &level)?;
+        let candidate = doc.prepare_candidate(raw)?;
+        if matches!(draft.tool, Tool::Deck | Tool::Detail(Detail::VoidBox)) {
+            super::railings::preserve_support(doc.level(), candidate.level())?;
         }
-        doc.apply_authoring_edit(&draft.expected, raw)?;
+        doc.commit_candidate(candidate)?;
         self.popup = None;
         self.changed();
         Ok(())
@@ -1506,6 +1833,7 @@ impl App {
             } => {
                 if value.len().saturating_add(text.len()) <= 256 {
                     value.push_str(text);
+                    draft.issue = None;
                 }
             }
             Event::KeyDown {
@@ -1519,6 +1847,7 @@ impl App {
                 raw: _,
             } if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD) => {
                 value.clear();
+                draft.issue = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Backspace),
@@ -1531,6 +1860,7 @@ impl App {
                 raw: _,
             } => {
                 let _removed = value.pop();
+                draft.issue = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Return | Keycode::Tab),
@@ -1583,7 +1913,7 @@ fn route_fields(record: Option<&Value>) -> Vec<Field> {
                 Some("wait") => vec![number("/seconds", "Wait seconds", "1")],
                 Some("face") => vec![number("/yaw_degrees", "Face degrees", "0")],
                 Some("play") => vec![
-                    text("/clip", "Pose clip", "idle"),
+                    text("/clip", "Pose clip / cycle >", ""),
                     number("/seconds", "Pose seconds", "1"),
                     flag("/loop", "Loop pose", "false"),
                 ],
@@ -1625,6 +1955,49 @@ fn route_preview(level: &crate::engine::level::LevelDef, id: &str) -> Vec<glam::
     path
 }
 
+fn ceiling_fields() -> Vec<Field> {
+    vec![
+        options(
+            "/ceiling/kind",
+            "Ceiling profile",
+            &["flat", "gable", "open"],
+            "flat",
+        ),
+        number("/acoustics/wet", "Room reflections 0..0.5", "0.18"),
+        number("/acoustics/decay_scale", "Decay multiplier 0.25..2", "1"),
+        choice("/ambience", "Room ambience", &["quiet_air"], "Automatic"),
+        choice("/music", "Music", &["pool_spa_01"], "Off"),
+        number("/height", "Eave height m", "4"),
+        options("/ceiling/ridge", "Gable ridge axis", &["x", "z"], "x"),
+        number("/ceiling/ridge_rise", "Gable rise above eaves m", "1"),
+        number("/ceiling_tile_origin/0", "Grid origin X m / inherit", ""),
+        number("/ceiling_tile_origin/1", "Grid origin Z m / inherit", ""),
+        number(
+            "/ceiling_tile_rotation_degrees",
+            "Grid yaw degrees / inherit",
+            "",
+        ),
+        text("/ceiling_material", "Ceiling finish / inherit", ""),
+        number("/ceiling_shine", "Ceiling shine 0..1", ""),
+    ]
+}
+fn rail_fields() -> Vec<Field> {
+    vec![
+        number("/x", "Start X", "0"),
+        number("/z", "Start Z", "0"),
+        number("/y", "World base Y / auto", ""),
+        number("/length", "Length m", "3"),
+        number("/rotation_degrees", "Yaw degrees", "0"),
+        number("/rise", "Rise m / follow surface", ""),
+        number("/height", "Height m", "1"),
+        number("/post_spacing", "Post spacing m", "1.2"),
+        text("/material", "Rail material", ""),
+        text("/post_material", "Post material", ""),
+        text("/glass", "Glass infill / blank = open railing", ""),
+        number("/shine", "Rail shine 0..1", ""),
+        number("/post_shine", "Post shine 0..1", ""),
+    ]
+}
 fn room_fields() -> Vec<Field> {
     vec![
         number("/x", "West X", "0"),
@@ -1632,7 +2005,9 @@ fn room_fields() -> Vec<Field> {
         number("/width", "Width m", "4"),
         number("/depth", "Depth m", "4"),
         number("/floor_y", "Floor elevation m", "0"),
-        number("/height", "Room height m", "2.7"),
+        number("/height", "Room height m", "4"),
+        text("/material", "Floor finish / inherit", ""),
+        number("/shine", "Floor shine 0..1", ""),
     ]
 }
 
@@ -1669,6 +2044,12 @@ fn default_room(app: &App, doc: &super::document::Document) -> Value {
 fn form_fields(tool: Tool, record: Option<&Value>) -> Vec<Field> {
     if creatures::native(tool) {
         creatures::fields(tool, record)
+    } else if tool == Tool::Wall {
+        wall_fields(record)
+    } else if tool == Tool::RailPath {
+        fields::path_fields(record)
+    } else if tool == Tool::Glazing {
+        generators::glazing_fields(record)
     } else if tool == Tool::Elevator {
         elevators::fields(record)
     } else if tool == Tool::Route {
@@ -1690,25 +2071,61 @@ pub(super) fn creature_tool(model: &str) -> Option<Tool> {
     }
 }
 
-fn wall_fields() -> Vec<Field> {
-    vec![
+fn wall_fields(record: Option<&Value>) -> Vec<Field> {
+    let mut fields = vec![
         number("/x", "West X / minimum corner", "1"),
         number("/z", "North Z / minimum corner", "1"),
         number("/width", "X extent m", "4"),
         number("/depth", "Z extent m", "0.2"),
         number("/y", "World base Y", "0"),
         number("/height", "Height / blank = ceiling", ""),
-        text("/material", "Wall material / blank = default", ""),
-    ]
+        text("/material", "Wall finish / inherit", ""),
+        number("/shine", "Wall shine 0..1 / inherit", ""),
+    ];
+    // Only the two length faces can carry independent finishes. End faces
+    // always use the wall body material. Author the other axis after resizing.
+    let depth = record.and_then(|v| v.get("depth")).and_then(Value::as_f64);
+    let width = record.and_then(|v| v.get("width")).and_then(Value::as_f64);
+    if width.zip(depth).is_some_and(|(x, z)| z > x) {
+        fields.extend([
+            text("/faces/west", "West finish / wall", ""),
+            number("/face_shine/west", "West shine / wall", ""),
+            text("/faces/east", "East finish / wall", ""),
+            number("/face_shine/east", "East shine / wall", ""),
+        ]);
+    } else {
+        fields.extend([
+            text("/faces/north", "North finish / wall", ""),
+            number("/face_shine/north", "North shine / wall", ""),
+            text("/faces/south", "South finish / wall", ""),
+            number("/face_shine/south", "South shine / wall", ""),
+        ]);
+    }
+    fields
 }
 
-fn original_light(original: Option<&Value>) -> Option<crate::engine::level::GlobalIlluminatorDef> {
-    original.and_then(|value| serde_json::from_value(value.clone()).ok())
+fn celestial_field(
+    light: &crate::engine::level::GlobalIlluminatorDef,
+    path: &str,
+) -> Option<Value> {
+    // Existing sparse sources use the engine defaults, independent of the new Moon preset.
+    let [red, green, blue] = light.color;
+    match path {
+        "/kind" => Some(serde_json::json!(light.kind)),
+        "/intensity" => Some(Value::from(light.intensity)),
+        "/color/0" => Some(Value::from(red)),
+        "/color/1" => Some(Value::from(green)),
+        "/color/2" => Some(Value::from(blue)),
+        "/azimuth_degrees" => Some(Value::from(light.celestial_angles()[0])),
+        "/elevation_degrees" => Some(Value::from(light.celestial_angles()[1])),
+        "/show_disc" => Some(Value::Bool(light.visual.is_some())),
+        _ => None,
+    }
 }
 
 fn route_header_fields() -> Vec<Field> {
     vec![
-        text("/id", "Actor instance ID", ""),
+        text("/id", "Actor instance / cycle >", ""),
         flag("/loop", "Loop", "false"),
     ]
 }
@@ -1725,39 +2142,37 @@ fn shaft_fields() -> Vec<Field> {
 }
 
 fn light_fields() -> Vec<Field> {
-    vec![
+    let mut fields = vec![
         number("/x", "X / world metres", "2"),
         number("/z", "Z / world metres", "2"),
-        number("/y", "World ceiling Y / blank = auto", ""),
+        number("/y", "World Y / required on walls", ""),
         text(
             "/fixture",
             "Fixture / catalog ID",
-            "core:fluorescent_panel_01",
+            super::document::DEFAULT_FIXTURE,
         ),
-        number("/brightness", "Power / blank = legacy default", ""),
-        number("/range", "Range m / blank = default", ""),
+        options("/mount", "Fixture mount", &["ceiling", "wall"], "ceiling"),
+        number("/brightness", "Light power / default 1", ""),
+        number("/range", "Range m / fixture default", ""),
         number("/rotation_degrees", "Yaw degrees", "0"),
-        text("/align", "Alignment grid / none", "none"),
-    ]
-}
-
-fn validate_room_overlap(
-    level: &crate::engine::level::LevelDef,
-    index: usize,
-) -> Result<(), String> {
-    let room = level.rooms.get(index).ok_or("Room draft is missing")?;
-    if level.rooms.iter().enumerate().any(|(other_index, other)| {
-        other_index != index
-            && other.floor_y < room.eave_y() - 0.01
-            && other.eave_y() > room.floor_y + 0.01
-            && other.x < room.x + room.width - 0.01
-            && other.x + other.width > room.x + 0.01
-            && other.z < room.z + room.depth - 0.01
-            && other.z + other.depth > room.z + 0.01
-    }) {
-        return Err("New Room overlaps an existing room on this storey. Adjust position or Floor elevation.".into());
-    }
-    Ok(())
+        options("/align", "Ceiling alignment", &["grid", "none"], "grid"),
+        number("/emission", "Face glow / follow power", ""),
+        choice(
+            "/falloff",
+            "Falloff",
+            &["smooth", "linear", "constant"],
+            "Fixture default",
+        ),
+        flag("/enabled", "Light enabled", "true"),
+    ];
+    fields.extend(colour_fields());
+    fields.extend([
+        number("/ultraviolet", "Ultraviolet strength", "0"),
+        flag("/caustics", "Pool caustics / auto", ""),
+        flag("/switchable", "Switchable", "false"),
+        text("/switch_group", "Circuit group / independent", ""),
+    ]);
+    fields
 }
 
 fn stair_fields() -> Vec<Field> {
@@ -1773,5 +2188,8 @@ fn stair_fields() -> Vec<Field> {
         text("/material", "Tread material", ""),
         text("/riser_material", "Riser material", ""),
         text("/side_material", "Side material", ""),
+        number("/shine", "Tread shine 0..1", ""),
+        number("/riser_shine", "Riser shine 0..1", ""),
+        number("/side_shine", "Side shine 0..1", ""),
     ]
 }

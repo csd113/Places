@@ -5,6 +5,7 @@
 pub(crate) mod behavior;
 pub(crate) mod cinematics;
 pub(crate) mod circuits;
+mod commands;
 pub(crate) mod components;
 mod dragging;
 pub(crate) mod flicker;
@@ -13,6 +14,7 @@ mod game_modes;
 pub(super) mod gameplay;
 mod geometry;
 mod history;
+mod identity;
 pub(super) use history::value_heap_charge;
 mod local_floor;
 mod member_publication;
@@ -26,8 +28,10 @@ pub(super) mod objects;
 pub(super) mod persistence;
 pub(super) mod physics_placement;
 mod project;
+mod prop_hunt;
 pub(super) mod references;
-mod scripts;
+mod save;
+pub(super) mod scripts;
 pub(crate) mod signs;
 mod source;
 mod templates;
@@ -43,56 +47,44 @@ use crate::engine::project::{
     BuiltinAssetKind, BuiltinAssetRef, ProjectFolder, ProjectManifest, validate_level_assets,
 };
 
+pub(super) use commands::{ChangeSet, PreparedEdit};
 pub use gameplay::GameplaySetting;
+pub(super) use identity::{EditRevision, ObjectHandle};
 pub use objects::{ObjectId, ObjectInfo, ObjectKind, Transform};
 pub(super) use project::NewLevel;
 
 use persistence::LevelDocument;
 
+pub(super) const DEFAULT_FIXTURE: &str = "core:fluorescent_panel_01";
+
+/// A private working copy can track its own successful writes without
+/// treating arbitrary files discovered in the project as editor outputs.
+pub(super) trait SavedOutput: Send + Sync {
+    fn published(
+        &self,
+        path: &Path,
+        created_parent: bool,
+        size: u64,
+        digest: &str,
+        identity: Result<crate::engine::package::world::PackageFileIdentity, String>,
+    );
+}
+
 /// One open project, retaining an independent document/history for each visited
 /// level. Merely switching levels never writes or discards edits.
 pub struct Document {
     project: ProjectFolder,
+    revision: EditRevision,
+    changes: Option<ChangeSet>,
+    wall_mounts: wall_edit::support::Measurements,
+    focus: super::focus::Focus,
     scripts: BTreeMap<String, scripts::ScriptDocument>,
     manifest_bytes: Vec<u8>,
     recovery_notice: Option<String>,
+    pub(super) saved_output: Option<Box<dyn SavedOutput>>,
     pub(super) published_edits: bool,
     selected: LevelDocument,
     other_levels: BTreeMap<String, LevelDocument>,
-}
-
-// Ordinary saves are a sequence of atomic file publications, not a transaction.
-#[derive(Default)]
-struct SaveProgress {
-    saved: Vec<PathBuf>,
-    new_mode_copies: Vec<PathBuf>,
-}
-
-impl SaveProgress {
-    fn report_failure(&self, root: &Path, error: String) -> String {
-        if self.saved.is_empty() && self.new_mode_copies.is_empty() {
-            return error;
-        }
-        #[expect(
-            clippy::unnecessary_debug_formatting,
-            reason = "Quoting and escaping path delimiters keeps the saved file list unambiguous"
-        )]
-        let list = |paths: &[PathBuf]| {
-            if paths.is_empty() {
-                return "none".into();
-            }
-            paths
-                .iter()
-                .map(|path| format!("{:?}", path.strip_prefix(root).unwrap_or(path)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        format!(
-            "Save incomplete. Saved files: {}. New game-mode sidecars: {}. {error}",
-            list(&self.saved),
-            list(&self.new_mode_copies)
-        )
-    }
 }
 
 const MAX_DOCUMENT_HEAP_CHARGE: usize = 256 * 1024 * 1024;
@@ -161,6 +153,9 @@ impl Document {
     /// # Errors
     /// Rejects unsupported schemas, malformed scenes and unsafe project paths.
     pub fn open(path: &Path) -> Result<Self, String> {
+        let (root, _) = ProjectFolder::resolve_manifest(path)?;
+        save::ensure_idle(&root)?;
+        member_publication::ensure_idle(&root)?;
         let (project, manifest_bytes) = ProjectFolder::open_snapshot(path)?;
         let selected = LevelDocument::open(&project, None, |charge| {
             if charge > MAX_DOCUMENT_HEAP_CHARGE {
@@ -169,11 +164,17 @@ impl Document {
                 Ok(())
             }
         })?;
+        save::ensure_idle(project.root())?;
         Ok(Self {
             project,
+            revision: EditRevision::fresh(),
+            changes: None,
+            wall_mounts: wall_edit::support::Measurements::default(),
+            focus: super::focus::Focus::default(),
             scripts: BTreeMap::new(),
             manifest_bytes,
             recovery_notice: None,
+            saved_output: None,
             published_edits: false,
             selected,
             other_levels: BTreeMap::new(),
@@ -181,8 +182,11 @@ impl Document {
     }
 
     pub(super) fn open_with_recovery(path: &Path) -> Result<Self, String> {
+        let (root, _) = ProjectFolder::resolve_manifest(path)?;
+        let restored = save::recover(&root)?;
         let mut document = Self::open(path)?;
-        document.recovery_notice = member_publication::recover(&mut document);
+        document.recovery_notice = restored
+            .then(|| "Restored the previous saved revision after an interrupted save.".into());
         Ok(document)
     }
 
@@ -256,6 +260,31 @@ impl Document {
             .map(|level| level.id.as_str())
     }
 
+    // Reference checks inspect one uncached member at a time without
+    // evicting the user's history or changing the active document.
+    fn inspect_source(&self, id: &str) -> Result<crate::engine::project::LevelSource, String> {
+        self.project.read_level_with_admission(Some(id), |bytes| {
+            let additional = source::opening_charge(bytes)?;
+            if self.heap_charge().saturating_add(additional) > MAX_DOCUMENT_HEAP_CHARGE {
+                return Err(document_memory_error());
+            }
+            Ok(())
+        })
+    }
+
+    /// Prefer the live sibling over its disk snapshot without mutating selection.
+    pub(super) fn member_level(&self, id: &str) -> Result<std::borrow::Cow<'_, LevelDef>, String> {
+        use std::borrow::Cow;
+        if id == self.level_id() {
+            return Ok(Cow::Borrowed(self.level()));
+        }
+        if let Some(member) = self.other_levels.get(id) {
+            return Ok(Cow::Borrowed(member.level()));
+        }
+        self.inspect_source(id)
+            .map(|snapshot| Cow::Owned(snapshot.level))
+    }
+
     /// Selects a declared level, retaining every visited level's unsaved edits.
     ///
     /// # Errors
@@ -273,6 +302,9 @@ impl Document {
             })?
         };
         let previous = std::mem::replace(&mut self.selected, next);
+        self.revision = EditRevision::fresh();
+        self.changes = None;
+        self.focus = super::focus::Focus::default();
         drop(
             self.other_levels
                 .insert(previous.level().id.clone(), previous),
@@ -347,14 +379,15 @@ impl Document {
         objects::transform(self.level(), id)
     }
 
-    /// Edits only the supported scalar fields and creates one undo step.
+    /// Applies a transform and its attached edits in one undo step. Isolated
+    /// rooms carry their contents, and room dimensions fit their perimeter.
     /// Axis-aligned geometry accepts quarter-turn footprint rotations only.
     ///
     /// # Errors
     /// Rejects invalid numbers, unsupported rotations and invalid scene edits.
     pub fn set_transform(&mut self, id: ObjectId, transform: Transform) -> Result<(), String> {
-        let (edited, _) = self.transform_candidate(id, transform)?;
-        self.accept_edit(edited)
+        let edit = self.prepare_transform(id, transform)?;
+        self.commit_candidate(edit)
     }
 
     /// Validates the complete attachment edit without changing source/history.
@@ -374,15 +407,42 @@ impl Document {
         id: ObjectId,
         transform: Transform,
     ) -> Result<(Value, LevelDef), String> {
-        let mut edited = if let ObjectId::Wall(index) = id {
-            wall_edit::edit_raw(self.raw(), self.level(), index, transform)?
-        } else {
-            self.raw().clone()
-        };
-        if !matches!(id, ObjectId::Wall(_)) {
-            objects::set_transform(&mut edited, self.level(), id, transform)?;
+        let edit = self.prepare_transform(id, transform)?;
+        Ok(edit.into_preview())
+    }
+
+    pub(super) fn prepare_transform(
+        &self,
+        id: ObjectId,
+        transform: Transform,
+    ) -> Result<PreparedEdit, String> {
+        self.prepare_placement(id, transform, None)
+    }
+
+    pub(super) fn prepare_placement(
+        &self,
+        id: ObjectId,
+        transform: Transform,
+        catalog: Option<&AssetCatalog>,
+    ) -> Result<PreparedEdit, String> {
+        self.prepare_candidate(self.transform_raw(id, transform, catalog)?)
+    }
+
+    fn transform_raw(
+        &self,
+        id: ObjectId,
+        transform: Transform,
+        catalog: Option<&AssetCatalog>,
+    ) -> Result<Value, String> {
+        if let ObjectId::Wall(index) = id {
+            return wall_edit::edit_raw(self.raw(), self.level(), index, transform);
         }
-        self.validated_preview(edited)
+        let mut edited = self.raw().clone();
+        objects::set_transform(&mut edited, self.level(), id, transform)?;
+        if let ObjectId::Room(index) = id {
+            self.fit_room_record(&mut edited, index, catalog, transform.yaw_degrees)?;
+        }
+        Ok(edited)
     }
 
     /// Adds one room, wall or built-in prop at authored coordinates.
@@ -419,25 +479,41 @@ impl Document {
         Ok(id)
     }
 
-    pub(super) fn add_snapped_prop(
+    pub(super) fn add_mounted_model(
         &mut self,
+        kind: ObjectKind,
         position: [f32; 3],
         asset: &str,
         catalog: &AssetCatalog,
-        step: f32,
-    ) -> Result<(ObjectId, Option<String>), String> {
-        let (edited, id) =
-            self.catalog_add_candidate(ObjectKind::Prop, position, Some(asset), catalog)?;
-        let level = self.validate_candidate(&edited)?;
-        let mounted = mounting::candidate_with_step(&level, &edited, id, Some(step))
-            .and_then(|candidate| self.accept_edit(candidate));
-        let mount_error = if let Err(error) = mounted {
-            self.accept_edit(edited)?;
-            Some(error)
-        } else {
-            None
-        };
-        Ok((id, mount_error))
+        step: Option<f32>,
+        load: impl FnOnce(&str) -> Result<std::sync::Arc<crate::engine::props::LoadedPropAsset>, String>,
+    ) -> Result<ObjectId, String> {
+        if !matches!(kind, ObjectKind::Prop | ObjectKind::Entity) {
+            return Err("Select a prop or actor to mount".into());
+        }
+        let (mut edited, id) = self.catalog_add_candidate(kind, position, Some(asset), catalog)?;
+        mounting::seat_new_model(self.level(), &mut edited, id, catalog, step, load)?;
+        self.accept_edit(edited)?;
+        Ok(id)
+    }
+
+    /// The hit and the model bounds are measured in the active viewport.
+    /// Only X/Z snap. Convert the chosen storey's absolute height to the
+    /// floor-relative convention before fitting the model's contact points.
+    pub(super) fn floor_prop_candidate(
+        &self,
+        model: &str,
+        [x, y, z]: [f32; 3],
+        catalog: &AssetCatalog,
+        bounds: crate::engine::spatial::Aabb,
+    ) -> Result<(Value, ObjectId), String> {
+        let base = crate::engine::level::LevelSurfaces::new(self.level())
+            .floor_y_at(x, z)
+            .ok_or("The snapped position is outside the floor. Move inward or turn off snap.")?;
+        let (mut raw, id) =
+            self.catalog_add_candidate(ObjectKind::Prop, [x, y - base, z], Some(model), catalog)?;
+        mounting::seat_candidate(self.level(), &mut raw, id, None, bounds)?;
+        Ok((raw, id))
     }
 
     fn catalog_add_candidate(
@@ -533,6 +609,7 @@ impl Document {
                 | ObjectId::ArcWall(_)
                 | ObjectId::Room(_)
                 | ObjectId::Wall(_)
+                | ObjectId::WallSegment(_)
                 | ObjectId::Ramp(_)
                 | ObjectId::FloorRegion(_)
                 | ObjectId::Door(_)
@@ -578,42 +655,111 @@ impl Document {
     }
 
     pub(crate) fn check_locked_edit(&self, edited: &Value) -> Result<(), String> {
-        Self::check_locked_scene(self.raw(), self.objects(), edited)
+        self.focus
+            .check_edit(self.raw(), self.level(), self.objects(), edited)
     }
 
     pub(super) fn check_locked_scene(
         before: &Value,
+        level: &LevelDef,
         objects: &[ObjectInfo],
         edited: &Value,
+        focus: &super::focus::Focus,
     ) -> Result<(), String> {
+        use std::collections::HashMap;
+        // Count exact records, including unknown fields. A remaining duplicate
+        // cannot substitute for an edited protected placement.
+        let mut changes = BTreeMap::new();
+        let mut frequencies = BTreeMap::new();
         for object in objects {
-            let (key, i) = object.id.collection();
-            let Some(old) = before
-                .get(key)
-                .and_then(|a| a.get(i))
-                .filter(|r| r.get("editor_locked").and_then(Value::as_bool) == Some(true))
-            else {
+            let (key, index) = object.id.collection();
+            if !*changes
+                .entry(key)
+                .or_insert_with(|| before.get(key) != edited.get(key))
+            {
                 continue;
-            };
-            let retained = edited
+            }
+            let hidden = !focus.included(level, object.id);
+            if !hidden && focus.editable(before, object.id) {
+                continue;
+            }
+            let old = before
                 .get(key)
                 .and_then(Value::as_array)
-                .is_some_and(|a| a.contains(old));
-            if retained {
+                .map_or(&[][..], Vec::as_slice);
+            let new = edited
+                .get(key)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let Some(original) = old.get(index) else {
                 continue;
-            }
-            let mut unlocked = old.clone();
-            if let Some(r) = unlocked.as_object_mut() {
-                drop(r.insert("editor_locked".into(), Value::Bool(false)));
-            }
-            if edited.get(key).and_then(|a| a.get(i)) != Some(&unlocked) {
+            };
+            let counts = frequencies.entry(key).or_insert_with(|| {
+                let mut tally = HashMap::new();
+                for record in old {
+                    let (prior, _) = tally.entry(record).or_insert((0_usize, 0_usize));
+                    *prior = prior.saturating_add(1);
+                }
+                for record in new {
+                    if let Some((_, retained)) = tally.get_mut(record) {
+                        *retained = retained.saturating_add(1);
+                    }
+                }
+                tally
+            });
+            if counts
+                .get(original)
+                .is_some_and(|(prior, retained)| retained < prior)
+                && (hidden || !Self::explicit_unlock(before, edited, key, old, new, original))
+            {
                 return Err(format!(
-                    "{} is locked. Unlock it in Layers before editing it or its attachments.",
+                    "{} is locked, hidden or outside isolation. Show and unlock it before editing it or its attachments.",
                     object.label
                 ));
             }
         }
         Ok(())
+    }
+
+    fn explicit_unlock(
+        before: &Value,
+        edited: &Value,
+        key: &str,
+        old: &[Value],
+        new: &[Value],
+        original: &Value,
+    ) -> bool {
+        let Some((index, (_, changed))) = old
+            .iter()
+            .zip(new)
+            .enumerate()
+            .find(|(_, (a, b))| a == &original && a != b)
+        else {
+            return false;
+        };
+        if changed.get("editor_locked") != Some(&Value::Bool(false)) {
+            return false;
+        }
+        let mut unlocked = original.clone();
+        if let Some(record) = unlocked.as_object_mut() {
+            drop(record.insert("editor_locked".into(), Value::Bool(false)));
+        }
+        unlocked == *changed
+            && old.len() == new.len()
+            && old
+                .iter()
+                .zip(new)
+                .enumerate()
+                .all(|(i, (a, b))| i == index || a == b)
+            && before
+                .as_object()
+                .zip(edited.as_object())
+                .is_some_and(|(prior, after)| {
+                    prior.len() == after.len()
+                        && prior
+                            .iter()
+                            .all(|(name, value)| name == key || after.get(name) == Some(value))
+                })
     }
     fn edit_charge(&self, edited: &Value) -> usize {
         history::value_heap_charge(edited)
@@ -627,6 +773,12 @@ impl Document {
             .any(|key| self.raw().get(key) != edited.get(key))
         {
             signs::validate_grid_edits(self.level(), &validated.0)?;
+        }
+        if ["wall_segments", "rooms"]
+            .iter()
+            .any(|key| self.raw().get(key) != edited.get(key))
+        {
+            self.wall_mounts.preserve(self, edited, &validated.0)?;
         }
         Ok(validated)
     }
@@ -642,33 +794,12 @@ impl Document {
         Ok(validated)
     }
 
-    fn prepare_edit(&mut self, edited: &Value) -> Result<(LevelDef, usize), String> {
-        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-edit");
-        self.check_locked_edit(edited)?;
-        timing.step("equality-locks");
-        self.admit_document_bytes(self.edit_charge(edited))?;
-        timing.step("admission");
-        let validated = self.validate_geometry_edit(edited)?;
-        if self.raw().get("walls") != edited.get("walls")
-            || self.raw().get("elevators") != edited.get("elevators")
-        {
-            super::elevators::shaft_faces::validate_new(self.level(), &validated.0)?;
-        }
-        timing.step("validation");
-        Ok(validated)
-    }
-
-    // Every fallible check precedes installation (and script-file publication).
-    fn install_edit(&mut self, edited: Value, level: LevelDef, byte_count: usize) {
-        self.selected.install_edit(edited, level, byte_count);
-    }
-
     pub(super) fn accept_edit(&mut self, edited: Value) -> Result<(), String> {
-        if &edited != self.raw() {
-            let (level, byte_count) = self.prepare_edit(&edited)?;
-            self.install_edit(edited, level, byte_count);
+        if &edited == self.raw() {
+            return Ok(());
         }
-        Ok(())
+        let edit = self.prepare_candidate(edited)?;
+        self.commit_candidate(edit)
     }
 
     #[must_use]
@@ -681,18 +812,36 @@ impl Document {
         self.selected.history().can_redo()
     }
 
-    /// Restores one validated revision; no filesystem access is performed.
+    /// Restores one revision if its cross-member links are still valid.
     pub fn undo(&mut self) -> bool {
-        self.restore_history(false)
+        self.restore_history(false).unwrap_or(false)
     }
 
-    /// Reapplies one undone revision; no filesystem access is performed.
+    /// Reapplies one undone revision if its links are still valid.
     pub fn redo(&mut self) -> bool {
-        self.restore_history(true)
+        self.restore_history(true).unwrap_or(false)
     }
 
-    fn restore_history(&mut self, redo: bool) -> bool {
-        self.selected.restore_history(redo)
+    pub(in crate::editor) fn restore_history(&mut self, redo: bool) -> Result<bool, String> {
+        let Some(raw) = self.selected.history().candidate(redo) else {
+            return Ok(false);
+        };
+        // Sibling edits, including saved edits made since this snapshot, can
+        // have introduced new dependents. Validate without touching a cursor.
+        let checked = persistence::validate_raw(raw, self.level_id()).and_then(|(level, _)| {
+            self.check_restored_links(raw, &level)?;
+            Ok(level)
+        });
+        let level = checked.map_err(|error| {
+            let step = if redo { "redo" } else { "undo" };
+            format!("Cannot {step} in '{}'. {error}", self.level_id())
+        })?;
+        let changes = self
+            .selected
+            .restore_history(redo, level)
+            .ok_or("The history step is no longer available.")?;
+        self.changed(changes);
+        Ok(true)
     }
 
     #[must_use]
@@ -700,6 +849,16 @@ impl Document {
         self.selected.is_dirty()
             || self.other_levels.values().any(LevelDocument::is_dirty)
             || self.scripts.values().any(scripts::ScriptDocument::is_dirty)
+    }
+
+    pub(super) fn level_has_edits(&self, id: &str) -> bool {
+        if self.level_id() == id {
+            self.selected_is_dirty()
+        } else {
+            self.other_levels
+                .get(id)
+                .is_some_and(LevelDocument::is_dirty)
+        }
     }
 
     #[must_use]
@@ -725,53 +884,15 @@ impl Document {
     /// # Errors
     /// Rejects validation failures, external changes, unsafe paths and I/O errors.
     pub fn save(&mut self) -> Result<(), String> {
-        self.save_documents(false)
+        self.save_documents(false, None, None)
     }
 
-    /// Saves every dirty visited level. All sources are preflighted before any
-    /// publication; each source is atomic, while the group is not a transaction.
-    /// Successfully saved levels retain their savepoints if a later I/O fails.
+    /// Saves all dirty members and scripts under one project writer lock.
+    /// Every output and rollback copy is staged before publishing any file.
     ///
     /// # Errors
     /// Rejects validation failures, external changes, unsafe paths and I/O errors.
     pub fn save_all(&mut self) -> Result<(), String> {
-        self.save_documents(true)
-    }
-
-    fn save_documents(&mut self, all_levels: bool) -> Result<(), String> {
-        // Hold the same stable lock as membership and metadata writers across
-        // preflight and every publication. This coordinates Places editors only.
-        let _writer = member_publication::lock(self.root())?;
-        self.preflight()?;
-        // Preflight the actual output for every source this save will write
-        // before publishing any source, game-mode copy, or script.
-        let prepared = std::iter::once(&mut self.selected)
-            .chain(self.other_levels.values_mut().filter(|_| all_levels))
-            .filter(|document| document.is_dirty())
-            .map(|document| {
-                let bytes = document.save_bytes()?;
-                Ok((document, bytes))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut progress = SaveProgress::default();
-        let published = prepared
-            .into_iter()
-            .try_for_each(|(document, bytes)| document.save(&self.project, bytes, &mut progress));
-        let result = published.and_then(|()| self.save_scripts(&mut progress));
-        self.published_edits |= !progress.saved.is_empty();
-        result.map_err(|error| progress.report_failure(self.root(), error))
-    }
-
-    fn preflight(&self) -> Result<(), String> {
-        self.project.manifest().validate()?;
-        if persistence::read_manifest(&self.project)? != self.manifest_bytes {
-            return Err("Project manifest changed outside the editor; reopen before saving".into());
-        }
-        for document in std::iter::once(&self.selected).chain(self.other_levels.values()) {
-            document.preflight(&self.project)?;
-        }
-        // Report missing linked modules at the scene field, even if their
-        // script buffers are also open. Keep both checks before publication.
-        self.preflight_scripts()
+        self.save_documents(true, None, None)
     }
 }

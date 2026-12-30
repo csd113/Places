@@ -68,6 +68,9 @@
 //! Every count and the whole record are bounded before any allocation; a
 //! malformed record is rejected with a named error, never truncated.
 
+mod segments;
+pub(crate) use segments::{SEGMENT_RECORD_VERSION, read_segments, write_records};
+
 use crate::engine::collision::WallAabb;
 use crate::engine::level::{Ladders, LevelDef, WalkableCeiling, WalkableFloor, WaterVolumes};
 
@@ -92,7 +95,7 @@ pub(crate) const MAX_COLLISION_WATER_MATERIAL_BYTES: u64 = 256;
 /// The compiled static collision primitives of one world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledCollision {
-    /// Static wall and solid-prop boxes.
+    /// Static axis-aligned boxes followed by any oriented wall slices.
     pub walls: Vec<WallAabb>,
     /// Walkable floor model.
     pub floor: WalkableFloor,
@@ -130,27 +133,37 @@ impl CompiledCollision {
     }
 }
 
-/// Encodes a compiled static collision record.
+/// Encodes a standalone PCL1 record. Oriented walls require both records.
 ///
 /// # Errors
 ///
 /// Returns a named error when a section exceeds the format's count or byte
 /// limits.
 pub fn write_collision(collision: &CompiledCollision) -> Result<Vec<u8>, String> {
+    write_axis_record(collision, &collision.walls)
+}
+
+fn write_axis_record(collision: &CompiledCollision, boxes: &[WallAabb]) -> Result<Vec<u8>, String> {
     if collision.walls.len() > MAX_COLLISION_BOXES {
         return Err(format!(
             "collision record has {} walls (limit {MAX_COLLISION_BOXES})",
             collision.walls.len()
         ));
     }
-    let mut writer = Writer::with_capacity(collision.walls.len().saturating_mul(32));
+    let mut writer = Writer::with_capacity(boxes.len().saturating_mul(32));
     writer.bytes(&COLLISION_MAGIC);
     writer.u16(COLLISION_RECORD_VERSION);
     writer.u32(
-        u32::try_from(collision.walls.len())
+        u32::try_from(boxes.len())
             .map_err(|error| format!("collision record has too many walls: {error}"))?,
     );
-    for wall in &collision.walls {
+    for (index, wall) in boxes.iter().enumerate() {
+        if index.is_multiple_of(4096) {
+            crate::engine::resources::checkpoint()?;
+        }
+        if wall.oriented.is_some() {
+            return Err("Oriented wall requires the companion collision record".into());
+        }
         wall.write_compiled(&mut writer);
     }
     collision.floor.write_compiled(&mut writer)?;
@@ -194,8 +207,12 @@ pub fn read_collision(bytes: &[u8]) -> Result<CompiledCollision, String> {
         ));
     }
     let wall_count = reader.count(collision_box_limit(), "collision wall count")?;
+    reader.require_items(wall_count, 28, "collision walls")?;
     let mut walls = Vec::with_capacity(wall_count.min(4096));
-    for _ in 0..wall_count {
+    for index in 0..wall_count {
+        if index.is_multiple_of(4096) {
+            crate::engine::resources::checkpoint()?;
+        }
         walls.push(WallAabb::read_compiled(&mut reader)?);
     }
     let floor = WalkableFloor::read_compiled(&mut reader)?;

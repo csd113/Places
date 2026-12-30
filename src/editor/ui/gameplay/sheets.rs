@@ -57,9 +57,9 @@ pub(super) fn light_sheet(
             .and_then(serde_json::Value::as_str)
             == Some("wall")
         {
-            "Mount: Wall >"
+            "Wall > ceiling..."
         } else {
-            "Mount: Ceiling >"
+            "Ceiling > wall..."
         },
         Action::ToggleLightMount,
         true,
@@ -67,9 +67,19 @@ pub(super) fn light_sheet(
     button(
         vertices,
         hits,
-        [140.0, 181.0, 240.0, 11.0],
-        "Light flicker / glow >",
+        [140.0, 181.0, 117.0, 11.0],
+        "Flicker / glow >",
         Action::Flicker(crate::editor::flicker::Command::Open),
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [263.0, 181.0, 117.0, 11.0],
+        "Fixture details >",
+        Action::Author(crate::editor::authoring::Command::Open(
+            crate::editor::authoring::Tool::Light,
+        )),
         true,
     );
 }
@@ -102,6 +112,37 @@ pub(super) fn audio_sheet(
     ] {
         property(app, vertices, hits, row, right, label, setting);
     }
+    let custom = object
+        .and_then(|record| record.get("attenuation"))
+        .is_some_and(serde_json::Value::is_array);
+    let installed = object
+        .and_then(|record| record.get("sound")?.as_str())
+        .is_some_and(|cue| app.sound_catalog.hearing_profile(cue).is_some());
+    let real = object.and_then(|record| record.get("time_domain")?.as_str()) == Some("real");
+    button(
+        vertices,
+        hits,
+        [263.0, 134.0, 117.0, 11.0],
+        if real { "Clock: Real" } else { "Clock: World" },
+        Action::EmitterClock,
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [140.0, 147.0, 117.0, 11.0],
+        "Use cue range",
+        Action::EmitterReset,
+        custom && installed,
+    );
+    text(
+        vertices,
+        if custom { "Custom range" } else { "Cue range" },
+        263.0,
+        149.0,
+        MUTED,
+        28,
+    );
     text(
         vertices,
         "Positional off = ambient throughout the level.",
@@ -117,6 +158,18 @@ pub(super) fn audio_sheet(
         174.0,
         MUTED,
         68,
+    );
+    text(
+        vertices,
+        if real {
+            "Real keeps pitch when the world slows."
+        } else {
+            "World follows simulation speed and pauses."
+        },
+        140.0,
+        184.0,
+        MUTED,
+        58,
     );
 }
 
@@ -195,8 +248,17 @@ pub(super) fn spawn_sheet(
         Action::GamePick(C::SpawnTemplate),
         true,
     );
+    spawn_zone_controls(app, vertices, hits, point.is_some_and(|p| p.zone.is_some()));
+    template_controls(
+        vertices,
+        hits,
+        template.map(|definition| definition.model.as_str()),
+    );
+}
+
+fn spawn_zone_controls(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, active: bool) {
     property(app, vertices, hits, 2, false, "Spawn zone", S::SpawnZone);
-    if point.is_some_and(|p| p.zone.is_some()) {
+    if active {
         for (row, right, label, setting) in [
             (2, true, number_label(S::ZoneCount), S::ZoneCount),
             (3, false, number_label(S::ZoneCooldown), S::ZoneCooldown),
@@ -206,18 +268,24 @@ pub(super) fn spawn_sheet(
             property(app, vertices, hits, row, right, label, setting);
         }
     }
-    if template.is_some_and(|definition| {
-        matches!(
-            definition.model.as_str(),
-            "mannequin" | "core:mannequin_black"
-        )
-    }) {
+}
+
+fn template_controls(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>, model: Option<&str>) {
+    button(
+        vertices,
+        hits,
+        [263.0, 134.0, 117.0, 11.0],
+        "Template components >",
+        Action::Components(crate::editor::ui::components::Section::Manage.first()),
+        model.is_some(),
+    );
+    if matches!(model, Some("mannequin" | "core:mannequin_black")) {
         button(
             vertices,
             hits,
-            [140.0, 190.0, 117.0, 11.0],
+            [263.0, 160.0, 117.0, 11.0],
             "Template NPC pistol >",
-            Action::Components(20),
+            Action::Components(crate::editor::ui::components::Section::Pistol.first()),
             true,
         );
     }
@@ -319,15 +387,12 @@ pub(super) fn trigger_sheet(
         .and_then(|record| record.get("kind"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or("player");
-    let instance = filter
-        .and_then(|record| record.get("instance"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    let occupants = trigger_occupants(kind, filter);
     button(
         vertices,
         hits,
         [140.0, 83.0, 240.0, 11.0],
-        &format!("Occupants: {kind} {instance}"),
+        &format!("Occupants: {occupants}"),
         Action::GamePick(C::Filter),
         true,
     );
@@ -344,9 +409,11 @@ pub(super) fn trigger_sheet(
                 "\"any\"",
             ),
             0,
-            97.0,
+            96.0,
             240.0,
         );
+    }
+    if matches!(kind, "item" | "any" | "carryable") {
         super::super::components::field_row(
             app,
             vertices,
@@ -358,8 +425,8 @@ pub(super) fn trigger_sheet(
                 Kind::Choice(&["overlap", "centre", "settled_centre"]),
                 "\"overlap\"",
             ),
-            1,
-            97.0,
+            usize::from(kind == "item"),
+            96.0,
             240.0,
         );
     }
@@ -375,7 +442,7 @@ pub(super) fn trigger_sheet(
             "1.0",
         ),
         0,
-        121.0,
+        122.0,
         240.0,
     );
     property(app, vertices, hits, 3, false, "Occupancy", S::Aggregate);
@@ -384,7 +451,7 @@ pub(super) fn trigger_sheet(
         hits,
         [263.0, 134.0, 117.0, 11.0],
         "Events / actions >",
-        Action::Components(2),
+        Action::Components(crate::editor::ui::components::Section::Events.first()),
         true,
     );
     text(
@@ -403,6 +470,16 @@ pub(super) fn trigger_sheet(
         MUTED,
         68,
     );
+}
+
+fn trigger_occupants(kind: &str, filter: Option<&serde_json::Value>) -> String {
+    let read = |key: &str| filter?.get(key)?.as_str();
+    match (read("asset"), read("instance")) {
+        (Some(model), Some(id)) => format!("{kind} / {model} / {id}"),
+        (Some(model), None) => format!("{kind} model / {model}"),
+        (None, Some(id)) => format!("{kind} / {id}"),
+        (None, None) => kind.into(),
+    }
 }
 
 pub(super) fn prop_sheet(

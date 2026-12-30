@@ -73,15 +73,15 @@ pub(super) fn check(
     level: &LevelDef,
     report: &mut SafetyReport,
     cancel: &std::sync::atomic::AtomicBool,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
 ) {
     if level.props.is_empty() {
         return;
     }
-    let catalog = PropCatalog::load_default();
-    let mut assets = PropAssets::load_default();
     let materials = crate::engine::render::logical_materials(level);
     let mut triangles = Vec::new();
-    if !architecture(level, &catalog, &materials, &mut triangles, report) {
+    if !architecture(level, catalog, &materials, &mut triangles, report, cancel) {
         return;
     }
     let surfaces = LevelSurfaces::new(level);
@@ -159,7 +159,7 @@ pub(super) fn check(
             });
         }
     }
-    compare(&mut triangles, report);
+    compare(&mut triangles, report, cancel);
 }
 
 fn append_model_triangles(
@@ -207,11 +207,15 @@ fn architecture(
     materials: &MaterialTable,
     triangles: &mut Vec<Triangle>,
     report: &mut SafetyReport,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> bool {
     let mesh = crate::engine::render::build_level_geometry_with_catalog_and_materials(
         level, catalog, materials,
     );
     for range in &mesh.ranges {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         if !matches!(
             range.key.kind,
             SurfaceKind::Floor | SurfaceKind::Wall | SurfaceKind::Ceiling
@@ -252,7 +256,11 @@ fn architecture(
     true
 }
 
-fn compare(triangles: &mut [Triangle], report: &mut SafetyReport) {
+fn compare(
+    triangles: &mut [Triangle],
+    report: &mut SafetyReport,
+    cancel: &std::sync::atomic::AtomicBool,
+) {
     let mut prop_bounds = BTreeMap::<usize, Aabb>::new();
     for triangle in triangles.iter() {
         if let Some(prop) = triangle.prop {
@@ -262,43 +270,47 @@ fn compare(triangles: &mut [Triangle], report: &mut SafetyReport) {
     }
     let mut reported = BTreeSet::new();
     let mut contacts = BTreeSet::new();
-    let (work, complete) = candidates::visit(triangles, MAX_PAIR_VISITS, |first, second| {
-        let pair = if first.prop <= second.prop {
-            (first.prop, second.prop)
-        } else {
-            (second.prop, first.prop)
-        };
-        if reported.contains(&pair) {
-            return;
-        }
-        let contact = support_contact(first, second, &prop_bounds);
-        let dot = first.normal.dot(second.normal);
-        // Ordinary back-to-back contact (chair foot/floor, cabinet/wall)
-        // has only one visible face and is not by itself depth flicker.
-        if !contact && dot < 0.0 && !(first.double_sided || second.double_sided) {
-            return;
-        }
-        let Some(area) = coplanar_overlap(first.points, second.points) else {
-            return;
-        };
-        if area <= AREA_EPS {
-            return;
-        }
-        if contact {
-            if let Some(prop) = first.prop.or(second.prop) {
-                let _contact = contacts.insert(prop);
+    let (work, complete) = candidates::visit(
+        triangles,
+        MAX_PAIR_VISITS,
+        cancel,
+        |first, second| {
+            let pair = if first.prop <= second.prop {
+                (first.prop, second.prop)
+            } else {
+                (second.prop, first.prop)
+            };
+            if reported.contains(&pair) {
+                return;
             }
-            return;
-        }
-        let _new_pair = reported.insert(pair);
-        let bounds = first.bounds.union(&second.bounds);
-        let objects = [first.prop, second.prop]
-            .into_iter()
-            .flatten()
-            .map(ObjectId::Prop)
-            .collect();
-        let depth = first.alpha != AlphaMode::Opaque || second.alpha != AlphaMode::Opaque;
-        report.findings.push(SafetyFinding {
+            let contact = support_contact(first, second, &prop_bounds);
+            let dot = first.normal.dot(second.normal);
+            // Ordinary back-to-back contact (chair foot/floor, cabinet/wall)
+            // has only one visible face and is not by itself depth flicker.
+            if !contact && dot < 0.0 && !(first.double_sided || second.double_sided) {
+                return;
+            }
+            let Some(area) = coplanar_overlap(first.points, second.points) else {
+                return;
+            };
+            if area <= AREA_EPS {
+                return;
+            }
+            if contact {
+                if let Some(prop) = first.prop.or(second.prop) {
+                    let _contact = contacts.insert(prop);
+                }
+                return;
+            }
+            let _new_pair = reported.insert(pair);
+            let bounds = first.bounds.union(&second.bounds);
+            let objects = [first.prop, second.prop]
+                .into_iter()
+                .flatten()
+                .map(ObjectId::Prop)
+                .collect();
+            let depth = first.alpha != AlphaMode::Opaque || second.alpha != AlphaMode::Opaque;
+            report.findings.push(SafetyFinding {
                 check: "model-coplanar-surface",
                 category: if depth { SafetyCategory::MaterialDepth } else { SafetyCategory::Coplanar },
                 severity: SafetySeverity::Warning,
@@ -307,7 +319,8 @@ fn compare(triangles: &mut [Triangle], report: &mut SafetyReport) {
                 position: bounds_center(bounds), bounds, objects,
                 surfaces: vec![first.points.map(|point| point.to_array()),second.points.map(|point| point.to_array())], fix: None, placement_ignore: None,
             });
-    });
+        },
+    );
     support_note(report, &prop_bounds, contacts);
     let _coverage = write!(
         report.limitations,

@@ -6,7 +6,7 @@ mod picking;
 pub(super) mod preview;
 mod test_runtime;
 
-use std::{borrow::Cow, sync::Arc, time::Instant};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Instant};
 
 use glam::Vec3;
 use sdl3::event::Event;
@@ -15,8 +15,8 @@ use sdl3::mouse::{MouseButton, MouseWheelDirection};
 use sdl3::video::Window;
 
 use camera::Camera;
-use picking::PickObject;
 pub(super) use picking::WallPicking;
+use picking::{PickObject, PickScene};
 use preview::{Preview, PreviewWorker};
 pub(super) use test_runtime::TestReturn;
 
@@ -82,12 +82,40 @@ fn clear_admission_error(metrics: &mut serde_json::Value) {
     }
 }
 
+type ResidentModels =
+    std::collections::BTreeMap<String, std::sync::Weak<crate::engine::props::LoadedPropAsset>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewClock {
+    Still,
+    Environment,
+    FloatingProps,
+}
+
+impl PreviewClock {
+    const fn for_scene(level: &LevelDef, float_count: usize) -> Self {
+        if float_count > 0 {
+            Self::FloatingProps
+        } else if !level.water.is_empty()
+            || !level.effects.is_empty()
+            || !level.animated_emissions.is_empty()
+            || level.weather.is_some()
+        {
+            Self::Environment
+        } else {
+            Self::Still
+        }
+    }
+}
+
 struct PreviewCommit {
+    models: ResidentModels,
     stamp: Option<preview::Stamp>,
     mesh: std::sync::Arc<crate::engine::render::LevelMesh>,
     floor: crate::engine::level::WalkableFloor,
     doors: Vec<crate::engine::collision::DoorCollider>,
     objects: Option<Vec<PickObject>>,
+    clock: PreviewClock,
 }
 
 enum HighlightStyle {
@@ -95,17 +123,31 @@ enum HighlightStyle {
     Placement,
 }
 
+/// The direction of travel and sampled landing contacts of a pending climb.
+#[derive(Clone, Copy)]
+pub(super) struct AscentGuide {
+    pub path: [Vec3; 4],
+    pub attached: [bool; 2],
+    pub obstruction: Option<Vec3>,
+}
+
 pub(super) struct Viewport {
     testing: test_runtime::Testing,
     layout: super::layout::Layout,
     focus: super::focus::Focus,
     identity_map: Vec<(ObjectId, ObjectId)>,
-    wall_handles: Vec<[[f32; 3]; 2]>,
+    wall_handles: BTreeMap<ObjectId, [[f32; 3]; 2]>,
+    segment_footprints: Vec<Option<[glam::Vec2; 4]>>,
     renderer: Renderer,
     pipelines: PipelineReadiness,
     worker: PreviewWorker,
     camera: Camera,
-    objects: Arc<[PickObject]>,
+    room_camera: Option<Camera>,
+    ascent: Option<AscentGuide>,
+    guide_vertices: Vec<Vertex>,
+    models: ResidentModels,
+    objects: PickScene,
+    clock: PreviewClock,
     play_mesh: Option<std::sync::Arc<crate::engine::render::LevelMesh>>,
     play_floor: crate::engine::level::WalkableFloor,
     play_doors: Arc<[crate::engine::collision::DoorCollider]>,
@@ -114,6 +156,7 @@ pub(super) struct Viewport {
     upload_samples: Vec<f64>,
     volume_guides: Vec<overlay::VolumeGuide>,
     horde_guides: Vec<overlay::HordeGuide>,
+    player_start: Option<(Vec3, f32)>,
     duct_guides: Vec<super::ducts::Guide>,
     room_handles: Vec<[[f32; 3]; 4]>,
     navigation_coverage: Vec<super::navigation::Coverage>,
@@ -165,12 +208,18 @@ impl Viewport {
             layout: super::layout::Layout::for_window(window),
             focus: super::focus::Focus::default(),
             identity_map: Vec::new(),
-            wall_handles: Vec::new(),
+            wall_handles: BTreeMap::new(),
+            segment_footprints: Vec::new(),
             renderer,
             pipelines: PipelineReadiness::Preparing,
             worker: PreviewWorker::new()?,
             camera: Camera::default(),
-            objects: Arc::default(),
+            room_camera: None,
+            ascent: None,
+            guide_vertices: Vec::new(),
+            models: ResidentModels::new(),
+            objects: PickScene::default(),
+            clock: PreviewClock::Still,
             play_mesh: None,
             play_floor: crate::engine::level::WalkableFloor::default(),
             play_doors: Arc::default(),
@@ -179,6 +228,7 @@ impl Viewport {
             upload_samples: Vec::new(),
             volume_guides: Vec::new(),
             horde_guides: Vec::new(),
+            player_start: None,
             duct_guides: Vec::new(),
             room_handles: Vec::new(),
             navigation_coverage: Vec::new(),
@@ -195,7 +245,7 @@ impl Viewport {
             window_size: window.size(),
             drag: Drag::Idle,
             movement: Vec::new(),
-            preview_mode: PreviewMode::Authored,
+            preview_mode: PreviewMode::Inspect,
             lighting: QualityLevel::DEFAULT,
             changing_lighting: false,
             uploading: false,
@@ -249,10 +299,27 @@ impl Viewport {
     fn editor_snapshot(&mut self, level: &LevelDef, kind: EditorPreview) -> LevelDef {
         clear_admission_error(&mut self.preview_metrics);
         self.editor_preview = kind;
+        self.segment_footprints = level
+            .wall_segments
+            .iter()
+            .map(|wall| wall.frame().map(crate::engine::level::WallFrame::corners))
+            .collect();
         self.wall_handles = level
             .walls
             .iter()
-            .map(super::document::wall_edit::endpoints)
+            .enumerate()
+            .map(|(i, wall)| {
+                (
+                    ObjectId::Wall(i),
+                    super::document::wall_edit::endpoints(wall),
+                )
+            })
+            .chain(level.wall_segments.iter().enumerate().map(|(i, wall)| {
+                (
+                    ObjectId::WallSegment(i),
+                    super::document::wall_edit::segment_endpoints(wall),
+                )
+            }))
             .collect();
         self.renderer.cancel_prepared_install();
         self.uploading = false;
@@ -267,12 +334,21 @@ impl Viewport {
             .collect();
         let (preview, identities) = self.focus.preview(level);
         self.volume_guides = overlay::volumes(&preview);
+        if self.focus.isolated.is_none() {
+            self.volume_guides.extend(overlay::ladder_volumes(&preview));
+        }
         if !self.focus.hidden[3] && crate::engine::level::zombie_horde::enabled(level) {
             self.volume_guides
                 .extend(overlay::horde_boards(level, |wall| {
                     self.focus.included(level, ObjectId::Wall(wall))
                 }));
         }
+        self.player_start = (!self.focus.hidden[3] && self.focus.isolated.is_none()).then(|| {
+            (
+                crate::game::spawn_position(level),
+                level.spawn.yaw_degrees.to_radians(),
+            )
+        });
         self.update_horde_guides(level);
         self.duct_guides = super::ducts::guides(level)
             .into_iter()
@@ -381,7 +457,7 @@ impl Viewport {
     }
 
     pub fn floor_distance(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
-        picking::floor_distance(&self.objects, origin, direction)
+        picking::floor_distance(&self.objects.items, origin, direction)
     }
 
     /// Native verification still dispatches an ordinary screen click.
@@ -390,8 +466,45 @@ impl Viewport {
             self.camera.matrix(self.size),
             self.size,
             self.layout.viewport(),
+            Vec::new(),
         );
         guide.project(position)
+    }
+
+    pub fn begin_room_preview(&mut self, bounds: Aabb) {
+        let _previous = self.room_camera.get_or_insert(self.camera);
+        self.frame_bounds(bounds);
+        self.highlight_placement(None, Some(bounds), &[]);
+    }
+
+    pub fn preview_ascent(&mut self, bounds: Aabb, guide: AscentGuide) {
+        let [x0, y0, z0] = bounds.min;
+        let [x1, y1, z1] = bounds.max;
+        let [entry, _, _, exit] = guide.path;
+        self.begin_room_preview(Aabb {
+            min: [
+                x0.min(entry.x).min(exit.x) - 0.5,
+                y0,
+                z0.min(entry.z).min(exit.z) - 0.5,
+            ],
+            max: [
+                x1.max(entry.x).max(exit.x) + 0.5,
+                y1 + crate::engine::collision::PLAYER_HEIGHT,
+                z1.max(entry.z).max(exit.z) + 0.5,
+            ],
+        });
+        self.highlight_placement(None, Some(bounds), &[]);
+        self.ascent = Some(guide);
+    }
+
+    pub fn end_room_preview(&mut self, cancel: bool) {
+        self.ascent = None;
+        if let Some(camera) = self.room_camera.take() {
+            if cancel {
+                self.camera = camera;
+            }
+            self.highlight(None, &[]);
+        }
     }
 
     pub fn frame_bounds(&mut self, bounds: Aabb) {
@@ -408,7 +521,7 @@ impl Viewport {
     }
 
     pub fn object_count(&self) -> usize {
-        self.objects.len()
+        self.objects.items.len()
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -460,6 +573,26 @@ impl Viewport {
         self.editor_preview == EditorPreview::Document && self.editing_scene_ready()
     }
 
+    pub(super) fn placement_model(
+        &self,
+        path: &str,
+    ) -> Result<Arc<crate::engine::props::LoadedPropAsset>, String> {
+        self.resident_model(path).map_or_else(
+            || crate::engine::props::PropAssets::load_default().resolve(path),
+            Ok,
+        )
+    }
+
+    pub(super) fn resident_model(
+        &self,
+        path: &str,
+    ) -> Option<Arc<crate::engine::props::LoadedPropAsset>> {
+        if !self.document_scene_ready() {
+            return None;
+        }
+        self.models.get(path)?.upgrade()
+    }
+
     pub fn capture(&mut self, path: &std::path::Path) -> Result<(), String> {
         use std::io::Write;
         let image = self.renderer.capture_default_framebuffer()?;
@@ -489,8 +622,11 @@ impl Viewport {
         }
         let bounds = self
             .objects
+            .items
             .iter()
-            .fold(Aabb::EMPTY, |bounds, object| bounds.union(&object.bounds));
+            .fold(Aabb::EMPTY, |bounds, object| {
+                bounds.union(&self.objects.bounds(object))
+            });
         self.camera.frame(bounds);
     }
 
@@ -503,11 +639,40 @@ impl Viewport {
         self.movement.clear();
     }
 
+    /// A release belongs to the camera that captured the press, even when the
+    /// pointer has crossed a panel or a tool has taken keyboard focus.
+    #[expect(
+        clippy::rest_pattern_accessible_field,
+        reason = "Only the released key or button identifies the captured camera input."
+    )]
+    pub(super) fn release_navigation(&mut self, event: &Event) {
+        if self.drag == Drag::Idle {
+            return;
+        }
+        if let Event::KeyUp {
+            keycode: Some(key), ..
+        } = event
+        {
+            self.movement.retain(|pressed| pressed != key);
+        } else if let Event::MouseButtonUp { mouse_btn, .. } = event
+            && matches!(
+                (self.drag, *mouse_btn),
+                (Drag::Orbit, MouseButton::Right) | (Drag::Pan, MouseButton::Middle)
+            )
+        {
+            self.cancel_navigation();
+        }
+    }
+
     pub(super) fn selected_bounds(&self) -> Option<Aabb> {
+        if !self.editing_scene_ready() {
+            return None;
+        }
         self.objects
+            .items
             .iter()
             .find(|object| Some(object.id) == self.selected)
-            .map(|object| object.bounds)
+            .map(|object| self.objects.bounds(object))
     }
 
     pub fn verification_view(&mut self, eye: [f32; 3], yaw: f32, pitch: f32) -> Result<(), String> {
@@ -550,7 +715,7 @@ impl Viewport {
         }
         Some(WallPicking {
             mesh: Arc::clone(self.play_mesh.as_ref()?),
-            objects: Arc::clone(&self.objects),
+            objects: self.objects.clone(),
             doors: Arc::clone(&self.play_doors),
             floor: self.play_floor.clone(),
         })
@@ -562,14 +727,15 @@ impl Viewport {
         }
         let (origin, direction) = self.camera.ray(point, self.size)?;
         self.objects
+            .items
             .iter()
             .filter(|object| {
                 self.selected_rooms.is_none()
                     || (direction.y < 0.0 && matches!(object.id, ObjectId::Room(_)))
             })
             .filter_map(|object| {
-                object
-                    .distance(origin, direction)
+                self.objects
+                    .distance(object, origin, direction)
                     .map(|distance| (object.id, distance))
             })
             .min_by(|first, second| first.1.total_cmp(&second.1))
@@ -597,11 +763,11 @@ impl Viewport {
             .collect()
     }
     pub fn wall_endpoint_handles(&self) -> Vec<[f32; 2]> {
-        let Some(ObjectId::Wall(i)) = self.selected else {
+        let Some(id) = self.selected else {
             return Vec::new();
         };
         self.wall_handles
-            .get(i)
+            .get(&id)
             .into_iter()
             .flatten()
             .filter_map(|p| self.project(Vec3::from_array(*p)))
@@ -687,6 +853,11 @@ impl Viewport {
         let is_test = preview.test.is_some();
         let admission_started = Instant::now();
         let mesh = std::sync::Arc::clone(&preview.build.mesh);
+        let models = if is_test {
+            ResidentModels::new()
+        } else {
+            preview.assets.resident_handles().collect()
+        };
         let admitted = match self.renderer.admit_prepared(
             &preview.loaded,
             preview.build,
@@ -703,28 +874,32 @@ impl Viewport {
         self.preview_metrics = preview.metrics;
         let setup_started = Instant::now();
         let objects = (!is_test).then(|| {
+            let remap: std::collections::BTreeMap<_, _> =
+                self.identity_map.iter().copied().collect();
             preview
                 .objects
                 .into_iter()
                 .filter_map(|mut object| {
-                    object.id = self
-                        .identity_map
-                        .iter()
-                        .find(|(filtered, _)| *filtered == object.id)?
-                        .1;
+                    object.id = *remap.get(&object.id)?;
                     Some(object)
                 })
                 .collect()
         });
         self.pending_preview = Some(PreviewCommit {
+            models,
             stamp,
             mesh,
             floor: crate::engine::level::WalkableFloor::from_level(&preview.loaded.level),
             doors: crate::engine::door::Doors::from_level(&preview.loaded.level).colliders(),
             objects,
+            clock: PreviewClock::for_scene(&preview.loaded.level, preview.float_count),
         });
         self.upload_samples.clear();
         admitted.install(preview.characters, false);
+        if preview.float_count != 0 {
+            self.renderer
+                .set_prepared_floating_props(preview.float_count);
+        }
         // Renderer admission and picking are done borrowing this snapshot.
         self.testing.pending = preview
             .test
@@ -776,18 +951,15 @@ impl Viewport {
             .is_none_or(|update| self.accept_update(update))
     }
 
-    pub fn draw(
-        &mut self,
-        window: &Window,
-        ui: &mut Vec<Vertex>,
-        audio: &mut crate::engine::audio::AudioSystem,
-        workspace: Option<[f32; 4]>,
-        grid_floor: Option<f32>,
-    ) -> bool {
-        let (width, height) = window.size_in_pixels();
-        self.size = DrawableSize::new(width, height);
-        self.window_size = window.size();
-        self.layout = super::layout::Layout::for_window(window);
+    pub(super) const fn absolute_pointer(&self) -> bool {
+        matches!(self.drag, Drag::Idle)
+    }
+
+    pub(super) fn animating(&self) -> bool {
+        self.environment_preview() || !self.movement.is_empty() || self.drag != Drag::Idle
+    }
+
+    pub(super) fn update(&mut self, audio: &mut crate::engine::audio::AudioSystem) -> bool {
         let _resized = self.renderer.set_drawable_size(self.size);
         if !self.poll_preview() {
             return false;
@@ -798,9 +970,28 @@ impl Viewport {
         let delta = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         self.advance_test(delta, audio);
-        if self.testing.failure.is_some() {
-            return false;
+        if self.testing.session.is_none() {
+            self.advance_camera(delta);
+            if self.clock != PreviewClock::Still
+                && self.environment_preview()
+                && self.editing_scene_ready()
+            {
+                let _update = self.renderer.update_dynamic(delta);
+                if self.clock == PreviewClock::FloatingProps {
+                    self.objects.sync_floats(&self.renderer);
+                }
+            }
         }
+        self.testing.failure.is_none()
+    }
+
+    pub fn draw(
+        &mut self,
+        window: &Window,
+        ui: &mut Vec<Vertex>,
+        workspace: Option<[f32; 4]>,
+        grid_floor: Option<f32>,
+    ) -> bool {
         if let Some(session) = &self.testing.session {
             let camera = session.camera();
             self.renderer.render_scene(camera);
@@ -808,7 +999,6 @@ impl Viewport {
             self.renderer.render_ui(ui);
             return self.renderer.present(window);
         }
-        self.advance_camera(delta);
         self.renderer.render_workspace(
             self.camera.render_camera(),
             workspace,
@@ -818,6 +1008,7 @@ impl Viewport {
             self.camera.matrix(self.size),
             self.size,
             self.layout.viewport(),
+            std::mem::take(&mut self.guide_vertices),
         );
         if let Some(floor) = grid_floor {
             guides.grid(&self.camera, floor);
@@ -831,11 +1022,20 @@ impl Viewport {
         for guide in &self.volume_guides {
             guides.volume(guide);
         }
+        if let Some((eye, yaw)) = self.player_start {
+            guides.player_start(eye, yaw);
+        }
         for guide in &self.horde_guides {
             guides.horde_spawn(guide);
         }
         if let Some(bounds) = self.selected_bounds() {
-            guides.selection(bounds);
+            if let Some(ObjectId::WallSegment(index)) = self.selected
+                && let Some(Some(corners)) = self.segment_footprints.get(index)
+            {
+                guides.wall_selection(bounds, corners);
+            } else {
+                guides.selection(bounds);
+            }
         }
         if let Some(rooms) = &self.selected_rooms {
             for &index in rooms {
@@ -855,9 +1055,13 @@ impl Viewport {
         if let Some(marker) = self.placement_marker {
             guides.landing_marker(marker);
         }
+        if let Some(ascent) = &self.ascent {
+            guides.ascent(ascent);
+        }
         let mut vertices = guides.finish();
         vertices.extend_from_slice(ui);
         self.renderer.render_ui(&vertices);
+        self.guide_vertices = vertices;
         self.renderer.present(window)
     }
 
@@ -890,11 +1094,16 @@ impl Viewport {
                 self.uploading = false;
                 if let Some(preview) = self.pending_preview.take() {
                     self.published = preview.stamp;
+                    self.models = preview.models;
                     if let Some(objects) = preview.objects {
                         self.play_mesh = Some(preview.mesh);
                         self.play_floor = preview.floor;
                         self.play_doors = preview.doors.into();
-                        self.objects = objects.into();
+                        self.objects = PickScene::new(objects);
+                        self.clock = preview.clock;
+                        if self.clock == PreviewClock::FloatingProps {
+                            self.objects.sync_floats(&self.renderer);
+                        }
                         if self.frame_next {
                             self.frame_next = false;
                             self.frame_all();
@@ -945,8 +1154,8 @@ impl Viewport {
         {
             guides.room_edges(handles);
         }
-        if let Some(ObjectId::Wall(index)) = self.selected
-            && let Some(handles) = self.wall_handles.get(index)
+        if let Some(id) = self.selected
+            && let Some(handles) = self.wall_handles.get(&id)
         {
             guides.wall_ends(handles);
         }
@@ -973,6 +1182,22 @@ impl Viewport {
 
     #[expect(
         clippy::rest_pattern_accessible_field,
+        reason = "An active camera gesture uses only the relative movement."
+    )]
+    pub(super) fn drag_camera(&mut self, event: &Event) -> bool {
+        let Event::MouseMotion { xrel, yrel, .. } = event else {
+            return false;
+        };
+        match self.drag {
+            Drag::Orbit => self.camera.orbit([*xrel, *yrel]),
+            Drag::Pan => self.camera.pan([*xrel, *yrel]),
+            Drag::Idle => return false,
+        }
+        true
+    }
+
+    #[expect(
+        clippy::rest_pattern_accessible_field,
         reason = "SDL event timestamps, device identities and unused coordinates do not affect editor navigation."
     )]
     pub fn handle_event(&mut self, event: &Event) -> bool {
@@ -991,38 +1216,13 @@ impl Viewport {
             && self.within(*x, *y)
         {
             if *mouse_btn == MouseButton::Right {
+                self.movement.clear();
                 self.drag = Drag::Orbit;
                 return true;
             }
             if *mouse_btn == MouseButton::Middle {
-                self.drag = Drag::Pan;
-                return true;
-            }
-        }
-        if let Event::MouseButtonUp { mouse_btn, .. } = event {
-            if *mouse_btn == MouseButton::Right {
-                let handled = self.drag == Drag::Orbit;
-                if handled {
-                    self.drag = Drag::Idle;
-                }
                 self.movement.clear();
-                return handled;
-            }
-            if *mouse_btn == MouseButton::Middle {
-                let handled = self.drag == Drag::Pan;
-                if handled {
-                    self.drag = Drag::Idle;
-                }
-                return handled;
-            }
-        }
-        if let Event::MouseMotion { xrel, yrel, .. } = event {
-            if self.drag == Drag::Orbit {
-                self.camera.orbit([*xrel, *yrel]);
-                return true;
-            }
-            if self.drag == Drag::Pan {
-                self.camera.pan([*xrel, *yrel]);
+                self.drag = Drag::Pan;
                 return true;
             }
         }
@@ -1053,21 +1253,6 @@ impl Viewport {
                 self.movement.push(*key);
             }
             return true;
-        }
-        if let Event::KeyUp {
-            keycode: Some(key), ..
-        } = event
-            && self.movement.contains(key)
-        {
-            self.movement.retain(|pressed| pressed != key);
-            return true;
-        }
-        if let Event::Window {
-            win_event: sdl3::event::WindowEvent::FocusLost,
-            ..
-        } = event
-        {
-            self.cancel_navigation();
         }
         false
     }

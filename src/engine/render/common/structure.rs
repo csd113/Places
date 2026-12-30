@@ -56,7 +56,8 @@ pub(super) fn emit(
             .iter()
             .rev()
             .find(|r| r.contains(centre_x, centre_z))
-            .and_then(crate::engine::level::RampDef::edge_ref)
+            .filter(|r| r.edge_material.is_some() || r.edge_shine.is_some())
+            .map(|r| r.edge_ref(&context.level.defaults))
             .or_else(|| {
                 context
                     .level
@@ -64,7 +65,15 @@ pub(super) fn emit(
                     .iter()
                     .rev()
                     .find(|s| s.contains(centre_x, centre_z))
-                    .and_then(crate::engine::level::StairDef::side_ref)
+                    .filter(|s| {
+                        s.side_material.is_some()
+                            || s.riser_material.is_some()
+                            || s.material.is_some()
+                            || s.shine.is_some()
+                            || s.side_shine.is_some()
+                            || s.riser_shine.is_some()
+                    })
+                    .map(|s| s.side_ref(&context.level.defaults))
             })
             .or_else(|| {
                 context
@@ -73,7 +82,7 @@ pub(super) fn emit(
                     .iter()
                     .rev()
                     .find(|r| r.contains(centre_x, centre_z))
-                    .and_then(crate::engine::level::FloorRegionDef::edge_ref)
+                    .map(|r| r.edge_ref(&context.level.defaults))
             })
             .unwrap_or_else(|| context.level.defaults.wall_ref());
         let key = context.materials.key(MaterialSlot::Wall, reference);

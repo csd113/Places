@@ -129,8 +129,24 @@ pub fn inspect(path: &Path) -> Result<PackageDescriptor, String> {
 /// Current-contract metadata may describe an older game target for update
 /// comparison. This never authorizes runtime loading or legacy format conversion.
 pub(crate) fn inspect_installed(path: &Path) -> Result<PackageDescriptor, String> {
-    let mut reader = super::PackageReader::new(super::archive::open_file(path)?)
-        .map_err(|error| error.to_string())?;
+    descriptor_from_file(super::archive::open_file(path)?)
+}
+
+/// Pair the release identity with the exact file a subsequent import must use.
+pub(crate) fn publication(
+    path: &Path,
+) -> Result<(PackageDescriptor, super::world::PackageFileIdentity), String> {
+    super::world::read_package_file(path, None, |file| {
+        let descriptor = descriptor_from_file(file)?;
+        admit_places_version(&descriptor.places_version)?;
+        Ok(descriptor)
+    })
+}
+
+fn descriptor_from_file(
+    file: impl std::io::Read + std::io::Seek,
+) -> Result<PackageDescriptor, String> {
+    let mut reader = super::PackageReader::new(file).map_err(|error| error.to_string())?;
     if let Some(index) = super::project::read_index_metadata(&mut reader)? {
         return index.descriptor();
     }

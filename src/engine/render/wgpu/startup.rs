@@ -20,9 +20,15 @@ pub(super) fn owner_wait<T>(
 use super::super::{skinning, world};
 
 use super::{
-    Acquired, DecalPipeline, EffectsPipeline, PostProcess, SCENE_FORMAT, SkyPipeline, WgpuRenderer,
-    WorldPipeline,
+    Acquired, DecalPipeline, DrawableSize, EffectsPipeline, PostProcess, SCENE_FORMAT, SkyPipeline,
+    WgpuRenderer, WorldPipeline,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Backdrop {
+    Clear,
+    Menu,
+}
 
 pub(super) struct CharacterPipelines {
     pub(super) skin: skinning::SkinPipeline,
@@ -430,19 +436,19 @@ impl WgpuRenderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.clear_startup_target(&view);
+        self.draw_startup_target(&view, &frame.texture);
         self.pending_frame = Some(frame);
     }
 
-    fn clear_startup_target(&self, view: &wgpu::TextureView) {
+    fn draw_startup_target(&mut self, view: &wgpu::TextureView, target: &wgpu::Texture) {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("places-loading-clear"),
+                label: Some("places-ui-backdrop"),
             });
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("places-loading-clear"),
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("places-ui-backdrop"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
@@ -457,6 +463,17 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if self.backdrop == Some(Backdrop::Menu)
+                && let Some(frame) = &mut self.menu
+            {
+                frame.draw(
+                    &self.device,
+                    &self.queue,
+                    &mut pass,
+                    target.format(),
+                    DrawableSize::new(target.width(), target.height()),
+                );
+            }
         }
         let _submission = self.queue.submit([encoder.finish()]);
     }
@@ -483,7 +500,7 @@ impl WgpuRenderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.clear_startup_target(&view);
+        self.draw_startup_target(&view, &texture);
         self.replay_capture_ui(&view, format, self.drawable_size);
         super::read_back_rgba(&self.device, &self.queue, &texture, width, height, format)
     }

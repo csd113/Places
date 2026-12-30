@@ -1,5 +1,5 @@
 //! Exact visible architecture triangles, without grid snapping or a world plane.
-use super::{ObjectId, PickObject, ray_box, ray_triangle};
+use super::{ObjectId, PickScene, ray_box, ray_triangle};
 use crate::engine::{
     level::WalkableFloor,
     render::{LevelMesh, SurfaceKind},
@@ -7,7 +7,7 @@ use crate::engine::{
 use glam::Vec3;
 pub(in crate::editor::viewport) fn play_floor_hit(
     mesh: &LevelMesh,
-    objects: &[PickObject],
+    objects: &PickScene,
     floor: &WalkableFloor,
     doors: &[crate::engine::collision::DoorCollider],
     (origin, direction): (Vec3, Vec3),
@@ -70,7 +70,7 @@ pub(super) fn front_face_hit(
 }
 
 pub(super) fn foreground_before(
-    objects: &[PickObject],
+    objects: &PickScene,
     doors: &[crate::engine::collision::DoorCollider],
     origin: Vec3,
     direction: Vec3,
@@ -81,9 +81,10 @@ pub(super) fn foreground_before(
         .filter_map(|door| door.ray_entry(origin, direction, limit))
         .chain(
             objects
+                .items
                 .iter()
                 .filter(|object| matches!(object.id, ObjectId::Prop(_) | ObjectId::Light(_)))
-                .filter_map(|object| object.distance(origin, direction)),
+                .filter_map(|object| objects.distance(object, origin, direction)),
         )
         .any(|blocker| blocker < limit)
 }

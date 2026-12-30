@@ -133,11 +133,9 @@ fn emit_construction(
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
 ) {
-    let walls = context
-        .level
-        .walls
-        .iter()
-        .flat_map(crate::engine::level::construction::wall_pieces);
+    let walls = context.level.walls.iter().flat_map(|wall| {
+        crate::engine::level::construction::resolved_wall_pieces(wall, &context.level.defaults)
+    });
     let tunnels = context.level.rooms.iter().flat_map(|room| {
         room.tunnels
             .iter()
@@ -145,7 +143,7 @@ fn emit_construction(
             .flat_map(|tunnel| tunnel.pieces(room))
     });
     for piece in walls.chain(tunnels) {
-        let key = wall_key(context, piece.material);
+        let key = construction_key(context, piece.material);
         emit_box(
             context,
             buckets,
@@ -358,7 +356,7 @@ fn emit_arched_passage(
         WallAxis::X => ([x0, x1], z0),
         WallAxis::Z => ([z0, z1], x0),
     };
-    let key = wall_key(context, tunnel.material_ref());
+    let key = construction_key(context, tunnel.material_ref());
     let top = crown + tunnel.thickness;
     let frame = PassageFrame {
         axis,
@@ -750,11 +748,17 @@ fn emit_horizontal(
     );
 }
 
-/// The material key for one surface reference, with a fallback to the level's
-/// wall default.
-fn wall_key(context: &EmitContext<'_, '_>, material: Option<MaterialRef<'_>>) -> SurfaceKey {
-    context.materials.key(
-        MaterialSlot::Wall,
+/// The level definition resolves the finish. The mesh chooses the batching slot.
+fn wall_key(context: &EmitContext<'_, '_>, material: MaterialRef<'_>) -> SurfaceKey {
+    context.materials.key(MaterialSlot::Wall, material)
+}
+
+fn construction_key(
+    context: &EmitContext<'_, '_>,
+    material: Option<MaterialRef<'_>>,
+) -> SurfaceKey {
+    wall_key(
+        context,
         material.unwrap_or_else(|| context.level.defaults.wall_ref()),
     )
 }
@@ -795,7 +799,7 @@ fn emit_ramp(
     };
     let key = floor_key(context, ramp.top_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(key);
-    let edge_key = wall_key(context, ramp.edge_ref());
+    let edge_key = wall_key(context, ramp.edge_ref(&context.level.defaults));
     let axis = ramp.axis();
     let y_at = |x, z| floor + ramp.offset_at(x, z);
     context.surfaces.ramp_parts(index, |part| {
@@ -1079,8 +1083,8 @@ fn emit_stair_part(
     let base = floor + stair.base_offset();
     let tread_key = floor_key(context, stair.top_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(tread_key);
-    let riser = wall_key(context, stair.riser_ref());
-    let side = wall_key(context, stair.side_ref());
+    let riser = wall_key(context, stair.riser_ref(&context.level.defaults));
+    let side = wall_key(context, stair.side_ref(&context.level.defaults));
     let (run, across) = part.area.spans(axis);
     let [low, high] = part.edges(axis);
     for step in surface.treads_in(run) {
@@ -1330,9 +1334,9 @@ struct BoxKeys {
 /// their own material references.
 fn box_keys(
     context: &EmitContext<'_, '_>,
-    faces: Option<MaterialRef<'_>>,
-    ends: Option<MaterialRef<'_>>,
-    cap: Option<MaterialRef<'_>>,
+    faces: MaterialRef<'_>,
+    ends: MaterialRef<'_>,
+    cap: MaterialRef<'_>,
     cap_flush: bool,
     bottom_visible: bool,
 ) -> BoxKeys {
@@ -1365,9 +1369,9 @@ fn emit_half_wall(
     let ceiling = context.surfaces.ceiling_y_at(cx, cz);
     let keys = box_keys(
         context,
-        piece.material_ref(),
-        piece.end_ref(),
-        piece.cap_ref(),
+        piece.material_ref(&context.level.defaults),
+        piece.end_ref(&context.level.defaults),
+        piece.cap_ref(&context.level.defaults),
         (boxed.max[1] - ceiling).abs() <= FLUSH_EPS_M,
         boxed.min[1] - floor > 0.02,
     );
@@ -1390,9 +1394,9 @@ fn emit_column(
     let ceiling = context.surfaces.ceiling_y_at(cx, cz);
     let keys = box_keys(
         context,
-        piece.material_ref(),
-        piece.material_ref(),
-        piece.cap_ref(),
+        piece.material_ref(&context.level.defaults),
+        piece.material_ref(&context.level.defaults),
+        piece.cap_ref(&context.level.defaults),
         (boxed.max[1] - ceiling).abs() <= 1.0e-4,
         boxed.min[1] - floor > 1.0e-4,
     );
@@ -1411,10 +1415,7 @@ fn emit_void_wall(
     if !(max[0] > min[0] && max[1] > min[1] && max[2] > min[2]) {
         return;
     }
-    let wall = wall_key(
-        context,
-        Some(MaterialRef::with_shine(&piece.material, None)),
-    );
+    let wall = wall_key(context, MaterialRef::id(&piece.material));
     for face in piece.faces() {
         let normal = face.normal;
         let vertical = normal[1].abs() < 0.5;
@@ -1513,10 +1514,10 @@ fn emit_arc_wall(
     }
     let base = piece.base_y(context.surfaces);
     let keys = RoundKeys {
-        inner: wall_key(context, piece.inner_ref()),
-        outer: wall_key(context, piece.outer_ref()),
-        cap: wall_key(context, piece.cap_ref()),
-        end: wall_key(context, piece.end_ref()),
+        inner: wall_key(context, piece.inner_ref(&context.level.defaults)),
+        outer: wall_key(context, piece.outer_ref(&context.level.defaults)),
+        cap: wall_key(context, piece.cap_ref(&context.level.defaults)),
+        end: wall_key(context, piece.end_ref(&context.level.defaults)),
     };
     // Both sides keep one vertical datum along a graded wall.
     let mut datum = None;
@@ -1807,8 +1808,8 @@ fn emit_pillar(
     if top <= base + 1.0e-3 {
         return;
     }
-    let body_key = wall_key(context, piece.material_ref());
-    let cap_key = wall_key(context, piece.cap_ref());
+    let body_key = wall_key(context, piece.material_ref(&context.level.defaults));
+    let cap_key = wall_key(context, piece.cap_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(body_key);
     let cap_tile = context.materials.tile_metres(cap_key);
     let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
@@ -2035,8 +2036,8 @@ fn emit_archway(
         return;
     }
     let (open_start, open_end) = piece.opening_span();
-    let key = wall_key(context, piece.material_ref());
-    let reveal_key = wall_key(context, piece.reveal_ref());
+    let key = wall_key(context, piece.material_ref(&context.level.defaults));
+    let reveal_key = wall_key(context, piece.reveal_ref(&context.level.defaults));
     let frame = ArchwayFrame {
         axis,
         origin: if axis == WallAxis::X { x0 } else { z0 },
@@ -2422,15 +2423,15 @@ fn emit_guardrail(
     geometry: &RailGeometry,
 ) {
     let frame = RunFrame::new((rail.x, rail.z), rail.rotation_degrees);
-    let key = wall_key(context, rail.material_ref());
-    let post_key = wall_key(context, rail.post_ref());
+    let key = wall_key(context, rail.material_ref(&context.level.defaults));
+    let post_key = wall_key(context, rail.post_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(key);
     let post_tile = context.materials.tile_metres(post_key);
     for band in geometry.bands() {
         emit_rail_run(context, buckets, scratch, key, tile, &frame, &band);
     }
     if let Some((id, pane)) = rail.glass.as_deref().zip(geometry.glazing()) {
-        let pane_key = wall_key(context, Some(MaterialRef::id(id)));
+        let pane_key = wall_key(context, MaterialRef::id(id));
         let length = pane.length();
         let pane_tile = context.materials.tile_metres(pane_key);
         let locals = [
@@ -2687,12 +2688,7 @@ fn emit_threshold(
     // A strip is trim, not a floor: it batches as a wall-kind surface so its
     // vertical faces never join the floor batch, while its material (and the
     // level's floor default when it authors none) still decides its look.
-    let key = context.materials.key(
-        MaterialSlot::Wall,
-        strip
-            .material_ref()
-            .unwrap_or_else(|| context.level.defaults.floor_ref()),
-    );
+    let key = wall_key(context, strip.material_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(key);
     let frame = RunFrame::new((strip.x, strip.z), strip.rotation_degrees);
     let top = base + strip.height();
@@ -2796,7 +2792,12 @@ fn baseboard_end_flush_with_wall(
     if top <= base {
         return false;
     }
-    let (dx, _) = board.direction();
+    let (dx, dz) = board.direction();
+    if dx.abs() > 1.0e-5 && dz.abs() > 1.0e-5 {
+        // An oblique run never has an axis-aligned end plane. The ordinary
+        // contact clipper removes just the part inside an adjacent wall.
+        return false;
+    }
     let (ax, az) = board.across();
     let thickness = board.thickness();
     let run_along_x = dx.abs() >= 0.5;
@@ -3147,7 +3148,7 @@ fn emit_baseboard(
             .floor_y_at(board.x, board.z)
             .unwrap_or_else(|| board.base_y(context.surfaces))
     };
-    let key = wall_key(context, board.material_ref());
+    let key = wall_key(context, board.material_ref(&context.level.defaults));
     let tile = context.materials.tile_metres(key);
     let frame = RunFrame::new((board.x, board.z), board.rotation_degrees);
     let top = base + board.height();

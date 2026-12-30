@@ -703,18 +703,13 @@ fn wall_material_keys(
     default_wall: MaterialRef<'_>,
     materials: &MaterialLookup<'_>,
 ) -> ([SurfaceKey; 2], SurfaceKey) {
-    let wall_ref = wall.material_ref().unwrap_or(default_wall);
+    let wall_ref = wall.resolved_body(default_wall);
     let axis = wall.axis();
     let (low_name, high_name) = match axis {
         WallAxis::X => ("north", "south"),
         WallAxis::Z => ("west", "east"),
     };
-    let face = |name: &str| {
-        materials.key(
-            MaterialSlot::Wall,
-            wall.face_ref(name).unwrap_or(default_wall),
-        )
-    };
+    let face = |name: &str| materials.key(MaterialSlot::Wall, wall.face_ref(name, default_wall));
     (
         [face(low_name), face(high_name)],
         materials.key(MaterialSlot::Wall, wall_ref),
@@ -2004,7 +1999,7 @@ struct FloorPlates<'a> {
 fn floor_surfaces(
     grid: &RoomFloorGrid,
     surfaces_at: &LevelSurfaces<'_>,
-    base_key: SurfaceKey,
+    base_material: MaterialRef<'_>,
     patches: &[&FloorPatchDef],
     materials: &MaterialLookup<'_>,
     plates: &FloorPlates<'_>,
@@ -2042,21 +2037,18 @@ fn floor_surfaces(
             // Material precedence: the region's own material, then the latest
             // floor patch, then the room's floor material. Each carrier's own
             // shine override travels with it.
-            let key = surfaces_at
-                .region_in_cell((x0, x1, z0, z1))
-                .and_then(crate::engine::level::FloorRegionDef::floor_ref)
-                .map_or_else(
-                    || {
-                        patches
-                            .iter()
-                            .rev()
-                            .find(|patch| patch_contains(patch, x, z))
-                            .map_or(base_key, |patch| {
-                                materials.key(MaterialSlot::Floor, patch.material_ref())
-                            })
-                    },
-                    |material| materials.key(MaterialSlot::Floor, material),
-                );
+            let region = surfaces_at.region_in_cell((x0, x1, z0, z1));
+            let inherited = if region.is_some_and(|r| r.material.is_some()) {
+                base_material
+            } else {
+                patches
+                    .iter()
+                    .rev()
+                    .find(|patch| patch_contains(patch, x, z))
+                    .map_or(base_material, |patch| patch.material_ref())
+            };
+            let material = region.map_or(inherited, |r| r.floor_ref(inherited));
+            let key = materials.key(MaterialSlot::Floor, material);
             let resolved = FloorSurface { offset, key };
             let label = surfaces
                 .iter()
@@ -2283,10 +2275,10 @@ fn floor_skirt_faces(
                 if (low_side - high_side).abs() <= HEIGHT_MERGE_EPS {
                     continue;
                 }
-                let material = right
-                    .or(left)
-                    .and_then(crate::engine::level::FloorRegionDef::edge_ref)
-                    .unwrap_or_else(|| context.level.defaults.wall_ref());
+                let material = right.or(left).map_or_else(
+                    || context.level.defaults.wall_ref(),
+                    |owner| owner.edge_ref(&context.level.defaults),
+                );
                 faces.push(SkirtFace {
                     axis,
                     at,

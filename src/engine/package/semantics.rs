@@ -13,8 +13,11 @@ pub fn parse(text: &str) -> Result<LevelDef, String> {
     let strings =
         resources::allocation(text.len().checked_mul(4).ok_or("Semantic size overflow")?)?;
     let mut counts = serde_json::Deserializer::from_str(text);
-    let _counts = Counts::deserialize(&mut counts).map_err(|error| error.to_string())?;
+    let items = Counts::deserialize(&mut counts).map_err(|error| error.to_string())?;
     counts.end().map_err(|error| error.to_string())?;
+    if items.walls.saturating_add(items.wall_segments) > crate::engine::level::MAX_LEVEL_WALLS {
+        return Err("Level contains too many straight walls".into());
+    }
     drop(counts);
     drop(strings);
     decode(text)
@@ -45,8 +48,10 @@ pub fn decode<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
 struct Counts {
     #[serde(default, rename = "rooms", deserialize_with = "rooms")]
     _rooms: u64,
-    #[serde(default, rename = "walls", deserialize_with = "walls")]
-    _walls: u64,
+    #[serde(default, deserialize_with = "walls")]
+    walls: u64,
+    #[serde(default, deserialize_with = "walls")]
+    wall_segments: u64,
     #[serde(default, rename = "props", deserialize_with = "props")]
     _props: u64,
     #[serde(

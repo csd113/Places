@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
-use super::{SaveProgress, history::History};
+use super::{ChangeSet, history::History, identity::IdentityMap};
 use crate::engine::level::{LevelDef, MAX_LEVEL_JSON_BYTES};
 use crate::engine::project::{
     MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectFolder, ProjectManifest, read_bounded_file, source,
@@ -18,11 +18,12 @@ pub(super) struct LevelDocument {
     level: LevelDef,
     byte_count: usize,
     history: History,
+    pub(super) identities: IdentityMap,
     pub(super) objects: Vec<super::ObjectInfo>,
     dirty: bool,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     saved: Value,
-    disk_bytes: Vec<u8>,
+    pub(super) disk_bytes: Vec<u8>,
 }
 
 impl LevelDocument {
@@ -49,6 +50,7 @@ impl LevelDocument {
         let opened = Self {
             objects: super::objects::enumerate(&level),
             dirty: false,
+            identities: IdentityMap::open(&raw),
             saved: raw.clone(),
             raw,
             level,
@@ -79,42 +81,48 @@ impl LevelDocument {
 
     // Only the edit gate and validated history restoration can install a new
     // raw/typed pair. Save uses that pair, but still checks live dependencies.
-    pub(super) fn install_edit(&mut self, edited: Value, level: LevelDef, byte_count: usize) {
+    pub(super) fn install_edit(
+        &mut self,
+        edited: Value,
+        level: LevelDef,
+        byte_count: usize,
+        renamed: Option<super::ObjectId>,
+    ) -> ChangeSet {
         let mut timing = crate::engine::perf::loading::StageTimer::new("editor-edit-install");
+        let objects = super::objects::enumerate(&level);
+        let identities = self.identities.remap(&self.raw, &edited, &objects, renamed);
+        let changes = ChangeSet::between(
+            &self.raw,
+            &edited,
+            &self.objects,
+            &objects,
+            identities.selected != self.identities.selected,
+        );
         let old = std::mem::replace(&mut self.raw, edited);
-        self.history.edit(old, self.byte_count);
+        let ids = std::mem::replace(&mut self.identities, identities);
+        self.history.edit(old, ids, self.byte_count);
         self.byte_count = byte_count;
         self.level = level;
-        timing.step("history-install");
-        self.update_view();
-        timing.step("dirty-enumerate");
-    }
-
-    pub(super) fn restore_history(&mut self, redo: bool) -> bool {
-        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-history");
-        let Some(candidate) = self.history.candidate(redo) else {
-            return false;
-        };
-        // Validate before moving either history cursor so even an unexpected
-        // validation failure cannot consume an undo/redo revision.
-        let Ok((level, _)) = validate_raw(candidate, &self.level.id) else {
-            return false;
-        };
-        timing.step("validation");
-        let Some(byte_count) = self.history.restore(redo, &mut self.raw, self.byte_count) else {
-            return false;
-        };
-        timing.step("restore");
-        self.level = level;
-        self.update_view();
-        self.byte_count = byte_count;
-        timing.step("dirty-enumerate-install");
-        true
-    }
-
-    fn update_view(&mut self) {
+        self.objects = objects;
         self.dirty = self.raw != self.saved;
-        self.objects = super::objects::enumerate(&self.level);
+        timing.step("history-install");
+        changes
+    }
+
+    pub(super) fn restore_history(&mut self, redo: bool, level: LevelDef) -> Option<ChangeSet> {
+        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-history");
+        let candidate = self.history.candidate(redo)?;
+        let objects = super::objects::enumerate(&level);
+        let changes = ChangeSet::between(&self.raw, candidate, &self.objects, &objects, true);
+        timing.step("changes");
+        self.byte_count =
+            self.history
+                .restore(redo, &mut self.raw, &mut self.identities, self.byte_count)?;
+        self.level = level;
+        self.objects = objects;
+        self.dirty = self.raw != self.saved;
+        timing.step("restore");
+        Some(changes)
     }
 
     pub(super) fn heap_charge(&self) -> usize {
@@ -123,6 +131,7 @@ impl LevelDocument {
             .saturating_add(self.disk_bytes.capacity())
             .saturating_add(self.byte_count.saturating_mul(2))
             .saturating_add(self.history.heap_charge())
+            .saturating_add(self.identities.heap_charge())
     }
 
     pub(super) const fn is_dirty(&self) -> bool {
@@ -147,18 +156,11 @@ impl LevelDocument {
         Ok(())
     }
 
-    fn check_links(&self, project: &ProjectFolder) -> Result<(), String> {
-        super::game_modes::verify_saved_copy(project, &self.saved)?;
-        let check = || {
-            crate::engine::loader::validate_live_level_assets(&self.level)?;
-            project.verify_flicker_scripts(&self.raw)
-        };
-        check().map_err(|error| format!("{}: {error}", self.path.display()))
-    }
-
     pub(super) fn preflight(&self, project: &ProjectFolder) -> Result<(), String> {
         self.check_source(project)?;
-        self.check_links(project)
+        super::game_modes::verify_saved_copy(project, &self.saved)?;
+        crate::engine::loader::validate_live_level_assets(&self.level)
+            .map_err(|error| format!("{}: {error}", self.path.display()))
     }
 
     pub(super) fn save_bytes(&self) -> Result<Vec<u8>, String> {
@@ -166,28 +168,10 @@ impl LevelDocument {
             .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))
     }
 
-    pub(super) fn save(
-        &mut self,
-        project: &ProjectFolder,
-        bytes: Vec<u8>,
-        progress: &mut SaveProgress,
-    ) -> Result<(), String> {
-        if self.level.game_mode.is_some() {
-            self.preflight(project)?;
-            if let Some(path) = super::game_modes::publish_copy(project.root(), &self.level)? {
-                progress.new_mode_copies.push(path);
-            }
-        }
-        atomic_replace_checked(&self.path, &bytes, || {
-            self.check_links(project)?;
-            self.check_source(project)
-        })
-        .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))?;
+    pub(super) fn mark_saved(&mut self, bytes: Vec<u8>) {
         self.disk_bytes = bytes;
-        self.saved = self.raw.clone();
+        self.saved.clone_from(&self.raw);
         self.dirty = false;
-        progress.saved.push(self.path.clone());
-        Ok(())
     }
 }
 
@@ -299,40 +283,76 @@ pub(super) fn create_project(
         "levels": [member]
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
-    drop(ProjectManifest::from_json(&manifest_bytes)?);
     let source_bytes = starter_scene_bytes(id, name)?;
-    fs::create_dir(path).map_err(|error| format!("New project {}: {error}", path.display()))?;
-    let levels = path.join("levels");
-    let source = levels.join(format!("{id}.json"));
-    let manifest_path = path.join(MANIFEST_NAME);
-    let mut created_files = Vec::new();
-    let mut created_levels = false;
-    let result = (|| {
-        fs::create_dir(&levels).map_err(|error| error.to_string())?;
-        created_levels = true;
-        for (destination, bytes) in [(&source, &source_bytes), (&manifest_path, &manifest_bytes)] {
-            let mut file = open_new(destination)?;
-            created_files.push(destination);
-            write_contents(&mut file, destination, bytes)?;
+    publish_project(path, &manifest_bytes, &source_bytes, None)
+}
+
+/// Starter rooms and standalone copies share a no-clobber directory commit.
+/// Only expose a complete project that the normal document reader accepts.
+pub(super) fn publish_project(
+    path: &Path,
+    manifest_bytes: &[u8],
+    source: &[u8],
+    mode: Option<&crate::engine::game_mode::GameMode>,
+) -> Result<(), String> {
+    use crate::engine::package::archive;
+    let manifest = ProjectManifest::from_json(manifest_bytes)?;
+    let member = manifest.level(None)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let name = path.file_name().ok_or("Choose a new project folder")?;
+    let target = directory.join(name);
+    let available = || -> Result<(), String> {
+        if fs::canonicalize(parent).map_err(|e| e.to_string())? != directory {
+            return Err("The destination folder changed while creating this project.".into());
+        }
+        if let Some(text) = name.to_str() {
+            super::project::require_unused(&directory, text)?;
         }
         Ok(())
+    };
+    available()?;
+    let staging = archive::OwnedStaging::reserve_recovery(&target)?;
+    let write = |entry: &str, bytes: &[u8]| {
+        let relative = Path::new(entry);
+        staging.create_directories(relative.parent().ok_or("Invalid project filename")?)?;
+        let output = staging.path()?.join(relative);
+        let mut file = staging.create_file(&output)?;
+        write_contents(&mut file, &output, bytes)?;
+        staging.seal(&output, &file)
+    };
+    let result = (|| {
+        write(member.source.as_str(), source)?;
+        if let Some(snapshot) = mode {
+            write(snapshot.project_path()?.as_str(), &snapshot.bytes()?)?;
+        }
+        write(MANIFEST_NAME, manifest_bytes)?;
+        drop(super::Document::open(staging.path()?)?);
+        staging.check_recovery(&|| Ok(()))?;
+        available()?;
+        archive::rename_noreplace(staging.path()?, &target)
+            .map_err(|error| format!("Could not create project {}: {error}", path.display()))
     })();
-    if result.is_err() {
-        // Remove only files this operation created. Never recursively remove
-        // a chosen path or anything concurrently added by the user.
-        for owned in created_files {
-            let _cleanup = fs::remove_file(owned);
-        }
-        if created_levels {
-            let _cleanup_levels = fs::remove_dir(&levels);
-        }
-        let _cleanup_root = fs::remove_dir(path);
-    }
-    result
+    result.map_err(|error| match staging.cleanup() {
+        Ok(()) => error,
+        Err(cleanup) => format!(
+            "{error}. Could not remove staging {}: {cleanup}",
+            staging.display()
+        ),
+    })
 }
 
 pub(super) fn starter_scene_bytes(id: &str, name: &str) -> Result<Vec<u8>, String> {
-    let scene = starter_scene(id, name);
+    let mut scene = starter_scene(id, name);
+    let (level, _) = validate_raw(&scene, id)?;
+    let _count = super::wall_edit::perimeter::append(
+        &level,
+        &mut scene,
+        &std::collections::BTreeSet::from([0]),
+    )?;
     drop(validate_raw(&scene, id)?);
     scene_bytes(&scene, false)
 }
@@ -342,34 +362,16 @@ pub(super) fn starter_scene(id: &str, name: &str) -> Value {
         "schema": "places-level", "format_version": 1_u32,
         "id": id, "name": name,
         "spawn": {"x": 3.0_f32, "z": 4.5_f32, "yaw_degrees": 0.0_f32},
-        "rooms": [{"x": 0.0_f32, "z": 0.0_f32, "width": 6.0_f32, "depth": 6.0_f32, "height": 2.7_f32}],
+        "rooms": [{"x": 0.0_f32, "z": 0.0_f32, "width": 6.0_f32, "depth": 6.0_f32, "height": 2.7_f32, "material": "core:carpet_beige_01"}],
         "walls": [], "props": [],
-        "ceiling_lights": [{"id": "editor_light", "fixture": "core:fluorescent_panel_01", "x": 3.0_f32, "z": 3.0_f32}]
+        "ceiling_lights": [{"id": "editor_light", "fixture": super::DEFAULT_FIXTURE, "x": 3.0_f32, "z": 3.0_f32}]
     })
 }
 
-fn open_new(path: &Path) -> Result<File, String> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn write_contents(file: &mut File, path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_contents(file: &mut File, path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-pub(super) fn write_unlisted_member(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = open_new(path)?;
-    write_contents(&mut file, path, bytes).map_err(|error| {
-        format!(
-            "{error}; inspect the unlisted source at {} before retrying",
-            path.display()
-        )
-    })
 }
 
 pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -419,25 +421,7 @@ pub(in crate::editor) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<(), 
     result
 }
 
-pub(super) fn atomic_create_by_rename(path: &Path, chunks: &[&[u8]]) -> Result<(), String> {
-    let parent = path.parent().ok_or("Source has no parent folder")?;
-    let (temporary, mut file) = reserve_temporary(parent)?;
-    let staged = (|| {
-        for bytes in chunks {
-            file.write_all(bytes)?;
-        }
-        file.sync_all()
-    })();
-    drop(file);
-    let result =
-        staged.and_then(|()| crate::engine::package::archive::rename_noreplace(&temporary, path));
-    if result.is_err() {
-        let _cleanup = fs::remove_file(&temporary);
-    }
-    result.map_err(|error| format!("Could not create {}: {error}", path.display()))
-}
-
-fn reserve_temporary(parent: &Path) -> Result<(PathBuf, File), String> {
+pub(super) fn reserve_temporary(parent: &Path) -> Result<(PathBuf, File), String> {
     for _attempt in 0_u8..16 {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temporary = parent.join(format!(

@@ -249,6 +249,7 @@ pub(super) fn transform(level: &LevelDef, id: ObjectId) -> Result<Transform, Str
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_) => None,
@@ -305,6 +306,7 @@ pub(super) fn set_transform(
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Prop(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
@@ -326,27 +328,28 @@ pub(super) fn add(
     let (collection, object, constructor): (&str, Value, fn(usize) -> ObjectId) = match kind {
         ObjectKind::Light => (
             "ceiling_lights",
-            json!({"id":id,"fixture":asset.unwrap_or("core:fluorescent_panel_01"),"x":x,"z":z,"align":"none","brightness":1.0_f32}),
+            json!({"id":id,"fixture":asset.unwrap_or(super::DEFAULT_FIXTURE),"x":x,"z":z,"align":"none","brightness":1.0_f32}),
             ObjectId::Light,
         ),
         ObjectKind::Audio => (
             "sound_emitters",
-            json!({"id":id,"x":x,"y":y,"z":z,"sound":asset.unwrap_or("empty_room"),"gain":1.0_f32,"looped":true,"playing":true,"spatial":true}),
+            json!({"id":id,"x":x,"y":y,"z":z,"sound":asset.ok_or("Choose an installed sound first")?,"gain":1.0_f32,"looped":false,"playing":false,"spatial":true}),
             ObjectId::Audio,
         ),
         ObjectKind::SpawnPoint => {
+            let model = asset.ok_or("Choose a spawn model first")?;
             let template = unique_id(raw, "editor_template")?;
-            array_mut(raw,"spawn_templates")?.push(json!({"id":template,"model":asset.unwrap_or("mannequin"),"scale":1.0_f32,"lifetime_seconds":30.0_f32}));
-            let group = unique_id(raw, "editor_spawn_group")?;
-            array_mut(raw, "spawn_groups")?.push(json!({"id":group,"at_most_one_active":true}));
+            array_mut(raw, "spawn_templates")?.push(
+                json!({"id":template,"model":model,"scale":1.0_f32,"lifetime_seconds":30.0_f32}),
+            );
             let entries = array_mut(raw, "spawn_points")?;
             let index = entries.len();
-            entries.push(json!({"id":id,"x":x,"y":y,"z":z,"template":template,"group":group}));
+            entries.push(json!({"id":id,"x":x,"y":y,"z":z,"template":template}));
             return Ok(ObjectId::SpawnPoint(index));
         }
         ObjectKind::Entity => {
             let index = level.props.len();
-            array_mut(raw,"props")?.push(json!({"id":id,"model":asset.unwrap_or("mannequin"),"x":x,"y":0.0_f32,"z":z,"scale":1.0_f32,"components":[]}));
+            array_mut(raw,"props")?.push(json!({"id":id,"model":asset.ok_or("Choose an entity model first")?,"x":x,"y":y,"z":z,"scale":1.0_f32,"components":[]}));
             return Ok(ObjectId::Prop(index));
         }
         ObjectKind::Door => (

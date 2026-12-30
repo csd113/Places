@@ -31,8 +31,10 @@ fn candidate(document: &Document, kind: &str) -> Result<(ObjectId, Transform), S
     for object in document.objects() {
         let eligible = matches!(
             (kind, object.id),
-            ("wall_move" | "wall_resize", ObjectId::Wall(_))
-                | ("door_move", ObjectId::Door(_))
+            (
+                "wall_move" | "wall_resize",
+                ObjectId::Wall(_) | ObjectId::WallSegment(_)
+            ) | ("door_move", ObjectId::Door(_))
                 | ("light_move", ObjectId::Light(_))
         );
         if !eligible {
@@ -40,7 +42,12 @@ fn candidate(document: &Document, kind: &str) -> Result<(ObjectId, Transform), S
         }
         let mut pose = document.transform(object.id)?;
         if kind == "wall_resize" {
-            let axis = if pose.size[0] >= pose.size[2] { 0 } else { 2 };
+            let axis =
+                if matches!(object.id, ObjectId::WallSegment(_)) || pose.size[0] >= pose.size[2] {
+                    0
+                } else {
+                    2
+                };
             if let Some(size) = pose.size.get_mut(axis) {
                 *size += 0.05_f32;
             }

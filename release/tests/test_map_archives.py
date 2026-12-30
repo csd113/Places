@@ -1,7 +1,7 @@
 """Map release archives and package comparison.
 
 Tiny two-project/three-member ZIPs and mocked native validation keep the release
-regressions below one second; ordinary source tests never bake shipped maps.
+regressions below one second. Ordinary source tests never build shipped maps.
 Package views use the bounded Rust reader for method 93 while comparison checks
 both member bytes and the records read after the final archive lookup.
 """
@@ -42,7 +42,7 @@ MAPS = load_release_module('regression_maps', 'release/regression_maps.py')
 
 
 class ReleaseLevelsTests(unittest.TestCase):
-    def fixture(self, root, *, failed_full=False, wrong_version=False, wrong_weather=False, wrong_source=False,
+    def fixture(self, root, *, missing_collision=False, wrong_version=False, wrong_weather=False, wrong_source=False,
                 wrong_sky=False, wrong_ground=False):
         (root / 'release').mkdir()
         maps = root / 'maps'
@@ -50,8 +50,8 @@ class ReleaseLevelsTests(unittest.TestCase):
         assets = root / 'assets'
         assets.mkdir()
         (assets / 'catalog.json').write_text('{}')
-        compiler = root / 'compiler'
-        compiler.write_bytes(b'compiler identity')
+        editor = root / 'editor'
+        editor.write_bytes(b'editor identity')
         rows = []
         for project_id, identities in [('collection', ['first', 'second']), ('story', ['chapter'])]:
             project = root / 'projects' / project_id
@@ -94,85 +94,94 @@ class ReleaseLevelsTests(unittest.TestCase):
                     semantics_name = identity + '.semantics.json'
                     archive.writestr(semantics_name, json.dumps(semantics))
                     manifest_name = identity + '.manifest.json'
-                    manifest = dict(compiler_fingerprint='fixture', variants=[dict(lightmap_quality='off'),
-                        dict(lightmap_quality='full', lightmap_failure='fallback' if failed_full else None,
-                             entries=dict(lightmaps='atlas'))])
+                    world = {role: f'{identity}.{role}' for role in ('mesh', 'props', 'collision', 'navigation')}
+                    manifest = dict(package_format=3, id=identity, package_id=project_id,
+                                    package_version=packaged['package_version'], compiler_fingerprint='fixture',
+                                    world=world, dependencies=[],
+                                    required_capabilities=['geometry', 'props', 'collision', 'navigation'],
+                                    entries=[dict(name=name, role=role) for role, name in world.items()])
                     archive.writestr(manifest_name, json.dumps(manifest))
-                    index['levels'].append(dict(id=identity, records={
-                        'manifest.json': manifest_name, 'semantics.json': semantics_name}))
+                    records = {'manifest.json': manifest_name, 'semantics.json': semantics_name}
+                    for role, record in world.items():
+                        if role != 'collision' or not missing_collision:
+                            records[record] = record
+                            archive.writestr(record, role.encode())
+                    index['levels'].append(dict(id=identity, records=records))
                 archive.writestr('project.json', json.dumps(index))
             rows.append(dict(source='projects/' + project_id, package=name))
         (root / 'release/release-projects.json').write_text(json.dumps(dict(version='fixture', projects=rows, excluded=['annex'])))
-        return maps, compiler, assets
+        return maps, editor, assets
 
     def test_separate_zip_retains_every_collection_member_and_exact_package_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            maps, compiler, assets = self.fixture(root)
+            maps, editor, assets = self.fixture(root)
             with patch.object(release, 'ROOT', root), patch.object(release.subprocess, 'run',
                     return_value=subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', '')) as native, \
                     patch.object(release.subprocess, 'check_output', return_value='source-sha\n'):
                 output = root / 'levels.zip'
-                result = release.package_levels(maps, output, compiler, assets)
-            self.assertEqual((result['member_count'], result['variant_count']), (3, 6))
+                result = release.package_levels(maps, output, editor, assets)
+            self.assertEqual(result['member_count'], 3)
+            self.assertEqual(sum(len(member['world']) for package in result['packages'].values()
+                                 for member in package['members'].values()), 12)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(set(archive.namelist()), {'Maps/collection.placesmap', 'Maps/story.placesmap', 'LEVELS.json', 'README.txt'})
                 for package in maps.iterdir():
                     self.assertEqual(archive.read('Maps/' + package.name), package.read_bytes())
-            verified = [call.args[0] for call in native.call_args_list if call.args[0][1] == 'verify-project']
-            self.assertEqual([Path(command[2]).name for command in verified], ['collection', 'story'])
+            verified = [call.args[0] for call in native.call_args_list if call.args[0][1:3] == ['compile', 'verify-project']]
+            self.assertEqual([Path(command[3]).name for command in verified], ['collection', 'story'])
             self.assertTrue(all('--require-current' in command and '--level' not in command for command in verified))
 
     def test_existing_archive_cannot_change_climate_ground_or_recoverable_source(self):
-        # The compiler validates the internally consistent bytes, not whether
-        # decoded weather or editable recovery still match the maintained source.
-        # Witness each mismatch in the existing two-project, no-bake fixture.
+        # The compiler verifies the package's internal consistency. Ensure
+        # decoded weather and editable recovery also match the maintained source.
+        # Witness each mismatch using the same two projects.
         for patch_values, reason in [({'wrong_weather': True}, 'packaged weather differs'),
                                      ({'wrong_sky': True}, 'packaged sky texture differs'),
                                      ({'wrong_ground': True}, 'packaged rooms ground materials differ'),
                                      ({'wrong_source': True}, 'recoverable source differs')]:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                maps, compiler, assets = self.fixture(root, **patch_values)
+                maps, editor, assets = self.fixture(root, **patch_values)
                 with patch.object(release, 'ROOT', root), patch.object(release.subprocess, 'run',
                         return_value=subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', '')):
                     with self.assertRaisesRegex(ValueError, reason):
-                        release.collect(maps, compiler, assets)
+                        release.collect(maps, editor, assets)
                 self.assertFalse(list(root.glob('*.zip')))
 
     def test_different_project_release_is_refused_before_output(self):
         # One tiny mocked package guards against normalizing away an explicit
-        # release mismatch; no map bake or native process is added.
+        # release mismatch without requiring a native process.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            maps, compiler, assets = self.fixture(root, wrong_version=True)
+            maps, editor, assets = self.fixture(root, wrong_version=True)
             with patch.object(release, 'ROOT', root), patch.object(release.subprocess, 'run',
                     return_value=subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', '')):
                 with self.assertRaisesRegex(ValueError, 'packaged project differs'):
-                    release.package_levels(maps, root / 'levels.zip', compiler, assets)
+                    release.package_levels(maps, root / 'levels.zip', editor, assets)
             self.assertFalse((root / 'levels.zip').exists())
 
-    def test_extra_missing_or_fallback_content_and_existing_output_preserve_files(self):
+    def test_extra_missing_or_incomplete_content_and_existing_output_preserve_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            maps, compiler, assets = self.fixture(root, failed_full=True)
+            maps, editor, assets = self.fixture(root, missing_collision=True)
             sentinel = root / 'keep.zip'
             sentinel.write_bytes(b'unique previous output')
             with patch.object(release, 'ROOT', root), patch.object(release.subprocess, 'run',
                     return_value=subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', '')):
                 with self.assertRaisesRegex(ValueError, 'already exists'):
-                    release.package_levels(maps, sentinel, compiler, assets)
+                    release.package_levels(maps, sentinel, editor, assets)
                 extra = maps / 'annex.placesmap'
                 extra.write_bytes(b'unselected source stays')
                 with self.assertRaisesRegex(ValueError, 'differs from release inventory'):
-                    release.package_levels(maps, root / 'extra.zip', compiler, assets)
+                    release.package_levels(maps, root / 'extra.zip', editor, assets)
                 self.assertEqual(extra.read_bytes(), b'unselected source stays')
                 extra.unlink()
-                with self.assertRaisesRegex(ValueError, 'intact Static and Full'):
-                    release.package_levels(maps, root / 'fallback.zip', compiler, assets)
+                with self.assertRaisesRegex(ValueError, 'intact prepared world'):
+                    release.package_levels(maps, root / 'incomplete.zip', editor, assets)
                 (maps / 'story.placesmap').unlink()
                 with self.assertRaisesRegex(ValueError, 'differs from release inventory'):
-                    release.package_levels(maps, root / 'missing.zip', compiler, assets)
+                    release.package_levels(maps, root / 'missing.zip', editor, assets)
             self.assertEqual(sentinel.read_bytes(), b'unique previous output')
             self.assertEqual({p.name for p in root.glob('*.zip')}, {'keep.zip'})
 
@@ -180,7 +189,7 @@ class ReleaseLevelsTests(unittest.TestCase):
 class ExternalMapExportTests(unittest.TestCase):
     def test_runtime_export_checks_project_members_instead_of_package_count(self):
         # Tiny ZIP metadata catches a member/package count mismatch and
-        # missing or substituted discoveries without native resources or baking.
+        # missing or substituted discoveries without native resources.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source, payload = root / 'maps', root / 'payload'
@@ -197,11 +206,11 @@ class ExternalMapExportTests(unittest.TestCase):
                 with mock.patch.object(EXPORT.subprocess, 'run', side_effect=results), \
                      contextlib.redirect_stdout(io.StringIO()):
                     if identities == ('first', 'second'):
-                        EXPORT.export_maps(source, payload, root / 'compiler')
+                        EXPORT.export_maps(source, payload, root / 'editor')
                         self.assertEqual((payload / 'assets/levels' / package.name).read_bytes(), package.read_bytes())
                     else:
                         with self.assertRaisesRegex(ValueError, 'differ from selected members'):
-                            EXPORT.export_maps(source, payload, root / 'compiler')
+                            EXPORT.export_maps(source, payload, root / 'editor')
 
 
 class PackageZipTests(unittest.TestCase):
@@ -231,8 +240,8 @@ class PackageZipTests(unittest.TestCase):
             outputs = []
 
             def decode(command, **kwargs):
-                output = Path(command[4]);outputs.append(output)
-                self.assertEqual(command, [str(reader), "--debug", "repack",
+                output = Path(command[5]);outputs.append(output)
+                self.assertEqual(command, [str(reader), "compile", "--debug", "repack",
                                           str(path.resolve()), str(output), "1"])
                 with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.writestr("blobs/data", b"small exact fixture")
@@ -250,10 +259,9 @@ class PackageZipTests(unittest.TestCase):
                                      **{name: getattr(result, name) for name in fields})
                 return result
 
-            with (mock.patch.dict(os.environ, PLACES_COMPILER=str(reader)),
-                  mock.patch.object(Path, "stat", path_stat),
+            with (mock.patch.object(Path, "stat", path_stat),
                   mock.patch("subprocess.run", side_effect=decode) as decoder):
-                with PackageZip(path) as archive:
+                with PackageZip(path, editor=reader) as archive:
                     self.assertEqual(archive.read("blobs/data"), b"small exact fixture")
                     with archive.open(archive.getinfo("blobs/data")) as stream:
                         self.assertEqual(stream.read(), b"small exact fixture")
@@ -269,7 +277,7 @@ class PackageZipTests(unittest.TestCase):
                 outputs = []
 
                 def fail(command, **kwargs):
-                    output = Path(command[4]);outputs.append(output)
+                    output = Path(command[5]);outputs.append(output)
                     if changed:
                         with zipfile.ZipFile(output, "w") as archive:
                             archive.writestr("blobs/data", b"substituted")
@@ -277,8 +285,8 @@ class PackageZipTests(unittest.TestCase):
                         output.write_bytes(b"partial")
                     return subprocess.CompletedProcess(command, 0 if changed else 1, "", "window bound refused")
 
-                with mock.patch.dict(os.environ, PLACES_COMPILER=str(reader)), mock.patch("subprocess.run", side_effect=fail):
-                    with PackageZip(path) as archive:
+                with mock.patch("subprocess.run", side_effect=fail):
+                    with PackageZip(path, editor=reader) as archive:
                         with self.assertRaises(zipfile.BadZipFile):
                             archive.read("blobs/data")
                     self.assertFalse(outputs[0].parent.exists(), "failure cannot retain a task-owned temp")
@@ -345,15 +353,15 @@ class PackageZipTests(unittest.TestCase):
 
 
 class PackageComparisonQualityTests(unittest.TestCase):
-    def test_package_comparison_rejects_any_lighting_or_metadata_difference(self):
+    def test_package_comparison_rejects_any_mesh_or_metadata_difference(self):
         with tempfile.TemporaryDirectory() as directory:
-            def package(name, stage="v1", title="Room", lighting=b"exact HDR bytes"):
+            def package(name, stage="v1", title="Room", mesh=b"exact mesh bytes"):
                 path = Path(directory) / name
-                manifest = dict(name=title, lighting_fingerprint=stage,
-                                entries=[dict(name="blobs/atlas.lightmaps", role="lightmaps")])
+                manifest = dict(name=title, compiler_fingerprint=stage,
+                                entries=[dict(name="blobs/world.mesh", role="mesh")])
                 with zipfile.ZipFile(path, "w") as archive:
                     archive.writestr("manifest.json", json.dumps(manifest))
-                    archive.writestr("blobs/atlas.lightmaps", lighting)
+                    archive.writestr("blobs/world.mesh", mesh)
                 return path
             original = package("before.zip")
             same = package("same.zip")
@@ -362,7 +370,7 @@ class PackageComparisonQualityTests(unittest.TestCase):
             self.assertFalse(COMPARE.compare(original, stage_edit)["quality_equal"])
             self.assertTrue(COMPARE.compare(original, stage_edit, True)["quality_equal"])
             self.assertFalse(COMPARE.compare(original, package("title.zip", title="Other"), True)["quality_equal"])
-            self.assertFalse(COMPARE.compare(original, package("lighting.zip", lighting=b"wrong HDR bytes"), True)["quality_equal"])
+            self.assertFalse(COMPARE.compare(original, package("mesh.zip", mesh=b"wrong mesh bytes"), True)["quality_equal"])
 
     def test_input_key_exception_verifies_only_new_texture_identities(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -373,14 +381,14 @@ class PackageComparisonQualityTests(unittest.TestCase):
                               sha256=hashlib.sha256(image.read_bytes()).hexdigest())
             def package(filename, dependencies, **changes):
                 path = root / filename
-                value = dict(compiler_fingerprint="v1", lighting_fingerprint="stage1",
+                value = dict(compiler_fingerprint="v1",
                              dependencies=dependencies, entries=[], name="Test")
                 value.update(changes)
                 with zipfile.ZipFile(path, "w") as archive:
                     archive.writestr("manifest.json", json.dumps(value))
                 return path
             original = package("old.zip", [])
-            updated = package("new.zip", [dependency], compiler_fingerprint="v2", lighting_fingerprint="stage2")
+            updated = package("new.zip", [dependency], compiler_fingerprint="v2")
             self.assertFalse(COMPARE.compare(original, updated, True)["quality_equal"])
             self.assertTrue(COMPARE.compare(original, updated, asset_root=root)["quality_equal"])
             self.assertFalse(COMPARE.compare(original, package("name.zip", [dependency], name="Changed"), asset_root=root)["quality_equal"])
@@ -416,11 +424,12 @@ class MapRegressionInventoryTests(unittest.TestCase):
             self.assertEqual(bundle['project_members'], ['first', 'second'])
             self.assertEqual(len(bundle['member_sources']), 2)
 
-    def test_normal_compile_does_not_reduce_variants_or_mutate_source_siblings(self):
+    def test_normal_compile_uses_editor_and_preserves_source_siblings(self):
         row = dict(key="fixture__one", source="tests/fixtures/levels/one.json", classification="playable")
-        commands = MAPS.planned_commands(row, Path("/compiler"), Path("/evidence"))
-        self.assertEqual([command[1] for command in commands], ["build", "verify", "validate"])
-        self.assertNotIn("--variants", commands[0])
+        commands = MAPS.planned_commands(row, Path("/editor"), Path("/evidence"))
+        self.assertTrue(all(command[:2] == [str(Path("/editor")), "compile"] for command in commands))
+        self.assertEqual([command[2] for command in commands], ["build", "verify", "validate"])
+        self.assertEqual(commands[0][3], str(ROOT / row["source"]))
         self.assertEqual(Path(commands[0][commands[0].index("--out") + 1]), Path("/evidence/packages/fixture__one.placesmap"))
         self.assertIn("--require-current", commands[1])
 
@@ -435,22 +444,22 @@ class MapRegressionInventoryTests(unittest.TestCase):
     def test_installation_is_explicit_and_fixtures_reuse_a_stable_prepared_root(self):
         shipped = dict(key="shipped", source="maps/levels/demo.json", classification="playable")
         fixture = dict(key="fixture", source="tests/fixtures/levels/sample.json", classification="playable")
-        compiler, out, prepared = Path("/compiler"), Path("/evidence"), Path("/stable")
+        editor, out, prepared = Path("/editor"), Path("/evidence"), Path("/stable")
         for row, expected in ((shipped, str(ROOT / "assets/levels/demo.placesmap")),
                               (fixture, "/stable/fixture.placesmap")):
-            command = MAPS.planned_commands(row, compiler, out, prepared_root=prepared,
+            command = MAPS.planned_commands(row, editor, out, prepared_root=prepared,
                                             install_source_packages=True)[0]
             self.assertEqual(Path(command[command.index("--out") + 1]), Path(expected))
-        command = MAPS.planned_commands(shipped, compiler, out)[0]
+        command = MAPS.planned_commands(shipped, editor, out)[0]
         self.assertEqual(Path(command[command.index("--out") + 1]), Path("/evidence/packages/shipped.placesmap"))
         # Two IDs protect complete-project export and per-member verification;
         # this only plans CLI arguments and never prepares a world.
         project = dict(key="project", source="maps/projects/collection/places.project.json",
                        distribution_id="collection", project_members=["first", "second"],
                        classification="playable-project")
-        commands = MAPS.planned_commands(project, compiler, out, install_source_packages=True)
-        self.assertEqual([command[1] for command in commands],
-                         ["export-project", "verify", "verify", "validate"])
+        commands = MAPS.planned_commands(project, editor, out, install_source_packages=True)
+        self.assertEqual([command[2] for command in commands],
+                         ["export-project", "verify", "verify", "verify-project", "validate"])
         self.assertEqual(commands[0][commands[0].index("--out")+1],
                          str(ROOT / "assets/levels/collection.placesmap"))
         self.assertEqual([command[command.index("--level")+1] for command in commands[1:3]],

@@ -1,6 +1,6 @@
-//! Explicit inspection of the current document using the production nav bake.
+//! Explicit inspection of the current document using the production navigation preparation.
 
-use std::sync::mpsc;
+use super::safety::Worker;
 
 use glam::Vec3;
 
@@ -33,11 +33,6 @@ struct Prepared {
     warnings: Vec<String>,
 }
 
-struct Job {
-    revision: u64,
-    receiver: mpsc::Receiver<Result<Prepared, String>>,
-}
-
 #[derive(Default)]
 pub(super) struct Inspection {
     pub visible: bool,
@@ -56,13 +51,23 @@ pub(super) struct Inspection {
     pub route: Path,
     revision: u64,
     prepared: Option<Prepared>,
-    job: Option<Job>,
+    job: Option<Worker<(u64, Prepared)>>,
     scratch: NavScratch,
 }
 
 impl Inspection {
     pub const fn is_baking(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn cancelling(&self) -> bool {
+        self.job.as_ref().is_some_and(Worker::cancelling)
+    }
+
+    pub fn cancel(&self) {
+        if let Some(job) = &self.job {
+            job.cancel();
+        }
     }
 
     pub const fn is_current(&self) -> bool {
@@ -117,6 +122,7 @@ impl Inspection {
             "class": self.selected_agent().map(|agent| agent.class),
             "body": self.body_label(), "can_open_doors": self.selected_agent().map(|agent| agent.can_open_doors),
             "start": self.start.map(|point| point.to_array()), "goal": self.goal.map(|point| point.to_array()),
+            "picking": self.pick_goal.map(|goal| if goal { "goal" } else { "start" }),
             "start_node": self.start_node, "goal_node": self.goal_node,
             "feedback": self.feedback, "complete": self.route.complete, "expanded": self.route.expanded,
             "waypoints": self.route.waypoints.iter().map(Vec3::to_array).collect::<Vec<_>>(),
@@ -129,8 +135,15 @@ impl Inspection {
 }
 
 impl App {
+    pub(super) fn cancel_navigation_pick(&mut self) {
+        if self.navigation.pick_goal.take().is_some() {
+            self.navigation.feedback = "Pick cancelled. Start and goal are unchanged.".into();
+        }
+    }
+
     pub(super) fn invalidate_navigation(&mut self) {
         let nav = &mut self.navigation;
+        nav.cancel();
         nav.revision = nav.revision.wrapping_add(1);
         nav.prepared = None;
         nav.start = None;
@@ -141,7 +154,7 @@ impl App {
         nav.route.clear();
         nav.shown_cells = 0;
         nav.total_cells = 0;
-        nav.feedback = "Source changed. Bake current to inspect.".into();
+        nav.feedback = "Map changed. Prepare navigation to inspect it.".into();
         self.viewport.navigation_guides(Vec::new(), &[], None, None);
     }
 
@@ -153,13 +166,20 @@ impl App {
         match action {
             Action::Navigation => {
                 self.navigation.visible = !self.navigation.visible;
+                if !self.navigation.visible {
+                    self.navigation.cancel();
+                }
                 self.navigation.pick_goal = None;
             }
             Action::NavBake => self.start_navigation_bake()?,
+            Action::CancelNavigation => {
+                self.navigation.cancel();
+                self.navigation.feedback = "Cancelling navigation preparation.".into();
+            }
             Action::NavAgent(forward) => {
                 let count = self.navigation.agent_count();
                 if count == 0 {
-                    return Err("Bake current navigation first".into());
+                    return Err("Prepare navigation first".into());
                 }
                 self.navigation.agent = if forward {
                     self.navigation
@@ -177,11 +197,11 @@ impl App {
             }
             Action::NavPick(goal) => {
                 if !self.navigation.is_current() {
-                    return Err("Bake current navigation first".into());
+                    return Err("Prepare navigation first".into());
                 }
                 self.navigation.pick_goal = Some(goal);
                 self.navigation.feedback = format!(
-                    "Click a {} walkable cell.",
+                    "Click a walkable {} cell. Esc cancels.",
                     if goal { "goal" } else { "start" }
                 );
             }
@@ -219,7 +239,7 @@ impl App {
 
     fn start_navigation_bake(&mut self) -> Result<(), String> {
         if self.navigation.is_baking() {
-            return Err("Wait for the current navigation bake".into());
+            return Err("Wait for navigation to finish or cancel it".into());
         }
         let mut level = self
             .document
@@ -228,42 +248,29 @@ impl App {
             .level()
             .clone();
         let catalog = self.catalog.clone();
-        // A second explicit bake starts a fresh inspection. Keeping its former
+        // A new preparation starts a fresh inspection. Keeping its former
         // class's route while selecting the new default class would mislead.
         self.invalidate_navigation();
-        let (sender, receiver) = mpsc::channel();
-        let _thread = std::thread::Builder::new()
-            .name("places-editor-navigation".into())
-            .spawn(move || {
-                crate::map_compiler::prepare_level(&mut level, &catalog, None);
-                let result = prepare(&level);
-                let _sent = sender.send(result);
-            })
-            .map_err(|error| format!("Cannot start navigation bake: {error}"))?;
-        self.navigation.job = Some(Job {
-            revision: self.navigation.revision,
-            receiver,
-        });
-        self.navigation.feedback = "Baking current source; no lighting build.".into();
+        let revision = self.navigation.revision;
+        self.navigation.job = Some(Worker::start("navigation", move |_| {
+            crate::map_compiler::prepare_level(&mut level, &catalog, None);
+            crate::engine::resources::checkpoint()?;
+            Ok((revision, prepare(&level)?))
+        })?);
+        self.navigation.feedback = "Preparing navigation for the current map.".into();
         Ok(())
     }
 
     pub(super) fn poll_navigation(&mut self) {
-        let Some(job) = &self.navigation.job else {
+        let Some(result) = Worker::poll(&mut self.navigation.job) else {
             return;
         };
-        let result = match job.receiver.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Navigation bake worker stopped".into()),
-        };
-        let current = job.revision == self.navigation.revision;
-        self.navigation.job = None;
-        if !current {
-            return;
-        }
+        self.invalidate_chrome();
         match result {
-            Ok(data) => {
+            Ok(Some((revision, data))) => {
+                if revision != self.navigation.revision {
+                    return;
+                }
                 self.navigation.agent = 0;
                 self.navigation.coverage = true;
                 self.navigation.slice_y = data
@@ -278,7 +285,11 @@ impl App {
                 self.navigation.prepared = Some(data);
                 self.navigation.feedback = "Current source. Pick start and goal.".into();
             }
-            Err(error) => self.navigation.feedback = format!("Bake failed: {error}"),
+            Ok(None) => {
+                self.navigation.feedback =
+                    "Navigation cancelled. Prepare the current map to inspect it.".into();
+            }
+            Err(error) => self.navigation.feedback = format!("Navigation failed: {error}"),
         }
         self.refresh_navigation_guides();
     }
@@ -290,12 +301,16 @@ impl App {
         let Some(goal) = self.navigation.pick_goal else {
             return false;
         };
+        if !self.viewport.document_scene_ready() {
+            self.navigation.feedback =
+                "Wait for the current scene before selecting a surface.".into();
+            return true;
+        }
         let Some((origin, direction)) = self.viewport.ray(point) else {
             return true;
         };
         let Some((node, position)) = self.navigation_floor(origin, direction) else {
-            self.navigation.feedback =
-                "No baked walking surface here. Check the height slice.".into();
+            self.navigation.feedback = "No walking surface here. Check the height slice.".into();
             return true;
         };
         if goal {
@@ -417,7 +432,7 @@ impl App {
         };
     }
 
-    fn refresh_navigation_guides(&mut self) {
+    pub(super) fn refresh_navigation_guides(&mut self) {
         let nav = &mut self.navigation;
         let mut coverage = Vec::new();
         nav.total_cells = 0;
@@ -485,9 +500,10 @@ fn region_color(region: Option<u16>) -> [f32; 4] {
 
 fn prepare(level: &LevelDef) -> Result<Prepared, String> {
     let mut warnings = Vec::new();
-    let (bytes, _report) = crate::map_compiler::bake_navigation(level, 1, &mut warnings)?;
-    let grid = crate::engine::package::navigation::read_navigation(&bytes)?;
-    let mesh = NavMesh::from_record(grid)?;
+    let collision = crate::engine::package::collision::CompiledCollision::from_level(level);
+    crate::engine::resources::checkpoint()?;
+    let (mesh, _report) =
+        crate::map_compiler::prepare_navigation(level, &collision, 1, &mut warnings)?;
     let mut agents: Vec<_> = mesh
         .grid()
         .classes
@@ -497,7 +513,7 @@ fn prepare(level: &LevelDef) -> Result<Prepared, String> {
             label: if class == 0 {
                 "Reference human".into()
             } else {
-                format!("Baked body {}", class.saturating_add(1))
+                format!("Body class {}", class.saturating_add(1))
             },
             class,
             position: None,
@@ -506,6 +522,7 @@ fn prepare(level: &LevelDef) -> Result<Prepared, String> {
         .collect();
     let surfaces = LevelSurfaces::new(level);
     for prop in &level.props {
+        crate::engine::resources::checkpoint()?;
         let position = Vec3::new(
             prop.x,
             surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
@@ -521,6 +538,7 @@ fn prepare(level: &LevelDef) -> Result<Prepared, String> {
         }
     }
     for point in &level.spawn_points {
+        crate::engine::resources::checkpoint()?;
         let Some(template) = level
             .spawn_templates
             .iter()

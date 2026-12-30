@@ -8,8 +8,6 @@ use crate::engine::level::zombie_horde::{
     self, ExteriorSide, MAX_SLOTS_PER_WINDOW, WindowEntry, is_empty_window,
 };
 
-pub(super) const PAGE: usize = 22;
-
 pub(super) fn draw(
     selected: Option<ObjectId>,
     document: &Document,
@@ -91,7 +89,7 @@ pub(super) fn draw(
             hits,
             [x, 128.0, 82.0, 10.0],
             label,
-            Action::Components(index.saturating_mul(100).saturating_add(PAGE)),
+            Action::Components(super::Section::Windows.at(index)),
             destination.is_some(),
         );
     }

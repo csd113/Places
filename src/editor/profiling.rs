@@ -37,7 +37,7 @@ fn verify_choices(catalog: &AssetCatalog) -> Result<usize, String> {
     themes.extend(unique);
     let mut cases = 0_usize;
     for (theme, label) in themes.iter().enumerate() {
-        browser.theme = theme;
+        browser.picker.theme = theme;
         for (kind, types) in [
             (
                 ChoiceKind::Models,
@@ -48,7 +48,7 @@ fn verify_choices(catalog: &AssetCatalog) -> Result<usize, String> {
             (ChoiceKind::Entities, &[AssetType::ENTITY][..]),
         ] {
             for query in ["", "ChAiR", "_01", "zzzznomatch"] {
-                browser.query = query.into();
+                browser.picker.query = query.into();
                 let expected: Vec<_> = catalog
                     .entries()
                     .into_iter()
@@ -62,9 +62,25 @@ fn verify_choices(catalog: &AssetCatalog) -> Result<usize, String> {
                                     .map_or("Shared", |value| value.as_str())
                     })
                     .filter(|entry| {
-                        format!("{} {}", entry.id, entry.display_name)
-                            .to_lowercase()
-                            .contains(&query.to_lowercase())
+                        let tag = entry
+                            .theme
+                            .as_ref()
+                            .map_or("Shared", |value| value.as_str());
+                        let title = catalog
+                            .themes()
+                            .iter()
+                            .find(|item| item.id.as_str() == tag)
+                            .map_or("", |item| item.display_name.as_str());
+                        format!(
+                            "{} {} {} {tag} {title} {} {}",
+                            entry.id,
+                            entry.display_name,
+                            entry.asset_type.as_str(),
+                            entry.category.as_deref().unwrap_or_default(),
+                            entry.surface.as_deref().unwrap_or_default()
+                        )
+                        .to_lowercase()
+                        .contains(&query.to_lowercase())
                     })
                     .map(|entry| entry.id.clone())
                     .collect();
@@ -106,7 +122,7 @@ pub fn responsiveness(path: &Path) -> Result<Value, String> {
         (ChoiceKind::Entities, "entities"),
     ] {
         for query in ["", "chair", "zzzznomatch"] {
-            browser.query = query.into();
+            browser.picker.query = query.into();
             let cold_ms = measure(
                 || {
                     drop(black_box(browser.choices(kind)));
@@ -124,11 +140,22 @@ pub fn responsiveness(path: &Path) -> Result<Value, String> {
             choices.push(json!({"kind":name,"query":query,"count":ids.len(),"cold_ms":cold_ms,"warm_ms":warm_ms}));
         }
     }
-    browser.query.clear();
+    browser.picker.query.clear();
     let ids = browser.choices(ChoiceKind::Models);
     let visible: Vec<_> = ids.iter().take(PAGE_SIZE).cloned().collect();
-    let tiles_cold_ms = measure(|| browser.prepare_one(&visible), 8);
-    let tiles_warm_ms = measure(|| browser.prepare_one(&visible), 2_000);
+    let tiles_cold_ms = measure(
+        || {
+            let _queued = browser.request_page(&visible, 0, PAGE_SIZE);
+            let _loaded = browser.finish_page(true);
+        },
+        1,
+    );
+    let tiles_warm_ms = measure(
+        || {
+            let _changed = black_box(browser.request_page(&visible, 0, PAGE_SIZE));
+        },
+        2_000,
+    );
     let tiles = browser.cached_tiles();
     let scans_ms = measure(
         || {
@@ -154,7 +181,7 @@ pub fn responsiveness(path: &Path) -> Result<Value, String> {
     let edit_history_ms = started.elapsed().as_secs_f64() * 100.0_f64;
     let parity_cases = verify_choices(&catalog)?;
     Ok(
-        json!({"kind":"editor_cpu_operations_ms","project":path,"objects":document.objects().len(),"catalog_entries":catalog.len(),"index_ms":index_ms,"choices":choices,"choice_sha256":crate::engine::package::hash::digest_hex(&identity.finalize()),"choice_parity_cases":parity_cases,"thumbnail_one_cold_ms":tiles_cold_ms,"thumbnail_warm_ms":tiles_warm_ms,"thumbnail_tiles":tiles,"safety_scan_ms":scans_ms,"previews":previews,"transform_undo_redo_undo_ms":edit_history_ms,"history_exact":document.raw()==&raw}),
+        json!({"kind":"editor_cpu_operations_ms","project":path,"objects":document.objects().len(),"catalog_entries":catalog.len(),"index_ms":index_ms,"choices":choices,"choice_sha256":crate::engine::package::hash::digest_hex(&identity.finalize()),"choice_parity_cases":parity_cases,"thumbnail_page_cold_ms":tiles_cold_ms,"thumbnail_warm_ms":tiles_warm_ms,"thumbnail_tiles":tiles,"safety_scan_ms":scans_ms,"previews":previews,"transform_undo_redo_undo_ms":edit_history_ms,"history_exact":document.raw()==&raw}),
     )
 }
 

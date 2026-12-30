@@ -219,21 +219,6 @@ impl Document {
             .map(ObjectId::Room)
             .collect())
     }
-
-    /// Applies a previewed correction only to the exact scene it was derived
-    /// from. Validation completes before either the document or history moves.
-    ///
-    /// # Errors
-    /// Rejects stale previews or any invalid proposed scene without changes.
-    pub fn apply_checked_edit(&mut self, expected: &Value, edited: Value) -> Result<(), String> {
-        if expected != self.raw() {
-            return Err(
-                "The scene changed after this correction was previewed; analyze it again".into(),
-            );
-        }
-        super::intent::ensure_automatic_edit_allowed(expected, &edited)?;
-        self.accept_edit(edited)
-    }
 }
 
 fn selected_room(document: &Document, id: ObjectId) -> Result<&RoomDef, String> {

@@ -16,8 +16,7 @@ use std::sync::Arc;
 /// similar independent jobs).
 ///
 /// `0` means "derive from the host"; `1` means every nested stage runs
-/// serially. The offline compiler stores its `--workers` allocation here, so
-/// one command's nested stages stay inside the one shared budget.
+/// serially. A bound job's budget takes precedence on its own thread.
 static PREPARE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Records the shared preparation CPU budget for this process.
@@ -29,11 +28,14 @@ pub fn set_prepare_workers(workers: usize) {
 
 /// The shared preparation CPU budget, or `None` when the host decides.
 ///
-/// An explicit [`set_prepare_workers`] value wins; the documented
+/// Outside a job, an explicit [`set_prepare_workers`] value wins; the documented
 /// `PLACES_TOOL_WORKERS` allocation is the environment fallback, so a tool run
 /// and a player run in the same shell see the same cap.
 #[must_use]
 pub fn prepare_workers() -> Option<usize> {
+    if let Some(limit) = crate::engine::progress::active().and_then(|job| job.worker_limit()) {
+        return Some(limit);
+    }
     let stored = PREPARE_WORKERS.load(Ordering::Relaxed);
     if stored > 0 {
         return Some(stored);

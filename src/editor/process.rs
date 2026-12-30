@@ -1,27 +1,25 @@
-//! Nonblocking compiler and player ownership. No subprocess changes cwd or
-//! resolves resources independently of the shared installation/path policy.
+//! The editor owns one cancellable publication and one isolated player.
+//! Only the player needs a child process.
 
 mod child;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::engine::paths;
 use crate::engine::project::ProjectFolder;
-use crate::map_compiler::events::{Outcome, Progress};
-use crate::map_compiler::{BuildReport, project};
+use crate::map_compiler::events::Progress;
+use crate::map_compiler::{BuildReport, BuildRequest, job, project};
 
-use child::{CapturedChild, StopPolicy};
+use child::CapturedChild;
 
 #[derive(Clone, Debug)]
 pub struct ToolPaths {
-    pub compiler: PathBuf,
     pub game: PathBuf,
 }
 
 impl ToolPaths {
-    /// Resolves sibling tools or explicit environment overrides once, without
-    /// searching cwd or PATH. CLI overrides can replace either public path.
+    /// Finds the game once without searching the working directory or PATH.
     ///
     /// # Errors
     /// Reports unavailable executable/launch paths or empty overrides.
@@ -38,16 +36,8 @@ impl ToolPaths {
             })
         };
         Ok(Self {
-            compiler: tool_override("PLACES_COMPILER", sibling("places-map-compiler"))?,
             game: tool_override("PLACES_GAME", sibling("places"))?,
         })
-    }
-
-    /// # Errors
-    /// Rejects empty paths or unavailable launch directories.
-    pub fn set_compiler(&mut self, path: &Path) -> Result<(), String> {
-        self.compiler = absolute(path)?;
-        Ok(())
     }
 
     /// # Errors
@@ -95,92 +85,163 @@ fn tool_command(path: &Path) -> Result<Command, String> {
 pub enum BuildOutcome {
     Succeeded(Box<BuildReport>),
     Failed(String),
-    Cancelled,
+    Cancelled { retained: bool },
     Unconfirmed { error: String, cancelling: bool },
 }
 
+/// Stable material for a play profile. Checking the file again at both
+/// ends of import also prevents starting another revision by accident.
+#[derive(Clone, Debug)]
+pub(super) struct PlayPublication {
+    package: PathBuf,
+    content: String,
+    stamp: crate::engine::package::world::PackageFileIdentity,
+}
+
+impl PlayPublication {
+    fn capture(path: &Path) -> Result<Self, String> {
+        let package = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        let (descriptor, stamp) = crate::engine::package::release::publication(&package)?;
+        Ok(Self {
+            package,
+            content: descriptor.content_hash,
+            stamp,
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.stamp.check_named(&self.package).map_err(|error| {
+            format!("{error}. Build, export or reopen the package before playing.")
+        })
+    }
+}
+
+struct Completed {
+    report: BuildReport,
+    publication: Option<PlayPublication>,
+}
+
+fn compile(
+    request: &BuildRequest,
+    operation: job::Operation,
+    context: &job::Context,
+) -> Result<Completed, job::Error> {
+    let package = match operation {
+        job::Operation::Build | job::Operation::Export { expected_index: _ } => Some(&request.out),
+        job::Operation::Open => Some(&request.source),
+        job::Operation::Recover | job::Operation::Check => None,
+    };
+    let mut report = job::execute(request, operation, context)?;
+    let publication = package.and_then(|path| {
+        PlayPublication::capture(path)
+            .inspect_err(|error| {
+                report
+                    .warnings
+                    .push(format!("Cannot start Play export: {error}"));
+            })
+            .ok()
+    });
+    Ok(Completed {
+        report,
+        publication,
+    })
+}
+
 pub struct CompileJob {
-    process: CapturedChild,
+    context: job::Context,
+    worker: Option<std::thread::JoinHandle<Result<Completed, job::Error>>>,
+    pub(super) publication: Option<PlayPublication>,
     output: PathBuf,
     progress: Option<Progress>,
     diagnostics: String,
-    finished: bool,
     pub(super) details_open: bool,
     retain_receipt: bool,
     scope: String,
+    member: Option<String>,
+    revision: Option<super::document::EditRevision>,
     started: std::time::Instant,
 }
 
 impl CompileJob {
-    /// Starts complete-project export or source recovery through the same compiler protocol.
-    /// # Errors
-    /// Returns launch/configuration errors.
-    pub fn operation(
-        tools: &ToolPaths,
-        operation: &str,
+    pub(super) fn operation(
+        operation: job::Operation,
         source: &Path,
         output: &Path,
     ) -> Result<Self, String> {
-        Self::project_operation(tools, operation, source, output, None)
+        Self::spawn(operation, source, output, None)
     }
 
-    pub(super) fn export_project(
-        tools: &ToolPaths,
+    fn spawn(
+        operation: job::Operation,
         source: &Path,
         output: &Path,
-        expected_index: Option<&str>,
+        level: Option<&str>,
     ) -> Result<Self, String> {
-        Self::project_operation(tools, "export-project", source, output, expected_index)
-    }
-
-    fn project_operation(
-        tools: &ToolPaths,
-        operation: &str,
-        source: &Path,
-        output: &Path,
-        expected_index: Option<&str>,
-    ) -> Result<Self, String> {
-        let mut command = tool_command(&tools.compiler)?;
-        let _configured = command
-            .arg(operation)
-            .arg(source)
-            .arg("--out")
-            .arg(output)
-            .arg("--asset-root")
-            .arg(paths::assets()?)
-            .arg("--events")
-            .arg("--progress")
-            .arg("off");
-        if let Some(expected) = expected_index {
-            let _check = command.arg("--expect-project-index").arg(expected);
-        }
+        let scope = match &operation {
+            job::Operation::Build => {
+                format!("Current level: {}", level.ok_or("Select a level to build")?)
+            }
+            job::Operation::Export {
+                expected_index: Some(_),
+            } => "Update opened package / all levels".into(),
+            job::Operation::Export {
+                expected_index: None,
+            } => "Complete project export / all levels".into(),
+            job::Operation::Recover | job::Operation::Open => {
+                "Complete project source recovery".into()
+            }
+            job::Operation::Check => "Complete project validation".into(),
+        };
+        let retain_receipt = matches!(
+            operation,
+            job::Operation::Build | job::Operation::Export { expected_index: _ }
+        );
+        // Reserve a core for input, drawing and background visits. Nested workers
+        // receive this same budget and cannot reconfigure the editor's pool.
+        let available = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let budget = available
+            .saturating_sub(1)
+            .clamp(1, crate::map_compiler::MAX_WORKERS);
+        let workers = crate::engine::runtime::work::prepare_workers()
+            .map_or(budget, |count| count.min(budget));
+        let request = BuildRequest {
+            source: source.to_owned(),
+            project_level: level.map(str::to_owned),
+            out: output.to_owned(),
+            asset_root: paths::assets()?.to_owned(),
+            workers,
+            compact: false,
+            force: false,
+        };
+        let context = job::Context::default();
+        let worker_context = context.clone();
+        let started = std::time::Instant::now();
+        let worker = std::thread::Builder::new()
+            .name("places-editor-compiler".into())
+            .spawn(move || compile(&request, operation, &worker_context))
+            .map_err(|error| format!("Could not start compilation: {error}"))?;
         Ok(Self {
-            process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
-            output: output.into(),
+            context,
+            worker: Some(worker),
+            publication: None,
+            output: output.to_owned(),
             progress: None,
             diagnostics: String::new(),
-            finished: false,
             details_open: false,
-            retain_receipt: operation == "export-project",
-            scope: match operation {
-                "export-project" if expected_index.is_some() => {
-                    "Update opened .placesmap / each level in turn"
-                }
-                "export-project" => "Complete project export / each level in turn",
-                "import-project" | "open-project-package" => "Complete project source recovery",
-                "check-project" => "Complete project validation",
-                _ => "Compiler operation",
-            }
-            .into(),
-            started: std::time::Instant::now(),
+            retain_receipt,
+            scope,
+            member: level.map(str::to_owned),
+            revision: None,
+            started,
         })
     }
+
     /// Starts one build from already saved project documents. The caller owns
     /// the single job slot and must save/resolve dirty state before calling.
     ///
     /// # Errors
     /// Rejects undeclared levels, escaped/default output paths and launch errors.
-    pub fn start(tools: &ToolPaths, folder: &ProjectFolder, level: &str) -> Result<Self, String> {
+    pub fn start(folder: &ProjectFolder, level: &str) -> Result<Self, String> {
         let output = project::output_path(folder.root(), Some(level))?;
         let parent = output
             .parent()
@@ -197,30 +258,20 @@ impl CompileJob {
                 output.display()
             ));
         }
-        let mut command = tool_command(&tools.compiler)?;
-        let _configured = command
-            .arg("build")
-            .arg(folder.root())
-            .arg("--level")
-            .arg(level)
-            .arg("--out")
-            .arg(&output)
-            .arg("--asset-root")
-            .arg(paths::assets()?)
-            .arg("--events")
-            .arg("--progress")
-            .arg("off");
-        Ok(Self {
-            process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
-            output,
-            progress: None,
-            diagnostics: String::new(),
-            finished: false,
-            details_open: false,
-            retain_receipt: true,
-            scope: format!("Current level: {level} / other level outputs kept"),
-            started: std::time::Instant::now(),
-        })
+        Self::spawn(job::Operation::Build, folder.root(), &output, Some(level))
+    }
+
+    pub(super) fn captured(mut self, document: Option<&super::Document>) -> Self {
+        self.revision = document.map(super::Document::revision);
+        self
+    }
+
+    pub(super) const fn revision(&self) -> Option<super::document::EditRevision> {
+        self.revision
+    }
+
+    pub(super) fn member(&self) -> Option<&str> {
+        self.member.as_deref()
     }
 
     #[must_use]
@@ -249,28 +300,42 @@ impl CompileJob {
     }
 
     #[must_use]
-    pub const fn cancelling(&self) -> bool {
-        self.process.stopping()
+    pub fn cancelling(&self) -> bool {
+        self.context.cancelled()
     }
 
-    pub fn cancel(&mut self) {
-        self.process.stop();
+    pub fn cancel(&self) {
+        self.context.cancel();
     }
 
-    /// Drains bounded feedback and checks process completion without waiting.
+    /// Progress is sampled. Only joining the owner can confirm publication.
     pub fn poll(&mut self) -> Option<BuildOutcome> {
-        if self.finished {
+        if let Some(snapshot) = self.context.snapshot() {
+            self.progress = Some(snapshot.into());
+        }
+        if !self.worker.as_ref()?.is_finished() {
             return None;
         }
-        let polled = self.process.poll();
-        let capture = self.process.capture();
-        self.progress.clone_from(&capture.progress);
-        self.diagnostics.clone_from(&capture.diagnostics);
-        let cancelling = self.cancelling();
-        let mut result = match polled {
-            Ok(None) => return None,
-            Ok(Some(status)) => completed_build(status.code(), &self.output, &capture, cancelling),
-            Err(error) => BuildOutcome::Unconfirmed { error, cancelling },
+        let mut result = match self.worker.take()?.join() {
+            Ok(Ok(Completed {
+                report,
+                publication,
+            })) => {
+                self.publication = publication;
+                self.diagnostics = report.warnings.join("\n");
+                BuildOutcome::Succeeded(Box::new(report))
+            }
+            Ok(Err(job::Error::Cancelled(message))) => {
+                self.diagnostics = message;
+                BuildOutcome::Cancelled {
+                    retained: self.context.retained_artifacts(),
+                }
+            }
+            Ok(Err(job::Error::Failed(message))) => BuildOutcome::Failed(message),
+            Err(_) => BuildOutcome::Unconfirmed {
+                error: "Compiler thread ended unexpectedly".into(),
+                cancelling: self.cancelling(),
+            },
         };
         if let Some(progress) = &self.progress
             && let BuildOutcome::Failed(error)
@@ -288,7 +353,6 @@ impl CompileJob {
                 progress.source, progress.stage
             );
         }
-        self.finished = true;
         if self.retain_receipt
             && let Err(error) = self.write_receipt(&result)
         {
@@ -306,7 +370,7 @@ impl CompileJob {
                 error,
                 cancelling: _,
             } => ("failure", "unconfirmed", None, Some(error)),
-            BuildOutcome::Cancelled => return Ok(()),
+            BuildOutcome::Cancelled { retained: _ } => return Ok(()),
         };
         let path = paths::user()?
             .diagnostics()
@@ -316,6 +380,8 @@ impl CompileJob {
             "status": status,
             "output": self.output,
             "scope": self.scope,
+            "level": self.member,
+            "document_revision": self.revision.map(super::document::EditRevision::sequence),
             "last_progress": self.progress,
             "report": report,
             "message": message,
@@ -332,49 +398,12 @@ impl CompileJob {
     }
 }
 
-fn completed_build(
-    exit_code: Option<i32>,
-    output: &Path,
-    capture: &child::Capture,
-    cancelling: bool,
-) -> BuildOutcome {
-    if let Some(error) = &capture.protocol_error {
-        return BuildOutcome::Unconfirmed {
-            error: format!("Compiler event error: {error}"),
-            cancelling,
-        };
-    }
-    match capture.terminal.as_ref() {
-        Some((Outcome::Success, Some(report), _))
-            if exit_code == Some(0) && capture.started && Path::new(&report.out) == output =>
-        {
-            BuildOutcome::Succeeded(report.clone())
+impl Drop for CompileJob {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.context.cancel();
+            let _result = worker.join();
         }
-        Some((Outcome::Cancelled, None, _)) if exit_code == Some(130) && capture.started => {
-            BuildOutcome::Cancelled
-        }
-        Some((Outcome::Failed, None, message)) if matches!(exit_code, Some(1 | 2)) => {
-            BuildOutcome::Failed(
-                message
-                    .clone()
-                    .unwrap_or_else(|| "Compiler reported failure".into()),
-            )
-        }
-        Some(_) => BuildOutcome::Unconfirmed {
-            error: "Compiler result and exit status do not agree".into(),
-            cancelling,
-        },
-        None => BuildOutcome::Unconfirmed {
-            error: if capture.diagnostics.is_empty() {
-                "Compiler exited without a final result event".into()
-            } else {
-                format!(
-                    "Compiler exited without a final result: {}",
-                    capture.diagnostics
-                )
-            },
-            cancelling,
-        },
     }
 }
 
@@ -392,6 +421,7 @@ pub enum PlayOutcome {
 }
 
 pub struct PlayJob {
+    publication: PlayPublication,
     trace_directory: PathBuf,
     process: CapturedChild,
     tools: ToolPaths,
@@ -409,20 +439,27 @@ impl PlayJob {
     ///
     /// # Errors
     /// Reports missing packages/tools or process creation errors.
-    pub fn start(tools: &ToolPaths, package: &Path, level: &str) -> Result<Self, String> {
-        let canonical_package = std::fs::canonicalize(package)
-            .map_err(|error| format!("Package {}: {error}", package.display()))?;
-        let state_root = play_state_root(&paths::user()?.cache, &canonical_package, level);
+    pub(super) fn start(
+        tools: &ToolPaths,
+        publication: &PlayPublication,
+        level: &str,
+    ) -> Result<Self, String> {
+        publication.check()?;
+        let state_root = play_state_root(&paths::user()?.cache, publication, level);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
         let trace_directory = state_root.join(format!("behavior-trace-{stamp}"));
         let mut command = tool_command(&tools.game)?;
-        let _configured = command.arg("--import").arg(canonical_package);
+        let _configured = command
+            .arg("--import")
+            .arg(&publication.package)
+            .stdin(Stdio::null());
         configure_play(&mut command, &state_root);
         Ok(Self {
-            process: CapturedChild::spawn(&mut command, StopPolicy::Terminate, false)?,
+            process: CapturedChild::spawn(&mut command)?,
+            publication: publication.clone(),
             tools: tools.clone(),
             trace_directory,
             level: level.into(),
@@ -484,21 +521,29 @@ impl PlayJob {
     }
 
     fn launch_player(&mut self) -> Result<(), String> {
+        self.publication.check()?;
         let mut command = tool_command(&self.tools.game)?;
-        let _configured = command.env("PLACES_LEVEL", &self.level);
+        let _configured = command
+            .env("PLACES_LEVEL", &self.level)
+            .env("PLACES_EDITOR_PLAY", "1")
+            .stdin(Stdio::piped());
         configure_play(&mut command, &self.state_root);
         let _trace = command.env("PLACES_NAV_DEBUG", &self.trace_directory);
-        self.process = CapturedChild::spawn(&mut command, StopPolicy::Terminate, false)?;
+        self.process = CapturedChild::spawn(&mut command)?;
         self.phase = PlayPhase::Playing;
         Ok(())
     }
 }
 
-fn play_state_root(cache: &Path, package: &Path, level: &str) -> PathBuf {
+fn play_state_root(cache: &Path, publication: &PlayPublication, level: &str) -> PathBuf {
     // Canonical package identity separates projects that use the same source
     // filename, even when their level IDs also match. Encoded OS bytes preserve
     // non-UTF8 native paths; only the resulting portable hash enters the path.
-    let mut identity = package.as_os_str().as_encoded_bytes().to_vec();
+    // A changed development build can retain its release label. The player
+    // still enforces ordinary same-version conflict rules within each profile.
+    let mut identity = publication.package.as_os_str().as_encoded_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(publication.content.as_bytes());
     identity.push(0);
     identity.extend_from_slice(level.as_bytes());
     cache
@@ -511,57 +556,10 @@ fn configure_play(command: &mut Command, state_root: &Path) {
     // normal player profile. Import and windowed play share this isolated root.
     let _overrides = command
         .env_remove("PLACES_SPAWN")
-        .env_remove("PLACES_PLAY_HERE");
+        .env_remove("PLACES_PLAY_HERE")
+        // The editor and player must never truncate the same diagnostics.
+        .env_remove("PLACES_LOAD_TRACE");
     let _state = command.env(paths::STATE_ROOT_ENV, state_root);
     let _config = command.env(paths::CONFIG_ROOT_ENV, state_root.join("config"));
     let _cache = command.env(paths::CACHE_ROOT_ENV, state_root.join("cache"));
-}
-
-// Verification has no cooperative cancellation protocol. Own and reap its child
-// just like Build/Play, with bounded output, a 60s deadline and immediate kill on
-// cancel/shutdown. No detached verifier can hold Planner::drop indefinitely.
-pub(super) fn verify_output(
-    command: &mut Command,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<u8>, String> {
-    use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
-    let mut process = CapturedChild::spawn_json(command)?;
-    let started = Instant::now();
-    let mut stopped = None;
-    let mut failure = None;
-    loop {
-        if let Some(status) = process.poll()? {
-            let capture = process.capture();
-            if let Some(error) = failure.or(capture.protocol_error) {
-                return Err(error);
-            }
-            return if status.success() {
-                Ok(capture.output)
-            } else {
-                Err(capture.diagnostics.chars().take(300).collect())
-            };
-        }
-        if stopped.is_none() {
-            let stop_reason = if cancel.load(Ordering::Relaxed) {
-                Some("Build status check cancelled".into())
-            } else if started.elapsed() >= Duration::from_secs(60) {
-                Some("Build status verifier exceeded 60 second deadline".into())
-            } else {
-                process.capture().protocol_error
-            };
-            if let Some(error) = stop_reason {
-                failure = Some(error);
-                process.stop();
-                stopped = Some(Instant::now());
-            }
-        }
-        // A child can exit while a broken descendant retains its output pipe.
-        // The child itself is reaped by poll/drop; pipe completion cannot hold
-        // editor shutdown beyond the existing tool ownership grace.
-        if stopped.is_some_and(|when| when.elapsed() >= Duration::from_secs(8)) {
-            return Err(failure.unwrap_or_else(|| "Verifier output did not close".into()));
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }

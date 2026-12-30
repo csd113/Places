@@ -4,6 +4,26 @@ use super::{ACCENT, Action, Hit, INK, MUTED, Paint, exact_text, popup_button, re
 use crate::editor::document::ObjectId;
 use crate::editor::transform::{Draft, Error};
 
+const fn field_labels(id: ObjectId) -> [&'static str; 9] {
+    if matches!(id, ObjectId::WallSegment(_)) {
+        [
+            "Start X",
+            "Base Y",
+            "Start Z",
+            "Length",
+            "Height",
+            "Thickness",
+            "Heading",
+            "Pitch",
+            "Roll",
+        ]
+    } else {
+        [
+            "X", "Y", "Z", "Width", "Height", "Depth", "Yaw", "Pitch", "Roll",
+        ]
+    }
+}
+
 pub(in crate::editor) fn draw(
     app: &crate::editor::App,
     draft: &Draft,
@@ -18,12 +38,8 @@ pub(in crate::editor) fn draw(
     rect(v, [116.0, 49.0, 354.0, 184.0], super::PANEL);
     text(v, "COMPLETE TRANSFORM", 126.0, 58.0, ACCENT, 75);
     let mut field_detail = None;
-    for (index, label) in [
-        "X", "Y", "Z", "Width", "Height", "Depth", "Yaw", "Pitch", "Roll",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let labels = field_labels(draft.id);
+    for (index, label) in labels.into_iter().enumerate() {
         if matches!(draft.id, ObjectId::Decal(_)) && index == 5 {
             continue;
         }
@@ -140,7 +156,7 @@ fn draw_preview(v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         hits,
         [130.0, 222.0, 105.0, 12.0],
         "Edit pose",
-        Action::TransformField(0),
+        Action::TransformEdit,
     );
     popup_button(
         v,

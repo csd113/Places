@@ -50,7 +50,7 @@ fn percent(draft: &Draft) -> u8 {
     draft.frosting.map_or_else(
         || {
             // The preset's light frost is displayed as a starting point for
-            // arrow-key changes. Its actual filter stays in the legacy path.
+            // arrow-key changes. Auto uses the material's own filter.
             if glass_material(draft).is_some_and(is_ribbed_window_glass) {
                 4
             } else {
@@ -59,6 +59,74 @@ fn percent(draft: &Draft) -> u8 {
         },
         GlassFrosting::percent,
     )
+}
+
+impl Draft {
+    pub(super) fn saved_pane(&self) -> bool {
+        self.target.is_some()
+            && self
+                .original
+                .as_ref()
+                .and_then(|source| source.get("glass"))
+                .is_some_and(Value::is_string)
+    }
+
+    pub(super) fn removing_pane(&self) -> bool {
+        self.saved_pane() && glass_material(self).is_some_and(str::is_empty)
+    }
+
+    pub(super) fn clear_pane(&mut self) {
+        for (field, content) in &mut self.fields {
+            match field.path.as_ref() {
+                "/solid" => "false".clone_into(content),
+                "/glass" | "/glass_shine" => content.clear(),
+                _ => {}
+            }
+        }
+        self.frosting = None;
+        self.active = None;
+        self.prepared = None;
+    }
+
+    pub(super) fn finish_pane(&self, record: &mut Value) -> Result<(), String> {
+        if !matches!(
+            self.tool,
+            Tool::Glazing | Tool::Detail(super::Detail::Opening)
+        ) {
+            return Ok(());
+        }
+        if record.get("glass").is_some_and(Value::is_string) {
+            if self.tool == Tool::Glazing {
+                super::set_path(record, PATH, self.frosting.map(source_value))?;
+            }
+            return Ok(());
+        }
+        if self.tool == Tool::Glazing && !self.saved_pane() {
+            return Err("A new pane needs an installed glass material".into());
+        }
+        if self.changed_field("/solid") && record.get("solid") == Some(&Value::Bool(true))
+            || self.changed_field("/glass_shine")
+                && record.get("glass_shine").is_some_and(Value::is_number)
+        {
+            return Err("Choose glass before setting pane shine or collision.".into());
+        }
+        if self.saved_pane() && self.changed_field("/glass") {
+            // Shine, diffusion and the collision slab all belong to the pane.
+            // Keep the surrounding aperture, including its sill and surround.
+            for path in ["/glass_shine", PATH, "/solid"] {
+                super::set_path(record, path, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::editor) fn frosting_control(&self) -> ui::FieldInfo {
+        let value = self.frosting.map_or_else(
+            || "Auto".to_owned(),
+            |setting| setting.percent().to_string(),
+        );
+        ui::FieldInfo::new("Window frosting (%)", "slider", value)
+    }
 }
 
 pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
@@ -107,6 +175,20 @@ fn pointer_value(hit: &Hit, window: &Window, x: f32, y: f32) -> Option<GlassFros
 }
 
 impl App {
+    pub(super) fn preview_pane_removal(&mut self) -> Result<(), String> {
+        let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
+            return Ok(());
+        };
+        if draft.tool != Tool::Glazing || draft.preview || !draft.saved_pane() {
+            return Err("Choose a saved glazed window to remove its pane.".into());
+        }
+        draft.clear_pane();
+        self.checked_authoring_form(false)?;
+        self.status =
+            "Removing glass and pane collision. Apply keeps the opening and frame.".into();
+        Ok(())
+    }
+
     pub(in crate::editor) fn owns_frosting_release(&self, event: &Event) -> bool {
         matches!(&self.popup, Some(Popup::AuthoringForm(draft)) if draft.frost_drag.is_some())
             && matches!(
@@ -127,10 +209,42 @@ impl App {
         let Some(Popup::AuthoringForm(draft)) = &mut self.popup else {
             return Ok(());
         };
-        if draft.frosting != value {
+        if draft.frosting != value || draft.frost_view.is_some() {
             draft.frosting = value;
             draft.active = None;
-            self.checked_authoring_form(false)?;
+            if draft.frost_drag.is_some_and(|drag| !drag.canceled) {
+                if draft.frost_view.is_none() {
+                    if !draft.preview || draft.prepared.is_none() {
+                        self.checked_authoring_form(false)?;
+                    }
+                    let Some(Popup::AuthoringForm(form)) = &mut self.popup else {
+                        return Ok(());
+                    };
+                    let (_, level) = form
+                        .prepared
+                        .take()
+                        .ok_or("Preview the window first")?
+                        .into_preview();
+                    form.frost_view = Some(Box::new(level));
+                }
+                let Some(Popup::AuthoringForm(form)) = &mut self.popup else {
+                    return Ok(());
+                };
+                let level = form
+                    .frost_view
+                    .as_deref_mut()
+                    .ok_or("Preview the window first")?;
+                let opening = form
+                    .owner
+                    .and_then(|index| level.walls.get_mut(index))
+                    .and_then(|wall| wall.openings.get_mut(form.index))
+                    .ok_or("Window no longer exists")?;
+                opening.glass_frosting = value;
+                self.viewport.rebuild_draft(level);
+            } else {
+                draft.frost_view = None;
+                self.checked_authoring_form(false)?;
+            }
         }
         Ok(())
     }
@@ -148,7 +262,8 @@ impl App {
         if saved.get("glass_frosting") == value.as_ref() {
             return Ok(());
         }
-        let mut raw = draft.expected.clone();
+        draft.check_target(doc)?;
+        let mut raw = doc.raw().clone();
         let pane = generators::collection_mut(&mut raw, draft.tool, draft.owner)?
             .get_mut(draft.index)
             .ok_or("Window no longer exists")?;
@@ -158,8 +273,13 @@ impl App {
             return Ok(());
         };
         let document = self.document.as_mut().ok_or("Open a project first")?;
-        document.apply_authoring_edit(&current_form.expected, raw)?;
-        current_form.expected = document.raw().clone();
+        document.accept_edit(raw)?;
+        current_form.expected = document.revision();
+        current_form.target = document.form_handle(
+            current_form.tool.collection(),
+            current_form.owner,
+            current_form.index,
+        );
         let refresh_draft = current_form.preview;
         self.changed();
         // Keep pending edits visible after the history transaction rebuilds
@@ -175,6 +295,7 @@ impl App {
     fn restore_frosting(&mut self, drag: Drag) {
         if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
             draft.frosting = drag.before;
+            draft.frost_view = None;
             draft.preview = drag.preview;
         }
         if drag.preview {
@@ -204,6 +325,23 @@ impl App {
             self.restore_frosting(previous);
         }
         result
+    }
+
+    fn drag_frosting(&mut self, value: Option<GlassFrosting>) {
+        if let Err(error) = self.preview_frosting(value) {
+            // An invalid field can reject the draft before the first frame.
+            // Keep the mouse release paired without committing a rejected value.
+            if let Some(Popup::AuthoringForm(form)) = &mut self.popup
+                && let Some(drag) = form.frost_drag
+            {
+                form.frost_drag = Some(Drag {
+                    canceled: true,
+                    ..drag
+                });
+                self.restore_frosting(drag);
+            }
+            self.report(Err(error));
+        }
     }
 
     fn finish_frosting(&mut self, drag: Drag, value: Option<GlassFrosting>) {
@@ -253,8 +391,7 @@ impl App {
                     preview: draft.preview,
                     canceled: false,
                 });
-                let result = self.preview_frosting(pointer_value(hit, window, *x, *y));
-                self.report(result);
+                self.drag_frosting(pointer_value(hit, window, *x, *y));
             }
             Event::MouseButtonDown {
                 mouse_btn: MouseButton::Left,
@@ -267,8 +404,7 @@ impl App {
             }
             Event::MouseMotion { x, y, .. } if dragging => {
                 if let Some(value) = slider.and_then(|hit| pointer_value(hit, window, *x, *y)) {
-                    let result = self.preview_frosting(Some(value));
-                    self.report(result);
+                    self.drag_frosting(Some(value));
                 }
             }
             Event::MouseButtonUp {

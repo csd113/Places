@@ -1,15 +1,15 @@
 //! Event navigation, conditions and actions are separate bounded subpanels.
 
 use super::{
-    Action, App, Field, Hit, INK, Kind, MUTED, ObjectId, Paint, Target, Value, button, field_row,
-    pagination, text,
+    Action, App, Field, Hit, INK, Kind, MUTED, ObjectId, Paint, Section, Target, Value, button,
+    field_row, pagination, text,
 };
 
 pub(super) fn draw(
     app: &App,
     v: &mut Paint<'_>,
     hits: &mut Vec<Hit>,
-    section: usize,
+    section: Section,
     offset: usize,
 ) {
     let Some((doc, id)) = app.document.as_ref().zip(app.selected) else {
@@ -20,12 +20,14 @@ pub(super) fn draw(
         .component_object(id)
         .and_then(|object| object.get("bindings"))
         .and_then(|bindings| bindings.get(binding));
-    match section {
-        2 => event_panel(app, v, hits, id, binding, record),
-        3 => conditions(app, v, hits, record, binding, offset),
-        4 => actions(app, v, hits, record),
-        11 => condition_choices(app, v, hits, offset),
-        _ => {}
+    if section == Section::Events {
+        event_panel(app, v, hits, id, binding, record);
+    } else if section == Section::Conditions {
+        conditions(app, v, hits, record, binding, offset);
+    } else if section == Section::Actions {
+        actions(app, v, hits, record);
+    } else if section == Section::ChooseCondition {
+        condition_choices(app, v, hits, offset);
     }
 }
 
@@ -33,7 +35,7 @@ fn event_choices(
     level: &crate::engine::level::LevelDef,
     id: ObjectId,
 ) -> (bool, &'static [&'static str]) {
-    let plate = matches!(id, ObjectId::Prop(i) if level.props.get(i).is_some_and(|prop| prop.model == crate::engine::entities::volumes::PRESSURE_PLATE));
+    let plate = matches!(id, ObjectId::Prop(i) if level.props.get(i).is_some_and(|prop| prop.animated_door.is_some() && prop.model == crate::engine::entities::volumes::PRESSURE_PLATE));
     let events: &'static [&'static str] = if matches!(id, ObjectId::Trigger(_)) {
         &["enter_volume", "exit_volume", "dwell_volume"]
     } else if plate {
@@ -126,7 +128,7 @@ fn event_panel(
         hits,
         [140.0, 155.0, 117.0, 11.0],
         "Conditions >",
-        Action::Components(3),
+        Action::Components(Section::Conditions.first()),
         record.is_some(),
     );
     button(
@@ -134,7 +136,7 @@ fn event_panel(
         hits,
         [263.0, 155.0, 117.0, 11.0],
         "Actions / scripts >",
-        Action::Components(4),
+        Action::Components(Section::Actions.first()),
         true,
     );
     text(
@@ -166,7 +168,12 @@ fn event_controls(
             Action::BindingSelect(true),
             binding.saturating_add(1) < count,
         ),
-        (246.0, "+ New", Action::BindingNew, count < 16),
+        (
+            246.0,
+            "+ New",
+            Action::BindingNew,
+            count < crate::engine::level::MAX_BINDINGS_PER_ENTITY,
+        ),
         (323.0, "Remove", Action::BindingRemove, exists),
     ] {
         button(
@@ -212,7 +219,13 @@ fn condition_choices(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, offset: 
             true,
         );
     }
-    pagination(v, hits, 11, offset, choices.len().div_ceil(6));
+    pagination(
+        v,
+        hits,
+        Section::ChooseCondition,
+        offset,
+        choices.len().div_ceil(6),
+    );
 }
 
 fn conditions(
@@ -231,8 +244,8 @@ fn conditions(
         hits,
         [263.0, 83.0, 117.0, 10.0],
         "+ State condition >",
-        Action::Components(11),
-        condition_list.is_none_or(|entries| entries.len() < 8),
+        Action::Components(Section::ChooseCondition.first()),
+        record.is_some(),
     );
     if let Some(conditions) = condition_list {
         for (row, (index, condition)) in conditions
@@ -279,7 +292,13 @@ fn conditions(
                 true,
             );
         }
-        pagination(v, hits, 3, offset, conditions.len().div_ceil(3));
+        pagination(
+            v,
+            hits,
+            Section::Conditions,
+            offset,
+            conditions.len().div_ceil(3),
+        );
     }
 }
 
@@ -287,7 +306,12 @@ fn actions(_app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, record: Option<&V
     let actions = record
         .and_then(|entry| entry.get("actions"))
         .and_then(Value::as_array);
-    for (row, action) in actions.into_iter().flatten().enumerate().take(8) {
+    for (row, action) in actions
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .take(crate::engine::level::MAX_ACTIONS_PER_SOURCE)
+    {
         let kind = action
             .get("action")
             .and_then(Value::as_str)
@@ -336,7 +360,7 @@ fn actions(_app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, record: Option<&V
         [140.0, 182.0, 117.0, 10.0],
         "+ Add action >",
         Action::GameplayActions,
-        actions.is_none_or(|entries| entries.len() < 8),
+        actions.is_none_or(|entries| entries.len() < crate::engine::level::MAX_ACTIONS_PER_SOURCE),
     );
     button(
         v,
@@ -344,6 +368,6 @@ fn actions(_app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, record: Option<&V
         [263.0, 182.0, 117.0, 10.0],
         "Script handler >",
         Action::Scripts,
-        actions.is_none_or(|entries| entries.len() < 8),
+        actions.is_none_or(|entries| entries.len() < crate::engine::level::MAX_ACTIONS_PER_SOURCE),
     );
 }

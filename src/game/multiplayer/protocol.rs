@@ -14,10 +14,10 @@ pub(super) type Invitation = [u8; 16];
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::game) enum Availability {
     Open,
-    HordeOne,
-    HordeTwo,
-    HordeThree,
-    HordeFull,
+    FourSeatOne,
+    FourSeatTwo,
+    FourSeatThree,
+    FourSeatFull,
     Joining,
     Full,
     Unavailable,
@@ -28,17 +28,17 @@ impl Availability {
     pub(super) const fn accepts_guest(self) -> bool {
         matches!(
             self,
-            Self::Open | Self::HordeOne | Self::HordeTwo | Self::HordeThree
+            Self::Open | Self::FourSeatOne | Self::FourSeatTwo | Self::FourSeatThree
         )
     }
 
     pub(in crate::game) const fn label(self) -> &'static str {
         match self {
             Self::Open => "1/2 Open",
-            Self::HordeOne => "1/4 Open",
-            Self::HordeTwo => "2/4 Open",
-            Self::HordeThree => "3/4 Open",
-            Self::HordeFull => "4/4 Full",
+            Self::FourSeatOne => "1/4 Open",
+            Self::FourSeatTwo => "2/4 Open",
+            Self::FourSeatThree => "3/4 Open",
+            Self::FourSeatFull => "4/4 Full",
             Self::Joining => "1/2 Joining",
             Self::Full => "2/2 Full",
             Self::Unavailable => "1/2 Unavailable",
@@ -53,10 +53,10 @@ impl Availability {
             Self::Full => 3,
             Self::Unavailable => 4,
             Self::Stale => 5,
-            Self::HordeOne => 6,
-            Self::HordeTwo => 7,
-            Self::HordeThree => 8,
-            Self::HordeFull => 9,
+            Self::FourSeatOne => 6,
+            Self::FourSeatTwo => 7,
+            Self::FourSeatThree => 8,
+            Self::FourSeatFull => 9,
         }
     }
 
@@ -66,10 +66,10 @@ impl Availability {
             2 => Some(Self::Joining),
             3 => Some(Self::Full),
             4 => Some(Self::Unavailable),
-            6 => Some(Self::HordeOne),
-            7 => Some(Self::HordeTwo),
-            8 => Some(Self::HordeThree),
-            9 => Some(Self::HordeFull),
+            6 => Some(Self::FourSeatOne),
+            7 => Some(Self::FourSeatTwo),
+            8 => Some(Self::FourSeatThree),
+            9 => Some(Self::FourSeatFull),
             _ => None,
         }
     }

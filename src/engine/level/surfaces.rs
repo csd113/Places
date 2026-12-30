@@ -11,6 +11,9 @@ use super::{
 use crate::engine::collision::{PLAYER_STEP_HEIGHT, WallAabb};
 use crate::engine::spatial::Aabb;
 
+mod segment;
+pub use segment::SegmentSlice;
+
 /// One room's floor grid or a band of it, with tessellation axes and the
 /// vertical offset of every cell relative to the room's floor.
 ///
@@ -493,6 +496,7 @@ fn wall_contact_quads(spans: &mut Vec<Aabb>, mut quads: u64) -> u64 {
 #[derive(Debug, Clone)]
 pub struct LevelSurfaces<'a> {
     rooms: &'a [RoomDef],
+    walls: &'a [WallDef],
     regions: &'a [FloorRegionDef],
     patches: &'a [FloorPatchDef],
     ramps: &'a [RampDef],
@@ -830,6 +834,7 @@ impl<'a> LevelSurfaces<'a> {
     pub fn new(level: &'a LevelDef) -> Self {
         Self {
             rooms: &level.rooms,
+            walls: &level.walls,
             regions: &level.floor_regions,
             patches: &level.floor_patches,
             ramps: &level.ramps,
@@ -1048,6 +1053,17 @@ impl<'a> LevelSurfaces<'a> {
             0.0
         };
         Some(floor_y + self.walkable_offset_in(room, x, z))
+    }
+
+    /// Resolve the nearest walkable storey to an explicit world height, while
+    /// preserving the source convention for overlapping room footprints.
+    pub(crate) fn floor_near(&self, x: f32, z: f32, world_y: f32) -> Option<f32> {
+        self.rooms
+            .iter()
+            .filter(|room| room.contains(x, z))
+            .map(|room| room.floor_y + self.walkable_offset_in(room, x, z))
+            .filter(|floor| floor.is_finite())
+            .min_by(|a, b| (a - world_y).abs().total_cmp(&(b - world_y).abs()))
     }
 
     /// Explicitly positioned trim can run along any storey. Use the nearest
@@ -1354,6 +1370,41 @@ impl<'a> LevelSurfaces<'a> {
             }
         }
         Some([bottom, top])
+    }
+
+    /// The entire back must touch solid geometry. A profile break or a jamb
+    /// may split a continuous lintel into several ordered support intervals.
+    pub(crate) fn wall_supports_footprint(
+        &self,
+        wall: &WallDef,
+        slices: &[WallSlice],
+        positive: bool,
+        span: [f32; 2],
+        vertical: [f32; 2],
+    ) -> bool {
+        const EPSILON: f32 = 0.00001;
+        let [left, right] = span;
+        let [low, high] = vertical;
+        if !(left < right && low < high && left >= -EPSILON && right <= wall.length() + EPSILON) {
+            return false;
+        }
+        let mut edge = left;
+        for slice in slices {
+            if slice.start > edge + EPSILON {
+                break;
+            }
+            if slice.end > edge
+                && let Some([bottom, top]) = self.wall_face_limits(wall, slice, positive, span)
+                && bottom <= low + EPSILON
+                && top >= high - EPSILON
+            {
+                edge = slice.end;
+                if edge >= right - EPSILON {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Whether a new rectangular cut fits the wall's supported height across its full width.

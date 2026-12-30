@@ -776,11 +776,14 @@ fn body_clear(
         if body_min.cmpgt(hi).any() || body_max.cmplt(lo).any() {
             continue;
         }
+        let (local_min, local_max) = wall.local_bounds();
         if indices.as_chunks::<3>().0.iter().any(|face| {
             super::triangle_box(
-                face.map(|i| vertices.get(usize::from(i)).copied().unwrap_or(Vec3::ZERO)),
-                lo,
-                hi,
+                face.map(|i| {
+                    wall.local_point(vertices.get(usize::from(i)).copied().unwrap_or(Vec3::ZERO))
+                }),
+                local_min,
+                local_max,
             )
         }) {
             return false;

@@ -5,31 +5,11 @@ use super::{
 };
 use serde_json::Value;
 impl Document {
-    /// A synchronous preview keeps the exact typed result of full admission.
-    /// Raw source still enters the checked commit gateway on release/apply.
-    pub(in crate::editor) fn validated_preview(
-        &self,
-        raw: Value,
-    ) -> Result<(Value, crate::engine::level::LevelDef), String> {
-        let (level, _) = self.validate_geometry_edit(&raw)?;
-        Ok((raw, level))
-    }
-
     pub(in crate::editor) fn validate_candidate(
         &self,
         raw: &Value,
     ) -> Result<crate::engine::level::LevelDef, String> {
         self.validate_source_edit(raw).map(|(level, _)| level)
-    }
-    pub(in crate::editor) fn apply_authoring_edit(
-        &mut self,
-        expected: &Value,
-        raw: Value,
-    ) -> Result<(), String> {
-        if self.raw() != expected {
-            return Err("Scene changed; reopen the form".into());
-        }
-        self.accept_edit(raw)
     }
     pub(in crate::editor) fn local_floor_candidate(
         &self,

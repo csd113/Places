@@ -1,10 +1,10 @@
-//! Continuous circle/rectangle contact for the player's upright cylinder.
+//! Continuous square-player and circular-agent contact with upright solids.
 //!
 //! Ordinary sweeps start clear and never perform an escape teleport. The
 //! configuration-space rectangle has straight faces and circular corners;
 //! expanding an AABB by the radius alone would invent square invisible walls.
 
-use super::{CONTACT_EPS, DoorCollider, WallAabb, index::CollisionIndex};
+use super::{CONTACT_EPS, DoorCollider, UprightRect, WallAabb, index::CollisionIndex};
 use glam::Vec2;
 
 /// Distance kept before a hit to absorb f32 roundoff, in metres (20 microns).
@@ -54,6 +54,13 @@ fn nearer(best: &mut Option<SweepHit>, candidate: SweepHit, motion: Vec2) {
 
 /// First incoming contact with the exact rounded rectangle.
 fn cast_disc(from: Vec2, motion: Vec2, radius: f32, wall: &WallAabb) -> Option<SweepHit> {
+    wall.oriented.map_or_else(
+        || cast_axis_disc(from, motion, radius, wall),
+        |rect| cast_oriented_disc(from, motion, radius, rect),
+    )
+}
+
+fn cast_axis_disc(from: Vec2, motion: Vec2, radius: f32, wall: &WallAabb) -> Option<SweepHit> {
     let mut best = None;
     for (origin, direction, plane, other, other_delta, lo, hi, normal) in [
         (
@@ -192,52 +199,46 @@ pub fn dynamic_disc_segment_blocked(
             return false;
         }
         if solid.overlaps_disc(from.x, from.y, radius) {
-            let nearest = from.clamp(
-                Vec2::new(solid.min_x, solid.min_z),
-                Vec2::new(solid.max_x, solid.max_z),
-            );
-            let offset = from - nearest;
+            let (point, bounds) = solid
+                .oriented
+                .map_or((from, *solid), |rect| (rect.local(from), rect.local_box()));
+            let offset = point - bounds.closest_point(point);
             let normal = if offset.length_squared() > MOTION_EPS_SQUARED {
                 offset
             } else {
                 [
-                    (from.x - solid.min_x, Vec2::NEG_X),
-                    (solid.max_x - from.x, Vec2::X),
-                    (from.y - solid.min_z, Vec2::NEG_Y),
-                    (solid.max_z - from.y, Vec2::Y),
+                    (point.x - bounds.min_x, Vec2::NEG_X),
+                    (bounds.max_x - point.x, Vec2::X),
+                    (point.y - bounds.min_z, Vec2::NEG_Y),
+                    (bounds.max_z - point.y, Vec2::Y),
                 ]
                 .into_iter()
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map_or(Vec2::ZERO, |(_, normal)| normal)
             };
-            return (to - from).dot(normal) < -GRAZING_EPS;
+            let outward = solid.oriented.map_or(normal, |rect| rect.rotate(normal));
+            return (to - from).dot(outward) < -GRAZING_EPS;
         }
         solid.overlaps_disc(to.x, to.y, radius)
             || cast_disc(from, to - from, radius, solid).is_some()
     })
 }
 
-fn cast_door(from: Vec2, motion: Vec2, radius: f32, door: &DoorCollider) -> Option<SweepHit> {
-    let (x, z) = door.local(from.x, from.y);
-    let local_motion = Vec2::new(
-        motion.x.mul_add(door.dir_x, motion.y * door.dir_z),
-        motion.x.mul_add(-door.dir_z, motion.y * door.dir_x),
-    );
-    let local_box = WallAabb::with_y(
-        0.0,
-        door.hinge_y,
-        -door.thickness * 0.5,
-        door.width,
-        door.height,
-        door.thickness,
-    );
-    let hit = cast_disc(Vec2::new(x, z), local_motion, radius, &local_box)?;
+fn cast_oriented_disc(
+    from: Vec2,
+    motion: Vec2,
+    radius: f32,
+    rect: UprightRect,
+) -> Option<SweepHit> {
+    let hit = cast_axis_disc(
+        rect.local(from),
+        rect.project(motion),
+        radius,
+        &rect.local_box(),
+    )?;
     Some(SweepHit {
         fraction: hit.fraction,
-        normal: Vec2::new(
-            door.dir_x.mul_add(hit.normal.x, -door.dir_z * hit.normal.y),
-            door.dir_z.mul_add(hit.normal.x, door.dir_x * hit.normal.y),
-        ),
+        normal: rect.rotate(hit.normal),
     })
 }
 
@@ -255,7 +256,13 @@ pub fn door_segment_blocked(
             && door.hinge_y + CONTACT_EPS < feet + height
             && (door.overlaps_disc(from.x, from.y, radius)
                 || door.overlaps_disc(to.x, to.y, radius)
-                || cast_door(from, Vec2::new(to.x - from.x, to.y - from.y), radius, door).is_some())
+                || cast_oriented_disc(
+                    from,
+                    Vec2::new(to.x - from.x, to.y - from.y),
+                    radius,
+                    door.footprint(),
+                )
+                .is_some())
     })
 }
 
@@ -270,21 +277,13 @@ fn square_cast(
     half: Vec2,
     direction: Vec2,
 ) -> Option<SweepHit> {
-    let cross = Vec2::new(-direction.y, direction.x);
     let offset = Vec2::new(from.x - center.x, from.y - center.y);
     let mut enter = f32::NEG_INFINITY;
     let mut leave = f32::INFINITY;
     let mut normal = Vec2::ZERO;
     let mut contact_depth = f32::INFINITY;
     let mut contact_normal = Vec2::ZERO;
-    for axis in [Vec2::X, Vec2::Y, direction, cross] {
-        let extent = half.y.mul_add(
-            cross.dot(axis).abs(),
-            half.x.mul_add(
-                direction.dot(axis).abs(),
-                radius * (axis.x.abs() + axis.y.abs()),
-            ),
-        );
+    for (axis, extent) in super::oriented::square_axes(half, direction, radius) {
         let point = offset.dot(axis);
         // Match the radius tolerance in square_start_clear. A hull accepted
         // inside that contact band must still block incoming motion; treating
@@ -334,6 +333,9 @@ fn square_cast(
 }
 
 fn square_wall(from: Vec2, motion: Vec2, radius: f32, wall: &WallAabb) -> Option<SweepHit> {
+    if let Some(rect) = wall.oriented {
+        return square_oriented(from, motion, radius, rect);
+    }
     square_cast(
         from,
         motion,
@@ -350,21 +352,21 @@ fn square_wall(from: Vec2, motion: Vec2, radius: f32, wall: &WallAabb) -> Option
     )
 }
 
-fn square_door(from: Vec2, motion: Vec2, radius: f32, door: &DoorCollider) -> Option<SweepHit> {
+fn square_oriented(from: Vec2, motion: Vec2, radius: f32, rect: UprightRect) -> Option<SweepHit> {
     square_cast(
         from,
         motion,
         radius,
-        Vec2::new(
-            door.dir_x.mul_add(door.width * 0.5, door.hinge_x),
-            door.dir_z.mul_add(door.width * 0.5, door.hinge_z),
-        ),
-        Vec2::new(door.width * 0.5, door.thickness * 0.5),
-        Vec2::new(door.dir_x, door.dir_z),
+        rect.center(),
+        rect.half(),
+        rect.tangent,
     )
 }
 
 pub fn square_overlaps_wall(point: Vec2, radius: f32, wall: &WallAabb) -> bool {
+    if let Some(rect) = wall.oriented {
+        return rect.overlaps_square(point, radius);
+    }
     point.x + radius > wall.min_x
         && point.x - radius < wall.max_x
         && point.y + radius > wall.min_z
@@ -372,25 +374,7 @@ pub fn square_overlaps_wall(point: Vec2, radius: f32, wall: &WallAabb) -> bool {
 }
 
 pub fn square_overlaps_door(point: Vec2, radius: f32, door: &DoorCollider) -> bool {
-    let direction = Vec2::new(door.dir_x, door.dir_z);
-    let cross = Vec2::new(-direction.y, direction.x);
-    let center = Vec2::new(
-        door.dir_x.mul_add(door.width * 0.5, door.hinge_x),
-        door.dir_z.mul_add(door.width * 0.5, door.hinge_z),
-    );
-    let offset = Vec2::new(point.x - center.x, point.y - center.y);
-    [Vec2::X, Vec2::Y, direction, cross]
-        .into_iter()
-        .all(|axis| {
-            offset.dot(axis).abs()
-                < (door.thickness * 0.5).mul_add(
-                    cross.dot(axis).abs(),
-                    (door.width * 0.5).mul_add(
-                        direction.dot(axis).abs(),
-                        radius * (axis.x.abs() + axis.y.abs()),
-                    ),
-                )
-        })
+    door.footprint().overlaps_square(point, radius)
 }
 
 fn square_start_clear(world: &HorizontalWorld<'_>, point: Vec2, body: (f32, f32, f32)) -> bool {
@@ -527,7 +511,7 @@ pub fn sweep_player_hull_path(
             if !door.overlaps_body_y(feet, height) {
                 continue;
             }
-            if let Some(hit) = square_door(position, remaining, radius, door) {
+            if let Some(hit) = square_oriented(position, remaining, radius, door.footprint()) {
                 nearer(&mut best, hit, remaining);
             }
         }
@@ -540,11 +524,8 @@ pub fn sweep_player_hull_path(
             let Some(hit) = square_wall(position, remaining, radius, wall) else {
                 return;
             };
-            let contact = point_on_path(position, remaining, hit.fraction);
-            let top = surface(
-                contact.x.clamp(wall.min_x, wall.max_x),
-                contact.y.clamp(wall.min_z, wall.max_z),
-            );
+            let contact = wall.closest_point(point_on_path(position, remaining, hit.fraction));
+            let top = surface(contact.x, contact.y);
             let step = if allow_steps {
                 super::PLAYER_STEP_HEIGHT
             } else {

@@ -3,7 +3,8 @@
 use super::{Vertex, WALL_COINCIDENCE_EPS, WallCoverage, quad_normal};
 use crate::engine::{
     level::{
-        FloorRect, LevelDef, LevelSurfaces, WallAxis, WallDef, WallSlice, construction::WindowFace,
+        FloorRect, LevelDef, LevelSurfaces, SegmentSlice, WallAxis, WallDef, WallFrame, WallSlice,
+        construction::WindowFace,
     },
     spatial::Aabb,
 };
@@ -19,6 +20,9 @@ pub(super) enum PatchKind {
     Wall,
     Section(usize, WallAxis),
     End(usize, WallAxis),
+    /// The slice identifier is present on end faces, which can be covered
+    /// by an adjacent slice of their own wall.
+    Segment(usize, Option<u32>),
     Backing,
     Skirt,
 }
@@ -66,8 +70,13 @@ impl Plane {
         hit
     }
 }
+#[derive(Clone, Copy)]
+enum WallOwner {
+    Axis(usize, WallAxis),
+    Segment(usize, u32),
+}
 struct Solid {
-    wall_owner: Option<(usize, WallAxis)>,
+    wall_owner: Option<WallOwner>,
     follows_ceiling: bool,
     trim_owner: Option<usize>,
     covers_trim: bool,
@@ -166,6 +175,7 @@ impl Contacts {
     ) -> Self {
         let mut solids = Vec::new();
         let fit_architecture = !level.baseboards.is_empty()
+            || level.wall_segments.iter().any(|s| s.trim.is_some())
             || level.walls.iter().any(|p| p.trim.is_some())
             || level.columns.iter().any(|p| p.trim.is_some())
             || level.pillars.iter().any(|p| p.trim.is_some())
@@ -186,6 +196,13 @@ impl Contacts {
             let owner = walls.get(index).map_or(index, |coverage| coverage.owner);
             for slice in surfaces.wall_mesh_slices(wall) {
                 wall_prisms(&mut solids, surfaces, wall, owner, &slice);
+            }
+        }
+        for (index, wall) in level.wall_segments.iter().enumerate() {
+            let Some(frame) = wall.frame() else { continue };
+            let owner = level.walls.len().saturating_add(index);
+            for slice in surfaces.segment_slices(wall) {
+                segment_prisms(&mut solids, frame, owner, slice);
             }
         }
         for column in &level.columns {
@@ -335,6 +352,83 @@ impl Contacts {
         })
     }
 
+    /// None leaves an unrelated or self-owned face untouched. A true result
+    /// gives this cutter ownership even when both outer faces share a plane.
+    fn paint(
+        &self,
+        kind: PatchKind,
+        solid: &Solid,
+        bounds: Aabb,
+        normal: Vec3,
+        fit: bool,
+    ) -> Option<bool> {
+        let Some(wall) = solid.wall_owner else {
+            return fit.then_some(false);
+        };
+        let (other, other_axis) = match wall {
+            WallOwner::Axis(index, axis) => (index, Some(axis)),
+            WallOwner::Segment(index, _) => (index, None),
+        };
+        let (current, axis) = match kind {
+            PatchKind::End(index, axis) if index == other => {
+                // The opposite end of a neighbouring slice can share this
+                // plane. Never subtract an end against its own solid.
+                let (direction, lo, hi, at) = match axis {
+                    WallAxis::X => (
+                        normal.x,
+                        solid.bounds.min[0],
+                        solid.bounds.max[0],
+                        bounds.min[0],
+                    ),
+                    WallAxis::Z => (
+                        normal.z,
+                        solid.bounds.min[2],
+                        solid.bounds.max[2],
+                        bounds.min[2],
+                    ),
+                };
+                return (overlaps(bounds, solid.bounds, 0.0)
+                    && !(direction > 0.0 && hi <= at || direction < 0.0 && lo >= at))
+                    .then_some(false);
+            }
+            PatchKind::Segment(index, edge) if index == other => {
+                return matches!((edge,wall),(Some(own), WallOwner::Segment(_,nearby)) if own!=nearby)
+                    .then_some(false);
+            }
+            PatchKind::Section(index, axis) | PatchKind::End(index, axis) => (index, Some(axis)),
+            PatchKind::Segment(index, _) => (index, None),
+            PatchKind::Backing => return Some(true),
+            PatchKind::Floor
+            | PatchKind::Ceiling
+            | PatchKind::Wall
+            | PatchKind::ChordCap(_)
+            | PatchKind::Skirt => return fit.then_some(false),
+        };
+        if current == other || !overlaps(bounds, solid.bounds, 0.0) {
+            return None;
+        }
+        if normal.y.abs() > 0.99 {
+            // Earlier unions own crossing caps; the last paint wins within
+            // one union. A hidden roof cannot replace an exposed rigid cap.
+            let order = |index| {
+                (
+                    self.cap_groups.get(index).copied().unwrap_or(index),
+                    std::cmp::Reverse(index),
+                )
+            };
+            return Some(
+                !(normal.y > 0.99 && solid.follows_ceiling) && order(other) < order(current),
+            );
+        }
+        // A crossing axis wall's long face precedes the abutting end. The
+        // authored sequence resolves all other coplanar vertical finishes.
+        Some(match (axis, other_axis) {
+            (Some(WallAxis::Z), Some(WallAxis::X)) => normal.z.abs() > 0.99,
+            (Some(WallAxis::X), Some(WallAxis::Z)) => normal.x.abs() > 0.99,
+            _ => other > current,
+        })
+    }
+
     fn clip(
         &self,
         polygon: Vec<Vertex>,
@@ -346,7 +440,10 @@ impl Contacts {
         if !fit
             && !matches!(
                 kind,
-                PatchKind::Section(..) | PatchKind::End(..) | PatchKind::Backing
+                PatchKind::Section(..)
+                    | PatchKind::End(..)
+                    | PatchKind::Segment(..)
+                    | PatchKind::Backing
             )
         {
             return vec![polygon];
@@ -366,66 +463,8 @@ impl Contacts {
             if owner.is_some() && solid.trim_owner == owner {
                 continue;
             }
-            // A slice end can meet another slice in its own unit.
-            // Only the side facing into that other prism disappears.
-            // A crossing wall's long face
-            // precedes the abutting end. Earlier units own crossing caps,
-            // later paint owns overlapping faces in the same plane.
-            let paint = match (kind, solid.wall_owner) {
-                (PatchKind::End(current, axis), Some((other, _))) if current == other => {
-                    let (direction, lo, hi, at) = match axis {
-                        WallAxis::X => (
-                            normal.x,
-                            solid.bounds.min[0],
-                            solid.bounds.max[0],
-                            bounds.min[0],
-                        ),
-                        WallAxis::Z => (
-                            normal.z,
-                            solid.bounds.min[2],
-                            solid.bounds.max[2],
-                            bounds.min[2],
-                        ),
-                    };
-                    if !overlaps(bounds, solid.bounds, 0.0)
-                        || (direction > 0.0 && hi <= at)
-                        || (direction < 0.0 && lo >= at)
-                    {
-                        continue;
-                    }
-                    false
-                }
-                (
-                    PatchKind::Section(current, axis) | PatchKind::End(current, axis),
-                    Some((other, other_axis)),
-                ) => {
-                    if current == other || !overlaps(bounds, solid.bounds, 0.0) {
-                        continue;
-                    }
-                    if normal.y.abs() > 0.99 {
-                        // Earliest union wins. Within it, last paint wins.
-                        let order = |index| {
-                            (
-                                self.cap_groups.get(index).copied().unwrap_or(index),
-                                std::cmp::Reverse(index),
-                            )
-                        };
-                        // A terminal ceiling-bound section has no painted
-                        // top. It can cover the interior but cannot replace
-                        // a rigid neighbour's visible coplanar cap.
-                        !(normal.y > 0.99 && solid.follows_ceiling) && order(other) < order(current)
-                    } else if axis == other_axis {
-                        other > current
-                    } else {
-                        match other_axis {
-                            WallAxis::X => normal.z.abs() > 0.99,
-                            WallAxis::Z => normal.x.abs() > 0.99,
-                        }
-                    }
-                }
-                (PatchKind::Backing, Some(_)) => true,
-                _ if !fit => continue,
-                _ => false,
+            let Some(paint) = self.paint(kind, solid, bounds, normal, fit) else {
+                continue;
             };
             let ceiling_fit =
                 (flat_ceiling && solid.wall_owner.is_some() && solid.bounds.min[1] < bounds.min[1])
@@ -446,6 +485,43 @@ impl Contacts {
         }
         pieces
     }
+}
+
+/// Split the *oriented* prism only at the active roof's eaves and ridge.
+/// Plane clipping retains the actual four sides at corners, tees and crossings.
+fn segment_prisms(out: &mut Vec<Solid>, frame: WallFrame, owner: usize, slice: SegmentSlice) {
+    let corners = slice.corners(frame).map(|point| (point.x, point.y));
+    slice.roof_bands(frame, |axis, [low, high], slope| {
+        let mut solid = prism(&corners, slice.bottom, slice.top);
+        solid.wall_owner = Some(WallOwner::Segment(owner, slice.start.to_bits()));
+        solid.follows_ceiling = slice.follows_ceiling();
+        if let Some(roof) = solid.planes.get_mut(1) {
+            let normal = Vec3::new(slope.x, -1.0, slope.z).normalize_or_zero();
+            *roof = Plane::new(normal, normal.y * slope.y);
+        }
+        let (direction, lo, hi) = match axis {
+            WallAxis::X => (Vec3::X, &mut solid.bounds.min[0], &mut solid.bounds.max[0]),
+            WallAxis::Z => (Vec3::Z, &mut solid.bounds.min[2], &mut solid.bounds.max[2]),
+        };
+        if low > *lo {
+            *lo = low;
+            solid.planes.push(Plane::new(direction, low));
+        }
+        if high < *hi {
+            *hi = high;
+            solid.planes.push(Plane::new(negate(direction), -high));
+        }
+        // Clip the long sides first to avoid extending a short end cut all
+        // the way across an otherwise unbroken floor or ceiling.
+        solid.planes.sort_by_key(|plane| {
+            let along = plane
+                .normal
+                .x
+                .mul_add(frame.tangent.x, plane.normal.z * frame.tangent.y);
+            (plane.normal.y != 0.0, along.abs() > 1.0e-5)
+        });
+        out.push(solid);
+    });
 }
 
 /// Each strip is bounded by one roof plane and an optional arch underside.
@@ -488,7 +564,7 @@ fn wall_prisms(
             [x1, slice.top, z1],
             slice.sloped_bottom.map(|h| (axis, h)),
         );
-        solid.wall_owner = Some((owner, axis));
+        solid.wall_owner = Some(WallOwner::Axis(owner, axis));
         solid.follows_ceiling = follows;
         if wall.height.is_none() {
             let start = roof(x0, z0);
@@ -779,13 +855,14 @@ fn coordinate(value: f32) -> u32 {
 pub(super) struct WallTops {
     along_x: HashMap<u32, Vec<(Vec3, Vec3)>>,
     along_z: HashMap<u32, Vec<(Vec3, Vec3)>>,
+    diagonal: Vec<(Vec3, Vec3)>,
 }
 
 impl WallTops {
     pub(super) fn add(&mut self, vertices: &[Vertex]) {
         for &[a, b, c, _, _, d] in vertices.as_chunks::<6>().0 {
             let normal = Vec3::from_array(quad_normal([a.pos, b.pos, c.pos, d.pos]));
-            if normal.y != 0.0 {
+            if normal.y.abs() > 1.0e-5 {
                 continue;
             }
             for (start, end) in perimeter(&[a, b, c, d]) {
@@ -800,11 +877,16 @@ impl WallTops {
                 } else if coordinate(from.x) == coordinate(to.x) {
                     self.along_z.entry(coordinate(from.x)).or_default()
                 } else {
-                    continue;
+                    &mut self.diagonal
                 };
                 ends.extend([(from, to), (to, from)]);
             }
         }
+    }
+
+    pub(super) fn finish(&mut self) {
+        self.diagonal
+            .sort_unstable_by(|(a, _), (b, _)| a.x.total_cmp(&b.x));
     }
 
     fn candidates(&self, start: Vec3, end: Vec3) -> &[(Vec3, Vec3)] {
@@ -813,7 +895,14 @@ impl WallTops {
         } else if coordinate(start.x) == coordinate(end.x) {
             self.along_z.get(&coordinate(start.x))
         } else {
-            None
+            let margin = CONTACT_POINT_SQUARED.sqrt();
+            let left = self
+                .diagonal
+                .partition_point(|(v, _)| v.x < start.x.min(end.x) - margin);
+            let right = self
+                .diagonal
+                .partition_point(|(v, _)| v.x <= start.x.max(end.x) + margin);
+            return self.diagonal.get(left..right).unwrap_or_default();
         };
         matches.map_or(&[], Vec::as_slice)
     }

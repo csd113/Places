@@ -30,14 +30,113 @@ struct Step {
     action: Action,
 }
 
+/// A selector describes a visible control, with optional preconditions copied
+/// from a checkpoint. None of these identifiers are document mutations.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    action: String,
+    target: Option<String>,
+    draft: Option<String>,
+    selection: Option<String>,
+    revision: Option<u64>,
+    project: Option<PathBuf>,
+    member: Option<String>,
+}
+
+impl Request {
+    fn resolve(&self, app: &App) -> Result<[f32; 2], String> {
+        let doc = app.document.as_ref();
+        if app.dialog_open {
+            return Err("A native file dialog owns input.".into());
+        }
+        if self
+            .project
+            .as_deref()
+            .is_some_and(|root| doc.is_none_or(|d| d.root() != root))
+            || self
+                .member
+                .as_deref()
+                .is_some_and(|level| doc.is_none_or(|d| d.level_id() != level))
+            || self
+                .revision
+                .is_some_and(|base| doc.is_none_or(|d| d.revision().sequence() != base))
+            || self.selection.as_deref().is_some_and(|target| {
+                app.selected
+                    .and_then(|id| ui::object_target(app, id))
+                    .as_deref()
+                    != Some(target)
+            })
+        {
+            return Err(format!(
+                "Stale project, level, revision or selection for {}",
+                self.action
+            ));
+        }
+        if let Some(key) = &self.draft {
+            let context = draft_context(app);
+            if context
+                .as_ref()
+                .and_then(|draft| draft.get("key")?.as_str())
+                != Some(key.as_str())
+            {
+                return Err(format!("The active draft changed for {}", self.action));
+            }
+        }
+        let controls = &app.chrome.controls;
+        let mut candidates = controls.iter().filter(|hit| {
+            let named = self.action == hit.action.command() || self.action == hit.id.key();
+            named
+                && self
+                    .target
+                    .as_ref()
+                    .is_none_or(|key| hit.target(app).as_ref() == Some(key))
+        });
+        let control = candidates.next().ok_or_else(|| {
+            format!(
+                "Control {} is hidden or its target has changed",
+                self.action
+            )
+        })?;
+        if candidates.next().is_some() {
+            return Err(format!(
+                "Ambiguous action {}. Specify its visible id and target.",
+                self.action
+            ));
+        }
+        if let Some(reason) = control.reason(app) {
+            return Err(format!("{} is disabled. {reason}", control.label));
+        }
+        let point = control.center();
+        if controls
+            .iter()
+            .rev()
+            .find(|hit| hit.contains(point))
+            .is_none_or(|hit| !std::ptr::eq(hit, control))
+        {
+            return Err(format!("{} is covered by another control.", control.label));
+        }
+        Ok(point)
+    }
+
+    fn valid(&self) -> bool {
+        let valid = |text: &str| {
+            !text.is_empty() && text.len() <= 512 && !text.chars().any(char::is_control)
+        };
+        valid(&self.action)
+            && self.target.as_deref().is_none_or(valid)
+            && self.draft.as_deref().is_none_or(valid)
+            && self.member.as_deref().is_none_or(valid)
+            && self.selection.as_deref().is_none_or(valid)
+            && self.project.as_deref().is_none_or(Path::is_absolute)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    /// Clicks the centre of an actually visible hit region, identified by its
-    /// diagnostic action name. Hidden controls cannot be invoked this way.
-    Control {
-        action: String,
-    },
+    /// Resolve unambiguously against the last visible native frame, then click.
+    Control(Request),
     /// Positions only the editor camera; subsequent controls still use ordinary input.
     Camera {
         eye: [f32; 3],
@@ -209,7 +308,8 @@ impl Verification {
                     .viewport
                     .project(glam::Vec3::from_array(*position))
                     .ok_or("World click is outside the visible scene viewport")?;
-                mouse(app, window, MouseButton::Left, false, point)?;
+                exposed_scene(app, point)?;
+                click(app, window, point)?;
             }
             Action::WorldPointer { position, pressed } => {
                 self.world_pointer(app, window, *position, *pressed)?;
@@ -217,17 +317,14 @@ impl Verification {
             Action::ScrollScene { lines } => scroll_scene(app, window, *lines, false)?,
             Action::Camera { eye, yaw, pitch } => {
                 app.viewport.verification_view(*eye, *yaw, *pitch)?;
+                app.invalidate_chrome();
             }
             Action::ScrollView { lines } => scroll_scene(app, window, *lines, true)?,
-            Action::Control { action } => {
-                let (_, controls) = ui::build(app);
-                let control = controls
-                    .iter()
-                    .find(|hit| format!("{:?}", hit.action) == *action)
-                    .ok_or_else(|| format!("Visible control {action:?} not found"))?;
-                mouse(app, window, MouseButton::Left, false, control.center())?;
+            Action::Control(request) => {
+                let point = request.resolve(app)?;
+                click(app, window, point)?;
             }
-            Action::Click { x, y } => mouse(app, window, MouseButton::Left, false, [*x, *y])?,
+            Action::Click { x, y } => click(app, window, [*x, *y])?,
             Action::Mouse {
                 button,
                 pressed,
@@ -303,11 +400,16 @@ impl Verification {
             .project(glam::Vec3::from_array(position))
             .ok_or("World pointer is outside the viewport")?;
         let picked = app.viewport.pick(point);
-        let (_, controls) = ui::build(app);
-        let over_control = controls
+        if pressed == Some(true) {
+            exposed_scene(app, point)?;
+        }
+        let over_control = app
+            .chrome
+            .controls
             .iter()
+            .rev()
             .find(|h| h.contains(point))
-            .map(|h| format!("{:?}", h.action));
+            .map(|h| h.id.key());
         if let Some(down) = pressed {
             mouse(app, window, MouseButton::Left, down, point)?;
         } else {
@@ -322,11 +424,10 @@ impl Verification {
         writeln!(file, "{record}").map_err(|e| e.to_string())
     }
     fn checkpoint(&self, app: &App, window: &Window, name: &str) -> Result<(), String> {
-        let (_, controls) = ui::build(app);
         let safety = safety_snapshot(app);
         let mut value = serde_json::json!({
             "step": self.next, "document": app.document.as_ref().map(super::Document::raw),
-            "dirty": app.document.as_ref().is_some_and(super::Document::is_dirty),
+            "dirty": app.has_unsaved_changes(),
             "selected": app.selected.map(|selected| format!("{selected:?}")),
             "status": app.visible_status(), "compile": app.compile.is_some(),
             "compile_feedback": app.compile.as_ref().map(|job| serde_json::json!({
@@ -337,10 +438,10 @@ impl Verification {
             "environment_preview": app.viewport.environment_preview(),
             "lighting_quality": app.viewport.lighting_quality().name(),
             "navigation": app.navigation.checkpoint(),
-            "visible_controls": controls.iter().map(|hit| serde_json::json!({"action":format!("{:?}",hit.action),"center":hit.center()})).collect::<Vec<_>>(),
+            "visible_controls": app.chrome.controls.iter().map(|hit| hit.describe(app)).collect::<Vec<_>>(),
             "input_focus": window.has_input_focus(),
             "presentation_mode": app.viewport.presentation_mode(),
-            "ui_focus": app.focused_action().map(|action| format!("{action:?}")),
+            "ui_focus": app.ui_focus.map(ui::ControlId::key),
             "audio_preview": app.preview_audio.stats(),
             "editor_resources":app.document.as_ref().map(super::Document::resource_snapshot),
             "process_heaps":crate::engine::resources::heap_diagnostics(),
@@ -363,7 +464,9 @@ impl Verification {
             ("globe_snow", globe_diagnostic(app)),
             ("audio_capture_frames", serde_json::json!(app.audio_capture.as_ref().map(crate::game::audio::Capture::frames))),
             ("audio_voices", serde_json::json!(app.preview_audio.voice_snapshot())),
-            ("dock",serde_json::json!({"tab":format!("{:?}",app.dock.tab),"catalog":format!("{:?}",app.dock.catalog),"page":app.dock.page,"search":app.dock.search,"advanced":app.dock.advanced})),
+            ("dock",serde_json::json!({"tab":format!("{:?}",app.dock.tab),"catalog":format!("{:?}",app.dock.catalog),"page":app.dock.page,"search":app.dock.search,"advanced":!app.view.simple})),
+            ("context", context(app)),
+            ("diagnostics", diagnostics(app)),
             ("scene_viewport",serde_json::json!(app.viewport.layout().viewport())),
             ("runtime_active", serde_json::json!(app.runtime_active())),
             ("runtime_preparing", serde_json::json!(app.runtime_preparing())),
@@ -379,7 +482,7 @@ impl Verification {
             ("runtime", app.viewport.runtime_snapshot()),
             ("test_player_health", serde_json::json!(app.viewport.runtime_health().map(|(health, _)| health))),
             ("camera_eye",serde_json::json!(app.viewport.play_camera().ok().map(|pose|pose.eye.to_array()))),
-            ("play_floor_pick",serde_json::json!(app.play_floor_pick)),
+            ("play_floor_pick",serde_json::json!(app.play_floor_pick.is_some())),
             ("can_undo",serde_json::json!(app.document.as_ref().is_some_and(super::Document::can_undo))),
             ("can_redo",serde_json::json!(app.document.as_ref().is_some_and(super::Document::can_redo))),
             (
@@ -463,6 +566,7 @@ fn scripted_key(
 
 const fn busy(app: &App) -> bool {
     app.compile.is_some()
+        || app.needs_ui_tick()
         || app.viewport.is_preparing()
         || app.runtime_preparing()
         || app.build_status.busy()
@@ -472,11 +576,7 @@ const fn busy(app: &App) -> bool {
 
 fn validate(action: &Action) -> Result<(), String> {
     let valid = match action {
-        Action::Control { action: name } => {
-            // Named fields include bounded target/type descriptors. The complete
-            // recipe retains its 64 KiB and 256-action admission limits.
-            !name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
-        }
+        Action::Control(request) => request.valid(),
         Action::ScrollScene { lines } | Action::ScrollView { lines } => {
             (1..=64).contains(&lines.unsigned_abs())
         }
@@ -538,6 +638,348 @@ fn validate(action: &Action) -> Result<(), String> {
         .ok_or_else(|| "Invalid verification coordinates, key, text or evidence basename".into())
 }
 
+fn exposed_scene(app: &App, point: [f32; 2]) -> Result<(), String> {
+    if !app.exposed_scene_at(point) {
+        return Err("This world position is outside the active editor scene.".into());
+    }
+    if let Some(control) = app
+        .chrome
+        .controls
+        .iter()
+        .rev()
+        .find(|hit| hit.contains(point))
+    {
+        return Err(format!(
+            "World position is covered by {}.",
+            control.id.key()
+        ));
+    }
+    if let Some(height) = ui::feedback_height(app) {
+        let layout = app.viewport.layout();
+        if point[1] >= height.mul_add(-layout.scale, layout.bounds[3]) {
+            return Err("The progress panel covers this world position.".into());
+        }
+    }
+    Ok(())
+}
+
+/// A field path or catalog choice may be reused by several records. The
+/// optional draft precondition identifies the owner separately from the row.
+fn draft_context(app: &App) -> Option<serde_json::Value> {
+    use super::Popup;
+    let document = app.document.as_ref();
+    if let Some(
+        Popup::AuthoringForm(form)
+        | Popup::TrimFinish {
+            draft: form,
+            page: _,
+        },
+    ) = &app.popup
+    {
+        let picker = matches!(app.popup, Some(Popup::TrimFinish { draft: _, page: _ }));
+        let mut key = form.control_target(app)?;
+        let path = if picker {
+            let path = form.picker_path()?;
+            key.push_str(path);
+            Some(path)
+        } else {
+            None
+        };
+        return Some(serde_json::json!({
+            "kind":"authoring", "key":key, "picker":path,
+            "target": form.target_handle().map(super::document::ObjectHandle::serial),
+            "revision": form.base_revision().sequence(),
+        }));
+    }
+    if let Some(
+        Popup::Components { page }
+        | Popup::ComponentText {
+            page,
+            field: _,
+            value: _,
+            error: _,
+        },
+    ) = &app.popup
+    {
+        let template = app.selected.and_then(|id| {
+            let super::document::ObjectId::SpawnPoint(index) = id else {
+                return None;
+            };
+            Some(document?.level().spawn_points.get(index)?.template.as_str())
+        });
+        let selection = app.selected.and_then(|id| ui::object_target(app, id));
+        return Some(serde_json::json!({
+            "kind":"components","target":page.target(),"owner":selection,"template":template,
+            "key":format!("components:{}/{}",page.target(),selection.as_deref().unwrap_or("map")),
+            "revision":document.map(|doc|doc.revision().sequence()),
+            "picker":app.component_selection.picker.as_ref().map(|picker|picker.field.key),
+        }));
+    }
+    let mut detail = if let Some(Popup::Physical(properties)) = &app.popup {
+        properties.context()
+    } else if let Some(Popup::Spawns(draft)) = &app.popup {
+        serde_json::json!({"kind":"spawns","target":draft.target(super::spawns::Command::Apply)})
+    } else if let Some(Popup::PropHunt(_)) = &app.popup {
+        let target = super::prop_hunt::Command::ApplyStart.target(app)?;
+        serde_json::json!({"kind":"prop-hunt","target":target})
+    } else {
+        ui::script_context(app)?
+    };
+    if let Some(fields) = detail.as_object_mut()
+        && let (Some(kind), Some(target)) = (
+            fields.get("kind").and_then(serde_json::Value::as_str),
+            fields.get("target").and_then(serde_json::Value::as_str),
+        )
+    {
+        let mut key = format!("{kind}:{target}");
+        if let Some(owner) = fields.get("owner").and_then(serde_json::Value::as_str) {
+            key.push('/');
+            key.push_str(owner);
+        }
+        let _prior = fields.insert("key".into(), serde_json::Value::String(key));
+    }
+    Some(detail)
+}
+
+fn scene_tool(app: &App) -> (&'static str, Option<String>) {
+    use super::{elevators, escalators, lighting, play_here::FloorTarget};
+    use ui::Action as A;
+    if let Some(super::Popup::PropHunt(panel)) = &app.popup
+        && panel.input.is_none()
+        && panel.start.as_ref().is_some_and(|start| start.picking)
+    {
+        let pick = super::prop_hunt::Command::PickFloor;
+        return (A::PropHunt(pick).command(), pick.target(app));
+    }
+    if let Some(placement) = &app.placement {
+        return (A::Place(placement.tool).command(), None);
+    }
+    if let Some(mode) = app.elevators.mode {
+        return match mode {
+            elevators::Mode::Place => (A::Elevator(elevators::Command::Place).command(), None),
+            elevators::Mode::Link(i) => (
+                A::Elevator(elevators::Command::Link).command(),
+                app.elevator_target(i),
+            ),
+        };
+    }
+    if let Some(draft) = app.escalator {
+        let command = match draft {
+            escalators::Draft::Connect(_) => escalators::Command::Connect,
+            escalators::Draft::Free {
+                dimensions: _,
+                turn: _,
+                hover: _,
+            } => escalators::Command::Free,
+        };
+        return (A::Escalator(command).command(), None);
+    }
+    if app.lighting.preview_off || app.lighting.painting {
+        let tool = if app.lighting.preview_off {
+            lighting::Command::Preview
+        } else {
+            lighting::Command::Paint
+        };
+        let switch = app
+            .lighting
+            .switch
+            .and_then(|i| ui::object_target(app, super::document::ObjectId::Prop(i)));
+        return (A::Lighting(tool).command(), switch);
+    }
+    if app.navigation.visible
+        && let Some(goal) = app.navigation.pick_goal
+    {
+        return (A::NavPick(goal).command(), None);
+    }
+    let tool = match &app.play_floor_pick {
+        Some(FloorTarget::Test) => A::PlayFloor.command(),
+        Some(FloorTarget::Start) => A::PlayerPick.command(),
+        None if app.viewport.selected_rooms.is_some() => "room.select",
+        None => "scene.select",
+    };
+    (tool, None)
+}
+
+fn context(app: &App) -> serde_json::Value {
+    let document = app.document.as_ref();
+    let selection = app.selected.and_then(|id| ui::object_target(app, id));
+    let (tool, tool_target) = scene_tool(app);
+    serde_json::json!({
+        "project": document.map(super::Document::root),
+        "member": document.map(super::Document::level_id),
+        "revision": document.map(|doc| doc.revision().sequence()),
+        "selection": selection,
+        "draft": draft_context(app),
+        "input": input_context(app),
+        "label": app.selected_label(),
+        "locked": app.selected.is_some_and(|id| !app.editable(id)),
+        "rooms": app.viewport.selected_rooms,
+        "mode": if app.view.simple { "basic" } else { "advanced" },
+        "lighting": if app.viewport.environment_preview() {"authored"} else {"neutral"},
+        "tool": tool,
+        "tool_target": tool_target,
+        "grid": app.view.grid, "snap": app.view.snap, "step_m": app.step,
+        "query": app.catalog_filter().query,
+        "chosen_asset": app.chosen_asset(),
+        "focused": app.ui_focus.map(ui::ControlId::key),
+        "focused_target": app.chrome.controls.iter().find(|hit|Some(hit.id) == app.ui_focus).and_then(|hit|hit.target(app)),
+    })
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "Free text and numeric sheets have an input owner outside their action buttons."
+)]
+fn input_context(app: &App) -> Option<serde_json::Value> {
+    use super::Popup;
+    let (role, label, value) = match app.popup.as_ref()? {
+        Popup::Number {
+            field,
+            value,
+            touched: _,
+            error: _,
+        } => ("number", app.field_label(*field), value),
+        Popup::ComponentText {
+            field,
+            value,
+            page: _,
+            error: _,
+        } => ("text", field.label, value),
+        Popup::ProjectText {
+            field: _,
+            value,
+            error: _,
+        } => ("text", "Project value", value),
+        _ => return None,
+    };
+    Some(serde_json::json!({"role": role, "label": label, "value": value, "unit": ui::unit(label)}))
+}
+
+fn draft_diagnostic(app: &App) -> Option<serde_json::Value> {
+    let (source, message, field) = app.popup.as_ref()?.draft_issue()?;
+    let control =
+        field.and_then(|action| app.chrome.controls.iter().find(|hit| hit.action == action));
+    Some(serde_json::json!({
+        "source":source, "severity":"error","message":message,
+        "control":control.map(|hit| hit.action.command()), "target":control.and_then(|hit| hit.target(app)),
+        "field":control.and_then(|hit| hit.describe(app).get("label").cloned()),
+    }))
+}
+
+fn diagnostics(app: &App) -> serde_json::Value {
+    use super::Popup;
+    let mut entries = Vec::new();
+    if let Some(issue) = draft_diagnostic(app) {
+        entries.push(issue);
+    }
+    if let Some(script) = script_diagnostic(app) {
+        entries.push(script);
+    }
+    if matches!(app.popup, Some(Popup::Components { page: _ }))
+        && let Some(picker) = &app.component_selection.picker
+        && let Some(message) = &picker.error
+    {
+        entries.push(serde_json::json!({
+            "source":"component","severity":"error","message":message,"field":picker.field.key,
+            "control":ui::Action::ComponentApply.command(),
+        }));
+    }
+    if let Some(error) = &app.operation_failure {
+        entries.push(serde_json::json!({
+            "source": error.kind.label(), "severity": "error", "message": error.message,
+            "outcome": error.issue.label(), "control": ui::Action::OperationDetails.command(),
+        }));
+    }
+    if let Some(job) = &app.compile {
+        let message = job.diagnostics();
+        if !message.is_empty() {
+            entries.push(serde_json::json!({
+                "source": "compiler", "message": message, "progress": job.progress(),
+                "control": ui::Action::BuildDetails.command()
+            }));
+        }
+    }
+    if let Some(Popup::Number {
+        field,
+        value: _,
+        touched: _,
+        error: Some(message),
+    }) = &app.popup
+    {
+        entries.push(serde_json::json!({
+            "source": "field", "message": message,
+            "field": app.field_label(*field), "control": ui::Action::Field(*field).command(),
+        }));
+    }
+    if let Some(Popup::ComponentText {
+        field,
+        error: Some(message),
+        page: _,
+        value: _,
+    }) = &app.popup
+    {
+        entries.push(serde_json::json!({
+            "source": "component", "message": message, "field": field.key,
+            "control": ui::Action::ComponentApply.command(),
+        }));
+    }
+    serde_json::Value::Array(entries)
+}
+
+fn script_diagnostic(app: &App) -> Option<serde_json::Value> {
+    use super::Popup;
+    if app.script_feedback.is_empty()
+        || !matches!(
+            app.popup,
+            Some(
+                Popup::Scripts
+                    | Popup::ScriptDiagnostics
+                    | Popup::ScriptEdit {
+                        path: _,
+                        cursor: _,
+                        scroll: _,
+                        all: _
+                    }
+                    | Popup::ScriptHandlers {
+                        target: _,
+                        path: _,
+                        names: _,
+                        page: _
+                    }
+                    | Popup::ScriptScope(_)
+            )
+        )
+    {
+        return None;
+    }
+    let problem = app.script_problem();
+    let control = app
+        .chrome
+        .controls
+        .iter()
+        .find(|hit| {
+            matches!(
+                hit.action,
+                ui::Action::ScriptOpen(_)
+                    | ui::Action::ScriptScope(super::scripting::Command::Edit)
+            ) && hit.target(app).as_deref() == problem.map(|(path, _)| path)
+        })
+        .or_else(|| {
+            app.chrome.controls.iter().find(|hit| {
+                matches!(
+                    hit.action,
+                    ui::Action::ScriptDiagnostics | ui::Action::Scripts
+                )
+            })
+        });
+    Some(serde_json::json!({
+        "source":"luau", "severity":if app.script_error() {"error"} else {"info"},
+        "message":app.script_feedback, "path":problem.map(|(path,_)|path),
+        "line":problem.and_then(|(_,line)|line),"control":control.map(|hit|hit.action.command()),
+        "target":control.and_then(|hit|hit.target(app)),
+    }))
+}
+
 fn globe_diagnostic(app: &App) -> serde_json::Value {
     let (count, vertex) = app.viewport.globe_sample();
     serde_json::json!({"particles":count,"first_vertex":vertex})
@@ -552,6 +994,8 @@ fn scroll_scene(app: &mut App, window: &Window, lines: i16, viewport: bool) -> R
         window,
         if viewport {
             [300.0, 140.0]
+        } else if matches!(app.popup, Some(super::Popup::SceneSearch(_))) {
+            app.viewport.layout().point([150.0, 90.0], true)
         } else {
             [50.0, 90.0]
         },
@@ -579,8 +1023,12 @@ fn scroll_scene(app: &mut App, window: &Window, lines: i16, viewport: bool) -> R
 }
 
 fn dispatch(app: &mut App, window: &Window, event: &Event) {
-    let (_, hits) = ui::build(app);
-    app.event(event, window, &hits);
+    app.dispatch_event(event, window);
+}
+
+fn click(app: &mut App, window: &Window, point: [f32; 2]) -> Result<(), String> {
+    mouse(app, window, MouseButton::Left, true, point)?;
+    mouse(app, window, MouseButton::Left, false, point)
 }
 
 fn mouse_button(name: &str) -> Result<MouseButton, String> {

@@ -1,5 +1,5 @@
 //! Native creature drafts retain one complete prop transaction and existing validation.
-use super::{App, Command, Draft, Field, Hit, Kind, Paint, Tool, Value, flag, number, text, ui};
+use super::{App, Command, Draft, Field, Hit, Kind, Paint, Tool, Value, flag, number, ui};
 use crate::editor::document::Document;
 use serde_json::json;
 
@@ -45,31 +45,6 @@ pub(super) fn initialize(
         // This visible field is part of the reviewed Apply transaction. No other
         // motion/physics owner is removed; full admission refuses conflicts.
         drop(prop.insert("solid".into(), json!(false)));
-    }
-    clean_optional(record, key(tool))?;
-    Ok(())
-}
-fn clean_optional(record: &mut Value, name: &str) -> Result<(), String> {
-    let definition = record
-        .get_mut(name)
-        .and_then(Value::as_object_mut)
-        .ok_or("Invalid native definition")?;
-    for field in ["look_at", "guide_recovery"] {
-        if definition.get(field).is_some_and(Value::is_null) {
-            drop(definition.remove(field));
-        }
-    }
-    if let Some(passages) = definition.get_mut("passages").and_then(Value::as_array_mut) {
-        for passage in passages {
-            if passage.get("protected").is_some_and(Value::is_null) {
-                drop(
-                    passage
-                        .as_object_mut()
-                        .ok_or("Invalid passage")?
-                        .remove("protected"),
-                );
-            }
-        }
     }
     Ok(())
 }
@@ -133,13 +108,18 @@ pub(super) fn normalize(tool: Tool, record: &mut Value) -> Result<(), String> {
         .and_then(Value::as_object_mut)
         .ok_or("Missing native definition")?;
     for name in ["look_at", "guide_recovery"] {
-        if d.get(name).is_some_and(null_tree) {
+        if d.get(name)
+            .is_some_and(|value| !value.is_null() && null_tree(value))
+        {
             drop(d.remove(name));
         }
     }
     if let Some(passages) = d.get_mut("passages").and_then(Value::as_array_mut) {
         for passage in passages {
-            if passage.get("protected").is_some_and(null_tree) {
+            if passage
+                .get("protected")
+                .is_some_and(|value| !value.is_null() && null_tree(value))
+            {
                 drop(
                     passage
                         .as_object_mut()
@@ -170,19 +150,7 @@ pub(super) fn normalize(tool: Tool, record: &mut Value) -> Result<(), String> {
     Ok(())
 }
 fn refill(draft: &mut Draft, record: Value) {
-    draft.fields = fields(draft.tool, Some(&record))
-        .into_iter()
-        .map(|f| {
-            let value = record.pointer(&f.path).map_or_else(
-                || f.default.into(),
-                |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-            );
-            (f, value)
-        })
-        .collect();
-    draft.original = Some(record);
-    draft.active = None;
-    draft.preview = false;
+    draft.replace_record(record);
     draft.native_cursor = draft
         .native_cursor
         .min(draft.fields.len().saturating_sub(1));
@@ -441,10 +409,11 @@ pub(super) fn draw_actions(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>
 }
 
 fn feltling_fields(result: &mut Vec<Field>, root: &str, definition: Option<&Value>) {
-    result.push(text(
+    result.push(super::options(
         "/feltling/mode",
-        "Mode: guide / wait / talk / cheer / flee",
-        "wait",
+        "Guide behavior",
+        &["guide", "wait", "talk", "cheer", "flee"],
+        "guide",
     ));
     vector(
         result,

@@ -3,7 +3,7 @@
 
 The supplied finished packages are read only. Mutations and recovered sources
 stay in a newly created output directory; no fixture allocates a claimed large
-payload. Every compiler child has a timeout and receives the explicit asset root.
+payload. Every validation or recovery command has a timeout and an explicit asset root.
 """
 
 import argparse
@@ -32,13 +32,13 @@ def write_zip(path, records):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", required=True, type=Path)
+    parser.add_argument("--editor", required=True, type=Path)
     parser.add_argument("--asset-root", required=True, type=Path)
     parser.add_argument("--package", required=True, action="append", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
-    compiler = args.compiler.resolve(strict=True)
+    editor = args.editor.resolve(strict=True)
     assets = args.asset_root.resolve(strict=True)
     packages = [path.resolve(strict=True) for path in args.package]
     out = args.out.absolute()
@@ -50,10 +50,11 @@ def main():
     results = []
 
     def run(name, command, expected):
+        argv = [str(editor), "compile", *map(str, command)]
         started = time.monotonic()
         try:
             completed = subprocess.run(
-                [str(compiler), *map(str, command)], cwd=out, env=environment,
+                argv, cwd=out, env=environment,
                 capture_output=True, text=True, timeout=args.timeout, check=False,
             )
             passed = (completed.returncode == 0) == expected
@@ -62,7 +63,7 @@ def main():
         except subprocess.TimeoutExpired:
             result = dict(name=name, passed=False, timeout=True)
         result["seconds"] = round(time.monotonic() - started, 3)
-        result["command"] = [str(compiler), *map(str, command)]
+        result["command"] = argv
         results.append(result)
         print(f"{'PASS' if result['passed'] else 'FAIL'} {name}", flush=True)
         (out / "receipt.json").write_text(json.dumps(dict(results=results), indent=2) + "\n")
@@ -112,7 +113,7 @@ def main():
     for number, package in enumerate(packages):
         prefix = f"game-{number + 1}"
         validate(f"{prefix}-finished-valid", package, True)
-        with PackageZip(package) as archive:
+        with PackageZip(package, editor=editor) as archive:
             records = {name: archive.read(name) for name in archive.namelist()}
         index = json.loads(records["project.json"])
         recovered = out / f"{prefix}-recovered"
@@ -180,7 +181,7 @@ def main():
         results.append(dict(name=f"{prefix}-no-partial-publication", passed=not target.exists()
                             and not list(out.glob(target.name + ".partial*"))))
 
-    receipt = dict(schema="places-package-safety-v1", compiler=str(compiler), assets=str(assets),
+    receipt = dict(schema="places-package-safety-v1", editor=str(editor), assets=str(assets),
                    packages=[dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
                              for path in packages], results=results,
                    passed=all(result["passed"] for result in results))

@@ -1,180 +1,412 @@
-//! Complete project orchestration through the existing ordinary map compiler.
+//! Complete project export. A member is planned once from the captured inputs.
+//! Current records stay in the opened archive until a rewrite is necessary.
+
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::File;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
 
 use crate::engine::package::{
     PackageReader, archive, hash,
     project::{self, CapturedMembers, SourceFiles},
 };
-use crate::engine::project::ProjectFolder;
+use crate::engine::project::{ProjectFolder, ProjectLevel};
 
-use super::project::SourceSnapshot;
 use super::project_spool::ProjectSpool;
 use super::publication::ProjectInputs;
-use super::{AssetInputs, BuildReport, BuildRequest, progress};
-
-fn operation_report(request: &BuildRequest) -> BuildReport {
-    BuildReport {
-        source: request.source.display().to_string(),
-        out: request.out.display().to_string(),
-        rebuilt: true,
-        reuse_reason: String::new(),
-        bytes: 0,
-        millis: 0.0,
-        warnings: Vec::new(),
-        fingerprint: String::new(),
-        phases: Vec::new(),
-        cache_decisions: Vec::new(),
-    }
-}
+use super::{
+    AssetInputs, BuildReport, BuildRequest, CacheDecision, MemberPlan, progress, record_phase,
+};
 
 /// Builds all levels, deduplicates records and atomically publishes one project package.
 /// # Errors
 /// Returns project/build errors, unsafe output conflicts or cancellation.
 pub fn export(request: &BuildRequest) -> Result<BuildReport, String> {
-    export_with_expectation(request, None)
+    super::job::execute(
+        request,
+        super::job::Operation::Export {
+            expected_index: None,
+        },
+        &progress::Context::default(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn export_with_expectation(
     request: &BuildRequest,
     expected_index: Option<&str>,
+    context: &progress::Context,
 ) -> Result<BuildReport, String> {
-    crate::engine::paths::configure_assets(&request.asset_root)?;
-    let scope = progress::BuildScope::start(&request.source, Some("project export"));
-    let result = export_inner(request, expected_index);
-    scope.finish(&result);
-    result
-}
-
-fn export_inner(
-    request: &BuildRequest,
-    expected_index: Option<&str>,
-) -> Result<BuildReport, String> {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
+    super::job::check_assets(&request.asset_root)?;
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
     progress::stage("validating complete project sources");
-    let (publication_guard, mut members) = capture_export(request)?;
-    let inputs = publication_guard
-        .project()
-        .ok_or("Expected captured project sources")?;
-    let folder = &inputs.folder;
-    let reusable = check_destination(&request.out, &folder.manifest().id, expected_index)?;
-    publication_guard.check()?;
-    let check_publication = || publication_guard.check_assets(&assets);
-    if !request.force && reusable && project_is_current(request, inputs, &members, &assets)? {
-        check_publication()?;
-        return current_project_report(request, started, expected_index);
-    }
-    let staging = archive::OwnedStaging::reserve(&request.out)?;
-    let result = (|| {
-        let (index, blobs, report) =
-            stage_members(request, inputs, &mut members, &assets, &staging, reusable)?;
-        progress::stage("checking source snapshot and publishing project");
-        staging.with_path(|root| {
-            let check = || staging.with_path(|_| check_publication());
-            publish(request, &index, blobs, root, report, check, started)
-        })
-    })();
-    finish_staging(result, &staging)
-}
-
-fn stage_members(
-    request: &BuildRequest,
-    inputs: &ProjectInputs,
-    members: &mut CapturedMembers,
-    assets: &AssetInputs,
-    staging: &archive::OwnedStaging,
-    reusable: bool,
-) -> Result<(project::ProjectPackage, ProjectSpool, BuildReport), String> {
-    let folder = &inputs.folder;
-    let mut blobs = ProjectSpool::new_owned(staging)?;
-    let mut index = stage_project_index(folder, &inputs.files, &mut blobs)?;
-    let mut last_report = None;
-    let mut warnings = Vec::new();
-    let mut cache_decisions = Vec::new();
-    for level in &folder.manifest().levels {
-        progress::check_cancelled()?;
-        #[cfg(unix)]
-        staging.check()?;
-        let snapshot = inputs.member(Some(&level.id), members)?;
-        if !request.force && reusable && member_current(request, snapshot.clone(), assets) {
-            #[cfg(unix)]
-            staging.check()?;
-            index
-                .levels
-                .push(spool_current(request, &level.id, &mut blobs)?);
-            cache_decisions.push(package_cache_hit(
-                &level.id,
-                "Verified current compressed member records reused",
-            ));
-            last_report = Some(operation_report(request));
-            continue;
-        }
-        #[cfg(unix)]
-        if !request.force
-            && let Some(mut sibling) = super::project_cache::stage_current_sibling(
-                request, folder, level, &snapshot, staging, assets,
-            )?
-        {
-            staging.check()?;
-            index
-                .levels
-                .push(spool_records(&mut sibling.reader, &level.id, &mut blobs)?);
-            warnings.extend(sibling.warnings);
-            cache_decisions.push(package_cache_hit(
-                &level.id,
-                "Verified current Final Build sibling reused",
-            ));
-            last_report = Some(operation_report(request));
-            continue;
-        }
-        let built = staging.with_path(|root| {
-            let output = root.join(format!("{}.placesmap", level.id));
-            build_staged(request, &output, snapshot, staging, assets, reusable)
-        })?;
-        warnings.extend(built.warnings.iter().cloned());
-        cache_decisions.extend(built.cache_decisions.iter().cloned().map(|mut decision| {
-            decision.stage = format!("{}/{}", level.id, decision.stage);
-            decision
-        }));
-        last_report = Some(built);
-        #[cfg(unix)]
-        staging.check()?;
-        index
-            .levels
-            .push(spool_map(request, staging, &level.id, &mut blobs)?);
-    }
-    let mut report = last_report.ok_or("Project has no levels")?;
-    report.warnings = warnings;
-    report.cache_decisions = cache_decisions;
-    Ok((index, blobs, report))
-}
-
-fn capture_export(
-    request: &BuildRequest,
-) -> Result<(super::publication::Guard, CapturedMembers), String> {
     if !super::project::is_project(&request.source) {
         return Err("Project export requires a project folder or manifest".into());
     }
-    super::publication::Guard::capture(&request.source, &request.out, |_, _| true)
+    let (guard, members) =
+        super::publication::Guard::capture(&request.source, &request.out, |_, _| true)?;
+    let inputs = guard.project().ok_or("Expected captured project sources")?;
+    let mut report = BuildReport::for_request(request);
+    record_phase(&mut report.phases, "capture_project", started);
+    let previous_started = Instant::now();
+    let previous = Previous::open(request, inputs, expected_index)?;
+    guard.check()?;
+    record_phase(&mut report.phases, "project_destination", previous_started);
+    let check = || {
+        if let Some(expected) = expected_index {
+            let (index, actual) =
+                project::editor_package_index(&request.out, &progress::check_cancelled)?;
+            if actual != expected || index.project.id != inputs.folder.manifest().id {
+                return Err(opened_changed());
+            }
+        }
+        guard.check_assets(&assets)
+    };
+    let mut staging = Staging::default();
+    let export = Export {
+        request,
+        assets: &assets,
+        inputs,
+        staging: &mut staging,
+        previous,
+        prepared: BTreeMap::new(),
+    };
+    let result = export.run(context, members, report, check, started);
+    staging.finish(result)
 }
 
-fn current_project_report(
-    request: &BuildRequest,
-    started: std::time::Instant,
-    expected_index: Option<&str>,
-) -> Result<BuildReport, String> {
-    let mut report = operation_report(request);
-    report.fingerprint = expected_index.unwrap_or_default().into();
-    report.rebuilt = false;
-    report.reuse_reason =
-        "Complete project sources, level dependencies and all records verified".into();
-    report.bytes = fs::metadata(&request.out)
-        .map_err(|error| error.to_string())?
-        .len();
-    report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
-    Ok(report)
+fn opened_changed() -> String {
+    "The opened package changed outside the editor. Original retained. Reopen it before updating."
+        .into()
+}
+
+struct Previous {
+    reader: PackageReader<File>,
+    index: project::ProjectPackage,
+    fingerprint: String,
+    sources_current: bool,
+}
+
+impl Previous {
+    fn open(
+        request: &BuildRequest,
+        inputs: &ProjectInputs,
+        expected_index: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        match request.out.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => return Err("Export refuses nonregular/symlink output".into()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && expected_index.is_none() =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("Cannot check project export target: {error}")),
+        }
+        let (mut reader, previous) = PackageReader::new_indexed(archive::open_file(&request.out)?)
+            .map_err(|error| format!("Cannot update project export: {error}"))?;
+        let index =
+            previous.ok_or("Export would overwrite an ordinary map, choose another filename")?;
+        crate::engine::package::release::admit_places_version(&index.places_version)?;
+        if index.project.id != inputs.folder.manifest().id {
+            return Err("Export would overwrite another project, choose another filename".into());
+        }
+        let fingerprint = project::index_fingerprint(&mut reader)?;
+        if expected_index.is_some_and(|expected| expected != fingerprint) {
+            return Err(opened_changed());
+        }
+        let differences = super::verification::compare_project_sources(
+            &mut reader,
+            &index,
+            &inputs.files,
+            &mut BTreeMap::new(),
+        )?;
+        if let Some(corrupt) = differences
+            .iter()
+            .find(|difference| difference.is_corrupt())
+        {
+            return Err(corrupt.to_string());
+        }
+        let sources_current = differences.is_empty()
+            && index.project == *inputs.folder.manifest()
+            && index.places_version == crate::engine::package::release::PLACES_VERSION;
+        Ok(Some(Self {
+            reader,
+            index,
+            fingerprint,
+            sources_current,
+        }))
+    }
+}
+
+/// Reserve disk only on a miss or a source-only change. Keep the owner even
+/// when spool creation fails so its cleanup result always reaches the caller.
+#[derive(Default)]
+struct Staging {
+    owner: Option<Rc<archive::OwnedStaging>>,
+    records: Option<ProjectSpool>,
+}
+
+impl Staging {
+    fn spool(&mut self, out: &Path) -> Result<(&archive::OwnedStaging, &mut ProjectSpool), String> {
+        if self.owner.is_none() {
+            self.owner = Some(Rc::new(archive::OwnedStaging::reserve(out)?));
+        }
+        let owner = self.owner.as_ref().ok_or("Missing project staging")?;
+        owner.check()?;
+        if self.records.is_none() {
+            self.records = Some(ProjectSpool::new_owned(Rc::clone(owner))?);
+        }
+        Ok((owner, self.records.as_mut().ok_or("Missing project spool")?))
+    }
+
+    fn finish(self, result: Result<BuildReport, String>) -> Result<BuildReport, String> {
+        if let Some(owner) = self.owner {
+            finish_staging(result, &owner)
+        } else {
+            result
+        }
+    }
+}
+
+struct Export<'a> {
+    request: &'a BuildRequest,
+    inputs: &'a ProjectInputs,
+    assets: &'a AssetInputs,
+    staging: &'a mut Staging,
+    previous: Option<Previous>,
+    // An absent member here is a verified hit in the original archive.
+    prepared: BTreeMap<String, project::ProjectMap>,
+}
+
+impl Export<'_> {
+    fn run(
+        mut self,
+        context: &progress::Context,
+        mut members: CapturedMembers,
+        mut report: BuildReport,
+        check: impl Fn() -> Result<(), String>,
+        started: Instant,
+    ) -> Result<BuildReport, String> {
+        let request = self.request;
+        let folder = &self.inputs.folder;
+        for level in &folder.manifest().levels {
+            progress::check_cancelled()?;
+            let result = context.member(&request.source, &level.id, || {
+                let _budget = crate::engine::resources::batch_member_scope();
+                self.prepare(level, &mut members)
+            });
+            merge_member(
+                &mut report,
+                &level.id,
+                result.map_err(|error| format!("{}: {error}", level.id))?,
+            );
+        }
+        if self.prepared.is_empty()
+            && let Some(previous) = &self.previous
+            && previous.sources_current
+        {
+            progress::stage("confirming complete project reuse");
+            check()?;
+            report.fingerprint.clone_from(&previous.fingerprint);
+            report.rebuilt = false;
+            report.reuse_reason =
+                "Complete project sources, level dependencies and all records verified".into();
+            report.finish_package(&request.out, started);
+            return Ok(report);
+        }
+        progress::stage("staging exact sources and reusable records");
+        let staging_started = Instant::now();
+        let index = self.assemble()?;
+        drop(self.previous);
+        record_phase(&mut report.phases, "stage_project_records", staging_started);
+        let owner = self
+            .staging
+            .owner
+            .as_ref()
+            .ok_or("Missing export staging")?;
+        let records = self
+            .staging
+            .records
+            .take()
+            .ok_or("Missing export records")?;
+        progress::stage("checking source snapshot and publishing project");
+        let guarded = || owner.with_path(|_| check());
+        publish(request, &index, records, owner, report, guarded, started)
+    }
+
+    fn prepare(
+        &mut self,
+        level: &ProjectLevel,
+        members: &mut CapturedMembers,
+    ) -> Result<BuildReport, String> {
+        let id = &level.id;
+        let mut report = BuildReport::for_request(self.request);
+        let plan = MemberPlan::resolve(
+            self.inputs.member(Some(id), members)?,
+            self.assets,
+            self.request.compact,
+            &mut report.warnings,
+            &mut report.phases,
+        )?;
+        let integrity_started = Instant::now();
+        let reuse = self.check_previous(&plan, &report.warnings);
+        progress::check_cancelled()?;
+        record_phase(
+            &mut report.phases,
+            "current_package_integrity",
+            integrity_started,
+        );
+        let reason = match reuse {
+            Ok(warnings) => {
+                report.warnings.extend(warnings);
+                report.cache_decisions.push(package_cache_hit(
+                    "Verified current compressed member records reused",
+                ));
+                return Ok(report);
+            }
+            Err(reason) => reason,
+        };
+        let (owner, blobs) = self.staging.spool(&self.request.out)?;
+        #[cfg(unix)]
+        if !self.request.force && report.warnings.is_empty() {
+            let sibling_started = Instant::now();
+            let staged = super::project_cache::stage_current_sibling(
+                &self.inputs.folder,
+                level,
+                &plan,
+                owner,
+            )?;
+            record_phase(
+                &mut report.phases,
+                "final_build_sibling_integrity",
+                sibling_started,
+            );
+            if let Some(mut sibling) = staged {
+                let spool_started = Instant::now();
+                owner.check()?;
+                let member = spool_records(&mut sibling.reader, id, blobs)?;
+                drop(self.prepared.insert(id.clone(), member));
+                report.warnings.extend(sibling.warnings);
+                report.cache_decisions.push(package_cache_hit(
+                    "Verified current Final Build sibling reused",
+                ));
+                record_phase(
+                    &mut report.phases,
+                    "stage_compressed_records",
+                    spool_started,
+                );
+                return Ok(report);
+            }
+        }
+        report.cache_decisions.push(CacheDecision {
+            stage: "package".into(),
+            status: if self.request.force { "bypass" } else { "miss" }.into(),
+            reasons: vec![reason],
+        });
+        let entries = super::prepare_entries(self.request, self.assets, plan, None, &mut report)?;
+        let spool_started = Instant::now();
+        progress::stage(format!(
+            "streaming {id} prepared records to owned disk staging"
+        ));
+        let member = owner.with_path(|_| spool_prepared(id, entries, blobs))?;
+        drop(self.prepared.insert(id.clone(), member));
+        record_phase(&mut report.phases, "stage_prepared_records", spool_started);
+        progress::stage(format!(
+            "spooled {id}: {} unique records, {} record bytes",
+            blobs.len(),
+            blobs.total()
+        ));
+        Ok(report)
+    }
+
+    fn check_previous(
+        &mut self,
+        plan: &MemberPlan,
+        warnings: &[String],
+    ) -> Result<Vec<String>, String> {
+        if self.request.force {
+            return Err("Forced rebuild requested".into());
+        }
+        if !warnings.is_empty() {
+            return Err("Dependency diagnostics require fresh preparation".into());
+        }
+        let previous = self.previous.as_mut().ok_or("No previous project export")?;
+        let id = &plan.snapshot.level.id;
+        progress::stage(format!("verifying current project member {id}"));
+        previous
+            .reader
+            .with_project_member(&previous.index, id, |reader| {
+                super::project_cache::verify_member(reader, &self.inputs.folder, plan)
+            })
+    }
+
+    fn assemble(&mut self) -> Result<project::ProjectPackage, String> {
+        let folder = &self.inputs.folder;
+        let (_, blobs) = self.staging.spool(&self.request.out)?;
+        let mut index = stage_project_index(folder, &self.inputs.files, blobs)?;
+        for level in &folder.manifest().levels {
+            progress::check_cancelled()?;
+            let id = &level.id;
+            let member = if let Some(member) = self.prepared.remove(id) {
+                member
+            } else {
+                let previous = self
+                    .previous
+                    .as_mut()
+                    .ok_or("Missing current project member")?;
+                progress::stage(format!("copying verified records for {id}"));
+                previous
+                    .reader
+                    .with_project_member(&previous.index, id, |reader| {
+                        spool_records(reader, id, blobs)
+                    })?
+            };
+            index.levels.push(member);
+        }
+        Ok(index)
+    }
+}
+
+fn merge_member(report: &mut BuildReport, id: &str, member: BuildReport) {
+    report.warnings.extend(
+        member
+            .warnings
+            .into_iter()
+            .map(|message| format!("{id}: {message}")),
+    );
+    report
+        .cache_decisions
+        .extend(member.cache_decisions.into_iter().map(|mut decision| {
+            decision.stage = format!("{id}/{}", decision.stage);
+            decision
+        }));
+    report
+        .phases
+        .extend(member.phases.into_iter().map(|mut timing| {
+            timing.phase = format!("{id}/{}", timing.phase);
+            timing
+        }));
+}
+
+fn spool_prepared(
+    id: &str,
+    entries: Vec<archive::PendingEntry>,
+    blobs: &mut ProjectSpool,
+) -> Result<project::ProjectMap, String> {
+    let mut records = BTreeMap::new();
+    for entry in entries {
+        progress::check_cancelled()?;
+        let physical = blobs.add_prepared(&entry)?;
+        drop(records.insert(entry.name, physical));
+    }
+    Ok(project::ProjectMap {
+        id: id.into(),
+        records,
+    })
 }
 
 fn stage_project_index(
@@ -192,15 +424,15 @@ fn stage_project_index(
     };
     for (path, bytes) in sources {
         progress::check_cancelled()?;
-        let name = blobs.add_bytes(bytes)?;
+        let name = blobs.add_source(bytes)?;
         let _old = index.sources.insert(path.clone(), name);
     }
     Ok(index)
 }
 
-fn package_cache_hit(id: &str, reason: &str) -> super::CacheDecision {
-    super::CacheDecision {
-        stage: format!("{id}/package"),
+fn package_cache_hit(reason: &str) -> CacheDecision {
+    CacheDecision {
+        stage: "package".into(),
         status: "hit".into(),
         reasons: vec![reason.into()],
     }
@@ -210,7 +442,9 @@ fn finish_staging(
     result: Result<BuildReport, String>,
     staging: &archive::OwnedStaging,
 ) -> Result<BuildReport, String> {
-    let cleanup = staging.cleanup();
+    let cleanup = staging
+        .cleanup()
+        .inspect_err(|_| crate::engine::progress::cleanup_incomplete());
     match (result, cleanup) {
         (Ok(mut report), Err(error)) => {
             report.warnings.push(format!(
@@ -225,18 +459,6 @@ fn finish_staging(
         )),
         (outcome, Ok(())) => outcome,
     }
-}
-
-fn spool_current(
-    request: &BuildRequest,
-    id: &str,
-    blobs: &mut ProjectSpool,
-) -> Result<project::ProjectMap, String> {
-    let mut reader = super::open_package(&request.out)?;
-    project::select(&mut reader, Some(id))?;
-    let manifest = super::read_manifest(&mut reader)?;
-    crate::engine::package::world::prepared::inspect(&mut reader, &manifest)?;
-    spool_records(&mut reader, id, blobs)
 }
 
 fn spool_records(
@@ -255,168 +477,10 @@ fn spool_records(
     })
 }
 
-fn member_current(request: &BuildRequest, snapshot: SourceSnapshot, assets: &AssetInputs) -> bool {
-    let id = snapshot.level.id.clone();
-    super::verification::verify_snapshot(&request.source, &request.out, assets, snapshot)
-        .is_ok_and(|report| report.current)
-        && (!request.compact
-            || crate::engine::package::world::inspect_level(&request.out, &id)
-                .and_then(|manifest| super::read_build_inputs(&request.out, &manifest))
-                .is_ok_and(|inputs| inputs.compact))
-}
-
-fn project_is_current(
-    request: &BuildRequest,
-    inputs: &ProjectInputs,
-    members: &CapturedMembers,
-    assets: &AssetInputs,
-) -> Result<bool, String> {
-    let mut reader = super::open_package(&request.out)?;
-    let Some(index) = project::read_index_metadata(&mut reader)? else {
-        return Ok(false);
-    };
-    if index.places_version != crate::engine::package::release::PLACES_VERSION {
-        return Ok(false);
-    }
-    let differences = super::verification::compare_project_sources(
-        &mut reader,
-        &index,
-        &inputs.files,
-        &mut BTreeMap::new(),
-    )?;
-    if let Some(corrupt) = differences
-        .iter()
-        .find(|difference| difference.is_corrupt())
-    {
-        return Err(corrupt.to_string());
-    }
-    if !differences.is_empty() {
-        return Ok(false);
-    }
-    for member in &inputs.folder.manifest().levels {
-        progress::check_cancelled()?;
-        let level = members.get(&member.id).ok_or("Missing captured level")?;
-        let bytes = inputs
-            .files
-            .get(&member.source)
-            .ok_or("Missing captured level source")?;
-        let snapshot = super::project::captured_member(
-            &inputs.folder,
-            level.clone().into_level(bytes, &inputs.files)?,
-            bytes,
-        )?;
-        if !member_current(request, snapshot, assets) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn spool_map(
-    request: &BuildRequest,
-    staging: &archive::OwnedStaging,
-    id: &str,
-    spool: &mut ProjectSpool,
-) -> Result<project::ProjectMap, String> {
-    let scope = progress::BuildScope::start(&request.source, Some("project spool"));
-    let result = (|| {
-        progress::stage(format!(
-            "streaming {id} prepared records to owned disk staging"
-        ));
-        let name = format!("{id}.placesmap");
-        let mut reader = PackageReader::new(staging.take_member(std::ffi::OsStr::new(&name))?)
-            .map_err(|error| error.to_string())?;
-        let member = spool_records(&mut reader, id, spool)?;
-        #[cfg(not(unix))]
-        {
-            drop(reader);
-            staging.with_path(|root| {
-                fs::remove_file(root.join(name)).map_err(|error| error.to_string())
-            })?;
-        }
-        progress::stage(format!(
-            "spooled {id}: {} unique records, {} record bytes",
-            spool.len(),
-            spool.total()
-        ));
-        Ok(member)
-    })();
-    scope.finish(
-        &result
-            .as_ref()
-            .map(|_| operation_report(request))
-            .map_err(Clone::clone),
-    );
-    result
-}
-
-fn build_staged(
-    request: &BuildRequest,
-    out: &std::path::Path,
-    snapshot: SourceSnapshot,
-    staging: &archive::OwnedStaging,
-    assets: &AssetInputs,
-    reusable: bool,
-) -> Result<BuildReport, String> {
-    let level = snapshot.level.id.clone();
-    let mut selected = request.clone();
-    selected.project_level = Some(level.clone());
-    selected.out = out.into();
-    let rejected = if request.force || !reusable {
-        None
-    } else {
-        super::project_cache::seed(&request.out, &level, out).err()
-    };
-    let mut report = super::build_captured_member(&selected, assets, snapshot, staging)?;
-    if let Some(error) = rejected {
-        report.warnings.push(format!(
-            "Previous prepared cache for '{level}' was rejected: {error}"
-        ));
-    }
-    Ok(report)
-}
-
-/// An existing package is eligible for reuse only when every member
-/// supports ordinary runtime admission. Older editable projects can be
-/// replaced after identity and integrity checks, but never seed a build.
-fn check_destination(
-    output: &std::path::Path,
-    id: &str,
-    expected_index: Option<&str>,
-) -> Result<bool, String> {
-    if output.extension().is_none_or(|e| e != "placesmap") {
-        return Err("Project export requires a .placesmap output".into());
-    }
-    match output.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return Err("Export refuses nonregular/symlink output".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && expected_index.is_none() => {
-            return Ok(false);
-        }
-        Err(error) => return Err(format!("Cannot check project export target: {error}")),
-    }
-    let current = project::inspect(output);
-    if matches!(current, Ok(None)) {
-        return Err("Export would overwrite an ordinary map, choose another filename".into());
-    }
-    if expected_index.is_some() || current.is_err() {
-        let (index, actual) = project::editor_package_index(output, &progress::check_cancelled)
-            .map_err(|error| format!("Cannot update the opened package: {error}"))?;
-        if expected_index.is_some_and(|expected| expected != actual) || index.project.id != id {
-            return Err("The opened package changed outside the editor. Original retained. Reopen it before updating.".into());
-        }
-        return Ok(current.is_ok());
-    }
-    if current?.is_none_or(|previous| previous.project.id != id) {
-        return Err("Export would overwrite another project, choose another filename".into());
-    }
-    Ok(true)
-}
-
 fn package_entries(
     index: &project::ProjectPackage,
     blobs: ProjectSpool,
-    temporary: &std::path::Path,
+    temporary: &archive::OwnedStaging,
 ) -> Result<(Vec<archive::SpoolEntry>, String), String> {
     let index_bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
     if u64::try_from(index_bytes.len()).unwrap_or(u64::MAX)
@@ -425,16 +489,14 @@ fn package_entries(
         return Err("Project index exceeds 2 MiB".into());
     }
     let fingerprint = hash::sha256_hex(&index_bytes);
-    let index_path = temporary.join("project.json");
-    let mut index_file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&index_path)
-        .map_err(|error| error.to_string())?;
+    let index_path = temporary.path()?.join("project.json");
+    let mut index_file = temporary.create_file(&index_path)?;
     std::io::Write::write_all(&mut index_file, &index_bytes).map_err(|error| error.to_string())?;
+    temporary.seal(&index_path, &index_file)?;
     drop(index_file);
     let mut entries = blobs.into_entries();
     entries.push(archive::SpoolEntry {
+        kind: archive::RecordKind::Metadata,
         compressed: None,
         name: project::INDEX.into(),
         path: index_path,
@@ -448,11 +510,12 @@ fn publish(
     request: &BuildRequest,
     index: &project::ProjectPackage,
     blobs: ProjectSpool,
-    temporary: &std::path::Path,
+    temporary: &archive::OwnedStaging,
     mut report: BuildReport,
     publish_check: impl Fn() -> Result<(), String>,
     started: std::time::Instant,
 ) -> Result<BuildReport, String> {
+    let publication_started = Instant::now();
     let (entries, fingerprint) = package_entries(index, blobs, temporary)?;
     if request.compact {
         archive::write_project_archive_files_with_level_guarded(
@@ -470,13 +533,13 @@ fn publish(
             publish_check,
         )?;
     }
-    report.source = request.source.display().to_string();
-    report.out = request.out.display().to_string();
-    report.bytes = fs::metadata(&request.out).map_err(|e| e.to_string())?.len();
     report.fingerprint = fingerprint;
-    report.phases.clear();
-    report.rebuilt = true;
-    report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
+    record_phase(
+        &mut report.phases,
+        "archive_compress_publish",
+        publication_started,
+    );
+    report.finish_package(&request.out, started);
     Ok(report)
 }
 
@@ -484,41 +547,35 @@ fn publish(
 /// # Errors
 /// Returns malformed input, destination conflicts or cooperative cancellation.
 pub fn recover(request: &BuildRequest) -> Result<BuildReport, String> {
-    crate::engine::paths::configure_assets(&request.asset_root)?;
-    let scope = progress::BuildScope::start(&request.source, Some("source recovery"));
-    let result = project::recover(&request.source, &request.out, &progress::check_cancelled)
-        .map(|()| operation_report(request));
-    scope.finish(&result);
-    result
+    super::job::check_assets(&request.asset_root)?;
+    project::recover(&request.source, &request.out, &progress::check_cancelled)
+        .map(|()| BuildReport::for_request(request))
 }
 
 pub(super) fn recover_for_editor(request: &BuildRequest) -> Result<BuildReport, String> {
-    crate::engine::paths::configure_assets(&request.asset_root)?;
-    let scope = progress::BuildScope::start(&request.source, Some("source recovery"));
-    let result =
-        project::recover_for_editor(&request.source, &request.out, &progress::check_cancelled).map(
-            |fingerprint| {
-                let mut report = operation_report(request);
-                report.fingerprint = fingerprint;
-                report
-            },
-        );
-    scope.finish(&result);
-    result
+    // Source-only recovery verifies the complete current package without
+    // resolving models, audio or other playable installation dependencies.
+    project::recover_for_editor(&request.source, &request.out, &progress::check_cancelled).map(
+        |recovery| {
+            let mut report = BuildReport::for_request(request);
+            report.fingerprint = recovery.fingerprint;
+            report.recovered = recovery.sources;
+            report
+        },
+    )
 }
 
 /// Validates all editable project sources without publishing.
 /// # Errors
 /// Returns unsupported schema, invalid source or cancellation errors.
 pub fn check(request: &BuildRequest) -> Result<BuildReport, String> {
-    crate::engine::paths::configure_assets(&request.asset_root)?;
-    let scope = progress::BuildScope::start(&request.source, Some("project check"));
-    let result = (|| {
-        progress::stage("validating supported editable project data");
-        let folder = ProjectFolder::open(&request.source)?;
-        drop(project::snapshot(&folder, &progress::check_cancelled)?);
-        Ok(operation_report(request))
-    })();
-    scope.finish(&result);
-    result
+    super::job::check_assets(&request.asset_root)?;
+    let started = Instant::now();
+    progress::stage("validating supported editable project data");
+    let folder = ProjectFolder::open(&request.source)?;
+    drop(project::snapshot(&folder, &progress::check_cancelled)?);
+    let mut report = BuildReport::for_request(request);
+    report.rebuilt = false;
+    report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
+    Ok(report)
 }

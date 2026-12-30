@@ -12,9 +12,11 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+DESKTOP_POLICY = ROOT / 'release/desktop-assets.json'
+FRONTEND = frozenset(('shared/frontend/poster.webp', 'shared/frontend/loop.webp'))
 
 
-def export_maps(source: Path, payload: Path, compiler: Path) -> None:
+def export_maps(source: Path, payload: Path, editor: Path) -> None:
     packages = sorted(source.glob('*.placesmap'))
     archived = json.loads((ROOT / 'release/release-projects.json').read_text(encoding='utf8'))['archived_projects']
     archived_names = {row['package'] for row in archived}
@@ -31,7 +33,7 @@ def export_maps(source: Path, payload: Path, compiler: Path) -> None:
         env['PLACES_CONFIG_ROOT'] = str(Path(state) / 'config')
         env['PLACES_CACHE_ROOT'] = str(Path(state) / 'cache')
         for package in packages:
-            result = subprocess.run([str(compiler), 'validate', str(package), '--json'],
+            result = subprocess.run([str(editor), 'compile', 'validate', str(package), '--json'],
                                     env=env, text=True, capture_output=True, check=True)
             report = json.loads(result.stdout)
             if not report['dependencies_intact']:
@@ -72,6 +74,33 @@ def stage_asset(root, name):
     if result.resolve() != result:
         raise ValueError(f'Desktop asset is redirected: {name}')
     return result
+
+
+def verify_frontend(root: Path, policy: Path = DESKTOP_POLICY) -> None:
+    """Require the two reviewed media files unchanged, with no live menu payload."""
+    rules = json.loads(policy.read_text(encoding='utf-8'))
+    media = rules.get('frontend')
+    if rules.get('format') != 1 or not isinstance(media, dict) or media.keys() != FRONTEND:
+        raise ValueError('Desktop policy must approve exactly the frontend poster and loop')
+    root = root.resolve(strict=True)
+    if stage_asset(root, 'shared/menu').exists():
+        raise ValueError('Retired shared/menu resources are forbidden in desktop payloads')
+    directory = stage_asset(root, 'shared/frontend')
+    if not directory.is_dir():
+        raise ValueError('Missing desktop assets/shared/frontend')
+    entries = {path.relative_to(root).as_posix() for path in directory.iterdir()}
+    if entries != FRONTEND:
+        raise ValueError(f'Unexpected or missing frontend resources: {sorted(entries ^ FRONTEND)}')
+    for name, expected in media.items():
+        path = stage_asset(root, name)
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f'Expected regular frontend resource: {name}')
+        digest = hashlib.sha256()
+        with path.open('rb') as source:
+            for block in iter(lambda: source.read(256 * 1024), b''):
+                digest.update(block)
+        if digest.hexdigest() != expected:
+            raise ValueError(f'Unapproved frontend resource or missing SHA-256: {name}')
 
 
 def strings(value):
@@ -318,7 +347,7 @@ def prepare_desktop_assets(root, policy):
     rules = json.loads(policy.read_text(encoding='utf-8'))
     if rules['format'] != 1:
         raise ValueError('Unsupported desktop asset policy')
-    protected = set()
+    protected = set(FRONTEND)
     for path in (root / 'catalog.json', root / 'gameplay.json',
                  root / 'editor/previews.json', root / 'editor/native-previews.json'):
         if path.is_file():
@@ -343,13 +372,16 @@ def prepare_desktop_assets(root, policy):
         blob = store.put(original)
         for path in sheets:
             store.write(path, original, [(blob, 0, len(original))])
+    verify_frontend(root, policy)
     print(f'Omitted {omitted} loose desktop assets, stored {len(store.blobs)} shared blobs', flush=True)
 
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:2] == ['--prepare-assets']:
-            prepare_desktop_assets(Path(sys.argv[2]), ROOT / 'release/desktop-assets.json')
+        if sys.argv[1:2] == ['--check-frontend']:
+            verify_frontend(Path(sys.argv[2]))
+        elif sys.argv[1:2] == ['--prepare-assets']:
+            prepare_desktop_assets(Path(sys.argv[2]), DESKTOP_POLICY)
         else:
             export_maps(*(Path(argument).resolve() for argument in sys.argv[1:]))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

@@ -176,7 +176,7 @@ fn property(
     let Some((doc, id)) = app.document.as_ref().zip(app.selected) else {
         return;
     };
-    let value = doc.gameplay_value(id, setting);
+    let value = doc.gameplay_value(id, setting, &app.sound_catalog);
     let display = if setting == S::Physics {
         if matches!(id,ObjectId::Prop(i) if doc.level().props.get(i).is_some_and(|record|record.physics.is_some()))
         {
@@ -199,8 +199,12 @@ fn property(
         [x, y, 117.0, 11.0],
         &format!("{label}: {display}"),
         Action::GameSetting(setting),
-        !matches!(setting, S::Pickup | S::Mass)
-            || matches!(id,ObjectId::Prop(index) if doc.level().props.get(index).is_some_and(|prop|prop.physics.is_some())),
+        if matches!(setting, S::AudioNear | S::AudioFar) {
+            value.is_number()
+        } else {
+            !matches!(setting, S::Pickup | S::Mass)
+                || matches!(id,ObjectId::Prop(index) if doc.level().props.get(index).is_some_and(|prop|prop.physics.is_some()))
+        },
     );
 }
 
@@ -243,6 +247,7 @@ pub(in crate::editor) fn gameplay_popup(
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_) => "GEOMETRY",
     };
@@ -270,6 +275,7 @@ pub(in crate::editor) fn gameplay_popup(
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_) => {
             text(
@@ -287,7 +293,7 @@ pub(in crate::editor) fn gameplay_popup(
         hits,
         [140.0, 196.0, 117.0, 11.0],
         "Components >",
-        Action::Components(0),
+        Action::Components(super::components::Section::Hub.first()),
         true,
     );
     button(
@@ -329,7 +335,7 @@ pub(in crate::editor) fn action_popup(vertices: &mut Paint<'_>, hits: &mut Vec<H
         hits,
         [330.0, 203.0, 50.0, 12.0],
         "Back",
-        Action::Components(4),
+        Action::Components(super::components::Section::Actions.first()),
         true,
     );
 }
@@ -341,7 +347,10 @@ pub(in crate::editor) fn choices_popup(
     choice: C,
     page: usize,
 ) {
-    if matches!(choice, C::EntityModel | C::Fixture) {
+    if matches!(
+        choice,
+        C::NewEntity | C::NewSpawn | C::EntityModel | C::Fixture
+    ) {
         super::library::draw_grid(
             app,
             vertices,
@@ -358,8 +367,10 @@ pub(in crate::editor) fn choices_popup(
         match choice {
             C::Filter => "TRIGGER / eligible occupants",
             C::Fixture => "BUILT-IN LIGHT FIXTURES",
+            C::NewSound => "ADD SOUND / choose a cue",
+            C::NewSpawn => "ADD SPAWN / choose a model",
             C::Sound => "BUILT-IN SOUND CUES",
-            C::EntityModel => "BUILT-IN ENTITY MODELS",
+            C::NewEntity | C::EntityModel => "BUILT-IN ENTITY MODELS",
             C::EntityBehavior => "ENTITY / shared runtime behavior",
             C::CharacterAppearance => "MANNEQUIN / shared model appearance",
             C::SpawnTemplate => "SPAWN POINT / reusable template",
@@ -400,14 +411,18 @@ pub(in crate::editor) fn choices_popup(
             [
                 140.0,
                 y,
-                if choice == C::Sound { 180.0 } else { 240.0 },
+                if matches!(choice, C::Sound | C::NewSound) {
+                    180.0
+                } else {
+                    240.0
+                },
                 9.0,
             ],
             label,
             Action::GameChoose(choice, index),
             true,
         );
-        if choice == C::Sound {
+        if matches!(choice, C::Sound | C::NewSound) {
             button(
                 vertices,
                 hits,
@@ -418,7 +433,17 @@ pub(in crate::editor) fn choices_popup(
             );
         }
     }
-    if choice == C::Sound {
+    choice_navigation(vertices, hits, choice, page, choices.len());
+}
+
+fn choice_navigation(
+    vertices: &mut Paint<'_>,
+    hits: &mut Vec<Hit>,
+    choice: C,
+    page: usize,
+    count: usize,
+) {
+    if matches!(choice, C::Sound | C::NewSound) {
         button(
             vertices,
             hits,
@@ -431,8 +456,25 @@ pub(in crate::editor) fn choices_popup(
     for (x, label, action) in [
         (140.0, "< Prev", Action::Page(false)),
         (196.0, "Next >", Action::Page(true)),
-        (330.0, "Back", Action::Gameplay),
+        (
+            330.0,
+            "Back",
+            if choice == C::NewSound {
+                Action::Create
+            } else {
+                Action::Gameplay
+            },
+        ),
     ] {
-        button(vertices, hits, [x, 196.0, 50.0, 11.0], label, action, true);
+        let enabled = (action != Action::Page(false) || page > 0)
+            && (action != Action::Page(true) || page.saturating_add(1) < count.div_ceil(10));
+        button(
+            vertices,
+            hits,
+            [x, 196.0, 50.0, 11.0],
+            label,
+            action,
+            enabled,
+        );
     }
 }

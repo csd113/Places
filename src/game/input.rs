@@ -293,6 +293,11 @@ impl InputState {
         self.pressed |= frame.pressed;
     }
 
+    pub(crate) const fn suppress(&mut self, control: Control) {
+        self.held &= !control.bit();
+        self.clear_press(control);
+    }
+
     pub(crate) const fn clear_presses(&mut self) {
         self.pressed = 0;
     }

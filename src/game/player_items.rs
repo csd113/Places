@@ -170,6 +170,38 @@ impl Game {
         }
     }
 
+    /// Run the same fixed-step player collision and look controls without
+    /// advancing a second local copy of the host's match or world actions.
+    pub(super) fn walk_round(
+        &mut self,
+        input: &mut InputState,
+        settings: &Settings,
+        items: &mut ItemWorld,
+    ) {
+        use super::input::Control;
+        self.ceiling_contact_this_frame = false;
+        self.interact_pressed = false;
+        let motion = input.take_mouse_motion();
+        let mut command = *input;
+        for control in [
+            Control::Jump,
+            Control::Crouch,
+            Control::Flashlight,
+            Control::Wave,
+        ] {
+            command.suppress(control);
+        }
+        input.clear_presses();
+        self.configured_walk_speed = self.walk_speed(settings);
+        let _origin = self.update_playing_frame_checked(
+            &command,
+            settings,
+            motion,
+            &mut PlayerContacts::Items(items),
+            super::MovementPolicy::Round,
+        );
+    }
+
     pub(crate) fn update_player_movement_with_items(
         &mut self,
         input: &mut InputState,

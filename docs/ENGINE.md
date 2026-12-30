@@ -357,8 +357,11 @@ landing surfaces needed for cabin navigation.
 Each map contains one neutral world. Vertex colour carries the authored
 tint and alpha. The mesh and props carry neither illumination nor addresses
 into a lighting texture. Geometry, material coverage and the current pose
-supply visibility at runtime. The editor can recover editable sources from
-older project archives through its separate [recovery path](MAP_COMPILER.md#project-builds-and-exports).
+supply visibility at runtime. The editor can [recover source files](MAP_COMPILER.md#project-builds-and-exports)
+from complete, source-bearing project packages built for the current Places
+version. Recovery checks exact source names and contents, including scripts,
+mode copies and thumbnails. A compiled single-level package has no editable
+source set.
 
 ## Runtime systems
 
@@ -614,6 +617,36 @@ It resolves the links after reading all members, even when the bounded
 snapshot has already released a parsed level. Editor wiring uses the same
 destination check. Standalone validation checks only local declarations.
 The [game checks the receiving member](GAME.md#named-arrivals) before commit.
+
+### Surface finishes
+
+A [material reference](../src/engine/level/mod.rs) pairs an installed
+material ID with an optional shine coefficient. Zero is an explicit matte
+finish, one is the glossiest, and an omitted value inherits. An explicit
+material starts from that material's own finish even if the ID is the
+same as the parent. With no material override, a child can still set
+its own shine. These rules apply to side and end faces, treads and
+risers, exposed ramp edges, rails and posts, caps and arch reveals.
+The loader and editor require finite shine values in the closed range
+from zero to one. Surface materials also supply the acoustic identity
+used for room absorption and transmission.
+
+### Directed walls
+
+A level may contain [straight runs](../src/engine/level/wall_segment.rs)
+in `wall_segments` alongside rectangular `walls`. Start and end are world
+XZ points on the centreline. The frame derives a unit tangent, its
+perpendicular and half the thickness. Left and right face the corresponding
+sides when looking along the run. Reversal exchanges the left and right
+finishes and both end caps, including shine. The editor keeps axis walls
+with openings in the rectangular collection.
+
+The [surface resolver](../src/engine/level/surfaces/segment.rs) follows the
+storey, room boundaries and roof changes along the wall. Geometry and trim
+clip contact faces at joins. Mounts check the full footprint on the chosen
+side. Broad-phase bounds enclose the wall. Sweeps, sight lines, collisions
+and [navigation inputs](MAP_COMPILER.md#directed-wall-collision) retain
+its true orientation.
 
 ### Arched passage shading
 
@@ -1039,6 +1072,23 @@ Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the
 player-facing setting is owned by the game. The engine does not choose between
 them; that resolution belongs to the game's settings layer.
+
+### Prop Hunt forms
+
+[Eligibility](../src/engine/rules/prop_hunt/eligibility.rs) checks each
+placed object and the installed catalog entry. Architectural groups are
+excluded by default. For mixed categories, `placement:loose` and
+`placement:fitted` classify portable objects and fixed fittings in the
+[asset catalog](../assets/catalog.json). This decision must be identical on
+every installation with matching package dependencies. Developer pickup
+permissions and optional physics overrides cannot grant disguise access.
+
+The [form registry](../src/engine/rules/prop_hunt.rs) uses the renderer's
+visible mesh, measures the transformed vertices and anchors the lowest
+point to the supporting floor. A disguised player keeps the placement's
+rotation and scale while aiming freely. Its upright collision hull encloses
+the rotated body. Support, standing room, sight lines and route validation
+use the same measurements. The [game](GAME.md#prop-hunt) owns the round.
 
 ### Zombie Horde progression
 

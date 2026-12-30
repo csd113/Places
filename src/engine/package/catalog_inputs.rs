@@ -7,6 +7,45 @@ use serde_json::Value;
 use crate::engine::assets::{AssetCatalog, MAX_CATALOG_JSON_BYTES};
 use crate::engine::level::LevelDef;
 
+/// Provenance is shared by runtime admission, verification and build reuse.
+/// The complete tool and catalog digests describe the original build, while
+/// only the preparation code and referenced definitions determine reuse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BuildInputs {
+    pub revision: u32,
+    pub source_sha256: String,
+    pub catalog_sha256: String,
+    pub catalog_inputs: CatalogInputs,
+    pub compiler_code_sha256: String,
+    pub tool_sha256: String,
+    pub compact: bool,
+}
+
+impl BuildInputs {
+    pub(crate) const REVISION: u32 = 2;
+    pub(crate) const ENTRY: &str = "build-inputs.json";
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let inputs: Self = serde_json::from_slice(bytes)
+            .map_err(|error| format!("Invalid compiler input provenance: {error}"))?;
+        if inputs.revision != Self::REVISION || inputs.catalog_inputs.revision != 1 {
+            return Err(
+                "Unsupported compiler input provenance. Rebuild with Places Editor.".into(),
+            );
+        }
+        for (name, hash) in [
+            ("source", &inputs.source_sha256),
+            ("catalog", &inputs.catalog_sha256),
+            ("preparation code", &inputs.compiler_code_sha256),
+            ("tool", &inputs.tool_sha256),
+        ] {
+            super::manifest::validate_sha256("compiler input", name, hash)?;
+        }
+        Ok(inputs)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogInputs {
@@ -48,47 +87,14 @@ impl CatalogInputs {
         &self,
         level: &LevelDef,
         bytes: &[u8],
-        recorded_raw_sha256: &str,
     ) -> Result<Option<AssetCatalog>, String> {
         let catalog = AssetCatalog::from_json_str(catalog_text(bytes)?)?;
-        if Self::for_validated_catalog(level, bytes, &catalog)? == *self {
-            return Ok(Some(catalog));
-        }
-        // Legacy closures omitted normalized and implicit lookups. Accept
-        // a legacy match here only with the exact original catalog bytes.
-        let legacy = super::hash::sha256_hex(bytes) == recorded_raw_sha256
-            && Self::collect(level, bytes, None)? == *self;
-        Ok(legacy.then_some(catalog))
-    }
-
-    fn collect(
-        level: &LevelDef,
-        bytes: &[u8],
-        catalog: Option<&AssetCatalog>,
-    ) -> Result<Self, String> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let assets = value
-            .get("assets")
-            .and_then(Value::as_array)
-            .ok_or("Catalog has no assets array")?;
-        let trim = catalog.is_some();
-        let index: BTreeMap<&str, &Value> = assets
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(|id| (if trim { id.trim() } else { id }, entry))
-            })
-            .collect();
-        Ok(Self::collect_pending(level, catalog, |id| {
-            index.get(id).copied()
-        }))
+        Ok((Self::for_validated_catalog(level, bytes, &catalog)? == *self).then_some(catalog))
     }
 
     fn collect_pending<'a>(
         level: &LevelDef,
-        catalog: Option<&AssetCatalog>,
+        catalog: &AssetCatalog,
         lookup: impl Fn(&str) -> Option<&'a Value>,
     ) -> Self {
         let mut pending: BTreeSet<String> =
@@ -121,15 +127,11 @@ impl CatalogInputs {
                 let _model_added = pending.insert(model.into());
             }
         }
-        if catalog.is_some() {
-            pending.extend(level.sky_background_texture().map(str::to_owned));
-            if !level.elevators.is_empty() {
-                pending.extend(crate::engine::elevator::MODEL_IDS.map(str::to_owned));
-            }
-            add_mechanism_entries(level, &mut pending);
-        } else if let Some(sky) = &level.sky {
-            let _added = pending.insert(sky.texture.trim().into());
+        pending.extend(level.sky_background_texture().map(str::to_owned));
+        if !level.elevators.is_empty() {
+            pending.extend(crate::engine::elevator::MODEL_IDS.map(str::to_owned));
         }
+        add_mechanism_entries(level, &mut pending);
         pending.extend(
             level
                 .global_illuminators
@@ -143,28 +145,19 @@ impl CatalogInputs {
                 continue;
             }
             let record = lookup(id.as_str());
-            match catalog {
-                Some(parsed) => {
-                    if let Some(definition) = parsed.get(&id) {
-                        pending.extend(
-                            [
-                                &definition.texture,
-                                &definition.normal_texture,
-                                &definition.emissive_mask,
-                                &definition.uv_response_mask,
-                                &definition.baseboard,
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .cloned(),
-                        );
-                    }
-                }
-                None => {
-                    if let Some(definition) = record {
-                        pending.extend(legacy_references(definition).map(str::to_owned));
-                    }
-                }
+            if let Some(definition) = catalog.get(&id) {
+                pending.extend(
+                    [
+                        &definition.texture,
+                        &definition.normal_texture,
+                        &definition.emissive_mask,
+                        &definition.uv_response_mask,
+                        &definition.baseboard,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+                );
             }
             drop(entries.insert(id, record.cloned()));
         }
@@ -209,7 +202,7 @@ impl CatalogIndex {
     }
 
     fn collect(&self, level: &LevelDef, catalog: &AssetCatalog) -> CatalogInputs {
-        CatalogInputs::collect_pending(level, Some(catalog), |id| {
+        CatalogInputs::collect_pending(level, catalog, |id| {
             self.index
                 .get(id)
                 .and_then(|position| self.assets.get(*position))
@@ -242,16 +235,4 @@ fn catalog_text(bytes: &[u8]) -> Result<&str, String> {
         return Err("Catalog exceeds input limit".into());
     }
     std::str::from_utf8(bytes).map_err(|error| error.to_string())
-}
-
-fn legacy_references(definition: &Value) -> impl Iterator<Item = &str> {
-    [
-        "texture",
-        "normal_texture",
-        "emissive_mask",
-        "uv_response_mask",
-        "baseboard",
-    ]
-    .into_iter()
-    .filter_map(|field| definition.get(field).and_then(Value::as_str))
 }

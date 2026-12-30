@@ -229,6 +229,7 @@ fn humanoid_overlaps_mount(entities: &EntityWorld, bounds: Aabb) -> bool {
         max_y,
         max_z,
         step_up: 0.0,
+        oriented: None,
     };
     entities.ai().agents().iter().any(|agent| {
         let feet = agent.position;

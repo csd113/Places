@@ -4,6 +4,9 @@ use crate::engine::package::binary::{Reader, Writer};
 
 pub mod index;
 mod movement;
+mod oriented;
+
+pub(crate) use oriented::UprightRect;
 
 use index::CollisionIndex;
 pub(crate) use movement::{
@@ -15,6 +18,9 @@ pub(crate) use movement::{
 /// Half width of the fixed 32-unit square player hull (0.025 m/unit).
 pub const PLAYER_RADIUS: f32 = 0.4;
 pub const PLAYER_HEIGHT: f32 = 1.8;
+/// Standing eye and pitch used both by first-person controls and sight checks.
+pub const PLAYER_EYE_HEIGHT: f32 = 1.6;
+pub const MAX_PITCH: f32 = 1.4835;
 
 /// Crouched body height: exactly half the standing height.
 ///
@@ -42,7 +48,7 @@ pub const PLAYER_STEP_HEIGHT: f32 = 0.45;
 /// surface, in metres.
 pub const STEP_EPS: f32 = 1e-3;
 
-/// Axis-aligned horizontal wall bounding box in 3D space.
+/// World bounds of an upright solid. Segment walls carry their exact footprint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WallAabb {
     pub min_x: f32,
@@ -61,6 +67,8 @@ pub struct WallAabb {
     /// are already within one walkable step of the rim's top (on a ramp or a
     /// staircase arriving beside it) must pass rather than snag on it.
     pub step_up: f32,
+    /// The min/max fields are broad-phase bounds only when this is present.
+    pub(crate) oriented: Option<UprightRect>,
 }
 
 impl WallAabb {
@@ -111,6 +119,7 @@ impl WallAabb {
             min_z,
             max_z,
             step_up: 0.0,
+            oriented: None,
         }
     }
 
@@ -147,6 +156,9 @@ impl WallAabb {
     /// touches this box's footprint.
     #[must_use]
     pub fn overlaps_disc(&self, x: f32, z: f32, radius: f32) -> bool {
+        if let Some(rect) = self.oriented {
+            return rect.distance_squared(Vec2::new(x, z)) < radius * radius;
+        }
         let closest_x = x.clamp(self.min_x, self.max_x);
         let closest_z = z.clamp(self.min_z, self.max_z);
         let dx = x - closest_x;
@@ -161,6 +173,10 @@ impl WallAabb {
     /// and a player who has walked half off a prop must fall too.
     #[must_use]
     pub fn supports_center(&self, x: f32, z: f32) -> bool {
+        if let Some(rect) = self.oriented {
+            let local = rect.local(Vec2::new(x, z));
+            return (0.0..=rect.length).contains(&local.x) && local.y.abs() <= rect.half_thickness;
+        }
         x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z
     }
 
@@ -207,6 +223,7 @@ impl WallAabb {
             min_z,
             max_z,
             step_up,
+            oriented: None,
         })
     }
 }
@@ -324,33 +341,8 @@ impl DoorCollider {
     /// Exact separating-axis overlap of two upright oriented rectangles.
     #[must_use]
     pub fn overlaps_leaf(&self, other: &Self) -> bool {
-        if !self.overlaps_body_y(other.hinge_y, other.height) {
-            return false;
-        }
-        let a = glam::Vec2::new(self.dir_x, self.dir_z);
-        let b = glam::Vec2::new(other.dir_x, other.dir_z);
-        let an = glam::Vec2::new(-a.y, a.x);
-        let bn = glam::Vec2::new(-b.y, b.x);
-        let center_a = glam::Vec2::new(
-            a.x.mul_add(self.width * 0.5, self.hinge_x),
-            a.y.mul_add(self.width * 0.5, self.hinge_z),
-        );
-        let center_b = glam::Vec2::new(
-            b.x.mul_add(other.width * 0.5, other.hinge_x),
-            b.y.mul_add(other.width * 0.5, other.hinge_z),
-        );
-        let delta = glam::Vec2::new(center_b.x - center_a.x, center_b.y - center_a.y);
-        [a, an, b, bn].iter().all(|axis| {
-            delta.dot(*axis).abs()
-                < other.thickness.mul_add(
-                    bn.dot(*axis).abs(),
-                    other.width.mul_add(
-                        b.dot(*axis).abs(),
-                        self.thickness
-                            .mul_add(an.dot(*axis).abs(), self.width * a.dot(*axis).abs()),
-                    ),
-                ) * 0.5
-        })
+        self.overlaps_body_y(other.hinge_y, other.height)
+            && self.footprint().overlaps(other.footprint())
     }
 
     /// Builds the collider for a hinge pose and leaf direction.
@@ -399,22 +391,16 @@ impl DoorCollider {
 
     /// Local `(u, v)` of a world point: `u` along the leaf, `v` across it.
     #[must_use]
-    pub(crate) fn local(&self, x: f32, z: f32) -> (f32, f32) {
-        let dx = x - self.hinge_x;
-        let dz = z - self.hinge_z;
-        (
-            dx.mul_add(self.dir_x, dz * self.dir_z),
-            dx.mul_add(-self.dir_z, dz * self.dir_x),
-        )
+    pub(crate) const fn local(&self, x: f32, z: f32) -> (f32, f32) {
+        let point = self.footprint().local(Vec2::new(x, z));
+        (point.x, point.y)
     }
 
     /// World `(x, z)` of a local `(u, v)` point.
     #[must_use]
-    pub(crate) fn world(&self, u: f32, v: f32) -> (f32, f32) {
-        (
-            (-self.dir_z).mul_add(v, self.dir_x.mul_add(u, self.hinge_x)),
-            self.dir_x.mul_add(v, self.dir_z.mul_add(u, self.hinge_z)),
-        )
+    pub(crate) const fn world(&self, u: f32, v: f32) -> (f32, f32) {
+        let point = self.footprint().point(u, v);
+        (point.x, point.y)
     }
 
     /// Depenetrates a body disc from the leaf, or returns `None` when clear.
@@ -425,41 +411,9 @@ impl DoorCollider {
     /// [`WallAabb`] uses, expressed for an oriented rectangle.
     #[must_use]
     pub fn depenetrate(&self, x: f32, z: f32, radius: f32) -> Option<(f32, f32)> {
-        let half_thickness = self.thickness * 0.5;
-        let (u, v) = self.local(x, z);
-        let closest_u = u.clamp(0.0, self.width);
-        let closest_v = v.clamp(-half_thickness, half_thickness);
-        let du = u - closest_u;
-        let dv = v - closest_v;
-        let dist_sq = du.mul_add(du, dv * dv);
-        if dist_sq >= radius * radius {
-            return None;
-        }
-        if dist_sq > 1e-6 {
-            let dist = dist_sq.sqrt();
-            let normal_u = du / dist;
-            let normal_v = dv / dist;
-            let penetration = radius - dist;
-            return Some(self.world(
-                normal_u.mul_add(penetration, u),
-                normal_v.mul_add(penetration, v),
-            ));
-        }
-        // Centre inside the box: leave through the nearest face.
-        let d_start = u.abs();
-        let d_end = (self.width - u).abs();
-        let d_side = (v + half_thickness).abs();
-        let d_other = (half_thickness - v).abs();
-        let min_d = d_start.min(d_end).min(d_side).min(d_other);
-        if (min_d - d_start).abs() < 1e-5 {
-            Some(self.world(-radius, v))
-        } else if (min_d - d_end).abs() < 1e-5 {
-            Some(self.world(self.width + radius, v))
-        } else if (min_d - d_side).abs() < 1e-5 {
-            Some(self.world(u, -half_thickness - radius))
-        } else {
-            Some(self.world(u, half_thickness + radius))
-        }
+        self.footprint()
+            .depenetrate(Vec2::new(x, z), radius)
+            .map(|point| (point.x, point.y))
     }
 
     /// A world point on one face of the leaf.
@@ -476,13 +430,7 @@ impl DoorCollider {
     /// True when the leaf's footprint touches a disc (`x`, `z`, `radius`).
     #[must_use]
     pub fn overlaps_disc(&self, x: f32, z: f32, radius: f32) -> bool {
-        let half_thickness = self.thickness * 0.5;
-        let (u, v) = self.local(x, z);
-        let closest_u = u.clamp(0.0, self.width);
-        let closest_v = v.clamp(-half_thickness, half_thickness);
-        let du = u - closest_u;
-        let dv = v - closest_v;
-        du.mul_add(du, dv * dv) < radius * radius
+        self.footprint().distance_squared(Vec2::new(x, z)) < radius * radius
     }
 
     /// True when a world point lies inside the leaf.
@@ -629,10 +577,7 @@ fn resolve_collision_with_doors(
                     // the higher rim. Let it continue outward without snapping
                     // it ahead; entering a rim in the air needs real clearance.
                     let distance_squared = |point: Vec2| {
-                        let closest = Vec2::new(
-                            point.x.clamp(wall.min_x, wall.max_x),
-                            point.y.clamp(wall.min_z, wall.max_z),
-                        );
+                        let closest = wall.closest_point(point);
                         point.distance_squared(closest)
                     };
                     let departing = wall.step_up > 0.0
@@ -847,7 +792,14 @@ fn resolve_with_band(
 /// This is the single implementation of the contact rule the linear and
 /// indexed resolvers both use, so a widened candidate set can never change the
 /// resolved position.
-fn depenetrate(pos: Vec2, radius: f32, wall: &WallAabb) -> Option<Vec2> {
+pub(crate) fn depenetrate(pos: Vec2, radius: f32, wall: &WallAabb) -> Option<Vec2> {
+    if let Some(rect) = wall.oriented {
+        return rect.depenetrate(pos, radius);
+    }
+    depenetrate_axis(pos, radius, wall)
+}
+
+fn depenetrate_axis(pos: Vec2, radius: f32, wall: &WallAabb) -> Option<Vec2> {
     let closest_x = pos.x.clamp(wall.min_x, wall.max_x);
     let closest_z = pos.y.clamp(wall.min_z, wall.max_z);
     // Component-wise subtraction rather than the glam operator: the scalar

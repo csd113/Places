@@ -1,5 +1,8 @@
 //! Shared editable-input and destination guards, checked again after encoding.
 use std::fs;
+use std::io::Read as _;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::engine::package::{
@@ -11,8 +14,7 @@ use crate::engine::project::{ProjectFolder, ProjectManifest, read_bounded_file};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FileIdentity {
     canonical: PathBuf,
-    bytes: u64,
-    modified: std::time::SystemTime,
+    stamp: crate::engine::package::world::PackageFileIdentity,
     hash: String,
     #[cfg(unix)]
     device: u64,
@@ -22,18 +24,35 @@ pub(super) struct FileIdentity {
 
 pub(super) fn output_identity(path: &Path) -> Result<Option<FileIdentity>, String> {
     match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-            #[cfg(unix)]
-            use std::os::unix::fs::MetadataExt as _;
+        Ok(metadata) if metadata.is_file() => {
+            let canonical = fs::canonicalize(path).map_err(|error| error.to_string())?;
+            let ((info, hash), stamp) = super::project::with_verified_file(path, |file| {
+                let info = file.metadata().map_err(|error| error.to_string())?;
+                let hash = hash::sha256_reader(file.take(info.len().saturating_add(1)))?;
+                Ok((info, hash))
+            })?;
+            // The final name must still be an ordinary file at the original
+            // location. A new symlink to the same inode is not an output.
+            if metadata.len() != info.len()
+                || !path
+                    .symlink_metadata()
+                    .map_err(|error| error.to_string())?
+                    .is_file()
+                || fs::canonicalize(path).map_err(|error| error.to_string())? != canonical
+            {
+                return Err(format!(
+                    "{} changed during verification. External work retained.",
+                    path.display()
+                ));
+            }
             Ok(Some(FileIdentity {
-                canonical: fs::canonicalize(path).map_err(|e| e.to_string())?,
-                bytes: metadata.len(),
-                modified: metadata.modified().map_err(|e| e.to_string())?,
-                hash: hash::sha256_file(path)?,
+                canonical,
+                stamp,
+                hash,
                 #[cfg(unix)]
-                device: metadata.dev(),
+                device: info.dev(),
                 #[cfg(unix)]
-                inode: metadata.ino(),
+                inode: info.ino(),
             }))
         }
         Ok(_) => Err("Package destination must be a regular file, never a symlink".into()),
@@ -112,15 +131,19 @@ impl ProjectInputs {
             self.selected_audio
                 .validate(crate::engine::paths::assets()?)?;
         }
-        if !CapturedSources::unchanged(
+        if !self.unchanged()? {
+            return Err(input_changed());
+        }
+        super::progress::check_cancelled()
+    }
+
+    pub(super) fn unchanged(&self) -> Result<bool, String> {
+        CapturedSources::unchanged(
             &self.input,
             &self.folder,
             &self.files,
             &super::progress::check_cancelled,
-        )? {
-            return Err(input_changed());
-        }
-        super::progress::check_cancelled()
+        )
     }
 }
 
@@ -141,6 +164,9 @@ pub(super) struct Destination {
 }
 
 impl Destination {
+    const CHANGED: &str =
+        "Compiler destination changed during compilation. External work retained.";
+
     pub(super) fn new(out: &Path) -> Result<Self, String> {
         Ok(Self {
             out: out.into(),
@@ -149,14 +175,28 @@ impl Destination {
         })
     }
 
-    pub(super) fn check(&self) -> Result<(), String> {
+    fn check_digest(&self) -> Result<(), String> {
         super::progress::check_cancelled()?;
         if destination_path(&self.out)? != self.canonical
             || output_identity(&self.out)? != self.original
         {
-            return Err(
-                "Compiler destination changed during compilation; external work retained".into(),
-            );
+            return Err(Self::CHANGED.into());
+        }
+        Ok(())
+    }
+
+    // The full digest precedes the input recheck. Confirm the same file is
+    // still named (or still absent) without another archive-sized read.
+    fn check_named(&self) -> Result<(), String> {
+        let unchanged = match (&self.original, self.out.symlink_metadata()) {
+            (Some(original), Ok(info)) => {
+                info.is_file() && original.stamp.check_named(&self.out).is_ok()
+            }
+            (None, Err(error)) => error.kind() == std::io::ErrorKind::NotFound,
+            _ => false,
+        };
+        if !unchanged || destination_path(&self.out)? != self.canonical {
+            return Err(Self::CHANGED.into());
         }
         Ok(())
     }
@@ -236,15 +276,34 @@ impl Guard {
 
     pub(super) fn check_assets(&self, assets: &super::AssetInputs) -> Result<(), String> {
         assets.check()?;
-        self.check()?;
-        assets.check_reads()
+        self.destination.check_digest()?;
+        self.check_inputs()?;
+        assets.check_reads()?;
+        self.finish_check()
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
-        self.destination.check()?;
+        self.destination.check_digest()?;
+        self.check_inputs()?;
+        self.finish_check()
+    }
+
+    fn finish_check(&self) -> Result<(), String> {
+        if let Some(inputs) = self.project() {
+            inputs.folder.ensure_saved()?;
+        }
+        self.destination.check_named()?;
+        super::progress::check_cancelled()
+    }
+
+    fn check_inputs(&self) -> Result<(), String> {
         match &self.inputs {
-            Inputs::Project(inputs) => inputs.check()?,
+            Inputs::Project(inputs) => {
+                inputs.check()?;
+                self.destination.protect_project(inputs)?;
+            }
             Inputs::Standalone(path, original) => {
+                self.destination.reject_alias(path)?;
                 if output_identity(&fs::canonicalize(path).map_err(|e| e.to_string())?)?.as_ref()
                     != Some(original)
                 {
@@ -277,7 +336,6 @@ fn same_output_file(source: &Path, output: Option<&FileIdentity>) -> Result<bool
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
         let metadata = fs::metadata(source).map_err(|e| e.to_string())?;
         Ok(metadata.dev() == identity.device && metadata.ino() == identity.inode)
     }
@@ -291,20 +349,12 @@ fn same_output_file(source: &Path, output: Option<&FileIdentity>) -> Result<bool
 }
 
 pub(super) fn check_map_destination(out: &Path, id: &str, package_id: &str) -> Result<(), String> {
-    if out.exists() {
-        let (previous_id, previous_owner) = match super::inspect(out) {
-            Ok(previous) => {
-                if crate::engine::package::project::inspect(out)?.is_some() {
-                    return Err(
-                        "Build would overwrite another map/project; choose another filename".into(),
-                    );
-                }
-                (previous.id, previous.package_id)
-            }
-            Err(error) => crate::engine::package::project::previous_output(out)
-                .map_err(|previous| format!("{error} (previous map check: {previous})"))?,
-        };
-        if previous_id != id || previous_owner != package_id {
+    if out.try_exists().map_err(|error| error.to_string())? {
+        let previous = super::inspect(out)?;
+        if previous.id != id
+            || previous.package_id != package_id
+            || crate::engine::package::project::inspect(out)?.is_some()
+        {
             return Err(
                 "Build would overwrite another map/project; choose another filename".into(),
             );

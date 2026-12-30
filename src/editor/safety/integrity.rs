@@ -20,22 +20,27 @@ fn fix(
 }
 pub(super) fn corrections(
     level: &LevelDef,
-    raw: &Value,
+    expected: &Arc<Value>,
     report: &mut SafetyReport,
     cancel: &std::sync::atomic::AtomicBool,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
 ) {
-    let expected = Arc::new(raw.clone());
+    let raw = expected.as_ref();
     for issue in crate::map_compiler::geometry_check::construction::endpoints(level)
         .into_iter()
         .filter(|issue| issue.auto_repairable)
     {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if let Some(finding) = report.findings.iter_mut().find(|f| {
             f.check == issue.check
                 && f.objects.contains(&ObjectId::Wall(issue.wall))
                 && f.objects.contains(&ObjectId::Wall(issue.other))
         }) {
             finding.fix = Some(fix(
-                &expected,
+                expected,
                 "Weld / trim this endpoint",
                 issue.explanation.clone(),
                 Correction::Endpoint(issue),
@@ -56,7 +61,7 @@ pub(super) fn corrections(
                 && f.objects.contains(&ObjectId::Wall(joint.second))
         }) {
             match crate::map_compiler::geometry_check::preview_alignment(raw,joint.first,joint.second){
-                Ok(fields)=>finding.fix=Some(fix(&expected,"Align the shared wall planes","Aligns these shared wall planes and their supported trim/floor contacts. Ambiguous nearby attachments or a new geometry error refuse the correction. Apply is one undo step; reanalysis follows.".into(),Correction::Fields(fields))),
+                Ok(fields)=>finding.fix=Some(fix(expected,"Align the shared wall planes","Aligns these shared wall planes and their supported trim/floor contacts. Ambiguous nearby attachments or a new geometry error refuse the correction. Apply is one undo step; reanalysis follows.".into(),Correction::Fields(fields))),
                 Err(reason)=>{finding.risk.push_str(" Correction refused: ");finding.risk.push_str(&reason);}
             }
         }
@@ -70,18 +75,29 @@ pub(super) fn corrections(
                 .get(*index)
                 .is_some_and(|p| p.physics.is_none() && p.float.is_none() && p.span.is_none());
             if supported {
-                finding.fix=Some(fix(&expected,"Restore supported prop collision","Enables this catalog prop's fitted fixed shape when available, otherwise its ordinary solid envelope. Pose, model, materials and attachments stay fixed. This can obstruct a route: inspect the preview and Play-test it. Apply is one undo step.".into(),Correction::Collision(*index)));
+                finding.fix=Some(fix(expected,"Restore supported prop collision","Enables this catalog prop's fitted fixed shape when available, otherwise its ordinary solid envelope. Pose, model, materials and attachments stay fixed. This can obstruct a route: inspect the preview and Play-test it. Apply is one undo step.".into(),Correction::Collision(*index)));
             }
         }
     }
-    joinable(level, raw, &expected, report);
-    mounts(level, raw, &expected, report);
+    joinable(level, raw, expected, report, cancel);
+    if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        mounts(level, expected, report, cancel, catalog, assets);
+    }
 }
-fn joinable(level: &LevelDef, raw: &Value, expected: &Arc<Value>, report: &mut SafetyReport) {
+fn joinable(
+    level: &LevelDef,
+    raw: &Value,
+    expected: &Arc<Value>,
+    report: &mut SafetyReport,
+    cancel: &std::sync::atomic::AtomicBool,
+) {
     let Some(records) = raw.get("walls").and_then(Value::as_array) else {
         return;
     };
     for (first, a) in level.walls.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         for (second, b) in level.walls.iter().enumerate().skip(first.saturating_add(1)) {
             if a.axis() != b.axis()
                 || a.width <= 0.0
@@ -150,8 +166,18 @@ fn joinable(level: &LevelDef, raw: &Value, expected: &Arc<Value>, report: &mut S
         }
     }
 }
-fn mounts(level: &LevelDef, raw: &Value, expected: &Arc<Value>, report: &mut SafetyReport) {
+fn mounts(
+    level: &LevelDef,
+    expected: &Arc<Value>,
+    report: &mut SafetyReport,
+    cancel: &std::sync::atomic::AtomicBool,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+) {
     for (index, prop) in level.props.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         // Elevated/embedded scenery, physics, fitted spans, floating objects,
         // lights and water are not inferred to be misplaced floor props.
         if level
@@ -171,20 +197,15 @@ fn mounts(level: &LevelDef, raw: &Value, expected: &Arc<Value>, report: &mut Saf
         {
             continue;
         }
-        let Ok(candidate) =
-            crate::editor::document::mounting::candidate(level, raw, ObjectId::Prop(index))
-        else {
+        let Ok(y) = crate::editor::document::mounting::floor_contact(
+            level,
+            index,
+            catalog.assets(),
+            assets,
+        ) else {
             continue;
         };
-        let Some(y) = candidate
-            .get("props")
-            .and_then(|a| a.get(index))
-            .and_then(|p| p.get("y"))
-            .and_then(Value::as_f64)
-        else {
-            continue;
-        };
-        let gap = f64::from(prop.y) - y;
+        let gap = f64::from(prop.y) - f64::from(y);
         if !(0.003_f64..=0.05_f64).contains(&gap) {
             continue;
         }

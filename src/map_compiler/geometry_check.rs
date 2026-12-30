@@ -1440,6 +1440,16 @@ fn authored_colliders(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Col
             });
         }
     }
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        let Some(frame) = wall.frame() else { continue };
+        for slice in surfaces.segment_slices(wall) {
+            out.push(Collider {
+                source: format!("wall segment {index}"),
+                aabb: WallAabb::segment(frame, &slice),
+                ghost_checked: true,
+            });
+        }
+    }
     for (index, piece) in level.half_walls.iter().enumerate() {
         if let Some(boxed) = piece.solid_box(surfaces) {
             out.push(Collider {
@@ -2441,8 +2451,8 @@ impl Checker<'_> {
             return out;
         };
         for name in wall_face_names(wall.axis()) {
-            if let Some(reference) = wall.face_ref(name)
-                && let Some(material) = materials.index_of(reference.id)
+            let reference = wall.face_ref(name, self.level.defaults.wall_ref());
+            if let Some(material) = materials.index_of(reference.id)
                 && !out.contains(&material)
             {
                 out.push(material);
@@ -2702,7 +2712,7 @@ impl Checker<'_> {
         index: &SpatialHash,
     ) {
         // Exact duplicates between two authored elements.
-        let mut groups: BTreeMap<[i32; 6], Vec<usize>> = BTreeMap::new();
+        let mut groups: BTreeMap<[i32; 10], Vec<usize>> = BTreeMap::new();
         for (slot, collider) in colliders.iter().enumerate() {
             groups
                 .entry(aabb_key(&collider.aabb))
@@ -2853,28 +2863,33 @@ fn point_in_triangle(point: [f32; 3], triangle: &Tri) -> bool {
 /// retaining holes between disconnected fragments. Roof-following conservative
 /// AABBs need only one supported face, never an invented horizontal roof cap.
 fn triangle_on_face(triangle: &Tri, boxed: &WallAabb, axis: usize, sign: f32) -> bool {
-    let centre = aabb_face_centre(boxed, axis, sign);
-    let Some(plane) = centre.get(axis) else {
+    let (min, max) = boxed.local_bounds();
+    let bound = if sign < 0.0 { min } else { max };
+    let coordinates = bound.to_array();
+    let Some(&plane) = coordinates.get(axis) else {
         return false;
     };
-    if triangle.points.iter().any(|point| {
+    let points = triangle
+        .points
+        .map(|p| boxed.local_point(glam::Vec3::from_array(p)).to_array());
+    if points.iter().any(|point| {
         point
             .get(axis)
-            .is_none_or(|coordinate| (*coordinate - *plane).abs() > FACE_SAMPLE_EPS_M)
+            .is_none_or(|coordinate| (*coordinate - plane).abs() > FACE_SAMPLE_EPS_M)
     }) {
         return false;
     }
     let (low, high) = match axis {
-        0 => ([boxed.min_y, boxed.min_z], [boxed.max_y, boxed.max_z]),
-        1 => ([boxed.min_x, boxed.min_z], [boxed.max_x, boxed.max_z]),
-        _ => ([boxed.min_x, boxed.min_y], [boxed.max_x, boxed.max_y]),
+        0 => ([min.y, min.z], [max.y, max.z]),
+        1 => ([min.x, min.z], [max.x, max.z]),
+        _ => ([min.x, min.y], [max.x, max.y]),
     };
     let extent = [high[0] - low[0], high[1] - low[1]];
     let face_area = extent[0] * extent[1];
     if face_area <= 0.0 {
         return false;
     }
-    let mut overlap = project_triangle(triangle.points, axis);
+    let mut overlap = project_triangle(points, axis);
     for point in &mut overlap {
         point[0] -= low[0];
         point[1] -= low[1];
@@ -2893,14 +2908,26 @@ fn triangle_on_face(triangle: &Tri, boxed: &WallAabb, axis: usize, sign: f32) ->
 }
 
 /// Exact-box key for duplicate detection, in millimetres.
-fn aabb_key(aabb: &WallAabb) -> [i32; 6] {
+fn aabb_key(aabb: &WallAabb) -> [i32; 10] {
+    // Opposite diagonals share their broad-phase bounds. Sort the actual
+    // corners so a reversal still identifies the same physical footprint.
+    let mut corners = aabb
+        .footprint()
+        .corners()
+        .map(|p| [quantize(p.x), quantize(p.y)]);
+    corners.sort_unstable();
+    let [a, b, c, d] = corners;
     [
-        quantize(aabb.min_x),
+        a[0],
+        a[1],
+        b[0],
+        b[1],
+        c[0],
+        c[1],
+        d[0],
+        d[1],
         quantize(aabb.min_y),
-        quantize(aabb.min_z),
-        quantize(aabb.max_x),
         quantize(aabb.max_y),
-        quantize(aabb.max_z),
     ]
 }
 
@@ -2912,6 +2939,15 @@ fn aabb_close(a: &WallAabb, b: &WallAabb, tolerance: f32) -> bool {
         && (a.max_x - b.max_x).abs() <= tolerance
         && (a.max_y - b.max_y).abs() <= tolerance
         && (a.max_z - b.max_z).abs() <= tolerance
+        && match (a.oriented, b.oriented) {
+            (None, None) => true,
+            (Some(first), Some(second)) => first
+                .corners()
+                .iter()
+                .zip(second.corners())
+                .all(|(p, q)| p.abs_diff_eq(q, tolerance)),
+            _ => false,
+        }
 }
 
 /// The centre of a box, for reporting.
@@ -2926,6 +2962,17 @@ const fn aabb_centre(aabb: &WallAabb) -> [f32; 3] {
 /// The centre of one box face.
 fn aabb_face_centre(aabb: &WallAabb, axis: usize, sign: f32) -> [f32; 3] {
     let mut centre = aabb_centre(aabb);
+    if let Some(run) = aabb.oriented {
+        let point = match axis {
+            0 => run.point(if sign < 0.0 { 0.0 } else { run.length }, 0.0),
+            1 => {
+                centre[1] = if sign < 0.0 { aabb.min_y } else { aabb.max_y };
+                run.center()
+            }
+            _ => run.point(run.length * 0.5, sign * run.half_thickness),
+        };
+        return [point.x, centre[1], point.y];
+    }
     let value = match axis {
         0 => {
             if sign < 0.0 {

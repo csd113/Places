@@ -8,6 +8,7 @@ mod common;
 pub(crate) use common::canonical_props::share_canonical_props;
 pub use common::prop_vertices::PropVertices;
 pub(crate) use common::props::override_material_textures as override_prop_textures;
+pub(crate) use common::props::{PropDraw, plan_prop_draws};
 pub(crate) use common::subtract_rectangles;
 mod facade;
 pub mod font;
@@ -49,6 +50,7 @@ pub use common::{
     decal_uv_rect, decal_uv_rect_full, dequantize_unit, logical_materials, spatial_cell_grid,
     tiled_uv,
 };
+pub(crate) use facade::RuntimeInstance;
 pub use facade::{PreparedCaustics, PreparedGeometry, Renderer, RuntimeModelInfo};
 // The surface creation and ownership contract lives in `render::wgpu::surface`:
 // the raw-window-handle implementation reports the window's content view and

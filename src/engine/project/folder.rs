@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -92,6 +92,20 @@ impl ProjectFolder {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Readers outside the editor lock must never consume a partly published
+    /// set of project sources. Even a dangling symlink blocks admission.
+    pub(crate) fn ensure_saved(&self) -> Result<(), String> {
+        let marker = self.root.join(super::PENDING_EDITOR_SAVE);
+        match fs::symlink_metadata(&marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Cannot check {}: {error}", marker.display())),
+            Ok(_) => Err(format!(
+                "Save pending in {}. Wait for it to finish or reopen the project in Places Editor to recover it.",
+                self.root.display()
+            )),
+        }
     }
 
     #[must_use]
@@ -219,6 +233,16 @@ impl ProjectFolder {
     pub(crate) fn attach_scripts_from(
         &self,
         level: &mut LevelDef,
+        read_script: impl FnMut(&ProjectPath) -> Result<String, String>,
+    ) -> Result<(), String> {
+        Self::attach_manifest_scripts(&self.manifest, level, read_script)
+    }
+
+    /// Resolve a staged manifest and the selected scene with the same ordering,
+    /// deduplication and bounds as the compiler's source capture.
+    pub(crate) fn attach_manifest_scripts(
+        manifest: &ProjectManifest,
+        level: &mut LevelDef,
         mut read_script: impl FnMut(&ProjectPath) -> Result<String, String>,
     ) -> Result<(), String> {
         if !level.script_sources.is_empty() {
@@ -226,10 +250,9 @@ impl ProjectFolder {
                 "script_sources is compiler-owned; use project-local script references".into(),
             );
         }
-        let selected = self.manifest.level(Some(&level.id))?;
+        let selected = manifest.level(Some(&level.id))?;
         let mut paths = std::collections::BTreeSet::new();
-        for path in self
-            .manifest
+        for path in manifest
             .scripts
             .iter()
             .chain(&selected.scripts)
@@ -354,7 +377,8 @@ pub fn read_bounded_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             path.display()
         ));
     }
-    let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let file = crate::engine::paths::open_regular(path, crate::engine::paths::FileLinks::Follow)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     let metadata = file
         .metadata()
         .map_err(|error| format!("{}: {error}", path.display()))?;

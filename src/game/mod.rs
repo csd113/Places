@@ -13,14 +13,16 @@ pub mod gameplay_actions;
 pub mod gameplay_runtime;
 mod health;
 pub mod input;
+mod menu_background;
 mod multiplayer;
 pub mod perf_overlay;
-pub mod pickup_catalog;
+pub use crate::engine::pickup_catalog;
 pub(crate) mod pistol;
 pub mod player_colour;
 pub mod player_model;
 pub mod player_shape;
 pub mod presentation;
+mod prop_hunt;
 pub mod representation;
 mod representation_camera;
 pub mod settings;
@@ -68,12 +70,11 @@ use player_items::PlayerContacts;
 use recovery::{PlayableSpace, RecoveryDestination};
 
 pub const TWO_PI: f32 = std::f32::consts::TAU;
-pub const EYE_HEIGHT: f32 = 1.6;
+pub use crate::engine::collision::{MAX_PITCH, PLAYER_EYE_HEIGHT as EYE_HEIGHT};
 
 /// Portal proportions at 0.025 metres per Source unit.
 pub const CROUCH_EYE_HEIGHT: f32 = 28.0 * portal_movement::UNIT;
 pub const CROUCH_TRANSITION_SECONDS: f32 = portal_movement::DUCK_SECONDS;
-pub const MAX_PITCH: f32 = 1.4835;
 /// Player gravity is independent of ordinary rigid-body and water physics.
 pub const GRAVITY: f32 = portal_movement::GRAVITY;
 pub const JUMP_VELOCITY: f32 = portal_movement::JUMP_SPEED;
@@ -268,6 +269,12 @@ pub struct CollisionWorld {
     pub navigation: Option<crate::engine::nav::NavMesh>,
     /// Local authored volumes used to recognise a genuine escape from a map.
     playable_space: PlayableSpace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MovementPolicy {
+    Normal,
+    Round,
 }
 
 impl CollisionWorld {
@@ -512,6 +519,7 @@ pub struct Game {
     /// The current stance (standing or crouched).
     stance: Stance,
     player_shape: Option<player_shape::PlayerShape>,
+    prop_hunt_disguised: bool,
     form_model: Option<String>,
     /// Index into [`Game::ladders`] while attached to a ladder.
     climbing: Option<usize>,
@@ -678,6 +686,7 @@ impl Game {
             water_exit_probes: Vec::with_capacity(8),
             stance: Stance::Standing,
             player_shape: None,
+            prop_hunt_disguised: false,
             form_model: None,
             climbing: None,
             jump_latched: false,
@@ -899,6 +908,7 @@ impl Game {
         self.trigger_sweep_ready = false;
         self.noclip = None;
         self.player_shape = None;
+        self.prop_hunt_disguised = false;
         self.form_model = None;
         self.player_floor_y = spawn_pos.y - EYE_HEIGHT;
         self.player_position = spawn_pos;
@@ -1459,8 +1469,13 @@ impl Game {
         }
 
         self.configured_walk_speed = self.walk_speed(settings);
-        let trigger_origin =
-            self.update_playing_frame_checked(&frame_input, settings, motion, &mut contacts);
+        let trigger_origin = self.update_playing_frame_checked(
+            &frame_input,
+            settings,
+            motion,
+            &mut contacts,
+            MovementPolicy::Normal,
+        );
         if self.recover_out_of_map() {
             self.last_command_velocity = Vec3::ZERO;
             self.finish_pending_local_elevator_departure(false);
@@ -1579,6 +1594,7 @@ impl Game {
                 constrain: &|game| game.player_position,
                 stance_clear: &|_| true,
             },
+            MovementPolicy::Normal,
         )
     }
 
@@ -1588,6 +1604,7 @@ impl Game {
         settings: &Settings,
         motion: (f32, f32),
         contacts: &mut PlayerContacts<'_>,
+        policy: MovementPolicy,
     ) -> Vec3 {
         let delta = self.sim_delta_seconds;
         self.update_look(input, settings, motion, delta);
@@ -1597,7 +1614,9 @@ impl Game {
         self.update_interact(input);
         // Doors advance before the player moves, so this frame's movement reads
         // the leaf colliders at this frame's angles (the slab the player sees).
-        self.update_doors(delta);
+        if policy == MovementPolicy::Normal {
+            self.update_doors(delta);
+        }
         let trigger_origin = Vec3::new(
             self.player_position.x,
             self.feet_y(),
@@ -1609,7 +1628,10 @@ impl Game {
         let frame_seconds = f64::from(clamp_sim_delta(delta));
         self.movement_accumulator += frame_seconds;
         let tick = f64::from(VERTICAL_SUBSTEP);
-        let belt_per_command = self.prepare_escalator_motion(delta, tick, contacts);
+        let belt_per_command = match policy {
+            MovementPolicy::Normal => self.prepare_escalator_motion(delta, tick, contacts),
+            MovementPolicy::Round => 0.0,
+        };
         self.sim_delta_seconds = VERTICAL_SUBSTEP;
         let mut rig_sample = None;
         for _ in 0_u8..8 {
@@ -1645,6 +1667,7 @@ impl Game {
                 VERTICAL_SUBSTEP,
                 contacts.items(),
                 belt_per_command,
+                policy,
             );
             let proposed = self.movement_debug.then(|| {
                 Vec2::new(
@@ -1746,6 +1769,7 @@ impl Game {
         delta: f32,
         before_sample: Option<WaterSample>,
         on_ice: bool,
+        policy: MovementPolicy,
     ) -> f32 {
         let previous = Vec2::new(self.player_position.x, self.player_position.z);
         let in_water = self.swimming || self.water_exit.is_some();
@@ -1770,8 +1794,13 @@ impl Game {
                 !self.grounded,
                 self.surface_friction,
             );
+            if policy == MovementPolicy::Round {
+                // Acceleration only caps the forward projection. Match the host's
+                // total travel limit while turning, including on slick floors.
+                self.horizontal_velocity = self.horizontal_velocity.clamp_length_max(speed);
+            }
         }
-        let drift = if !in_water && before_sample.is_some() {
+        let drift = if policy == MovementPolicy::Normal && !in_water && before_sample.is_some() {
             {
                 let flow = self.player_fluid_velocity();
                 let immersion = self.player_immersion();
@@ -1835,6 +1864,7 @@ impl Game {
         delta: f32,
         items: Option<&ItemWorld>,
         belt_seconds: f32,
+        policy: MovementPolicy,
     ) -> bool {
         // Rim contact is recomputed for this locomotion interval.
         self.pressed_exit_support = None;
@@ -1870,7 +1900,9 @@ impl Game {
 
         // A ladder owns the frame while attached (or on the frame it attaches):
         // it resolves climb motion and the top landing itself.
-        if self.update_ladder(move_dir, jump_pressed, delta, settings) {
+        if policy == MovementPolicy::Normal
+            && self.update_ladder(move_dir, jump_pressed, delta, settings)
+        {
             self.horizontal_velocity = Vec2::ZERO;
             self.ice_airborne = false;
             return false;
@@ -1884,7 +1916,7 @@ impl Game {
             self.player_position.z,
             self.feet_y(),
         );
-        self.swimming = self.deep_water_under(before_sample);
+        self.swimming = policy == MovementPolicy::Normal && self.deep_water_under(before_sample);
         if self.swimming {
             self.climbing = None;
             self.water_velocity(input, settings, delta);
@@ -1922,9 +1954,11 @@ impl Game {
         }
         self.move_with_escalator(belt_seconds);
         let swim_origin = self.physical_player_context();
-        let _distance = self.move_on_surface(move_dir, settings, delta, before_sample, on_ice);
-        if let Some(water_resolved) =
-            self.finish_swim_command(input, settings, delta, items, swim_origin, move_dir)
+        let _distance =
+            self.move_on_surface(move_dir, settings, delta, before_sample, on_ice, policy);
+        if policy == MovementPolicy::Normal
+            && let Some(water_resolved) =
+                self.finish_swim_command(input, settings, delta, items, swim_origin, move_dir)
         {
             water_resolved
         } else {
@@ -2648,21 +2682,29 @@ impl Game {
     /// A solid top always wins when it is higher, so a player on a table walks
     /// on the table, never on the room floor beneath it.
     fn walking_support_at(&self, x: f32, z: f32, current_surface: f32) -> Option<WalkSupport> {
+        self.walking_support_for(x, z, current_surface, self.body_half())
+    }
+
+    fn walking_support_for(
+        &self,
+        x: f32,
+        z: f32,
+        current_surface: f32,
+        half: f32,
+    ) -> Option<WalkSupport> {
         let floor_ceiling = current_surface + PLAYER_STEP_HEIGHT + STEP_EPS;
         let floor = self.floor.walking_hull_support_with_belt(
             Vec2::new(x, z),
-            self.body_half() - CONTACT_EPS,
+            half - CONTACT_EPS,
             floor_ceiling,
         );
-        let ceiling_top = self.ceiling.surface_below_hull(
-            Vec2::new(x, z),
-            self.body_half() - CONTACT_EPS,
-            floor_ceiling,
-        );
+        let ceiling_top =
+            self.ceiling
+                .surface_below_hull(Vec2::new(x, z), half - CONTACT_EPS, floor_ceiling);
         let top = player_support_top(
             &self.collision_index,
             Vec2::new(x, z),
-            self.body_half() - CONTACT_EPS,
+            half - CONTACT_EPS,
             floor_ceiling,
             current_surface + CONTACT_EPS,
             &self.walls,
@@ -2959,25 +3001,21 @@ impl Game {
                 candidates.push(Vec3::new(x, origin.y, z));
             }
         }
+        let plan = Vec2::new(origin.x, origin.z);
         for wall in self.walls.iter() {
             if wall.max_y <= origin.y + CONTACT_EPS
                 || wall.min_y >= origin.y + self.body_height() - CONTACT_EPS
-                || !wall.overlaps_disc(origin.x, origin.z, self.body_half() - CONTACT_EPS)
+                || !crate::engine::collision::square_overlaps_wall(
+                    plan,
+                    self.body_half() - CONTACT_EPS,
+                    wall,
+                )
             {
                 continue;
             }
-            for x in [
-                wall.min_x - self.body_half() - CONTACT_EPS,
-                wall.max_x + self.body_half() + CONTACT_EPS,
-            ] {
-                candidates.push(Vec3::new(x, origin.y, origin.z));
-            }
-            for z in [
-                wall.min_z - self.body_half() - CONTACT_EPS,
-                wall.max_z + self.body_half() + CONTACT_EPS,
-            ] {
-                candidates.push(Vec3::new(origin.x, origin.y, z));
-            }
+            wall.square_exits(plan, self.body_half() + CONTACT_EPS, |point| {
+                candidates.push(Vec3::new(point.x, origin.y, point.y));
+            });
             candidates.push(Vec3::new(origin.x, wall.max_y + CONTACT_EPS, origin.z));
             candidates.push(Vec3::new(
                 origin.x,
@@ -3318,10 +3356,9 @@ impl Game {
                 if !wall.overlaps_disc(position.x, position.y, EXIT_PRESS_PROBE_M) {
                     return;
                 }
-                let closest_x = position.x.clamp(wall.min_x, wall.max_x);
-                let closest_z = position.y.clamp(wall.min_z, wall.max_z);
-                let dx = closest_x - position.x;
-                let dz = closest_z - position.y;
+                let closest = wall.closest_point(position);
+                let dx = closest.x - position.x;
+                let dz = closest.y - position.y;
                 let length = dx.hypot(dz);
                 // A near-tangent corner of a segmented bank is side contact.
                 // The approach cone still admits ordinary diagonal exits.
@@ -3412,7 +3449,9 @@ impl Game {
                     if vertical_clear(wall.min_y, wall.max_y) {
                         return;
                     }
-                    if let Some(next) = push_disc_out(position, self.body_half(), wall) {
+                    if let Some(next) =
+                        crate::engine::collision::depenetrate(position, self.body_half(), wall)
+                    {
                         position = next;
                         collided = true;
                     }
@@ -3898,45 +3937,4 @@ fn normalized_climb_intent(move_dir: Vec3, ladder: &Ladder) -> f32 {
     }
     let normalized = move_dir.normalize();
     ladder.climb_intent(normalized.x, normalized.z)
-}
-
-/// Pushes a body disc out of one wall box, or `None` when it does not touch.
-///
-/// The same circle-versus-box contact rule the collision resolver applies;
-/// kept beside the swim camera clearance so that pass needs no second public
-/// collision entry point. The resolver's own helper is private to its module
-/// and its step allowance is exactly what the camera clearance must ignore.
-fn push_disc_out(position: Vec2, radius: f32, wall: &WallAabb) -> Option<Vec2> {
-    let closest_x = position.x.clamp(wall.min_x, wall.max_x);
-    let closest_z = position.y.clamp(wall.min_z, wall.max_z);
-    let dx = position.x - closest_x;
-    let dz = position.y - closest_z;
-    let dist_sq = dx.mul_add(dx, dz * dz);
-    if dist_sq >= radius * radius {
-        return None;
-    }
-    if dist_sq > 1e-6 {
-        let dist = dist_sq.sqrt();
-        let penetration = radius - dist;
-        return Some(Vec2::new(
-            dx.mul_add(penetration / dist, position.x),
-            dz.mul_add(penetration / dist, position.y),
-        ));
-    }
-    // Centre inside or exactly on the box boundary: push out of the nearest
-    // face, the resolver's own fallback.
-    let d_left = (position.x - wall.min_x).abs();
-    let d_right = (wall.max_x - position.x).abs();
-    let d_near = (position.y - wall.min_z).abs();
-    let d_far = (wall.max_z - position.y).abs();
-    let min_d = d_left.min(d_right).min(d_near).min(d_far);
-    if (min_d - d_left).abs() < 1e-5 {
-        Some(Vec2::new(wall.min_x - radius, position.y))
-    } else if (min_d - d_right).abs() < 1e-5 {
-        Some(Vec2::new(wall.max_x + radius, position.y))
-    } else if (min_d - d_near).abs() < 1e-5 {
-        Some(Vec2::new(position.x, wall.min_z - radius))
-    } else {
-        Some(Vec2::new(position.x, wall.max_z + radius))
-    }
 }

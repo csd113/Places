@@ -5,8 +5,8 @@ use super::{
     RoomAmbience, RoomResponse, Vec3, WallAabb, WallAxis, build_node, visit, wall_room_area,
 };
 use crate::engine::level::{
-    CeilingProfileDef, OpeningFacet, PROP_FALLBACK_SIZE, PhysicalPatch, RoomDef, WallDef,
-    WallSlice, WaterVolumeDef, ceiling_y_for_volume, construction::TunnelDef,
+    CeilingProfileDef, OpeningFacet, PROP_FALLBACK_SIZE, PhysicalPatch, RoomDef, SegmentSlice,
+    WallDef, WallFrame, WallSlice, WaterVolumeDef, ceiling_y_for_volume, construction::TunnelDef,
 };
 
 #[derive(Clone, Copy)]
@@ -261,6 +261,53 @@ impl<'a> RoomBuilder<'a> {
         }
     }
 
+    /// Integrate the two actual side areas, including any pitch changes
+    /// inside the span. A face outside a boundary room contributes nothing.
+    pub(super) fn add_segment(
+        &mut self,
+        slice: SegmentSlice,
+        frame: WallFrame,
+        finishes: [AcousticMaterial; 2],
+        default_wall: AcousticMaterial,
+    ) {
+        let [a, b, c, d] = slice.corners(frame);
+        let areas = [(a, b), (d, c)].map(|(from, to)| {
+            if !self
+                .room
+                .contains(f32::midpoint(from.x, to.x), f32::midpoint(from.y, to.y))
+            {
+                return 0.0;
+            }
+            let height = |p: glam::Vec2| {
+                (slice.top_at(p).min(self.room.ceiling_y_at(p.x, p.y))
+                    - slice.bottom.max(self.room.floor_y))
+                .max(0.0)
+            };
+            let mut previous = from;
+            let mut area = 0.0;
+            for point in slice
+                .edge_cuts(from, to)
+                .map(|t| from.lerp(to, t))
+                .chain(std::iter::once(to))
+            {
+                area = previous
+                    .distance(point)
+                    .mul_add(f32::midpoint(height(previous), height(point)), area);
+                previous = point;
+            }
+            area
+        });
+        for (area, finish) in areas.into_iter().zip(finishes) {
+            self.surfaces.add(area, finish);
+        }
+        let [left, right] = areas;
+        if left > 0.0 && right > 0.0 {
+            self.volume = (-(left + right)).mul_add(frame.half_thickness, self.volume);
+        } else {
+            self.surfaces.add(-(left + right), default_wall);
+        }
+    }
+
     pub(super) fn add_floor(
         &mut self,
         cell: Cell,
@@ -348,8 +395,8 @@ pub(super) fn add_contents(
     }
     for arc in &level.arc_walls {
         let base = arc.base_y(surfaces);
-        let inner = material(arc.inner_ref().map_or(&level.defaults.wall, |r| r.id));
-        let outer = material(arc.outer_ref().map_or(&level.defaults.wall, |r| r.id));
+        let inner = material(arc.inner_ref(&level.defaults).id);
+        let outer = material(arc.outer_ref(&level.defaults).id);
         for [a, b] in arc.chords(surfaces) {
             let x = f32::midpoint(a.centre.0, b.centre.0);
             let z = f32::midpoint(a.centre.1, b.centre.1);

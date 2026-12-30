@@ -47,13 +47,10 @@ impl Clearance {
                 if z > room.z + room.depth {
                     break;
                 }
-                let Some(y) = surfaces.floor_y_at(x, z) else {
-                    continue;
-                };
-
+                let y = room.floor_y + surfaces.walkable_offset_in(room, x, z);
                 let p = [x, y, z];
                 if clear(p, &collision, &index, &witnesses.doors)
-                    && surfaces.ceiling_y_at(x, z) - y >= PLAYER_HEIGHT
+                    && room.ceiling_y_at(x, z) - y >= PLAYER_HEIGHT
                 {
                     witnesses.points.push(p);
                 }
@@ -62,13 +59,18 @@ impl Clearance {
                 }
             }
         }
-        // Exact spawn is a witness even between grid points.
-        if inside(room, level.spawn.x, level.spawn.z)
-            && let Some(y) = surfaces.floor_y_at(level.spawn.x, level.spawn.z)
-        {
-            let p = [level.spawn.x, y, level.spawn.z];
-            if clear(p, &collision, &index, &witnesses.doors) {
-                witnesses.points.push(p);
+        // Starts are clearance witnesses even between grid points.
+        let team_starts = level
+            .prop_hunt
+            .iter()
+            .flat_map(|mode| mode.props.iter().chain(&mode.hunters));
+        for start in std::iter::once(&level.spawn).chain(team_starts) {
+            if inside(room, start.x, start.z) {
+                let y = room.floor_y + surfaces.walkable_offset_in(room, start.x, start.z);
+                let p = [start.x, y, start.z];
+                if clear(p, &collision, &index, &witnesses.doors) {
+                    witnesses.points.push(p);
+                }
             }
         }
         Ok(witnesses)
@@ -100,23 +102,54 @@ const fn eligible(prop: &PropDef) -> bool {
     prop.physics.is_none()
         && prop.float.is_none()
         && prop.span.is_none()
+        && prop.chimney_height.is_none()
+        && !prop.shadow_only
         && prop.animated_door.is_none()
+        && prop.escalator.is_none()
+        && prop.electrical_panel.is_none()
+        && prop.tall_guest.is_none()
+        && prop.feltling.is_none()
+        && prop.horde_reward.is_none()
         && prop.components.is_empty()
+        && prop.lights.is_empty()
+        && prop.switch_group.is_none()
         && prop.light_switch.is_none()
         && prop.bindings.is_empty()
 }
 fn pose(record: &Value) -> Value {
     json!({"rotation_degrees":super::number(record,"rotation_degrees",0.0),"scale":super::number(record,"scale",1.0),"y":super::number(record,"y",0.0)})
 }
-fn write_pose(raw: &mut Value, index: usize, pose: &Value) -> Result<(), String> {
+fn try_pose(
+    doc: &Document,
+    raw: &mut Value,
+    index: usize,
+    proposed: &Value,
+    clearance: Option<&Clearance>,
+) -> Result<bool, String> {
     let object = objects::object_mut(raw, ObjectId::Prop(index))?;
-    for key in ["rotation_degrees", "scale", "y"] {
-        drop(object.insert(
-            key.into(),
-            pose.get(key).ok_or("Missing saved pose")?.clone(),
-        ));
+    let previous = clearance.map(|_| object.clone());
+    for (key, default) in [("rotation_degrees", 0.0), ("scale", 1.0), ("y", 0.0)] {
+        let current: f32 = object
+            .get(key)
+            .and_then(|value| serde::Deserialize::deserialize(value).ok())
+            .unwrap_or(default);
+        if !current
+            .total_cmp(&super::number(proposed, key, default))
+            .is_eq()
+        {
+            drop(object.insert(
+                key.into(),
+                proposed.get(key).ok_or("Missing proposed pose")?.clone(),
+            ));
+        }
     }
-    Ok(())
+    if let Some((witnesses, saved)) = clearance.zip(previous)
+        && !witnesses.accepts(&doc.validate_candidate(raw)?)
+    {
+        *objects::object_mut(raw, ObjectId::Prop(index))? = saved;
+        return Ok(false);
+    }
+    Ok(true)
 }
 fn samples(seed: u64, key: &str) -> [f32; 3] {
     let digest = Sha256::digest([seed.to_le_bytes().as_slice(), key.as_bytes()].concat());
@@ -128,21 +161,11 @@ fn samples(seed: u64, key: &str) -> [f32; 3] {
     }
     result
 }
-fn scope(doc: &Document, selected: ObjectId) -> Result<(Vec<usize>, usize), String> {
-    Ok(match selected {
+fn scope(doc: &Document, selected: ObjectId) -> Result<(Vec<usize>, usize, usize), String> {
+    let (mut indices, room) = match selected {
         ObjectId::Room(i) => (room_indices(doc, i, "props")?, i),
         ObjectId::Prop(i) => {
-            let p = doc.level().props.get(i).ok_or("Prop disappeared")?;
-            let surfaces = LevelSurfaces::new(doc.level());
-            let owner = surfaces
-                .room_at(p.x, p.z)
-                .ok_or("Prop has no supporting room")?;
-            let room = doc
-                .level()
-                .rooms
-                .iter()
-                .position(|r| std::ptr::eq(r, owner))
-                .ok_or("Prop room disappeared")?;
+            let room = super::members::prop_owner(doc, i).ok_or("Prop has no supporting room")?;
             (vec![i], room)
         }
         ObjectId::Decal(_)
@@ -150,6 +173,7 @@ fn scope(doc: &Document, selected: ObjectId) -> Result<(Vec<usize>, usize), Stri
         | ObjectId::Pillar(_)
         | ObjectId::ArcWall(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
         | ObjectId::Light(_)
@@ -161,7 +185,21 @@ fn scope(doc: &Document, selected: ObjectId) -> Result<(Vec<usize>, usize), Stri
         | ObjectId::SpawnPoint(_) => {
             return Err("Select one room or one fixed scenery prop for variation".into());
         }
-    })
+    };
+    let count = indices.len();
+    let props = array(doc.raw(), "props");
+    indices.retain(|&i| {
+        !props.get(i).is_some_and(|record| {
+            ["editor_locked", "editor_hidden"]
+                .iter()
+                .any(|key| record.get(key).and_then(Value::as_bool) == Some(true))
+        })
+    });
+    if indices.is_empty() && count > 0 {
+        return Err("Show and unlock a prop in this selection before using variation.".into());
+    }
+    let skipped = count.saturating_sub(indices.len());
+    Ok((indices, room, skipped))
 }
 
 pub(super) fn candidate(
@@ -179,7 +217,7 @@ pub(super) fn candidate(
     {
         return Err("Yaw 0..180 degrees; scale fraction 0..0.5; sinking 0..0.25 m".into());
     }
-    let (indices, room_index) = scope(doc, selected)?;
+    let (indices, room_index, mut skipped) = scope(doc, selected)?;
     if indices.len() > 128 {
         return Err("Variation scope is limited to 128 props per preview".into());
     }
@@ -187,18 +225,16 @@ pub(super) fn candidate(
     if reset {
         return Ok((
             raw,
-            format!("Restored {restored} saved poses; unrelated fields retained."),
+            format!("Restored {restored} saved poses. Skipped {skipped} locked or hidden props."),
             None,
         ));
     }
-    let baseline_level = doc.validate_candidate(&raw)?;
     let witnesses = if protect {
-        Some(Clearance::new(&baseline_level, room_index)?)
+        Some(Clearance::new(&doc.validate_candidate(&raw)?, room_index)?)
     } else {
         None
     };
     let mut varied = 0_usize;
-    let mut skipped = 0_usize;
     let mut protected = 0_usize;
     for i in indices {
         let prop = doc.level().props.get(i).ok_or("Prop disappeared")?;
@@ -207,9 +243,6 @@ pub(super) fn candidate(
             continue;
         }
         let original = array(doc.raw(), "props").get(i).ok_or("Prop disappeared")?;
-        if original.get("editor_locked").and_then(Value::as_bool) == Some(true) {
-            return Err("Unlock every affected prop before previewing this scope".into());
-        }
         let current = pose(original);
         let saved = original.get("editor_variation");
         let base = if let Some(meta) = saved {
@@ -233,13 +266,15 @@ pub(super) fn candidate(
                 str::to_owned,
             );
         let [a, b, c] = samples(seed, &key);
-        let proposed = json!({"rotation_degrees":a.mul_add(2.0,-1.0).mul_add(yaw,super::number(&base,"rotation_degrees",0.0)).rem_euclid(360.0),
+        let angle = super::number(&base, "rotation_degrees", 0.0);
+        let rotation = if yaw == 0.0 {
+            angle
+        } else {
+            a.mul_add(2.0, -1.0).mul_add(yaw, angle).rem_euclid(360.0)
+        };
+        let proposed = json!({"rotation_degrees":rotation,
             "scale":super::number(&base,"scale",1.0)*b.mul_add(2.0,-1.0).mul_add(scale,1.0),"y":c.mul_add(-sink,super::number(&base,"y",0.0))});
-        let previous = raw.clone();
-        write_pose(&mut raw, i, &proposed)?;
-        let level = doc.validate_candidate(&raw)?;
-        if witnesses.as_ref().is_some_and(|w| !w.accepts(&level)) {
-            raw = previous;
+        if !try_pose(doc, &mut raw, i, &proposed, witnesses.as_ref())? {
             protected = protected.saturating_add(1);
             continue;
         }
@@ -250,7 +285,7 @@ pub(super) fn candidate(
     Ok((
         raw,
         format!(
-            "{varied} poses; {protected} clearance refusals; {skipped} active/fitted skipped; {samples} standing samples."
+            "{varied} poses, {protected} clearance refusals, {skipped} protected or active skipped, {samples} standing samples."
         ),
         None,
     ))
@@ -300,7 +335,7 @@ pub(super) fn forget(
     doc: &Document,
     selected: ObjectId,
 ) -> Result<(Value, String, Option<ObjectId>), String> {
-    let (indices, _room) = scope(doc, selected)?;
+    let (indices, _room, skipped) = scope(doc, selected)?;
     let mut raw = doc.raw().clone();
     let mut count = 0_usize;
     for i in indices {
@@ -313,7 +348,9 @@ pub(super) fn forget(
     }
     Ok((
         raw,
-        format!("Keep current poses; forget {count} seed baselines. Next variation starts here."),
+        format!(
+            "Keep current poses and forget {count} seed baselines. Skipped {skipped} locked or hidden props."
+        ),
         None,
     ))
 }

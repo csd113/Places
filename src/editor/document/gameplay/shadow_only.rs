@@ -36,6 +36,7 @@ impl Document {
             | ObjectId::ArcWall(_)
             | ObjectId::Room(_)
             | ObjectId::Wall(_)
+            | ObjectId::WallSegment(_)
             | ObjectId::Ramp(_)
             | ObjectId::FloorRegion(_)
             | ObjectId::Light(_)

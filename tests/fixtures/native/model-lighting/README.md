@@ -13,17 +13,11 @@ These are the accepted production camera, player and animation controls for the
 They use real Lantern Hollow skeletons and kitchen models in Demo, Hallows and
 `levels/home_showcase.json`; no replacement models or synthetic lighting scene.
 
-Build current packages before captures. The compiler records its executable
-identity; keep the same compiler while preparing/verifying packages. The player
-loads the prepared external packages. See
-[desktop verification](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/VERIFICATION.md) for the complete gate.
-
-```sh
-cargo build --release --bins --features visual-diagnostics
-target/release/places-map-compiler build levels/places_demo.json --out assets/levels/places_demo.placesmap
-target/release/places-map-compiler build levels/lantern_hollow.json --out assets/levels/lantern_hollow.placesmap
-target/release/places-map-compiler build levels/home_showcase.json --out assets/levels/home_showcase.placesmap
-```
+Historical replays require matching executables, sources and assets. See the
+[original desktop verification](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/VERIFICATION.md)
+for that setup. For current editor projects use
+[`places-editor compile`](../../../../docs/MAP_COMPILER.md#command-line-contract)
+and the [maintained collection](../../../../maps/levels/README.md).
 
 The capture tool refuses to overwrite existing images. Sequence capture paths
 start at `target/verification/model-lighting-replay/`; copy a sequence and change

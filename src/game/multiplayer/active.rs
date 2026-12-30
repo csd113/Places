@@ -4,6 +4,7 @@ use super::super::horde::{Intent as HordeIntent, Scene};
 use super::super::play::{
     ChatText, LinkWait, PeerPose, PeerVisit, Pose, RegroupGrant, Visit, VisitLinks,
 };
+use super::super::prop_hunt;
 use super::super::protocol::Invitation;
 use super::super::scene::{LevelScene, SceneUpdate};
 use super::super::shared_world::{Aim, Intent, WorldPacket};
@@ -251,7 +252,21 @@ const fn deferred_is_horde(event: &PlayMessage) -> bool {
 }
 
 const fn deferred_is_replaceable(event: &PlayMessage) -> bool {
-    deferred_pose_is_replaceable(event) || deferred_is_scene(event) || deferred_is_horde(event)
+    deferred_pose_is_replaceable(event)
+        || deferred_is_scene(event)
+        || deferred_is_horde(event)
+        || deferred_is_hunt(event)
+}
+
+const fn deferred_is_hunt(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::Hunt {
+            epoch: _,
+            host_epoch: _,
+            scene: _
+        }
+    )
 }
 
 const fn deferred_is_visit_update(event: &PlayMessage) -> bool {
@@ -265,6 +280,7 @@ const fn deferred_is_visit_update(event: &PlayMessage) -> bool {
         }
     ) || deferred_is_scene(event)
         || deferred_is_horde(event)
+        || deferred_is_hunt(event)
 }
 
 const fn deferred_is_epoch_update(event: &PlayMessage) -> bool {
@@ -278,6 +294,9 @@ const fn deferred_is_epoch_update(event: &PlayMessage) -> bool {
         } | PlayMessage::HordeIntent {
             epoch: _,
             intent: _
+        } | PlayMessage::HuntUse {
+            epoch: _,
+            intent: _
         }
     )
 }
@@ -286,6 +305,7 @@ const fn deferred_coalesces(queued: &PlayMessage, new: &PlayMessage) -> bool {
     (deferred_pose_is_replaceable(queued) && deferred_pose_is_replaceable(new))
         || (deferred_is_scene(queued) && deferred_is_scene(new))
         || (deferred_is_horde(queued) && deferred_is_horde(new))
+        || (deferred_is_hunt(queued) && deferred_is_hunt(new))
 }
 
 fn push_deferred(deferred: &mut DeferredPeerTravel, event: PlayMessage) -> Result<(), String> {
@@ -390,6 +410,10 @@ struct ActiveGame<'a> {
     horde_frames: Rate,
     horde_intents: Rate,
     last_horde_intent: u64,
+    hunt_frames: Rate,
+    hunt_uses: Rate,
+    last_hunt_use: u64,
+    last_hunt_scene: u64,
     local_links: Option<VisitLinks>,
     peer_links: Option<VisitLinks>,
     local_link_error: Option<(String, u32, String)>,
@@ -421,6 +445,10 @@ impl ActiveGame<'_> {
             horde_frames: Rate::new(24),
             horde_intents: Rate::new(32),
             last_horde_intent: 0,
+            hunt_frames: Rate::new(40),
+            hunt_uses: Rate::new(16),
+            last_hunt_use: 0,
+            last_hunt_scene: 0,
             local_links: None,
             peer_links: None,
             local_link_error: None,
@@ -640,6 +668,28 @@ impl ActiveGame<'_> {
             host_epoch: _,
             scene,
         }) = worker
+            .hunt_scenes
+            .outgoing
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            && self.role == Role::Host
+            && self.peer.epoch() == epoch
+            && self.peer.settled() == Some(&member)
+            && self.local.settled() == Some(&member)
+        {
+            connection.queue_play(PlayMessage::Hunt {
+                epoch,
+                host_epoch: self.local.epoch(),
+                scene,
+            })?;
+        }
+        if let Some(SceneUpdate {
+            member,
+            epoch,
+            host_epoch: _,
+            scene,
+        }) = worker
             .horde_scenes
             .outgoing
             .lock()
@@ -741,6 +791,7 @@ impl ActiveGame<'_> {
             .check_named_file(&self.package.entry.path)?;
         worker.level_scenes.clear();
         worker.horde_scenes.clear();
+        worker.hunt_scenes.clear();
         if regroup {
             self.accept_regroup(&member)?;
         }
@@ -752,6 +803,26 @@ impl ActiveGame<'_> {
         self.local_link_error = None;
         connection.discard_replaceable_updates();
         connection.queue_play(PlayMessage::Travel { member, regroup })
+    }
+
+    // Queue the exact use-edge pose immediately before the reliable intent.
+    // The transport promotes this sample out of its replaceable slot.
+    fn send_hunt_pose(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+        pose: Pose,
+        reset: u64,
+    ) -> Result<(), String> {
+        worker.poses.clear_local();
+        self.last_pose = Instant::now();
+        let stamp = self.wave_clock.issue_pose(reset, self.last_pose);
+        connection.queue_play(PlayMessage::Pose {
+            pose,
+            stamp,
+            reset,
+            wave: None,
+        })
     }
 
     fn send_command(
@@ -793,6 +864,21 @@ impl ActiveGame<'_> {
                     },
                 }
             }
+            Command::HuntUse {
+                member,
+                intent,
+                pose,
+            } if self.role == Role::Guest
+                && self.local.settled() == Some(&member)
+                && self.peer.settled() == Some(&member)
+                && pose.valid() =>
+            {
+                self.send_hunt_pose(worker, connection, pose, intent.token.get())?;
+                PlayMessage::HuntUse {
+                    epoch: self.local.epoch(),
+                    intent,
+                }
+            }
             Command::HordeIntent { member, intent }
                 if self.role == Role::Guest
                     && self.local.settled() == Some(&member)
@@ -819,6 +905,11 @@ impl ActiveGame<'_> {
             | Command::Ready
             | Command::Regroup
             | Command::DeclineRegroup
+            | Command::HuntUse {
+                member: _,
+                intent: _,
+                pose: _,
+            }
             | Command::WorldIntent {
                 member: _,
                 intent: _,
@@ -953,6 +1044,14 @@ impl ActiveGame<'_> {
                 self.receive_scene(worker, epoch, host_epoch, scene)?;
             }
             PlayMessage::Horde { epoch, scene } => self.receive_horde(worker, epoch, scene)?,
+            PlayMessage::Hunt {
+                epoch,
+                host_epoch,
+                scene,
+            } => self.receive_hunt(worker, epoch, host_epoch, scene)?,
+            PlayMessage::HuntUse { epoch, intent } => {
+                self.receive_hunt_use(worker, epoch, intent)?;
+            }
             PlayMessage::HordeIntent { epoch, intent } => {
                 self.receive_horde_intent(worker, epoch, intent)?;
             }
@@ -1011,6 +1110,7 @@ impl ActiveGame<'_> {
     ) -> Result<(), String> {
         worker.level_scenes.clear();
         worker.horde_scenes.clear();
+        worker.hunt_scenes.clear();
         if regroup {
             if self.role != Role::Host {
                 return Err("The guest cannot approve regrouping".into());
@@ -1198,6 +1298,75 @@ impl ActiveGame<'_> {
                 host_epoch,
                 scene,
             });
+        }
+        Ok(())
+    }
+
+    fn receive_hunt(
+        &mut self,
+        worker: &Worker,
+        epoch: u32,
+        host_epoch: u32,
+        scene: Box<prop_hunt::Snapshot>,
+    ) -> Result<(), String> {
+        if self.role != Role::Guest
+            || epoch > self.local.epoch()
+            || host_epoch > self.peer.epoch()
+            || !scene.valid()
+        {
+            return Err("Invalid Prop Hunt state".into());
+        }
+        self.hunt_frames.accept()?;
+        if epoch == self.local.epoch()
+            && host_epoch == self.peer.epoch()
+            && let Some(member) = self.local.settled()
+            && self.peer.settled() == Some(member)
+            && scene.serial > self.last_hunt_scene
+        {
+            self.last_hunt_scene = scene.serial;
+            let mut slot = worker
+                .hunt_scenes
+                .incoming
+                .lock()
+                .map_err(|e| e.to_string())?;
+            *slot = Some(SceneUpdate {
+                member: member.into(),
+                epoch,
+                host_epoch,
+                scene,
+            });
+        }
+        Ok(())
+    }
+
+    fn receive_hunt_use(
+        &mut self,
+        worker: &Worker,
+        epoch: u32,
+        intent: prop_hunt::Intent,
+    ) -> Result<(), String> {
+        if self.role != Role::Host || epoch > self.peer.epoch() {
+            return Err("Invalid Prop Hunt action".into());
+        }
+        self.hunt_uses.accept()?;
+        if epoch == self.peer.epoch()
+            && intent.sequence.get() > self.last_hunt_use
+            && let Some(member) = self.peer.settled()
+            && self.local.settled() == Some(member)
+        {
+            self.last_hunt_use = intent.sequence.get();
+            if let Some(pose) = worker.poses.peer(member)
+                && pose.actor.visit == epoch
+                && pose.actor.reset == intent.token.get()
+                && pose.received.elapsed() < Duration::from_millis(750)
+            {
+                worker.emit(SessionEvent::HuntUse {
+                    member: member.into(),
+                    epoch,
+                    intent,
+                    pose,
+                })?;
+            }
         }
         Ok(())
     }

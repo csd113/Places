@@ -244,6 +244,14 @@ impl FrameLoop<'_> {
             return;
         }
         match event {
+            SessionEvent::HuntUse {
+                member,
+                epoch,
+                intent,
+                pose,
+            } => {
+                self.receive_prop_hunt_use(&member, epoch, intent, &pose);
+            }
             SessionEvent::Ended(result) => self.local_session_ended(role, false, result),
             SessionEvent::Consent(offer) => {
                 if let Some(join) = &mut self.multiplayer.join {
@@ -266,24 +274,20 @@ impl FrameLoop<'_> {
                 self.load_join_package(*package);
             }
             SessionEvent::Connected(peer) => {
-                self.retire_player_wave();
-                let name = peer.name.clone();
                 self.multiplayer.presence.peer = Some(peer);
-                if let Some(join) = &mut self.multiplayer.join {
-                    join.phase = JoinPhase::AwaitingWorld;
-                    join.world_deadline = Instant::now().checked_add(INITIAL_WORLD_TIMEOUT);
-                }
-                if role == Role::Host {
-                    self.multiplayer.lifecycle = LanLifecycle::Hosting(name);
-                    logging::info("[multiplayer] local guest joined");
-                    self.trace_world("multiplayer_connected");
-                }
+                self.local_link_ready(role);
             }
             SessionEvent::Chat(text) => {
+                if self.prop_hunt_active() {
+                    return;
+                }
                 self.multiplayer.presence.chat_received(&text);
                 self.trace_world("multiplayer_chat_received");
             }
             SessionEvent::Regroup(member) => {
+                if self.prop_hunt_active() {
+                    return;
+                }
                 self.apply_local_regroup(member.as_deref());
             }
             SessionEvent::WorldIntent {
@@ -303,22 +307,16 @@ impl FrameLoop<'_> {
             SessionEvent::WorldEntered { member, epoch } => {
                 self.shared_member_entered(member, epoch);
             }
-            SessionEvent::WorldDeparted { member, epoch } => match role {
-                Role::Host => self.shared_departed_guest_visit(&member, epoch),
-                Role::Guest => {
-                    let previous_visits_cleared = self.clear_remote_scene_visit(&member, epoch);
-                    if previous_visits_cleared || self.multiplayer.remote_scene.is_none() {
-                        self.game.release_replica_lifts();
-                    }
-                    self.clear_local_horde_replica();
-                    self.multiplayer.horde_actions.clear();
-                }
-            },
+            SessionEvent::WorldDeparted { member, epoch } => {
+                self.local_link_departed(role, &member, epoch);
+            }
             SessionEvent::HordeIntent {
                 member,
                 epoch,
                 intent,
-            } if self.multiplayer.world.guest_epoch() == Some(epoch) => {
+            } if self.game.entities().has_horde()
+                && self.multiplayer.world.guest_epoch() == Some(epoch) =>
+            {
                 self.multiplayer
                     .horde_actions
                     .push_back((member, epoch, intent));
@@ -333,6 +331,35 @@ impl FrameLoop<'_> {
                 epoch: _,
                 intent: _,
             } => {}
+        }
+    }
+
+    fn local_link_ready(&mut self, role: Role) {
+        self.retire_player_wave();
+        if let Some(join) = &mut self.multiplayer.join {
+            join.phase = JoinPhase::AwaitingWorld;
+            join.world_deadline = Instant::now().checked_add(INITIAL_WORLD_TIMEOUT);
+        }
+        if role == Role::Host
+            && let Some(peer) = &self.multiplayer.presence.peer
+        {
+            self.multiplayer.lifecycle = LanLifecycle::Hosting(peer.name.clone());
+            logging::info("[multiplayer] local guest joined");
+            self.trace_world("multiplayer_connected");
+        }
+    }
+
+    fn local_link_departed(&mut self, role: Role, member: &str, epoch: u32) {
+        match role {
+            Role::Host => self.shared_departed_guest_visit(member, epoch),
+            Role::Guest => {
+                let previous_visits_cleared = self.clear_remote_scene_visit(member, epoch);
+                if previous_visits_cleared || self.multiplayer.remote_scene.is_none() {
+                    self.game.release_replica_lifts();
+                }
+                self.clear_local_horde_replica();
+                self.multiplayer.horde_actions.clear();
+            }
         }
     }
 
@@ -464,7 +491,10 @@ impl FrameLoop<'_> {
     fn shared_link_closed(&mut self, role: Role) {
         match role {
             Role::Host => self.shared_departed_guest(),
-            Role::Guest => self.clear_shared_guest_world(),
+            Role::Guest => {
+                self.prop_hunt_reset();
+                self.clear_shared_guest_world();
+            }
         }
     }
 
@@ -483,6 +513,7 @@ impl FrameLoop<'_> {
         if !self.multiplayer.join_waiting_for_world()
             || !self.multiplayer.world.guest_can_play()
             || !horde_ready
+            || (self.prop_hunt_active() && self.multiplayer.hunt.received.is_none())
             || (!horde && !self.initial_scene_ready())
         {
             return;

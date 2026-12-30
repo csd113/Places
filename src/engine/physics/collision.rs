@@ -346,6 +346,31 @@ pub(super) fn install_guardrails(world: &mut PhysicsWorld, rails: &[RailGeometry
     }
 }
 
+/// The solver and replicated pickup sweep use the same exact scenery pose.
+pub(super) fn wall_shape(wall: &WallAabb) -> (Vec3, Pose) {
+    let mid_y = f32::midpoint(wall.min_y, wall.max_y);
+    let half_height = (wall.max_y - wall.min_y) * 0.5;
+    if let Some(rect) = wall.oriented {
+        let center = rect.center();
+        let turn = Quat::from_rotation_y(-rect.tangent.y.atan2(rect.tangent.x));
+        return (
+            Vec3::new(rect.length * 0.5, half_height, rect.half_thickness),
+            pose(Vec3::new(center.x, mid_y, center.y), turn),
+        );
+    }
+    let half = Vec3::new(
+        (wall.max_x - wall.min_x) * 0.5,
+        half_height,
+        (wall.max_z - wall.min_z) * 0.5,
+    );
+    let center = Vec3::new(
+        f32::midpoint(wall.min_x, wall.max_x),
+        mid_y,
+        f32::midpoint(wall.min_z, wall.max_z),
+    );
+    (half, pose(center, Quat::IDENTITY))
+}
+
 pub(super) fn install_static(
     world: &mut PhysicsWorld,
     walls: &[WallAabb],
@@ -355,23 +380,13 @@ pub(super) fn install_static(
 ) -> FloorContactHooks {
     let mut floor_contacts = FloorContactHooks::default();
     for wall in walls {
-        let size = Vec3::new(
-            wall.max_x - wall.min_x,
-            wall.max_y - wall.min_y,
-            wall.max_z - wall.min_z,
-        );
-        if size.min_element() <= 0.0 || !size.is_finite() {
+        let (half, position) = wall_shape(wall);
+        if half.min_element() <= 0.0 || !half.is_finite() {
             continue;
         }
-        let center = Vec3::new(
-            f32::midpoint(wall.min_x, wall.max_x),
-            f32::midpoint(wall.min_y, wall.max_y),
-            f32::midpoint(wall.min_z, wall.max_z),
-        );
-        let half = scaled(size, 0.5);
         let handle = world.insert_collider(
             ColliderBuilder::cuboid(half.x, half.y, half.z)
-                .translation(vector(center))
+                .position(position)
                 .friction(0.7)
                 .restitution(0.02),
             None,

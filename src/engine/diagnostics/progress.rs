@@ -4,11 +4,15 @@
 //! Presentation, signal handling and application completion policy belong to
 //! that observer; the engine has no dependency on a compiler or native UI.
 
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
-static ACTIVE: Mutex<Option<Arc<dyn Reporter>>> = Mutex::new(None);
-static ENABLED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<dyn Reporter>>> = const { RefCell::new(None) };
+}
 
 /// A front end's adapter for preparation feedback and cancellation.
 pub(crate) trait Reporter: Send + Sync {
@@ -16,39 +20,50 @@ pub(crate) trait Reporter: Send + Sync {
     fn start_work(&self, label: &str, total: usize, unit: &'static str) -> Option<Arc<Counter>>;
     fn refresh(&self);
     fn cancellation_flag(&self) -> Arc<AtomicBool>;
+    fn worker_limit(&self) -> Option<usize> {
+        None
+    }
     /// A checkpoint is returning a cancellation error to its caller.
     fn cancellation_observed(&self) {}
+    /// A failed or cancelled operation had to leave temporary work behind.
+    fn cleanup_incomplete(&self) {}
 }
 
-/// Keeps one observer installed until its front end stops the session.
-pub(crate) struct Subscription;
+/// A binding belongs to its current thread. Workers inherit only the observer,
+/// never a guard capable of clearing their parent's binding.
+pub(crate) struct Subscription(PhantomData<Rc<()>>);
 
-/// Installs the sole active preparation observer.
+/// Installs a job's observer on its worker, isolated from other jobs.
 pub(crate) fn subscribe(reporter: Arc<dyn Reporter>) -> Result<Subscription, String> {
-    let mut active = ACTIVE.lock().map_err(|error| error.to_string())?;
-    if active.is_some() {
-        return Err("a preparation progress observer is already active".into());
-    }
-    *active = Some(reporter);
-    drop(active);
-    ENABLED.store(true, Ordering::Relaxed);
-    Ok(Subscription)
+    CURRENT.with_borrow_mut(|current| {
+        if current.is_some() {
+            return Err("a preparation observer is already bound to this worker".into());
+        }
+        *current = Some(reporter);
+        Ok(Subscription(PhantomData))
+    })
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        if let Ok(mut active) = ACTIVE.lock() {
-            ENABLED.store(false, Ordering::Relaxed);
-            *active = None;
-        }
+        drop(CURRENT.take());
     }
 }
 
-fn active() -> Option<Arc<dyn Reporter>> {
-    if !ENABLED.load(Ordering::Relaxed) {
-        return None;
+pub(crate) fn active() -> Option<Arc<dyn Reporter>> {
+    CURRENT.with_borrow(Clone::clone)
+}
+
+pub(crate) fn cancellation_observed() {
+    if let Some(reporter) = active() {
+        reporter.cancellation_observed();
     }
-    ACTIVE.lock().ok()?.as_ref().map(Arc::clone)
+}
+
+pub(crate) fn cleanup_incomplete() {
+    if let Some(reporter) = active() {
+        reporter.cleanup_incomplete();
+    }
 }
 
 pub(crate) fn cancellation_flag() -> Arc<AtomicBool> {

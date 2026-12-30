@@ -1,7 +1,5 @@
 //! Map-local mode snapshots are published before level sources, never linked to presets.
-use super::{Document, persistence};
-use std::io;
-use std::path::{Path, PathBuf};
+use super::Document;
 
 /// Check only the small rules value, without cloning/deserializing the saved
 /// geometry again during every source conflict preflight.
@@ -36,7 +34,7 @@ pub(super) fn verify_saved_copy(
 }
 use crate::engine::{
     game_mode::{GameMode, ModeInfo},
-    level::{LevelDef, zombie_horde},
+    level::zombie_horde,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +53,11 @@ impl Document {
         ] {
             drop(object.insert(key.into(), value.map_err(|error| error.to_string())?));
         }
+        // Starts are level-local. Switching away parks them here, and a
+        // copied preset never imports another map's team positions.
+        if mode.mode.prop_hunt.is_some() && self.level().prop_hunt.is_none() {
+            drop(object.insert("prop_hunt".into(), json!({})));
+        }
         if zombie_horde::enabled(self.level()) && mode.mode.zombie_horde.is_none() {
             clear_horde_rewards(&mut raw);
         }
@@ -66,6 +69,9 @@ impl Document {
         &mut self,
         enabled: bool,
     ) -> Result<(), String> {
+        if enabled && crate::engine::game_mode::prop_hunt_enabled(self.level()) {
+            return Err("Disable Prop Hunt in Game Modes before enabling Zombie Horde.".into());
+        }
         if zombie_horde::enabled(self.level()) == enabled {
             return Ok(());
         }
@@ -114,36 +120,5 @@ fn clear_horde_rewards(raw: &mut Value) {
         .filter_map(Value::as_object_mut)
     {
         drop(prop.remove("horde_reward"));
-    }
-}
-
-/// Returns the path only if this call published a new copy.
-pub(super) fn publish_copy(root: &Path, level: &LevelDef) -> Result<Option<PathBuf>, String> {
-    if level.game_mode.is_none() {
-        return Ok(None);
-    }
-    let mode = GameMode::from_level(level);
-    let directory = root.join("game_modes");
-    super::super::game_modes::safe_directory(&directory)?;
-    let path = root.join(mode.project_path()?.as_str());
-    match path.symlink_metadata() {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err("Game mode copies must not be symlinks".into());
-            }
-            mode.verify_copy(&crate::engine::project::read_bounded_file(
-                &path,
-                crate::engine::game_mode::MAX_MODE_BYTES,
-            )?)?;
-            Ok(None)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            persistence::atomic_create(&path, &mode.bytes()?)?;
-            Ok(Some(path))
-        }
-        Err(error) => Err(format!(
-            "Could not inspect game mode copy {}: {error}",
-            path.display()
-        )),
     }
 }

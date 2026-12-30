@@ -212,6 +212,7 @@ impl LevelPixels {
             project_map_name: opened.project_map_name,
             package_identity: Some(world::manifest_identity(&opened.manifest)?),
             catalog: self.catalog,
+            prop_hunt: None,
             level: opened.level,
             materials: self.materials,
             light_sheets: self.light_sheets,
@@ -918,7 +919,7 @@ impl LevelManager {
             if extension == "json" || extension == "zip" {
                 return Err(format!(
                     "{} is an authoring source. Compile it first with \
-                     `places-map-compiler build {}` and import the resulting .placesmap",
+                     `places-editor compile build {}` and import the resulting .placesmap",
                     source_path.display(),
                     source_path.display()
                 ));
@@ -1178,7 +1179,7 @@ impl LevelManager {
                         format!("import-source:{}", path.display()),
                         format!(
                             "[levels] {} is an authoring source; compile it with \
-                             `places-map-compiler build {}` and import the .placesmap",
+                             `places-editor compile build {}` and import the .placesmap",
                             path.display(),
                             path.display()
                         ),

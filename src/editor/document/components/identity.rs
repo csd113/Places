@@ -3,7 +3,34 @@
 use super::super::{Document, ObjectId, objects};
 use serde_json::Value;
 
+pub(super) mod slots;
+
+const OWNERS: [&str; 10] = [
+    "props",
+    "doors",
+    "ceiling_lights",
+    "sound_emitters",
+    "volumes",
+    "timers",
+    "logic_nodes",
+    "effects",
+    "spawn_templates",
+    "spawn_points",
+];
+
 impl Document {
+    pub(super) fn component_identity(&self, id: ObjectId) -> Option<String> {
+        if let Some(name) = crate::engine::level::authored_instance_id(
+            self.component_object(id)?.get("id").and_then(Value::as_str),
+        ) {
+            return Some(name.to_string());
+        }
+        if let ObjectId::Prop(index) = id {
+            return self.level().prop_instance_ids().into_iter().nth(index);
+        }
+        self.reference_identity(id)
+    }
+
     pub(crate) fn rename_instance(&mut self, id: ObjectId, identity: &str) -> Result<(), String> {
         if !matches!(
             id,
@@ -22,16 +49,9 @@ impl Document {
         {
             return Err("Identity requires 1..96 letters, digits, colon, dot, underscore or hyphen, with no leading colon".into());
         }
-        let resolved = self.reference_identity(id);
-        let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
-        super::super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
-        let object = objects::object_mut(&mut raw, id)?;
-        let previous = resolved
-            .as_deref()
-            .or_else(|| object.get("id").and_then(Value::as_str))
-            .ok_or("Instance has no runtime identity")?
-            .to_string();
+        let previous = self
+            .component_identity(id)
+            .ok_or("Instance has no runtime identity")?;
         if previous == identity {
             return Ok(());
         }
@@ -40,46 +60,68 @@ impl Document {
         if !self.script_paths().is_empty() {
             return Err("This map has Luau modules. Keep its stable identity, or update scripted references explicitly before renaming.".into());
         }
-        drop(object.insert("id".into(), identity.into()));
-        for collection in [
-            "props",
-            "doors",
-            "ceiling_lights",
-            "sound_emitters",
-            "volumes",
-            "timers",
-            "logic_nodes",
-            "sequences",
-            "spawn_templates",
-        ] {
+        let mut raw = self.raw().clone();
+        objects::pin_referenced_id(&mut raw, self.level(), &previous)?;
+        drop(objects::object_mut(&mut raw, id)?.insert("id".into(), identity.into()));
+        Self::retarget_instance(&mut raw, id, &previous, identity);
+        self.accept_rename(id, raw)
+    }
+
+    pub(in crate::editor) fn retarget_instance(
+        raw: &mut Value,
+        owner: ObjectId,
+        previous: &str,
+        identity: &str,
+    ) {
+        if matches!(owner, ObjectId::Prop(_)) {
+            for route in raw
+                .get_mut("routes")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = route.get_mut("id")
+                    && same(id, previous)
+                {
+                    *id = identity.into();
+                }
+            }
+        }
+        if let Some(encounter) = raw.get_mut("encounter").and_then(Value::as_object_mut) {
+            let key = if matches!(owner, ObjectId::SpawnPoint(_)) {
+                "companion_point"
+            } else {
+                "control"
+            };
+            if encounter.get(key).and_then(Value::as_str) == Some(previous) {
+                drop(encounter.insert(key.into(), identity.into()));
+            }
+        }
+        for collection in OWNERS.into_iter().chain(["sequences"]) {
             for record in raw
                 .get_mut(collection)
                 .and_then(Value::as_array_mut)
                 .into_iter()
                 .flatten()
             {
-                for component in record
-                    .get_mut("components")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
-                    if component.get("component").and_then(Value::as_str) == Some("carry")
-                        && component.get("item").and_then(Value::as_str) == Some(&previous)
-                        && let Some(contract) = component.as_object_mut()
-                    {
-                        drop(contract.insert("item".into(), identity.into()));
-                    }
+                if let Some(prey) = record.pointer_mut("/tall_guest/prey_targets") {
+                    replace_list(prey, previous, identity);
                 }
-                for key in ["bindings", "steps", "filter"] {
+                for key in [
+                    "components",
+                    "bindings",
+                    "steps",
+                    "filter",
+                    "editor_trigger_policy",
+                ] {
                     if let Some(value) = record.get_mut(key) {
-                        replace_references(value, &previous, identity);
+                        replace_references(value, previous, identity);
                     }
                 }
             }
         }
-        self.accept_edit(raw)
     }
+
     pub(super) fn rename_state(
         &mut self,
         id: ObjectId,
@@ -87,13 +129,8 @@ impl Document {
         name: &str,
     ) -> Result<(), String> {
         let mut raw = self.raw().clone();
-        let owner = super::super::objects::object_mut(&mut raw, id)?
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("State owner needs a stable identity")?
-            .to_string();
         let state = super::values::record_mut(
-            super::super::objects::object_mut(&mut raw, id)?,
+            super::capability_object_mut(&mut raw, id)?,
             super::Target::State(index),
         )?;
         let previous = state
@@ -108,83 +145,79 @@ impl Document {
             return Err("This map has Luau modules. Keep declared state names stable, or update scripted references explicitly before renaming.".into());
         }
         drop(state.insert("name".into(), name.into()));
-        rename_state_references(&mut raw, &owner, &previous, name, false);
+        self.retarget_component_slot(&mut raw, id, slots::Slot::State, &previous, name)?;
         self.accept_edit(raw)
     }
 }
 
-fn replace_references(root: &mut Value, previous: &str, identity: &str) {
-    match root {
-        Value::Object(object) => {
-            if object.get("action").and_then(Value::as_str) == Some("health")
-                && let Some(target) = object.get_mut("target").and_then(Value::as_object_mut)
-                && target.get("kind").and_then(Value::as_str) == Some("entity")
-                && target.get("id").and_then(Value::as_str) == Some(previous)
-            {
-                drop(target.insert("id".into(), identity.into()));
-            }
-            for (key, value) in object {
-                if matches!(key.as_str(), "target" | "instance" | "point")
-                    && value.as_str() == Some(previous)
-                {
-                    *value = identity.into();
-                } else {
-                    replace_references(value, previous, identity);
-                }
-            }
+fn same(value: &Value, expected: &str) -> bool {
+    value.as_str().is_some_and(|name| name.trim() == expected)
+}
+
+fn replace_list(list: &mut Value, previous: &str, identity: &str) {
+    for entry in list.as_array_mut().into_iter().flatten() {
+        if same(entry, previous) {
+            *entry = identity.into();
         }
-        Value::Array(values) => {
-            for value in values {
-                replace_references(value, previous, identity);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }
 
-fn rename_state_references(value: &mut Value, owner: &str, previous: &str, name: &str, owns: bool) {
-    match value {
-        Value::Object(record) => {
-            let current_owner = record
-                .get("id")
-                .and_then(Value::as_str)
-                .map_or(owns, |id| id == owner);
-            let targeted = record
-                .get("target")
-                .and_then(Value::as_str)
-                .map_or(current_owner, |target| target == owner);
-            if targeted
-                && (record.get("action").and_then(Value::as_str) == Some("set_state")
-                    || record.get("check").and_then(Value::as_str) == Some("state"))
-                && record.get("name").and_then(Value::as_str) == Some(previous)
-            {
-                drop(record.insert("name".into(), name.into()));
-            }
-            for (key, child) in record {
-                if matches!(
-                    key.as_str(),
-                    "props"
-                        | "doors"
-                        | "ceiling_lights"
-                        | "sound_emitters"
-                        | "volumes"
-                        | "timers"
-                        | "logic_nodes"
-                        | "sequences"
-                        | "bindings"
-                        | "actions"
-                        | "steps"
-                        | "when"
-                ) {
-                    rename_state_references(child, owner, previous, name, current_owner);
-                }
-            }
+// Follow only fields in the entity-reference contract. A message, material,
+// script path, component state or other extension may contain the same text.
+fn replace_references(root: &mut Value, previous: &str, identity: &str) {
+    if let Some(list) = root.as_array_mut() {
+        for entry in list {
+            replace_references(entry, previous, identity);
         }
-        Value::Array(entries) => {
-            for entry in entries {
-                rename_state_references(entry, owner, previous, name, owns);
-            }
+        return;
+    }
+    let Some(record) = root.as_object_mut() else {
+        return;
+    };
+    let entity = record.get("kind").and_then(Value::as_str) == Some("entity");
+    let item = record.get("match").and_then(Value::as_str) == Some("id");
+    let spawn = record.get("action").and_then(Value::as_str) == Some("spawn_entity");
+    let carry = record.get("component").and_then(Value::as_str) == Some("carry");
+    let pistol = record.get("component").and_then(Value::as_str) == Some("npc_pistol");
+    let conversation = record.get("action").and_then(Value::as_str) == Some("show_conversation");
+    let sight = record.get("sense").and_then(Value::as_str) == Some("see");
+    for (key, value) in record {
+        let scalar = match key.as_str() {
+            "target" | "instance" => true,
+            "id" => entity,
+            "value" => item,
+            "point" => spawn,
+            "item" => carry,
+            _ => false,
+        };
+        if scalar && same(value, previous) {
+            *value = identity.into();
+        } else if (key == "actors" && conversation)
+            || (key == "objects" && sight)
+            || (key == "targets" && pistol)
+        {
+            replace_list(value, previous, identity);
+        } else if matches!(
+            key.as_str(),
+            "actions"
+                | "action"
+                | "when"
+                | "tasks"
+                | "senses"
+                | "rules"
+                | "request"
+                | "definition"
+                | "filter"
+                | "response"
+                | "steps"
+                | "item"
+                | "point"
+                | "destination"
+                | "motion"
+                | "aim"
+                | "target"
+        ) {
+            replace_references(value, previous, identity);
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
 }

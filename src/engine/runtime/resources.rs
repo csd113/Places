@@ -156,7 +156,10 @@ pub fn batch_member_scope() -> DecodeScope {
 pub fn checkpoint() -> Result<(), String> {
     CURRENT.with(|current| {
         if let Some(budget) = current.borrow().as_ref() {
-            if budget.cancelled.load(Ordering::Relaxed) { return Err("Map preparation cancelled".into()); }
+            if budget.cancelled.load(Ordering::Relaxed) {
+                crate::engine::progress::cancellation_observed();
+                return Err("Map preparation cancelled".into());
+            }
             if budget.scan_budget_exhausted() { return Err("Retained map scan reached its discovery budget".into()); }
             if budget.refused.load(Ordering::Relaxed) { return Err("Map memory budget exceeded; the current map is preserved. Return to the menu before retrying.".into()); }
         }

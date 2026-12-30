@@ -73,10 +73,11 @@ Capture output is ignored.
 Compile a positive fixture to isolated state to inspect it:
 
 ```sh
-mkdir -p /tmp/places-fixture/levels
-./target/release/places-map-compiler build tests/fixtures/levels/test_room.json \
-  --out /tmp/places-fixture/levels/test_room.placesmap --asset-root assets
-PLACES_STATE_ROOT=/tmp/places-fixture PLACES_LEVEL=test_room ./target/release/places
+work=$(mktemp -d) || exit 1
+mkdir "$work/levels" || exit 1
+./target/release/places-editor compile build tests/fixtures/levels/test_room.json \
+  --out "$work/levels/test_room.placesmap" --asset-root assets || exit 1
+PLACES_STATE_ROOT="$work" PLACES_LEVEL=test_room ./target/release/places
 ```
 
 `water_flow.json` is the stage 3 manual water example: west still, centre +X

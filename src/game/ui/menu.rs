@@ -20,6 +20,7 @@ const MUTED: [f32; 3] = [0.65, 0.65, 0.59];
 const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
 const LEFT: f32 = 36.0;
 const RIGHT: f32 = 444.0;
+const DETAILS_BUTTON: MenuRect = rect(344.0, 237.0, RIGHT, 249.0);
 const MAIN_LABEL_SCALE: f32 = 1.4;
 const LOCAL_GAME_VISIBLE_ROWS: usize = 4;
 const VOLUME_LEFT: f32 = 324.0;
@@ -150,7 +151,7 @@ impl MenuLayout {
                     },
                 });
         }
-        if self.details_available.is_some() && rect(30.0, 238.0, 434.0, 250.0).contains(point) {
+        if self.details_available.is_some() && DETAILS_BUTTON.contains(point) {
             return Some(MenuHit {
                 index: 0,
                 intent: MenuIntent::Details,
@@ -1329,14 +1330,14 @@ pub(super) fn geometry(
     }
     draw_rows(&mut vertices, &layout, state, ui);
     draw_empty_state(&mut vertices, state, ui);
-    if state == AppState::LevelSelect && ui.level_select_idx < ui.level_entries.len() {
+    if layout.details_available.is_some() {
         draw_text(
             &mut vertices,
-            "Tab / click: about selected place",
-            30.0,
-            240.0,
-            0.75,
-            MUTED,
+            "Details (Tab)",
+            DETAILS_BUTTON.left + 4.0,
+            238.0,
+            0.875,
+            ACCENT,
         );
     }
     if layout.details {
@@ -1418,7 +1419,13 @@ fn draw_menu_status(
 ) {
     if let Some(message) = &ui.status_message {
         if !ui.status_is_modal() {
-            draw_status(vertices, message, false);
+            let right =
+                if state == AppState::LevelSelect && ui.level_select_idx < ui.level_entries.len() {
+                    DETAILS_BUTTON.left - 8.0
+                } else {
+                    RIGHT
+                };
+            draw_notice(vertices, message, right);
         }
     } else if state == AppState::Paused {
         lan::draw_session_status(vertices, &ui.local_host_status, &settings.bindings);
@@ -1508,8 +1515,19 @@ fn draw_status(vertices: &mut Vec<Vertex>, message: &str, is_error: bool) {
         small_line(vertices, first.trim_end(), 234.0, [1.0, 0.57, 0.43]);
         small_line(vertices, &rest, 242.0, [1.0, 0.57, 0.43]);
     } else {
-        small_line(vertices, message, 238.0, [0.68, 0.82, 0.63]);
+        draw_notice(vertices, message, RIGHT);
     }
+}
+
+fn draw_notice(vertices: &mut Vec<Vertex>, message: &str, right: f32) {
+    draw_text(
+        vertices,
+        &fit_text(message, right - LEFT, 0.875),
+        LEFT,
+        238.0,
+        0.875,
+        [0.68, 0.82, 0.63],
+    );
 }
 
 fn draw_modals(vertices: &mut Vec<Vertex>, ui: &UiState) {

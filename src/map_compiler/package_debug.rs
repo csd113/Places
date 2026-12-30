@@ -22,10 +22,10 @@ fn entry_limit(name: &str) -> u64 {
         // Project records use content-addressed physical names; typed limits
         // are checked by the regular package validator.
         crate::engine::package::MAX_BINARY_BYTES
-    } else if Path::new(name)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("collision"))
-    {
+    } else if Path::new(name).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("collision")
+            || extension.eq_ignore_ascii_case("oriented-collision")
+    }) {
         crate::engine::package::MAX_COLLISION_BYTES
     } else if Path::new(name)
         .extension()

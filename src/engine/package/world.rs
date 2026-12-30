@@ -8,8 +8,6 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Deserialize;
-
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
 use crate::engine::loader::PropCatalog;
@@ -20,15 +18,9 @@ use crate::engine::render::{LevelMesh, PropMeshBatch};
 pub(crate) mod prepared;
 
 #[cfg(windows)]
-pub(super) mod windows_identity;
+pub(crate) mod windows_identity;
 
-#[derive(Deserialize)]
-struct CatalogBuildInput {
-    revision: u32,
-    catalog_sha256: String,
-    #[serde(default)]
-    catalog_inputs: Option<super::catalog_inputs::CatalogInputs>,
-}
+use super::catalog_inputs::BuildInputs;
 
 /// The part of a package a discovery or material pass needs: the manifest and
 /// the validated semantic level.
@@ -159,7 +151,7 @@ fn open_selected<R: std::io::Read + std::io::Seek>(
 fn open_selected_with_catalog<R: std::io::Read + std::io::Seek>(
     mut reader: PackageReader<R>,
     id: &str,
-) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
+) -> Result<(OpenedPackage, AssetCatalog), String> {
     let project = super::project::read_index(&mut reader)?;
     if let Some(index) = &project {
         let _member = super::project::select_index(&mut reader, index, Some(id))?;
@@ -256,7 +248,7 @@ pub(super) fn admit_project_member<R: std::io::Read + std::io::Seek>(
 fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     root: Option<&Path>,
-) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
+) -> Result<(OpenedPackage, AssetCatalog), String> {
     // CLI import and menu discovery need the same admission as worker loads.
     let _scope = crate::engine::resources::admission_scope();
     let manifest = read_manifest(reader)?;
@@ -311,34 +303,9 @@ pub(crate) fn validate_semantics_for_project(
         .iter()
         .any(|id| !permits_project_level(id))
     {
-        return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
+        return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export complete project".into());
     }
     validate_member_semantics(manifest, level)
-}
-
-fn validate_stored_receivers(level: &LevelDef) -> Result<(), String> {
-    // One producer prepared the entire member. Try the effective angles
-    // first. Only a member that passes as a whole at the historical angles
-    // can use that compatibility path. Neither check mutates the record.
-    let surfaces = crate::engine::level::LevelSurfaces::new(level);
-    let gridded = level
-        .decals
-        .iter()
-        .enumerate()
-        .filter(|(_, decal)| decal.follows_ceiling_grid());
-    if let Err(error) = gridded
-        .clone()
-        .try_for_each(|(index, decal)| surfaces.check_decal_receiver(index, decal))
-    {
-        for (index, decal) in gridded {
-            let mut legacy = decal.clone();
-            legacy.align = crate::engine::level::DecalAlign::None;
-            if surfaces.check_decal_receiver(index, &legacy).is_err() {
-                return Err(error);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Compiler reuse also checks a detached member before its siblings are
@@ -367,8 +334,9 @@ pub(crate) fn validate_member_semantics(
     }
     crate::engine::loader::validate_level(level)?;
     super::dependencies::validate_audio(level, &manifest.dependencies)?;
-    validate_stored_receivers(level)?;
+    level.check_prepared_decals()?;
     zombie_horde::validate_playable(level)?;
+    crate::engine::game_mode::validate_playable(level)?;
     zombie_horde::validate_zombie_dependencies(level, &manifest.dependencies)
         .map_err(|error| format!("{error}; rebuild this package"))?;
     if zombie_horde::has_boards(level)
@@ -465,18 +433,17 @@ pub(crate) fn validate_item_receipts(level: &LevelDef, manifest: &Manifest) -> R
     Ok(())
 }
 
-/// Optional compiler provenance pins new packages to their prepared catalog.
-/// Older packages without this record retain their existing format contract.
+/// Match the prepared catalog closure before admitting an installed world.
 fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     manifest: &Manifest,
     level: &LevelDef,
     root: Option<&Path>,
-) -> Result<Option<AssetCatalog>, String> {
-    const NAME: &str = "build-inputs.json";
-    let Some(entry) = manifest.entry(NAME) else {
-        return Ok(None);
-    };
+) -> Result<AssetCatalog, String> {
+    const NAME: &str = BuildInputs::ENTRY;
+    let entry = manifest
+        .entry(NAME)
+        .ok_or("Package lacks compiler provenance. Rebuild with Places Editor.")?;
     if entry.role != "compiler-inputs" || entry.bytes > crate::engine::package::MAX_MANIFEST_BYTES {
         return Err(format!(
             "package '{NAME}' has an invalid role or declared size"
@@ -493,24 +460,7 @@ fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
             "package '{NAME}' length does not match its declared size"
         ));
     }
-    // Source, tool and capture fields govern developer rebuilds; runtime only
-    // consumes the catalog identity from this declared revision.
-    let inputs: CatalogBuildInput = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("package '{NAME}' is malformed: {error}"))?;
-    if !matches!(inputs.revision, 1 | 2) {
-        return Err(format!(
-            "package '{NAME}' revision {} is unsupported; rebuild with places-map-compiler",
-            inputs.revision
-        ));
-    }
-    if inputs.catalog_sha256.len() != 64
-        || !inputs
-            .catalog_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(format!("package '{NAME}' has an invalid catalog SHA-256"));
-    }
+    let inputs = BuildInputs::decode(&bytes)?;
     let Some(installed_root) = root else {
         return Err("Package requires installed catalog.json for provenance verification; install the complete payload or set PLACES_ASSET_ROOT".into());
     };
@@ -519,38 +469,21 @@ fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
         u64::try_from(crate::engine::assets::MAX_CATALOG_JSON_BYTES)
             .map_err(|error| error.to_string())?,
     )?;
-    if inputs.revision == 2 {
-        let expected = inputs
-            .catalog_inputs
-            .ok_or("Package catalog closure is absent; rebuild package")?;
-        let _identity = expected.identity()?;
-        let catalog = expected.verified_catalog(level, &catalog_bytes, &inputs.catalog_sha256)?
-            .ok_or("Package referenced catalog definitions changed; rebuild this level with places-map-compiler")?;
-        return Ok(Some(catalog));
-    }
-    let actual = super::hash::sha256_hex(&catalog_bytes);
-    if actual != inputs.catalog_sha256 {
-        return Err(format!(
-            "package catalog.json SHA-256 changed (recorded {}, installed {actual}); \
-             rebuild this package against the installed catalog with places-map-compiler",
-            inputs.catalog_sha256
-        ));
-    }
-    let text = std::str::from_utf8(&catalog_bytes).map_err(|error| error.to_string())?;
-    AssetCatalog::from_json_str(text).map(Some)
+    inputs
+        .catalog_inputs
+        .verified_catalog(level, &catalog_bytes)?
+        .ok_or_else(|| {
+            "Referenced catalog definitions changed. Rebuild this level with Places Editor.".into()
+        })
 }
 
-fn installed_catalog(catalog: Option<AssetCatalog>, asset_root: Option<&Path>) -> PropCatalog {
-    match (catalog, asset_root) {
-        (Some(checked), Some(root)) => {
-            PropCatalog::from_installed_catalog(&root.join("catalog.json"), checked)
-                .unwrap_or_default()
-        }
-        (None, Some(root)) => {
-            PropCatalog::load_from_path(&root.join("catalog.json")).unwrap_or_default()
-        }
-        _ => PropCatalog::builtin(),
-    }
+fn installed_catalog(
+    catalog: AssetCatalog,
+    asset_root: Option<&Path>,
+) -> Result<PropCatalog, String> {
+    let root = asset_root.ok_or("Missing installed catalog root")?;
+    PropCatalog::from_installed_catalog(&root.join("catalog.json"), catalog)
+        .ok_or_else(|| "Could not resolve gameplay assets in the installed catalog".into())
 }
 
 /// Enforces the declared dependency identities before a package is used.
@@ -681,7 +614,7 @@ pub(crate) struct PackageFileIdentity {
 }
 
 impl PackageFileIdentity {
-    fn from_file(file: &File) -> Result<Self, String> {
+    pub(crate) fn from_file(file: &File) -> Result<Self, String> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -701,7 +634,20 @@ impl PackageFileIdentity {
         })
     }
 
-    fn check_named(&self, path: &Path) -> Result<(), String> {
+    /// A staging writer owns the file while length and timestamps change.
+    /// Once writing is complete the full stamp is compared instead.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.node == other.node
+        }
+        #[cfg(windows)]
+        {
+            self.file_id == other.file_id
+        }
+    }
+
+    pub(crate) fn check_named(&self, path: &Path) -> Result<(), String> {
         let named = super::archive::open_file(path)
             .map_err(|error| format!("{}: {error}", revision_changed()))?;
         if self != &Self::from_file(&named)? {
@@ -715,7 +661,7 @@ fn revision_changed() -> String {
     "Map package changed during loading; select the map again".into()
 }
 
-fn read_package_file<T>(
+pub(super) fn read_package_file<T>(
     path: &Path,
     expected: Option<&PackageFileIdentity>,
     read: impl FnOnce(&mut File) -> Result<T, String>,
@@ -876,11 +822,7 @@ impl PackageRevision {
         self.open_checked(path, id).map(|(opened, _)| opened)
     }
 
-    fn open_checked(
-        &self,
-        path: &Path,
-        id: &str,
-    ) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
+    fn open_checked(&self, path: &Path, id: &str) -> Result<(OpenedPackage, AssetCatalog), String> {
         read_package_file(path, Some(&self.file), |file| {
             let (opened, catalog) = open_selected_with_catalog(
                 PackageReader::new(file).map_err(|error| error.to_string())?,
@@ -897,7 +839,7 @@ impl PackageRevision {
     pub(crate) fn open_for_play(&self, path: &Path, id: &str) -> Result<PlayInputs<'_>, String> {
         let (opened, checked) = self.open_checked(path, id)?;
         let root = crate::engine::assets::resolve_asset_root();
-        let catalog = installed_catalog(checked, root.as_deref());
+        let catalog = installed_catalog(checked, root.as_deref())?;
         Ok(PlayInputs {
             revision: self,
             opened,
@@ -988,7 +930,7 @@ fn decode_world<R: std::io::Read + std::io::Seek>(
         let level = read_semantic_level(reader, manifest)?;
         validate_semantics(reader, manifest, &level)?;
         let catalog = check_catalog_build_input(reader, manifest, &level, assets.root())?;
-        Some((level, installed_catalog(catalog, assets.root())))
+        Some((level, installed_catalog(catalog, assets.root())?))
     } else {
         None
     };
@@ -1127,7 +1069,7 @@ fn decode_records<R: std::io::Read + std::io::Seek>(
         crate::engine::render::share_canonical_props(&mut props, level, catalog, assets, &mounts)?;
     }
     records.timer.step("prop-canonical-sharing");
-    let collision = records.collision()?;
+    let collision = records.collision(semantics.map(|(level, _)| level))?;
     let navigation = records.navigation()?;
     records.timer.step("collision-nav");
     crate::engine::progress::check_cancelled()?;
@@ -1168,6 +1110,11 @@ fn requires_compound_door_actions(level: &LevelDef) -> bool {
 }
 
 fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Result<(), String> {
+    if level.wall_segments.is_empty() != manifest.world.oriented_collision.is_none() {
+        return Err(
+            "Directed wall runs and the oriented collision record must occur together".into(),
+        );
+    }
     for capability in required_level_capabilities(level) {
         if !manifest
             .required_capabilities
@@ -1198,9 +1145,38 @@ pub(crate) fn audio_capabilities(level: &LevelDef) -> impl Iterator<Item = &'sta
     .filter_map(|(required, capability)| required.then_some(capability))
 }
 
-fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
-    use crate::engine::{entities::logic, level::zombie_horde};
+pub(crate) fn mode_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
+    use crate::engine::{game_mode, level::zombie_horde};
     [
+        (level.game_mode.is_some(), "game-modes-v1"),
+        (
+            game_mode::prop_hunt_enabled(level),
+            game_mode::PROP_HUNT_CAPABILITY,
+        ),
+        (
+            zombie_horde::enabled(level),
+            zombie_horde::RUNTIME_CAPABILITY,
+        ),
+        (
+            zombie_horde::requires_economy(level),
+            zombie_horde::ECONOMY_CAPABILITY,
+        ),
+        (
+            zombie_horde::requires_progression(level),
+            zombie_horde::PROGRESSION_CAPABILITY,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(required, capability)| required.then_some(capability))
+}
+
+fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
+    use crate::engine::entities::logic;
+    [
+        (
+            !level.wall_segments.is_empty(),
+            super::manifest::ORIENTED_WALLS,
+        ),
         (
             crate::engine::electrical_panel::present(level),
             crate::engine::electrical_panel::CAPABILITY,
@@ -1214,19 +1190,6 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
         (
             level.requires_entity_health_rules(),
             "entity-health-rules-v1",
-        ),
-        (level.game_mode.is_some(), "game-modes-v1"),
-        (
-            zombie_horde::enabled(level),
-            zombie_horde::RUNTIME_CAPABILITY,
-        ),
-        (
-            zombie_horde::requires_economy(level),
-            zombie_horde::ECONOMY_CAPABILITY,
-        ),
-        (
-            zombie_horde::requires_progression(level),
-            zombie_horde::PROGRESSION_CAPABILITY,
         ),
         (
             level
@@ -1291,5 +1254,6 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
     ]
     .into_iter()
     .filter_map(|(required, capability)| required.then_some(capability))
+    .chain(mode_capabilities(level))
     .chain(audio_capabilities(level))
 }

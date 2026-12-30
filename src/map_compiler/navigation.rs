@@ -232,18 +232,7 @@ pub fn bake(
         .min(usize::try_from(cells_z.max(1)).unwrap_or(1));
     let rows_per_worker = cells_z.div_ceil(u32::try_from(workers).unwrap_or(1));
     let node_budget = AtomicUsize::new(0);
-    let mut ranges = Vec::with_capacity(workers);
-    let mut first = 0u32;
-    while first < cells_z {
-        let end = first.saturating_add(rows_per_worker).min(cells_z);
-        ranges.push((first, end));
-        first = end;
-    }
     let index = CollisionIndex::build(&walls);
-    let mut worker_indices = Vec::with_capacity(ranges.len());
-    for _ in &ranges {
-        worker_indices.push(index.fork());
-    }
     let row_grid = BakeGrid {
         cell_m,
         origin_x,
@@ -251,25 +240,56 @@ pub fn bake(
         cells_x,
         columns,
     };
+    let row_work = crate::engine::progress::Work::start(
+        "sampling navigation surfaces",
+        usize::try_from(cells_z).unwrap_or(usize::MAX),
+        "rows",
+    );
+    // The calling worker takes the first range. A single-worker job needs
+    // neither a thread launch nor a second collision query index.
     let runs = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(ranges.len());
-        for (&(start, end), worker_index) in ranges.iter().zip(worker_indices) {
+        let mut handles = Vec::with_capacity(workers.saturating_sub(1));
+        let mut start = rows_per_worker.min(cells_z);
+        while start < cells_z {
+            let end = start.saturating_add(rows_per_worker).min(cells_z);
+            let worker_index = index.fork();
             let scene_ref = &scene;
-            let budget_ref = &node_budget;
-            handles.push(scope.spawn(move || {
-                scene_ref.bake_rows(start..end, row_grid, budget_ref, &worker_index)
-            }));
+            let budget = &node_budget;
+            let work = &row_work;
+            let reporter = crate::engine::progress::active();
+            let admission = crate::engine::resources::current();
+            let worker = std::thread::Builder::new()
+                .name("places-navigation".into())
+                .spawn_scoped(scope, move || {
+                    let _reporting = reporter
+                        .map(crate::engine::progress::subscribe)
+                        .transpose()?;
+                    let _admission = crate::engine::resources::enter(admission);
+                    scene_ref.bake_rows(start..end, row_grid, budget, &worker_index, work)
+                })
+                .map_err(|error| format!("Could not start navigation worker: {error}"))?;
+            handles.push(worker);
+            start = end;
         }
-        let mut runs = Vec::with_capacity(handles.len());
+        let mut runs = Vec::with_capacity(workers);
+        runs.push(scene.bake_rows(
+            0..rows_per_worker.min(cells_z),
+            row_grid,
+            &node_budget,
+            &index,
+            &row_work,
+        ));
         for handle in handles {
             runs.push(
                 handle
                     .join()
-                    .map_err(|_panic| "navigation bake worker panicked".to_string())??,
+                    .unwrap_or_else(|_| Err("Navigation worker stopped unexpectedly".into())),
             );
         }
-        Ok::<_, String>(runs)
+        runs.into_iter().collect::<Result<Vec<_>, String>>()
     })?;
+    row_work.finish();
+    crate::engine::progress::stage("connecting navigation cells and regions");
     let nodes = node_budget.load(Ordering::Relaxed);
     validate_record_budget(columns, nodes, input.classes.len())?;
     let portals = collect_portals(input.doors);
@@ -543,6 +563,7 @@ impl BakeScene<'_> {
         grid: BakeGrid,
         node_budget: &AtomicUsize,
         index: &CollisionIndex,
+        work: &crate::engine::progress::Work,
     ) -> Result<Vec<Vec<BakeCell>>, String> {
         let mut output = Vec::new();
         for cz in rows {
@@ -566,6 +587,7 @@ impl BakeScene<'_> {
                 }
                 output.push(column);
             }
+            work.advance(1);
         }
         Ok(output)
     }

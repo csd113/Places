@@ -11,26 +11,9 @@ use glam::{Quat, Vec3};
 use crate::engine::render::{RenderCamera, Renderer, RuntimeModelInfo};
 use crate::engine::scene::LocomotionSnapshot;
 
-/// Portable characters explicitly admitted alongside the shared pickup list.
-/// Structural props and trees never enter this opt-in list.
-pub const CHARACTER_MODELS: &[&str] = &[
-    "spooner-man",
-    "mannequin",
-    "rat",
-    "skeleton",
-    "carved-pumpkin",
-    "sheet-ghost",
-    "pumpkin-skeleton",
-    "sheet-ghost-cat",
-    "beach:seagull",
-    "beach:crab",
-    "beach:fish",
-    "entity:cockroach",
-];
-
-/// Portable furniture admitted as forms without granting developer pickup access.
-pub const PROP_FORM_MODELS: &[&str] = &["core:chair", "core:cabinet"];
-
+pub use crate::engine::representation::{
+    CHARACTER_MODELS, PROP_FORM_MODELS, canonical_model_id, is_eligible,
+};
 /// Separate from the console's bounded `u64::MAX..u64::MAX-255` prop namespace.
 const REPRESENTATION_KEY_A: u64 = u64::MAX - 1024;
 const REPRESENTATION_KEY_B: u64 = u64::MAX - 1025;
@@ -92,12 +75,14 @@ impl SelectedModel {
     fn pose(&self, feet: Vec3, player_yaw: f32) -> (Vec3, Quat, f32) {
         let model_yaw = (PI - player_yaw).rem_euclid(2.0 * PI);
         let orientation = Quat::from_rotation_y(model_yaw);
-        let [x0, y0, z0] = self.info.bounds.0;
-        let [x1, _y1, z1] = self.info.bounds.1;
+        let anchor = crate::engine::representation::foot_anchor(
+            Vec3::from_array(self.info.bounds.0),
+            Vec3::from_array(self.info.bounds.1),
+        );
         let local_anchor = Vec3::new(
-            f32::midpoint(x0, x1) * self.scale,
-            y0 * self.scale,
-            f32::midpoint(z0, z1) * self.scale,
+            anchor.x * self.scale,
+            anchor.y * self.scale,
+            anchor.z * self.scale,
         );
         let rotated_anchor = orientation.mul_vec3(local_anchor);
         let position = Vec3::new(
@@ -333,7 +318,7 @@ impl PlayerRepresentation {
         pitch: f32,
         fov_degrees: f32,
         eye_offset: f32,
-        mut resolve: impl FnMut(Vec3, Vec3, f32) -> Vec3,
+        resolve: impl FnMut(Vec3, Vec3, f32) -> Vec3,
     ) -> Option<RenderCamera> {
         if self.first_person {
             return None;
@@ -342,65 +327,59 @@ impl PlayerRepresentation {
         if !feet.is_finite() || !yaw.is_finite() || !pitch.is_finite() {
             return None;
         }
-        let dimensions = model.dimensions();
-        let height = dimensions.y;
         let target = Vec3::new(feet.x, feet.y + eye_offset, feet.z);
-        let distance = (dimensions.length() * 1.5).max(CAMERA_MIN_DISTANCE_M);
-        let bounded_pitch = pitch.clamp(-CAMERA_MAX_PITCH_RAD, CAMERA_MAX_PITCH_RAD);
-        let forward = crate::engine::interact::view_direction(yaw, bounded_pitch);
-        let desired = Vec3::new(
-            forward.x.mul_add(-distance, target.x),
-            forward.y.mul_add(-distance, target.y),
-            forward.z.mul_add(-distance, target.z),
-        );
-        let resolved = resolve(
+        Some(follow_camera(
             target,
-            desired,
-            (height * 0.25).clamp(0.01, CAMERA_RADIUS_M),
-        );
-        let position = if resolved.is_finite() {
-            resolved
-        } else {
-            target
-        };
-        let direction = Vec3::new(
-            target.x - position.x,
-            target.y - position.y,
-            target.z - position.z,
-        );
-        let horizontal = direction.x.hypot(direction.z);
-        let (camera_yaw, camera_pitch) = if direction.length_squared() > 1.0e-6 {
-            (
-                direction.x.atan2(-direction.z),
-                direction.y.atan2(horizontal),
-            )
-        } else {
-            (yaw, bounded_pitch)
-        };
-        Some(RenderCamera::new(
-            position,
-            camera_yaw,
-            camera_pitch,
+            model.dimensions(),
+            yaw,
+            pitch,
             fov_degrees,
+            resolve,
         ))
     }
 }
 
-/// Friendly command names resolve to the existing catalog assets.
-#[must_use]
-pub fn canonical_model_id(id: &str) -> &str {
-    match id {
-        "party_cup" => "arcade:party_cup_confetti",
-        "spooner_man" => "spooner-man",
-        other => other,
-    }
-}
-
-/// Shared, explicit eligibility for list/completion and actual selection.
-#[must_use]
-pub fn is_eligible(id: &str) -> bool {
-    let canonical = canonical_model_id(id);
-    super::pickup_catalog::find(canonical).is_some()
-        || CHARACTER_MODELS.contains(&canonical)
-        || PROP_FORM_MODELS.contains(&canonical)
+/// Camera for a measured body. Resolve both world and live item occlusion.
+pub(super) fn follow_camera(
+    target: Vec3,
+    dimensions: Vec3,
+    yaw: f32,
+    pitch: f32,
+    fov_degrees: f32,
+    mut resolve: impl FnMut(Vec3, Vec3, f32) -> Vec3,
+) -> RenderCamera {
+    let height = dimensions.y;
+    let distance = (dimensions.length() * 1.5).max(CAMERA_MIN_DISTANCE_M);
+    let bounded_pitch = pitch.clamp(-CAMERA_MAX_PITCH_RAD, CAMERA_MAX_PITCH_RAD);
+    let forward = crate::engine::interact::view_direction(yaw, bounded_pitch);
+    let desired = Vec3::new(
+        forward.x.mul_add(-distance, target.x),
+        forward.y.mul_add(-distance, target.y),
+        forward.z.mul_add(-distance, target.z),
+    );
+    let resolved = resolve(
+        target,
+        desired,
+        (height * 0.25).clamp(0.01, CAMERA_RADIUS_M),
+    );
+    let position = if resolved.is_finite() {
+        resolved
+    } else {
+        target
+    };
+    let direction = Vec3::new(
+        target.x - position.x,
+        target.y - position.y,
+        target.z - position.z,
+    );
+    let horizontal = direction.x.hypot(direction.z);
+    let (camera_yaw, camera_pitch) = if direction.length_squared() > 1.0e-6 {
+        (
+            direction.x.atan2(-direction.z),
+            direction.y.atan2(horizontal),
+        )
+    } else {
+        (yaw, bounded_pitch)
+    };
+    RenderCamera::new(position, camera_yaw, camera_pitch, fov_degrees)
 }

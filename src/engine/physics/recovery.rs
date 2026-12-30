@@ -124,12 +124,14 @@ impl Default for RecoveryState {
 enum Footprint {
     Rect { minimum: Vec2, maximum: Vec2 },
     Circle { center: Vec2, radius: f32 },
+    Segment(crate::engine::collision::UprightRect),
 }
 
 impl Footprint {
     fn overlaps(self, center: Vec3, radius: f32) -> bool {
         let horizontal = Vec2::new(center.x, center.z);
         match self {
+            Self::Segment(rect) => rect.distance_squared(horizontal) <= radius * radius,
             Self::Rect { minimum, maximum } => {
                 horizontal.distance_squared(horizontal.clamp(minimum, maximum)) <= radius * radius
             }
@@ -241,6 +243,14 @@ impl RecoverySpace {
             ));
         }
         for wall in walls {
+            if let Some(rect) = wall.oriented {
+                areas.push(RecoveryArea {
+                    footprint: Footprint::Segment(rect),
+                    bottom: wall.min_y,
+                    top: Some(wall.max_y),
+                });
+                continue;
+            }
             areas.push(rectangular_area(
                 (wall.min_x, wall.max_x, wall.min_z, wall.max_z),
                 wall.min_y,

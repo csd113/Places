@@ -3,6 +3,7 @@
 
 use std::io::{Read, Seek};
 
+use crate::engine::level::LevelDef;
 use crate::engine::package::{
     self, MAX_BINARY_BYTES, MAX_COLLISION_BYTES, MAX_NAVIGATION_BYTES, Manifest, PackageReader,
     collision::CompiledCollision, navigation::NavGrid,
@@ -15,12 +16,21 @@ use crate::engine::resources;
 pub fn inspect<R: Read + Seek>(
     archive: &mut PackageReader<R>,
     manifest: &Manifest,
+    level: Option<&LevelDef>,
+    hunt: Option<&crate::engine::prop_hunt::Forms>,
 ) -> Result<(), String> {
     let mut reader = Reader::new(archive, manifest, "inspect-world")?;
     drop(reader.mesh()?);
     drop(reader.props()?);
-    drop(reader.collision()?);
-    drop(reader.navigation()?);
+    let collision = reader.collision(level)?;
+    if let Some(forms) = hunt {
+        let original = level.ok_or("Prop Hunt inspection needs the bound level")?;
+        let mesh = crate::engine::nav::NavMesh::from_record(reader.navigation()?)?;
+        forms.validate_routes(original, &collision, &mesh)?;
+    } else {
+        drop(collision);
+        drop(reader.navigation()?);
+    }
     check_cancelled()
 }
 
@@ -73,12 +83,35 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         Ok(props)
     }
 
-    pub(super) fn collision(&mut self) -> Result<CompiledCollision, String> {
+    pub(super) fn collision(
+        &mut self,
+        known: Option<&LevelDef>,
+    ) -> Result<CompiledCollision, String> {
         check_cancelled()?;
+        // Integrity checks on a stale build must compare against the package's
+        // own semantics. Current builds can reuse the already-bound snapshot.
+        let stored;
+        let level = if let Some(level) = known {
+            level
+        } else {
+            stored = super::read_semantic_level(self.archive, self.manifest)?;
+            super::validate_member_semantics(self.manifest, &stored)?;
+            &stored
+        };
+        let world = &self.manifest.world;
         let bytes = self
             .archive
-            .read_blob(&self.manifest.world.collision, MAX_COLLISION_BYTES)?;
-        resources::decode(&bytes, package::collision::read_collision)
+            .read_blob(&world.collision, MAX_COLLISION_BYTES)?;
+        let mut collision = resources::decode(&bytes, package::collision::read_collision)?;
+        drop(bytes);
+        if let Some(name) = &world.oriented_collision {
+            check_cancelled()?;
+            let companion = self.archive.read_blob(name, MAX_COLLISION_BYTES)?;
+            resources::decode(&companion, |data| {
+                package::collision::read_segments(data, level, &mut collision)
+            })?;
+        }
+        Ok(collision)
     }
 
     pub(super) fn navigation(&mut self) -> Result<NavGrid, String> {

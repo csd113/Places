@@ -56,23 +56,24 @@ pub fn assembly_hidden(eye: Vec3, assembly: Aabb, walls: &[WallAabb]) -> bool {
     let minimum = Vec3::from_array(assembly.min) - Vec3::splat(0.035);
     let maximum = Vec3::from_array(assembly.max) + Vec3::splat(0.035);
     walls.iter().any(|wall| {
-        let low = Vec3::new(wall.min_x, wall.min_y, wall.min_z);
-        let high = Vec3::new(wall.max_x, wall.max_y, wall.max_z);
+        let (low, high) = wall.local_bounds();
+        let observer = wall.local_point(eye);
         if !low.is_finite() || !high.is_finite() || (high.cmple(low)).any() {
             return false;
         }
         [(0usize, 1usize, 2usize), (2, 0, 1)]
             .into_iter()
             .any(|(axis, u, v)| {
-                let face = if eye[axis] < low[axis] - 0.01 && minimum[axis] > high[axis] + 0.01 {
+                let from_low = observer[axis] < low[axis] - 0.01;
+                let face = if from_low {
                     low[axis]
-                } else if eye[axis] > high[axis] + 0.01 && maximum[axis] < low[axis] - 0.01 {
+                } else if observer[axis] > high[axis] + 0.01 {
                     high[axis]
                 } else {
                     return false;
                 };
                 (0u8..8).all(|corner| {
-                    let point = Vec3::new(
+                    let point = wall.local_point(Vec3::new(
                         if corner & 1 == 0 {
                             minimum.x
                         } else {
@@ -88,9 +89,14 @@ pub fn assembly_hidden(eye: Vec3, assembly: Aabb, walls: &[WallAabb]) -> bool {
                         } else {
                             maximum.z
                         },
-                    );
-                    let fraction = (face - eye[axis]) / (point[axis] - eye[axis]);
-                    let crossing = eye + (point - eye) * fraction;
+                    ));
+                    if (from_low && point[axis] <= high[axis] + 0.01)
+                        || (!from_low && point[axis] >= low[axis] - 0.01)
+                    {
+                        return false;
+                    }
+                    let fraction = (face - observer[axis]) / (point[axis] - observer[axis]);
+                    let crossing = observer + (point - observer) * fraction;
                     crossing.is_finite()
                         && fraction > 0.0
                         && fraction < 1.0

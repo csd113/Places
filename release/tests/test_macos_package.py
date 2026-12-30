@@ -8,6 +8,7 @@ fails. The real export remains opt-in after a native release build.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -81,7 +82,7 @@ class PackageDestinationGuardTests(unittest.TestCase):
                 self.skipTest('Windows directory-symlink privilege is unavailable; no host policy is changed')
             raise
 
-    def test_map_free_export_needs_no_compiler_or_map(self):
+    def test_map_free_export_needs_no_editor_or_map(self):
         # A tiny fake release player protects script dependency boundaries on
         # every CI run, without Rust compilation, SDL or a production-map bake.
         with tempfile.TemporaryDirectory() as directory:
@@ -90,20 +91,25 @@ class PackageDestinationGuardTests(unittest.TestCase):
             (source / 'release').mkdir(parents=True)
             shutil.copyfile(PACKAGE_SH, source / 'release/package.sh')
             shutil.copyfile(ROOT / 'release/export_maps.py', source / 'release/export_maps.py')
-            (source / 'release/desktop-assets.json').write_text(
-                '{"format":1,"exclude":{},"elevator":[],"external_atlases":{},"identical_sheets":[]}')
+            policy = json.loads((ROOT / 'release/desktop-assets.json').read_text(encoding='utf-8'))
+            (source / 'release/desktop-assets.json').write_text(json.dumps({
+                'format': policy['format'], 'frontend': policy['frontend'], 'exclude': {},
+                'elevator': [], 'external_atlases': {}, 'identical_sheets': [],
+            }), encoding='utf-8')
             # Script-only payload fixture: native dependency relocation is
             # checked separately with mocked otool and by explicit macOS QA.
             (source / 'release/bundle-macos.py').write_text('import sys\nassert len(sys.argv) == 3\n')
             (source / 'docs').mkdir()
             (source / 'docs/INSTALLATION.md').write_text('installation fixture')
             (source / 'docs/EDITOR.md').write_text('editor fixture')
+            shutil.copyfile(ROOT / 'docs/MAP_COMPILER.md', source / 'docs/MAP_COMPILER.md')
             (source / 'Cargo.toml').write_text('[package]\nversion = "0.9.0"\n')
             (source / 'README.md').write_text('[Installation](docs/INSTALLATION.md)\n')
             (source / 'THIRD_PARTY_LICENSES.txt').write_text('fixture')
             (source / 'LICENSE').write_text('project license fixture')
             for name in ('shared', 'environments', 'entities', 'diagnostic', 'levels', 'audio', 'editor'):
                 (source / 'assets' / name).mkdir(parents=True)
+            shutil.copytree(ROOT / 'assets/shared/frontend', source / 'assets/shared/frontend')
             # Pool's nested environment resources must retain their
             # byte custody in this tiny fixture instead of baking the collection.
             janitor = source / 'assets/environments/janitor_closet/models/fixture.glb'
@@ -144,7 +150,7 @@ class PackageDestinationGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((output / 'keep.txt').read_text(), 'unique sibling')
             self.assertFalse((source / 'levels').exists())
-            self.assertFalse((output / 'Places/places-map-compiler').exists(), 'validator need not be exported')
+            self.assertFalse((output / 'Places/places-editor').exists(), 'validator need not be exported')
             for payload in (output / 'Places', output / 'Places.app/Contents/Resources'):
                 # Protect project-license custody in the existing tiny export
                 # fixture, with no additional bake or native-process cost.
@@ -164,14 +170,6 @@ class PackageDestinationGuardTests(unittest.TestCase):
                 self.assertEqual((payload / 'docs/INSTALLATION.md').read_text(), 'installation fixture')
                 self.assertEqual((payload / 'README.md').read_text(), '[Installation](docs/INSTALLATION.md)\n')
                 self.assertEqual(list(payload.rglob('*.placesmap')), [])
-            compiler = source / 'target/release/places-map-compiler'
-            compiler.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"dependencies_intact":true}\'\n')
-            compiler.chmod(0o755)
-            with_compiler = subprocess.run(['sh', str(source / 'release/package.sh'), '--with-compiler', str(output)],
-                                           text=True, capture_output=True, timeout=30, check=False)
-            self.assertEqual(with_compiler.returncode, 0, with_compiler.stdout + with_compiler.stderr)
-            for binary in (output / 'Places/places-map-compiler', output / 'Places.app/Contents/MacOS/places-map-compiler'):
-                self.assertEqual(binary.read_bytes(), compiler.read_bytes())
             editor = source / 'target/release/places-editor'
             editor.write_text('#!/bin/sh\nexit 0\n')
             editor.chmod(0o755)
@@ -181,6 +179,7 @@ class PackageDestinationGuardTests(unittest.TestCase):
             self.assertEqual(with_editor.returncode, 0, with_editor.stdout + with_editor.stderr)
             for binary in (output / 'Places/places-editor', output / 'Places.app/Contents/MacOS/places-editor'):
                 self.assertEqual(binary.read_bytes(), editor.read_bytes())
+                self.assertEqual({p.name for p in binary.parent.glob('places*')}, {'places', 'places-editor'})
             for payload in (output / 'Places', output / 'Places.app/Contents/Resources'):
                 self.assertEqual((payload / 'docs/EDITOR.md').read_text(), 'editor fixture')
                 self.assertEqual((payload / 'assets/editor/fixture.png').read_bytes(), b'editor preview fixture')

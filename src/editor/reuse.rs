@@ -1,5 +1,6 @@
 //! Reusable room authoring uses the same source, preview and history as hand edits.
 mod details;
+mod members;
 mod prefabs;
 mod styles;
 mod variation;
@@ -7,10 +8,11 @@ mod variation;
 use super::{
     App,
     actions::Popup,
-    document::{Document, ObjectId, objects},
+    document::{Document, EditRevision, ObjectId, PreparedEdit, objects},
     ui::{self, Action, Hit, Paint},
 };
 use crate::engine::level::{LevelDef, RoomDef};
+use members::room_indices;
 use sdl3::{
     event::Event,
     keyboard::{Keycode, Mod},
@@ -44,7 +46,10 @@ pub(super) enum Command {
 }
 
 pub(super) struct Draft {
-    expected: Value,
+    expected: EditRevision,
+    sources: Vec<String>,
+    instance: Option<String>,
+    error: Option<String>,
     selected: Option<ObjectId>,
     tab: usize,
     fields: [String; 14],
@@ -54,13 +59,165 @@ pub(super) struct Draft {
     protect: bool,
     categories: [bool; 5],
     operation: Option<Command>,
-    candidate: Option<Value>,
-    preview: bool,
+    candidate: Option<PreparedEdit>,
     summary: String,
     pending_selection: Option<ObjectId>,
 }
 
+pub(super) const FIELDS: [(&str, &str); 14] = [
+    ("source-name", "Source name / capture"),
+    ("destination-x", "Destination minimum X (m)"),
+    ("destination-z", "Destination minimum Z (m)"),
+    ("style", "Room style"),
+    ("seed", "Seed / same baseline = same result"),
+    ("yaw", "Yaw variation 0..180 (degrees)"),
+    ("scale", "Uniform scale +/- fraction / 0..0.5"),
+    ("sink", "Maximum sinking 0..0.25 (m)"),
+    ("detail-density", "Density / coverage 0..1"),
+    ("detail-intensity", "Intensity / opacity 0..1"),
+    ("detail-scale", "Scale / 0.25..3"),
+    ("detail-variation", "Size / position variation 0..1"),
+    ("detail-seed", "Seed / deterministic"),
+    ("detail-preset", "Detail preset"),
+];
+
 impl Draft {
+    pub(super) const fn previewing(&self) -> bool {
+        self.candidate.is_some()
+    }
+    pub(super) fn diagnostic(&self) -> Option<(&str, Option<usize>)> {
+        Some((self.error.as_deref()?, self.active))
+    }
+
+    pub(super) fn unavailable(&self, command: Command) -> Option<&'static str> {
+        match command {
+            Command::Source | Command::SourceBack if self.sources.len() < 2 => {
+                Some("Capture at least two named sources to switch between them.")
+            }
+            Command::Stamp if self.sources.is_empty() => Some("Capture a room first."),
+            Command::Update | Command::Detach if self.instance.is_none() => {
+                Some("Select a member of a linked stamp first.")
+            }
+            Command::Capture | Command::Style
+                if !matches!(self.selected, Some(ObjectId::Room(_))) =>
+            {
+                Some("Select a room in the scene and reopen Reuse tools.")
+            }
+            Command::Style if !self.categories.contains(&true) => {
+                Some("Choose at least one style category.")
+            }
+            Command::Vary | Command::Reset | Command::Rebase
+                if !matches!(self.selected, Some(ObjectId::Room(_) | ObjectId::Prop(_))) =>
+            {
+                Some("Select a room or fixed prop first.")
+            }
+            Command::Details | Command::DetailsApply
+                if matches!(self.selected, Some(ObjectId::WallSegment(_))) =>
+            {
+                Some("Wall decals require a rectangular wall. Choose that wall or a floor.")
+            }
+            Command::Details | Command::DetailsApply
+                if !matches!(
+                    self.selected,
+                    Some(
+                        ObjectId::Room(_)
+                            | ObjectId::Wall(_)
+                            | ObjectId::Door(_)
+                            | ObjectId::Prop(_)
+                            | ObjectId::Decal(_)
+                            | ObjectId::FloorRegion(_)
+                    )
+                ) =>
+            {
+                Some("Select a room floor, wall, door, vent or existing detail first.")
+            }
+            Command::Apply if self.candidate.is_none() => {
+                Some("Preview this operation before Apply.")
+            }
+            Command::Open
+            | Command::Tab(_)
+            | Command::Field(_)
+            | Command::Source
+            | Command::SourceBack
+            | Command::StyleChoice
+            | Command::DetailPreset
+            | Command::Linked
+            | Command::Protect
+            | Command::Category(_)
+            | Command::Edit
+            | Command::Details
+            | Command::DetailsApply
+            | Command::Capture
+            | Command::Stamp
+            | Command::Update
+            | Command::Detach
+            | Command::Style
+            | Command::Vary
+            | Command::Reset
+            | Command::Rebase
+            | Command::Apply => None,
+        }
+    }
+
+    fn button(
+        &self,
+        v: &mut Paint<'_>,
+        hits: &mut Vec<Hit>,
+        bounds: [f32; 4],
+        label: &str,
+        command: Command,
+    ) {
+        ui::button(
+            v,
+            hits,
+            bounds,
+            label,
+            Action::Reuse(command),
+            self.unavailable(command).is_none(),
+        );
+    }
+
+    fn invalid_field(&self, command: Command) -> Option<usize> {
+        let fields = match command {
+            Command::Capture => 0..1,
+            Command::Stamp => 1..3,
+            Command::Vary => 4..8,
+            Command::Details | Command::DetailsApply => 8..13,
+            Command::Open
+            | Command::Tab(_)
+            | Command::Field(_)
+            | Command::Source
+            | Command::SourceBack
+            | Command::StyleChoice
+            | Command::DetailPreset
+            | Command::Linked
+            | Command::Protect
+            | Command::Category(_)
+            | Command::Edit
+            | Command::Update
+            | Command::Detach
+            | Command::Style
+            | Command::Reset
+            | Command::Rebase
+            | Command::Apply => return None,
+        };
+        fields.into_iter().find(|&i| {
+            let Some(value) = self.fields.get(i) else {
+                return true;
+            };
+            match i {
+                0 => prefabs::validate_name(value).is_err(),
+                4 | 12 => value.parse::<u64>().is_err(),
+                _ => self.number(i).is_err(),
+            }
+        })
+    }
+
+    pub(super) fn field_info(&self, index: usize) -> Option<ui::FieldInfo> {
+        let (_, label) = *FIELDS.get(index)?;
+        let role = if index == 0 { "text" } else { "number" };
+        Some(ui::FieldInfo::new(label, role, self.fields.get(index)?))
+    }
     fn new(doc: &Document, selected: Option<ObjectId>) -> Self {
         let destination = match selected {
             Some(ObjectId::Room(i)) => doc.level().rooms.get(i).map(|r| [r.x + r.width + 2.0, r.z]),
@@ -68,7 +225,12 @@ impl Draft {
         }
         .unwrap_or([12.0, 0.0]);
         Self {
-            expected: doc.raw().clone(),
+            expected: doc.revision(),
+            sources: prefabs::names(doc.raw()),
+            instance: selected
+                .and_then(|id| prefabs::instance_id(doc, id))
+                .map(str::to_owned),
+            error: None,
             selected,
             tab: 0,
             fields: [
@@ -94,7 +256,6 @@ impl Draft {
             categories: [true; 5],
             operation: None,
             candidate: None,
-            preview: false,
             pending_selection: None,
             summary: "Select a room for capture/styles, a room or prop for variation.".into(),
         }
@@ -106,8 +267,20 @@ impl Draft {
             .ok_or("Missing field")?
             .parse::<f32>()
             .map_err(|_error| "Enter a finite number")?;
-        if !n.is_finite() || n.abs() > 10_000.0 {
-            return Err("Number must be finite and within 10000".into());
+        let range = match index {
+            5 => 0.0..=180.0,
+            6 => 0.0..=0.5,
+            7 => 0.0..=0.25,
+            8 | 9 | 11 => 0.0..=1.0,
+            10 => 0.25..=3.0,
+            _ => -10_000.0..=10_000.0,
+        };
+        if !range.contains(&n) {
+            return Err(format!(
+                "Enter a number between {} and {}.",
+                range.start(),
+                range.end()
+            ));
         }
         Ok(n)
     }
@@ -162,7 +335,7 @@ impl Draft {
         operation: Command,
         catalog: &crate::engine::assets::AssetCatalog,
     ) -> Result<(Value, String, Option<ObjectId>), String> {
-        if doc.raw() != &self.expected {
+        if doc.revision() != self.expected {
             return Err(
                 "Scene changed; close and reopen Reuse tools. Pending values were not applied."
                     .into(),
@@ -181,8 +354,8 @@ impl Draft {
                 self.fields.first().ok_or("Enter a source name")?,
             ),
             Command::Stamp => {
-                let names = prefabs::names(doc.raw());
-                let name = names
+                let name = self
+                    .sources
                     .get(self.source)
                     .ok_or("Capture a room source first")?;
                 prefabs::stamp(doc, name, [self.number(1)?, self.number(2)?], self.linked)
@@ -262,34 +435,6 @@ pub(super) fn inside(room: &RoomDef, x: f32, z: f32) -> bool {
         && x <= room.x + room.width + 0.001
         && z <= room.z + room.depth + 0.001
 }
-pub(super) fn room_indices(
-    doc: &Document,
-    room_index: usize,
-    key: &str,
-) -> Result<Vec<usize>, String> {
-    let room = doc
-        .level()
-        .rooms
-        .get(room_index)
-        .ok_or("Selected room no longer exists")?;
-    let mut indices = Vec::new();
-    for (i, record) in array(doc.raw(), key).iter().enumerate() {
-        let x = number(record, "x", 0.0);
-        let z = number(record, "z", 0.0);
-        if !inside(room, x, z) {
-            continue;
-        }
-        let floor = crate::engine::level::LevelSurfaces::new(doc.level())
-            .floor_y_at(x, z)
-            .unwrap_or(0.0);
-        if (floor - room.floor_y).abs() > 0.01 {
-            continue;
-        }
-        indices.push(i);
-    }
-    Ok(indices)
-}
-
 impl App {
     pub(super) fn reuse_action(&mut self, action: Action) -> Result<bool, String> {
         let Action::Reuse(command) = action else {
@@ -303,13 +448,21 @@ impl App {
         let Some(Popup::Reuse(mut draft)) = self.popup.take() else {
             return Err("Open Reuse tools first".into());
         };
+        draft.error = None;
         let result = self.reuse_command(&mut draft, command);
+        if let Err(message) = &result {
+            draft.active = draft.invalid_field(command);
+            draft.error = Some(message.clone());
+        }
         self.popup = Some(Popup::Reuse(draft));
         result?;
         Ok(true)
     }
     fn reuse_command(&mut self, draft: &mut Draft, command: Command) -> Result<(), String> {
         draft.active = None;
+        if let Some(reason) = draft.unavailable(command) {
+            return Err(reason.into());
+        }
         if command == Command::DetailsApply {
             self.preview_reuse(draft, Command::Details)?;
             return self.commit_reuse(draft);
@@ -318,11 +471,10 @@ impl App {
             return self.commit_reuse(draft);
         }
 
-        if draft.preview {
+        if draft.candidate.is_some() {
             if let Some(doc) = &self.document {
                 self.viewport.rebuild(doc.level());
             }
-            draft.preview = false;
             draft.candidate = None;
         }
         match command {
@@ -337,10 +489,7 @@ impl App {
             }
             Command::Field(i) => draft.active = Some(i),
             Command::Source | Command::SourceBack => {
-                let count = self
-                    .document
-                    .as_ref()
-                    .map_or(0, |d| prefabs::names(d.raw()).len());
+                let count = draft.sources.len();
                 draft.source = if command == Command::Source {
                     draft
                         .source
@@ -353,13 +502,10 @@ impl App {
                         .checked_sub(1)
                         .unwrap_or_else(|| count.saturating_sub(1))
                 };
-                if let Some(name) = self
-                    .document
-                    .as_ref()
-                    .and_then(|d| prefabs::names(d.raw()).get(draft.source).cloned())
+                if let Some(name) = draft.sources.get(draft.source)
                     && let Some(field) = draft.fields.first_mut()
                 {
-                    *field = name;
+                    field.clone_from(name);
                 }
             }
             Command::StyleChoice => {
@@ -397,20 +543,38 @@ impl App {
         Ok(())
     }
     fn commit_reuse(&mut self, draft: &mut Draft) -> Result<(), String> {
-        if !draft.preview {
-            return Err("Preview this operation before Apply".into());
+        let candidate = draft.candidate.take().ok_or("Preview first")?;
+        let result = self.check_focused_edit(candidate.raw()).and_then(|()| {
+            let doc = self.document.as_mut().ok_or("Open a project first")?;
+            doc.commit_candidate(candidate)
+        });
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        if result.is_err() || draft.expected == doc.revision() {
+            self.viewport.rebuild(doc.level());
+            draft.pending_selection = None;
+            result?;
+            self.status = format!("No changes. {}", draft.summary);
+            return Ok(());
         }
-        let candidate = draft.candidate.as_ref().ok_or("Preview first")?.clone();
-        self.check_focused_edit(&candidate)?;
-        let doc = self.document.as_mut().ok_or("Open a project first")?;
-        doc.apply_authoring_edit(&draft.expected, candidate)?;
-        draft.expected = doc.raw().clone();
-        draft.preview = false;
-        draft.candidate = None;
+        draft.expected = doc.revision();
+        if draft.operation == Some(Command::Capture) {
+            draft.sources = prefabs::names(doc.raw());
+            if let Some(index) = draft
+                .sources
+                .iter()
+                .position(|name| Some(name) == draft.fields.first())
+            {
+                draft.source = index;
+            }
+        }
         if let Some(id) = draft.pending_selection.take() {
             self.selected = Some(id);
         }
         draft.selected = self.selected;
+        draft.instance = draft
+            .selected
+            .and_then(|id| prefabs::instance_id(doc, id))
+            .map(str::to_owned);
         if draft.operation == Some(Command::Stamp)
             && let Some(ObjectId::Room(i)) = self.selected
             && let Some(room) = doc.level().rooms.get(i)
@@ -434,20 +598,22 @@ impl App {
         let doc = self.document.as_ref().ok_or("Open a project first")?;
         let (candidate, summary, selection) = draft.candidate(doc, op, &self.catalog)?;
         self.check_focused_edit(&candidate)?;
-        let level = doc.validate_candidate(&candidate)?;
-        crate::engine::project::validate_level_assets(&level, &self.catalog)?;
-        draft.candidate = Some(candidate);
+        let prepared = doc.prepare_candidate(candidate)?;
+        crate::engine::project::validate_level_assets(prepared.level(), &self.catalog)?;
+        self.viewport.rebuild_draft(prepared.level());
+        draft.candidate = Some(prepared);
         draft.summary = summary;
         draft.operation = Some(op);
-        draft.preview = true;
-        self.viewport.rebuild_draft(&level);
         if matches!(op, Command::Stamp | Command::Update) {
             self.viewport.frame_next_preview();
             self.viewport.frame_all();
         }
         // Preview keeps the authored selection; commit chooses a stamped room.
         draft.pending_selection = selection;
-        self.status = format!("PREVIEW: {} Apply commits; Esc cancels.", draft.summary);
+        self.status = format!(
+            "Preview • {} Apply to commit. Esc to cancel.",
+            draft.summary
+        );
 
         Ok(())
     }
@@ -486,7 +652,10 @@ impl App {
                 text,
                 timestamp: _,
                 window_id: _,
-            } if value.len().saturating_add(text.len()) <= 64 => value.push_str(text),
+            } if value.len().saturating_add(text.len()) <= 64 => {
+                draft.error = None;
+                value.push_str(text);
+            }
             Event::KeyDown {
                 keycode: Some(Keycode::A),
                 keymod,
@@ -497,6 +666,7 @@ impl App {
                 which: _,
                 raw: _,
             } if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD) => {
+                draft.error = None;
                 value.clear();
             }
             Event::KeyDown {
@@ -509,6 +679,7 @@ impl App {
                 which: _,
                 raw: _,
             } => {
+                draft.error = None;
                 let _removed = value.pop();
             }
             Event::KeyDown {
@@ -537,7 +708,7 @@ impl App {
 }
 
 pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    if draft.preview {
+    if draft.candidate.is_some() {
         ui::rect(v, [118.0, 190.0, 352.0, 48.0], [0.075, 0.11, 0.14, 1.0]);
         ui::text(
             v,
@@ -593,7 +764,7 @@ pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<H
         78,
     );
     match draft.tab {
-        0 => draw_prefabs(app, draft, v, hits),
+        0 => draw_prefabs(draft, v, hits),
         1 => draw_styles(draft, v, hits),
         2 => draw_variation(draft, v, hits),
         _ => draw_details(draft, v, hits),
@@ -606,7 +777,10 @@ pub(super) fn draw(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<H
         Action::ClosePopup,
     );
 }
-fn field(v: &mut Paint<'_>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, label: &str, y: f32) {
+fn field(v: &mut Paint<'_>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, y: f32) {
+    let Some(&(_, label)) = FIELDS.get(i) else {
+        return;
+    };
     ui::text(v, label, 126.0, y + 3.0, ui::INK, 49);
     let value = draft.fields.get(i).map_or("", String::as_str);
     ui::popup_button(
@@ -618,29 +792,26 @@ fn field(v: &mut Paint<'_>, hits: &mut Vec<Hit>, draft: &Draft, i: usize, label:
     );
 }
 
-fn draw_prefabs(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    field(v, hits, draft, 0, "Source name / capture", 91.0);
+fn draw_prefabs(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
+    field(v, hits, draft, 0, 91.0);
     for (x, label, cmd) in [
         (126.0, "Capture room", Command::Capture),
         (294.0, "Update linked", Command::Update),
     ] {
-        ui::popup_button(v, hits, [x, 108.0, 160.0, 13.0], label, Action::Reuse(cmd));
+        draft.button(v, hits, [x, 108.0, 160.0, 13.0], label, cmd);
     }
-    let names = app
-        .document
-        .as_ref()
-        .map_or_else(Vec::new, |d| prefabs::names(d.raw()));
-    let name = names
+    let name = draft
+        .sources
         .get(draft.source)
         .map_or("Capture a source first", String::as_str);
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [148.0, 125.0, 194.0, 13.0],
         &format!("Stamp source > {name}"),
-        Action::Reuse(Command::Source),
+        Command::Source,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [350.0, 125.0, 104.0, 13.0],
@@ -649,17 +820,17 @@ fn draw_prefabs(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>
         } else {
             "Linked: off"
         },
-        Action::Reuse(Command::Linked),
+        Command::Linked,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 125.0, 18.0, 13.0],
         "<",
-        Action::Reuse(Command::SourceBack),
+        Command::SourceBack,
     );
-    field(v, hits, draft, 1, "Destination X / minimum", 143.0);
-    field(v, hits, draft, 2, "Destination Z / minimum", 160.0);
+    field(v, hits, draft, 1, 143.0);
+    field(v, hits, draft, 2, 160.0);
     ui::text(
         v,
         "Captures room, fitted walls, fixed props, doors and lights.",
@@ -676,24 +847,24 @@ fn draw_prefabs(app: &App, draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>
         ui::MUTED,
         82,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 205.0, 160.0, 13.0],
         "Preview stamp",
-        Action::Reuse(Command::Stamp),
+        Command::Stamp,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [294.0, 205.0, 160.0, 13.0],
         "Detach linked instance",
-        Action::Reuse(Command::Detach),
+        Command::Detach,
     );
 }
 
 fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 94.0, 328.0, 13.0],
@@ -705,7 +876,7 @@ fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 _ => "Office",
             }
         ),
-        Action::Reuse(Command::StyleChoice),
+        Command::StyleChoice,
     );
     for (i, label) in [
         "Walls / inside faces",
@@ -718,7 +889,7 @@ fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     .enumerate()
     {
         let y = f32::from(u16::try_from(i).unwrap_or(0)).mul_add(17.0, 113.0);
-        ui::popup_button(
+        draft.button(
             v,
             hits,
             [126.0, y, 328.0, 13.0],
@@ -730,7 +901,7 @@ fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                     " "
                 }
             ),
-            Action::Reuse(Command::Category(i)),
+            Command::Category(i),
         );
     }
     ui::text(
@@ -741,12 +912,12 @@ fn draw_styles(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         ui::MUTED,
         82,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 212.0, 328.0, 13.0],
         "Preview room style",
-        Action::Reuse(Command::Style),
+        Command::Style,
     );
 }
 
@@ -765,21 +936,21 @@ fn draw_details(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     .get(preset)
     .copied()
     .unwrap_or("Choose a preset");
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 91.0, 328.0, 13.0],
         preset_label,
-        Action::Reuse(Command::DetailPreset),
+        Command::DetailPreset,
     );
-    for (i, label, y) in [
-        (8, "Density / coverage 0..1", 108.0),
-        (9, "Intensity / opacity 0..1", 125.0),
-        (10, "Scale / 0.25..3", 142.0),
-        (11, "Size / position variation 0..1", 159.0),
-        (12, "Seed / deterministic", 176.0),
+    for (i, y) in [
+        (8, 108.0),
+        (9, 125.0),
+        (10, 142.0),
+        (11, 159.0),
+        (12, 176.0),
     ] {
-        field(v, hits, draft, i, label, y);
+        field(v, hits, draft, i, y);
     }
     ui::text(
         v,
@@ -789,32 +960,27 @@ fn draw_details(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         ui::MUTED,
         78,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 209.0, 160.0, 13.0],
         "Preview details",
-        Action::Reuse(Command::Details),
+        Command::Details,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [294.0, 209.0, 160.0, 13.0],
         "Apply / regenerate",
-        Action::Reuse(Command::DetailsApply),
+        Command::DetailsApply,
     );
 }
 
 fn draw_variation(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    for (i, label, y) in [
-        (4, "Seed / same baseline = same result", 94.0),
-        (5, "Yaw variation +/- degrees / 0..180", 111.0),
-        (6, "Uniform scale +/- fraction / 0..0.5", 128.0),
-        (7, "Maximum sinking metres / 0..0.25", 145.0),
-    ] {
-        field(v, hits, draft, i, label, y);
+    for (i, y) in [(4, 94.0), (5, 111.0), (6, 128.0), (7, 145.0)] {
+        field(v, hits, draft, i, y);
     }
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 163.0, 328.0, 13.0],
@@ -823,7 +989,7 @@ fn draw_variation(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         } else {
             "[ ] Protect baseline standing clearance"
         },
-        Action::Reuse(Command::Protect),
+        Command::Protect,
     );
     ui::text(
         v,
@@ -841,25 +1007,25 @@ fn draw_variation(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         ui::MUTED,
         82,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [126.0, 209.0, 104.0, 13.0],
         "Preview variation",
-        Action::Reuse(Command::Vary),
+        Command::Vary,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [238.0, 209.0, 104.0, 13.0],
         "Restore base",
-        Action::Reuse(Command::Reset),
+        Command::Reset,
     );
-    ui::popup_button(
+    draft.button(
         v,
         hits,
         [350.0, 209.0, 104.0, 13.0],
         "Keep current base",
-        Action::Reuse(Command::Rebase),
+        Command::Rebase,
     );
 }

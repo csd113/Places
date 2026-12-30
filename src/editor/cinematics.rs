@@ -1,9 +1,10 @@
 //! Bounded ordered cinematic authoring; playback remains the ordinary Test runtime.
+mod fields;
 mod sheet;
 use super::{
     App,
     actions::Popup,
-    document::{Document, ObjectId},
+    document::{Document, EditRevision, ObjectId},
     ui::{Action, Hit},
 };
 use crate::editor::document::cinematics::{value_at, value_at_mut};
@@ -30,6 +31,7 @@ pub(super) enum Command {
     Once,
     Aim,
     Target,
+    AimTarget,
     Easing,
     Script,
     Handler,
@@ -43,7 +45,7 @@ pub(super) enum Command {
 pub(super) struct Draft {
     root: PathBuf,
     level: String,
-    expected: Value,
+    expected: EditRevision,
     original: Option<String>,
     sequence: Value,
     owner: Option<ObjectId>,
@@ -78,6 +80,7 @@ impl Draft {
         }
         let sequence = source_sequence.unwrap_or_else(|| json!({"id":format!("cinematic_{number}"),"looped":false,"cinematic":{"start":pose_value(pose)},"steps":[camera(0_u8,pose)]}));
         let meta = value_at(&sequence, "/editor_cinematic");
+        let new_owner = selected_owner.filter(|_| original.is_none());
         let owner = value_at(meta, "/owner")
             .as_str()
             .and_then(|id| {
@@ -86,11 +89,11 @@ impl Draft {
                         .is_some_and(|(name, _)| name == id)
                 })
             })
-            .or(selected_owner);
+            .or(new_owner);
         Self {
             root: doc.root().into(),
             level: doc.level_id().into(),
-            expected: doc.raw().clone(),
+            expected: doc.revision(),
             original,
             owner,
             destination: value_at(meta, "/destination").as_str().map(str::to_owned),
@@ -102,72 +105,51 @@ impl Draft {
             edit: None,
         }
     }
-    fn fields(&self) -> Vec<(String, String)> {
-        fn walk(value: &Value, path: &str, out: &mut Vec<(String, String)>) {
-            match value {
-                Value::Object(map) => {
-                    for (key, v) in map {
-                        if !matches!(
-                            key.as_str(),
-                            "kind" | "step" | "action" | "easing" | "script" | "handler"
-                        ) {
-                            walk(v, &format!("{path}/{key}"), out);
-                        }
-                    }
-                }
-                Value::Array(values) => {
-                    for (index, v) in values.iter().enumerate() {
-                        walk(v, &format!("{path}/{index}"), out);
-                    }
-                }
-                Value::String(s) => out.push((path.into(), s.clone())),
-                Value::Number(n) => out.push((path.into(), n.to_string())),
-                Value::Null | Value::Bool(_) => {}
-            }
-        }
-        let mut fields = Vec::new();
-        if self.original.is_none() {
-            fields.push((
-                "/id".into(),
-                value_at(&self.sequence, "/id")
-                    .as_str()
-                    .unwrap_or_default()
-                    .into(),
-            ));
-        }
-        walk(
-            value_at(&self.sequence, "/cinematic/start"),
-            "/cinematic/start",
-            &mut fields,
-        );
-        walk(
-            value_at(&self.sequence, &format!("/steps/{}", self.row)),
-            &format!("/steps/{}", self.row),
-            &mut fields,
-        );
-        fields
-    }
-    fn finish(&mut self) -> Result<(), String> {
-        let Some((path, text)) = &self.edit else {
-            return Ok(());
-        };
-        let old = self.sequence.pointer(path).ok_or("Field expired")?;
-        let value = if old.is_number() {
-            let n = text
-                .parse::<f32>()
-                .map_err(|error| format!("Enter a finite number: {error}"))?;
-            if !n.is_finite() {
-                return Err("Enter a finite number".into());
-            }
-            json!(n)
-        } else {
-            json!(text)
-        };
-        *self.sequence.pointer_mut(path).ok_or("Field expired")? = value;
-        self.edit = None;
-        Ok(())
-    }
 }
+fn set_aim(row: &mut Value, replacement: Value) -> Result<(), String> {
+    let aim = row
+        .as_object_mut()
+        .ok_or("Invalid camera step")?
+        .entry("aim")
+        .or_insert_with(|| json!({"kind":"keep"}));
+    fields::set(
+        aim,
+        replacement,
+        &["kind", "yaw_degrees", "pitch_degrees", "target"],
+    )
+}
+
+fn cycle_target(target: &mut Value, doc: &Document) -> Result<(), String> {
+    let level = doc.level();
+    let mut choices = level
+        .prop_instance_ids()
+        .into_iter()
+        .chain(level.door_instance_ids())
+        .chain(level.light_ids())
+        .chain(level.volume_instance_ids())
+        .chain(level.spawn_point_instance_ids())
+        .chain(level.sound_emitters.iter().map(|sound| sound.id.clone()));
+    let previous = value_at(target, "/id").as_str();
+    if let Some(current) = previous {
+        let _found = choices.find(|choice| choice == current);
+    }
+    let replacement = if let Some(next) = choices.next() {
+        json!({"kind":"entity","id":next})
+    } else if previous.is_some() {
+        json!({"kind":"point","position":[0_i32,0_i32,0_i32]})
+    } else {
+        return Err(
+            "Place a prop, light or other entity first, or edit the point coordinates.".into(),
+        );
+    };
+    let remove: &[&str] = if replacement.get("id").is_some() {
+        &["position"]
+    } else {
+        &["offset", "id"]
+    };
+    fields::set(target, replacement, remove)
+}
+
 fn pose_value(p: crate::game::play_spawn::Pose) -> Value {
     json!({"position":p.eye.to_array(),"yaw_degrees":p.yaw.to_degrees(),"pitch_degrees":p.pitch.to_degrees()})
 }
@@ -192,7 +174,7 @@ impl App {
             return Ok(false);
         };
         let pose = self.viewport.play_camera()?;
-        if command == Command::Apply
+        if matches!(command, Command::Apply | Command::Preview)
             && let Some(owner) = self.cinematics.as_ref().and_then(|d| d.owner)
             && (!self.editable(owner)
                 || self
@@ -210,7 +192,9 @@ impl App {
         if draft.root != doc.root() || draft.level != doc.level_id() {
             return Err("Cinematic belongs to another level; reopen it".into());
         }
-        draft.finish()?;
+        if command != Command::Cancel {
+            draft.finish()?;
+        }
         match command {
             Command::Open | Command::New | Command::Sequence(_) => {}
             Command::Cancel => {
@@ -218,29 +202,44 @@ impl App {
                 self.popup = None;
                 self.status = "Cinematic draft canceled; saved scene unchanged.".into();
             }
-            Command::Preview => {
-                doc.preview_cinematic(
-                    &draft.expected,
+            Command::Preview | Command::Apply => {
+                let candidate = doc.prepare_cinematic(
+                    draft.expected,
                     draft.original.as_deref(),
                     &draft.sequence,
-                    draft
-                        .owner
-                        .ok_or("Choose a player trigger or interactable prop controller")?,
+                    draft.owner,
                     draft.destination.as_deref(),
                     draft.once,
                 )?;
-                self.status = "Cinematic preview validated; source/history unchanged. Apply then Test to play.".into();
-            }
-            Command::Apply => {
-                doc.apply_cinematic(&draft.expected,draft.original.as_deref(),&draft.sequence,draft.owner.ok_or("Create/select a player trigger or interactable prop, then choose Controller")?,draft.destination.as_deref(),draft.once)?;
-                draft.expected = doc.raw().clone();
+                if command == Command::Preview {
+                    crate::engine::loader::validate_live_level_assets(candidate.level())?;
+                    self.status = "Camera cues, event links and source exports checked. Apply then Test Map to play.".into();
+                    return Ok(true);
+                }
+                doc.commit_candidate(candidate)?;
+                if draft.expected == doc.revision() {
+                    self.status = "No cinematic changes.".into();
+                    return Ok(true);
+                }
+                draft.expected = doc.revision();
                 draft.original = value_at(&draft.sequence, "/id").as_str().map(str::to_owned);
+                if let Some(record) =
+                    value_at(doc.raw(), "/sequences")
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter().find(|row| {
+                                value_at(row, "/id").as_str() == draft.original.as_deref()
+                            })
+                        })
+                {
+                    draft.sequence.clone_from(record);
+                }
                 self.changed();
-                self.status="Cinematic applied. Use Test Map to preview it. Export the complete project to test a level change in the player.".into();
+                self.status = "Cinematic applied. Use Test Map to play it.".into();
             }
             Command::Remove => {
                 doc.remove_cinematic(
-                    &draft.expected,
+                    draft.expected,
                     draft
                         .original
                         .as_deref()
@@ -255,7 +254,7 @@ impl App {
                     || Draft::camera_capture(draft, command, pose)?
                     || Draft::rows(draft, command, pose)?
                     || Draft::controller(draft, command, doc)?
-                    || Draft::camera_options(draft, command)?
+                    || Draft::camera_options(draft, command, doc)?
                     || Draft::scripts(draft, command, doc)?;
             }
         }
@@ -347,6 +346,14 @@ impl App {
             } => {
                 if let Err(error) = draft.finish() {
                     self.status = error;
+                } else if matches!(
+                    event,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::Tab),
+                        ..
+                    }
+                ) {
+                    return false;
                 }
             }
             Event::MouseButtonUp { .. } => return false,
@@ -414,7 +421,11 @@ impl Draft {
     ) -> Result<bool, String> {
         match command {
             Command::CaptureStart => {
-                *value_at_mut(&mut draft.sequence, "/cinematic/start")? = pose_value(pose);
+                fields::set(
+                    value_at_mut(&mut draft.sequence, "/cinematic/start")?,
+                    pose_value(pose),
+                    &[],
+                )?;
             }
             Command::CaptureEnd => {
                 let row = value_at_mut(&mut draft.sequence, &format!("/steps/{}", draft.row))?;
@@ -422,7 +433,10 @@ impl Draft {
                     return Err("Capture endpoint is for Move rows; use world-axis offsets for Follow/Orbit".into());
                 }
                 *value_at_mut(row, "/motion/position")? = json!(pose.eye.to_array());
-                *value_at_mut(row, "/aim")? = json!({"kind":"angles","yaw_degrees":pose.yaw.to_degrees(),"pitch_degrees":pose.pitch.to_degrees()});
+                set_aim(
+                    row,
+                    json!({"kind":"angles","yaw_degrees":pose.yaw.to_degrees(),"pitch_degrees":pose.pitch.to_degrees()}),
+                )?;
             }
             _ => return Ok(false),
         }
@@ -542,55 +556,49 @@ impl Draft {
         clippy::wildcard_enum_match_arm,
         reason = "This focused handler consumes only its own cinematic commands."
     )]
-    fn camera_options(draft: &mut Self, command: Command) -> Result<bool, String> {
+    fn camera_options(draft: &mut Self, command: Command, doc: &Document) -> Result<bool, String> {
         match command {
             Command::Aim => {
                 let row = value_at_mut(&mut draft.sequence, &format!("/steps/{}", draft.row))?;
                 if value_at(row, "/step") != "camera" {
                     return Err("Choose a camera row".into());
                 }
-                *value_at_mut(row, "/aim")? = match value_at(row, "/aim/kind").as_str() {
-                    Some("keep") => {
+                let aim = match value_at(row, "/aim/kind").as_str() {
+                    None | Some("keep") => {
                         json!({"kind":"angles","yaw_degrees":0_i32,"pitch_degrees":0_i32})
                     }
                     Some("angles") => {
                         json!({"kind":"look_at","target":{"kind":"point","position":[0_i32,0_i32,0_i32]}})
                     }
-                    _ => json!({"kind":"keep"}),
+                    Some("look_at") => json!({"kind":"keep"}),
+                    Some(_) => return Err("Unknown camera aim. Choose another shot.".into()),
                 };
+                set_aim(row, aim)?;
             }
-            Command::Target => {
+            Command::Target | Command::AimTarget => {
                 let row = value_at_mut(&mut draft.sequence, &format!("/steps/{}", draft.row))?;
-                let target = if value_at(row, "/aim/kind") == "look_at" {
-                    value_at_mut(row, "/aim/target")?
-                } else if matches!(
-                    value_at(row, "/motion/kind").as_str(),
-                    Some("follow" | "orbit")
-                ) {
-                    value_at_mut(row, "/motion/target")?
+                let path = if command == Command::AimTarget {
+                    "/aim/target"
                 } else {
-                    return Err("Choose Follow/Orbit or Look at aim".into());
+                    "/motion/target"
                 };
-                *target = if value_at(target, "/kind") == "point" {
-                    json!({"kind":"entity","id":"","offset":[0_i32,0_i32,0_i32]})
-                } else {
-                    json!({"kind":"point","position":[0_i32,0_i32,0_i32]})
-                };
+                cycle_target(value_at_mut(row, path)?, doc)?;
             }
             Command::Easing => {
                 let row = value_at_mut(&mut draft.sequence, &format!("/steps/{}", draft.row))?;
                 if value_at(row, "/motion/kind") != "move" {
                     return Err("Easing applies to Move".into());
                 }
-                *value_at_mut(row, "/motion/easing")? =
-                    json!(if value_at(row, "/motion/easing") == "smooth" {
-                        "linear"
-                    } else {
-                        "smooth"
-                    });
+                let easing = if value_at(row, "/motion/easing") == "smooth" {
+                    "linear"
+                } else {
+                    "smooth"
+                };
+                fields::set(value_at_mut(row, "/motion")?, json!({"easing":easing}), &[])?;
             }
             _ => return Ok(false),
         }
+        draft.page = draft.page.min(draft.fields().len().saturating_sub(1) / 7);
         Ok(true)
     }
 
@@ -598,7 +606,7 @@ impl Draft {
         clippy::wildcard_enum_match_arm,
         reason = "This focused handler consumes only its own cinematic commands."
     )]
-    fn scripts(draft: &mut Self, command: Command, doc: &mut Document) -> Result<bool, String> {
+    fn scripts(draft: &mut Self, command: Command, doc: &Document) -> Result<bool, String> {
         match command {
             Command::Script | Command::Handler => {
                 let row = value_at_mut(&mut draft.sequence, &format!("/steps/{}", draft.row))?;
@@ -616,7 +624,6 @@ impl Draft {
                     let path = value_at(row, "/action/script")
                         .as_str()
                         .ok_or("Choose a script")?;
-                    doc.open_script(path)?;
                     doc.script_handlers(path)?
                 };
                 let current = value_at(row, &format!("/action/{key}"))
@@ -627,9 +634,15 @@ impl Draft {
                         .checked_rem(choices.len().max(1))
                         .unwrap_or(0)
                 });
-                *value_at_mut(row, &format!("/action/{key}"))? = json!(choices.get(index).ok_or(
-                    "No declared scripts/exported handlers; author a module in Scripts first"
-                )?);
+                let next = choices.get(index).ok_or(
+                    "No declared scripts or exported handlers. Author a module in Scripts first.",
+                )?;
+                if current != next {
+                    if command == Command::Script {
+                        *value_at_mut(row, "/action/handler")? = json!("");
+                    }
+                    *value_at_mut(row, &format!("/action/{key}"))? = json!(next);
+                }
             }
             _ => return Ok(false),
         }

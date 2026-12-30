@@ -31,15 +31,15 @@ From the repository root, check the archives with
 to a new folder. For example:
 
 ```sh
-restore=$(mktemp -d)
+restore=$(mktemp -d) || exit 1
 unzip maps/archive/projects/closing-time.zip -d "$restore"
-target/release/places-map-compiler check-project "$restore/closing-time" \
+target/release/places-editor compile check-project "$restore/closing-time" \
   --asset-root "$PWD/assets"
 PLACES_ASSET_ROOT="$PWD/assets" target/release/places-editor "$restore/closing-time"
 ```
 
 Keep the extracted project folder together so level IDs and relative paths
-continue to work. No bake is needed just to edit the source. To restore a
+continue to work. Open the source directly in Places Editor. To restore a
 project to release rotation, first extract it into the maintained project
 location and explicitly update the release inventory and archive exclusions.
 
@@ -47,7 +47,7 @@ location and explicitly update the release inventory and archive exclusions.
 
 None of the ten current spaces is demonstrably obsolete. Each has distinct
 editable input or an active diagnostic use, so none was discarded. They stay
-outside the release inventory and ordinary full-map CI baking.
+outside the release inventory. Routine CI works without full-map builds.
 
 | Folder under `projects/` | Current purpose and reference |
 | --- | --- |

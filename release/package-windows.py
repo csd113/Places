@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stage a Windows x64 portable payload from existing binaries; never bake maps.
+"""Stage a Windows x64 portable payload from existing binaries and resources.
 
-Use --with-editor to include both editor and compiler. An explicit --maps directory
+Use --with-editor to include Places Editor and its compile command. An explicit --maps directory
 is validated using the staged runtime resources. Existing products are refused.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import struct
 import subprocess
 import tempfile
 
-from export_maps import export_maps, prepare_desktop_assets
+from export_maps import DESKTOP_POLICY, export_maps, prepare_desktop_assets, verify_frontend
 
 ROOT = Path(__file__).resolve().parent.parent
 DLLS = ('SDL3.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
@@ -71,7 +71,6 @@ def main() -> int:
                         help='License from the exact SDL distribution supplying SDL3.dll')
     parser.add_argument('--runtime-notices', type=Path,
                         help='Visual C++ runtime notices; defaults to <runtime-dir>/licenses')
-    parser.add_argument('--with-compiler', action='store_true')
     parser.add_argument('--with-editor', action='store_true')
     parser.add_argument('--maps', type=Path)
     parser.add_argument('--build-receipt', type=Path,
@@ -89,9 +88,8 @@ def main() -> int:
     notices = args.runtime_notices or args.runtime_dir/'licenses'
     if not notices.is_dir() or not any(p.is_file() for p in notices.iterdir()):
         raise ValueError('Windows runtime notices are missing; supply --runtime-notices or <runtime-dir>/licenses')
+    verify_frontend(ROOT / 'assets')
     binaries = ['places.exe']
-    if args.with_compiler or args.with_editor:
-        binaries.append('places-map-compiler.exe')
     if args.with_editor:
         binaries.append('places-editor.exe')
     inputs = [(name, args.bin_dir/name) for name in binaries]
@@ -100,8 +98,8 @@ def main() -> int:
         x64_pe(source)
     if not args.sdl_license.is_file():
         raise ValueError('SDL license is missing')
-    if args.maps and not (args.bin_dir/'places-map-compiler.exe').is_file():
-        raise ValueError('--maps validation needs the matching compiler in --bin-dir')
+    if args.maps and not (args.bin_dir/'places-editor.exe').is_file():
+        raise ValueError('--maps validation needs the matching places-editor.exe in --bin-dir')
     if args.maps and not args.maps.is_dir():
         raise ValueError('--maps must be an existing directory')
     version = re.search(r'^version = "([^"]+)"', (ROOT/'Cargo.toml').read_text(), re.M).group(1)
@@ -118,7 +116,7 @@ def main() -> int:
         shutil.copyfile(args.sdl_license, stage/'SDL3-LICENSE.txt')
         shutil.copytree(notices, stage/'licenses/windows-runtime')
         (stage/'docs').mkdir()
-        for name in ['INSTALLATION.md'] + (['EDITOR.md'] if args.with_editor else []):
+        for name in ['INSTALLATION.md'] + (['EDITOR.md', 'MAP_COMPILER.md'] if args.with_editor else []):
             shutil.copyfile(ROOT/'docs'/name, stage/'docs'/name)
         assets = stage/'assets'
         (assets/'levels').mkdir(parents=True)
@@ -135,8 +133,7 @@ def main() -> int:
             directory = assets/'shared'/excluded
             if directory.is_dir():
                 shutil.rmtree(directory)
-        prepare_desktop_assets(assets, ROOT / 'release/desktop-assets.json')
-        compiler = (args.bin_dir/'places-map-compiler.exe').resolve()
+        prepare_desktop_assets(assets, DESKTOP_POLICY)
         if args.with_editor:
             (stage / 'Start Here.txt').write_text(
                 'PLACES for Windows x64\n\n'
@@ -144,15 +141,16 @@ def main() -> int:
                 'Play        Open places.exe\n'
                 'Edit        Open places-editor.exe or choose Build/Edit Levels in the game.\n'
                 'Import      Choose Explore > Import file and select one .placesmap.\n'
-                'Compile     In PowerShell here, run .\\places-map-compiler.exe --help\n',
+                'Compile     In PowerShell here, run .\\places-editor.exe compile --help\n'
+                'Guides      Read docs\\EDITOR.md and docs\\MAP_COMPILER.md.\n',
                 encoding='utf8')
         if args.maps:
-            export_maps(args.maps.resolve(), stage, compiler)
+            export_maps(args.maps.resolve(), stage, (args.bin_dir/'places-editor.exe').resolve(strict=True))
         git_head = subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip()
         dirty = subprocess.check_output(['git','status','--porcelain=v1'], cwd=ROOT, text=True).splitlines()
         provenance = dict(version=version, platform='windows-x86_64', source_head=git_head,
                           source_worktree_status=dirty,
-                          scope='Existing optimized binaries and validated maps; packaging performs no bake.',
+                          scope='Existing optimized binaries and validated maps.',
                           runtime_notices={p.relative_to(notices).as_posix():dict(bytes=p.stat().st_size,sha256=digest(p))
                                            for p in sorted(notices.rglob('*')) if p.is_file()},
                           inputs={name:dict(bytes=source.stat().st_size,sha256=digest(source))

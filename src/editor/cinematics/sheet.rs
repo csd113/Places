@@ -28,10 +28,20 @@ fn setup(app: &App, d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         (92.0, 43.0, "Remove", Command::Remove),
         (139.0, 76.0, "Capture start", Command::CaptureStart),
         (219.0, 81.0, "Capture endpoint", Command::CaptureEnd),
-        (306.0, 44.0, "Preview", Command::Preview),
+        (306.0, 44.0, "Check", Command::Preview),
         (354.0, 44.0, "Cancel", Command::Cancel),
     ] {
-        button(v, hits, [x, 55.0, width, 12.0], label, command);
+        let enabled = (command != Command::Remove || d.original.is_some())
+            && (command != Command::CaptureEnd
+                || value_at(&d.sequence, &format!("/steps/{}/motion/kind", d.row)) == "move");
+        ui::button(
+            v,
+            hits,
+            [x, 55.0, width, 12.0],
+            label,
+            Action::Cinematic(command),
+            enabled,
+        );
     }
     ui::text(
         v,
@@ -51,7 +61,13 @@ fn setup(app: &App, d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 .find(|o| o.id == id)
                 .map(|o| o.label.clone())
         })
-        .unwrap_or_else(|| "Choose trigger / prop".into());
+        .unwrap_or_else(|| {
+            if d.original.is_some() {
+                "Events only".into()
+            } else {
+                "Choose trigger / prop".into()
+            }
+        });
     button(
         v,
         hits,
@@ -153,20 +169,25 @@ fn rows(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 Command::Row(index),
             );
         }
-        button(
-            v,
-            hits,
-            [122.0, 165.0, 56.0, 12.0],
-            "Previous",
-            Command::Row(d.row.saturating_sub(1)),
-        );
-        button(
-            v,
-            hits,
-            [182.0, 165.0, 59.0, 12.0],
-            "Next",
-            Command::Row(d.row.saturating_add(1).min(rows.len().saturating_sub(1))),
-        );
+        if start > 0 {
+            button(
+                v,
+                hits,
+                [122.0, 165.0, 56.0, 12.0],
+                "< Steps",
+                Command::Row(start.saturating_sub(1)),
+            );
+        }
+        let next = start.saturating_add(5);
+        if next < rows.len() {
+            button(
+                v,
+                hits,
+                [182.0, 165.0, 59.0, 12.0],
+                "Steps >",
+                Command::Row(next),
+            );
+        }
     }
     for (slot, (label, command)) in [
         ("Up", Command::Up),
@@ -236,67 +257,121 @@ fn fields(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             Command::Field(index),
         );
     }
-    for (x, width, label, command) in [
-        (248.0, 38.0, "< Fields", Command::Page(false)),
-        (290.0, 38.0, "Fields >", Command::Page(true)),
-        (332.0, 54.0, "Aim", Command::Aim),
-        (390.0, 40.0, "Target", Command::Target),
-        (434.0, 40.0, "Easing", Command::Easing),
-    ] {
+    button(
+        v,
+        hits,
+        [248.0, 195.0, 38.0, 12.0],
+        "< Fields",
+        Command::Page(false),
+    );
+    button(
+        v,
+        hits,
+        [290.0, 195.0, 38.0, 12.0],
+        "Fields >",
+        Command::Page(true),
+    );
+    let row = value_at(&d.sequence, &format!("/steps/{}", d.row));
+    if value_at(row, "/step") == "camera" {
+        let aim = value_at(row, "/aim/kind")
+            .as_str()
+            .unwrap_or("keep")
+            .replace('_', " ");
         button(
             v,
             hits,
-            [x, 195.0, width, 12.0],
-            &if command == Command::Aim {
-                format!(
-                    "Aim: {}",
-                    value_at(&d.sequence, &format!("/steps/{}/aim/kind", d.row))
-                        .as_str()
-                        .unwrap_or("-")
-                        .replace('_', " ")
-                )
-            } else if command == Command::Easing {
-                value_at(&d.sequence, &format!("/steps/{}/motion/easing", d.row))
-                    .as_str()
-                    .unwrap_or("Easing")
-                    .to_owned()
-            } else {
-                label.to_owned()
-            },
-            command,
+            [332.0, 195.0, 72.0, 12.0],
+            &format!("Aim: {aim}"),
+            Command::Aim,
         );
+        if value_at(row, "/motion/kind") == "move" {
+            let easing = value_at(row, "/motion/easing").as_str().unwrap_or("linear");
+            button(
+                v,
+                hits,
+                [408.0, 195.0, 66.0, 12.0],
+                &format!("Ease: {easing}"),
+                Command::Easing,
+            );
+        }
     }
 }
 
 fn footer(d: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let row = value_at(&d.sequence, &format!("/steps/{}", d.row));
-    button(
-        v,
-        hits,
-        [6.0, 210.0, 235.0, 12.0],
-        &format!(
-            "Script: {}",
-            value_at(row, "/action/script")
-                .as_str()
-                .unwrap_or("select Script row")
-        ),
-        Command::Script,
-    );
-    button(
-        v,
-        hits,
-        [248.0, 210.0, 226.0, 12.0],
-        &format!(
-            "Handler: {}",
-            value_at(row, "/action/handler")
-                .as_str()
-                .unwrap_or("select exported handler")
-        ),
-        Command::Handler,
-    );
+    let left = [6.0, 210.0, 235.0, 12.0];
+    let right = [248.0, 210.0, 226.0, 12.0];
+    if value_at(row, "/step") == "camera" {
+        for (bounds, label, path, reason, command) in [
+            (
+                left,
+                "Motion target",
+                "/motion/target",
+                "Choose Follow or Orbit to track a target",
+                Command::Target,
+            ),
+            (
+                right,
+                "Look at",
+                "/aim/target",
+                "Choose Look at to track a second target",
+                Command::AimTarget,
+            ),
+        ] {
+            let target = value_at(row, path);
+            let text = if target.is_null() {
+                reason.to_owned()
+            } else {
+                let id = value_at(target, "/id").as_str().unwrap_or("point");
+                format!("{label}: {id} >")
+            };
+            ui::button(
+                v,
+                hits,
+                bounds,
+                &text,
+                Action::Cinematic(command),
+                !target.is_null(),
+            );
+        }
+    } else if value_at(row, "/action/action") == "run_script" {
+        let script = value_at(row, "/action/script")
+            .as_str()
+            .filter(|path| !path.is_empty());
+        let handler = value_at(row, "/action/handler")
+            .as_str()
+            .filter(|name| !name.is_empty());
+        button(
+            v,
+            hits,
+            left,
+            &format!("Script: {}", script.unwrap_or("Choose a linked module")),
+            Command::Script,
+        );
+        ui::button(
+            v,
+            hits,
+            right,
+            &format!(
+                "Handler: {}",
+                handler.unwrap_or("Choose an exported handler")
+            ),
+            Action::Cinematic(Command::Handler),
+            script.is_some(),
+        );
+    } else {
+        ui::text(
+            v,
+            "Edit other sequence actions in Events. Apply this draft before switching.",
+            6.0,
+            212.0,
+            ui::MUTED,
+            100,
+        );
+    }
     ui::text(
         v,
-        "Prop: interact; cancel/busy retries, success spends Once. Trigger: entry consumes Once.",
+        "Interact spends Once on success. Entering a trigger spends Once immediately.",
         6.0,
         226.0,
         ui::MUTED,
@@ -322,12 +397,13 @@ fn column(index: usize) -> f32 {
     f32::from(u16::try_from(index).unwrap_or(0)) * 40.0
 }
 
-fn field_label(path: &str, row: usize) -> String {
+pub(super) fn field_label(path: &str, row: usize) -> String {
     let name = path
         .strip_prefix(&format!("/steps/{row}/"))
         .or_else(|| path.strip_prefix("/cinematic/"))
         .unwrap_or(path);
-    name.trim_start_matches('/')
+    let mut label = name
+        .trim_start_matches('/')
         .split('/')
         .map(|part| match part {
             "0" => "X",
@@ -337,7 +413,12 @@ fn field_label(path: &str, row: usize) -> String {
             "position" => "position",
             "yaw_degrees" => "yaw degrees",
             "pitch_degrees" => "pitch degrees",
-            "seconds" => "Duration seconds",
+            "seconds" => "Duration (s)",
+            "timeout" => "Timeout (s)",
+            "speed" => "Speed (m/s)",
+            "x" => "X (m)",
+            "y" => "Y (m)",
+            "z" => "Z (m)",
             "motion" => "Camera",
             "aim" => "Look-at",
             "target" => "target",
@@ -350,5 +431,9 @@ fn field_label(path: &str, row: usize) -> String {
             other => other,
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if name.contains("/position/") || name.contains("/offset/") {
+        label.push_str(" (m)");
+    }
+    label
 }

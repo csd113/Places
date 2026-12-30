@@ -350,27 +350,13 @@ pub(in crate::editor) fn fit_wall_footprint(
         surfaces.wall_face_limits(wall, slice, positive, [a - hw, a + hw])
     };
     let covered = |a: f32, y: f32| {
-        // Slices are produced in span order. A lintel can cover a sign
-        // continuously even if a jamb or roof break splits it in two.
-        let mut edge = a - hw;
-        for slice in &slices {
-            if slice.start > edge + 0.00001 {
-                break;
-            }
-            if slice.end <= edge {
-                continue;
-            }
-            if let Some([bottom, top]) = limits(slice, a)
-                && bottom <= y - hh + 0.00001
-                && top >= y + hh - 0.00001
-            {
-                edge = slice.end;
-                if edge >= a + hw - 0.00001 {
-                    return true;
-                }
-            }
-        }
-        false
+        surfaces.wall_supports_footprint(
+            wall,
+            &slices,
+            positive,
+            [a - hw, a + hw],
+            [y - hh, y + hh],
+        )
     };
     let mut best = None;
     for slice in &slices {

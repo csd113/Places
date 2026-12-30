@@ -1,10 +1,29 @@
-//! A room drag moves an unambiguous isolated room and its contained authoring
+//! A room translation moves an unambiguous isolated room and its contained authoring
 //! records together. Shared/stacked rooms and coordinate-bearing scripts are
 //! refused with a specific reason instead of silently breaking relationships.
 use super::{Document, ObjectId, Transform, objects};
 use serde_json::{Value, json};
-fn move_contained_records(raw: &mut Value, bounds: (f32, f32, f32, f32), delta: [f32; 3]) {
+
+fn move_point(record: &mut Value, bounds: (f32, f32, f32, f32), delta: [f32; 3]) -> bool {
     let (left, right, near, far) = bounds;
+    let Some(object) = record.as_object_mut() else {
+        return false;
+    };
+    let x = object.get("x").and_then(Value::as_f64).unwrap_or_default();
+    let z = object.get("z").and_then(Value::as_f64).unwrap_or_default();
+    if x < f64::from(left) - 0.01_f64
+        || x > f64::from(right) + 0.01_f64
+        || z < f64::from(near) - 0.01_f64
+        || z > f64::from(far) + 0.01_f64
+    {
+        return false;
+    }
+    objects::shift_number(object, "x", delta[0]);
+    objects::shift_number(object, "z", delta[2]);
+    true
+}
+
+fn move_contained_records(raw: &mut Value, bounds: (f32, f32, f32, f32), delta: [f32; 3]) {
     for key in [
         "props",
         "walls",
@@ -16,34 +35,60 @@ fn move_contained_records(raw: &mut Value, bounds: (f32, f32, f32, f32), delta: 
     ] {
         if let Some(records) = raw.get_mut(key).and_then(Value::as_array_mut) {
             for record in records {
-                let px = record.get("x").and_then(Value::as_f64).unwrap_or(0.0_f64);
-                let pz = record.get("z").and_then(Value::as_f64).unwrap_or(0.0_f64);
-                if px < f64::from(left) - 0.01_f64
-                    || px > f64::from(right) + 0.01_f64
-                    || pz < f64::from(near) - 0.01_f64
-                    || pz > f64::from(far) + 0.01_f64
-                {
+                if !move_point(record, bounds, delta) || delta[1] == 0.0 {
                     continue;
                 }
                 let Some(object) = record.as_object_mut() else {
                     continue;
                 };
-                drop(object.insert("x".into(), json!(px + f64::from(delta[0]))));
-                drop(object.insert("z".into(), json!(pz + f64::from(delta[2]))));
-                let vertical = if matches!(key, "props" | "doors") {
-                    &[][..]
-                } else {
-                    &["y", "bottom_y", "top_y"][..]
-                };
-                for name in vertical {
-                    if let Some(value) = object.get(*name).and_then(Value::as_f64) {
-                        drop(object.insert((*name).into(), json!(value + f64::from(delta[1]))));
+                if matches!(key, "walls" | "sound_emitters") {
+                    // Both use zero world height when y is omitted.
+                    objects::shift_number(object, "y", delta[1]);
+                } else if !matches!(key, "props" | "doors") {
+                    for name in ["y", "bottom_y", "top_y"] {
+                        if object.get(name).is_some_and(Value::is_number) {
+                            objects::shift_number(object, name, delta[1]);
+                        }
                     }
                 }
             }
         }
     }
+    if let Some(spawn) = raw.get_mut("spawn") {
+        let _moved = move_point(spawn, bounds, delta);
+    }
+    if let Some(teams) = raw.get_mut("prop_hunt") {
+        for key in ["hunters", "props"] {
+            if let Some(starts) = teams.get_mut(key).and_then(Value::as_array_mut) {
+                for start in starts {
+                    let _moved = move_point(start, bounds, delta);
+                }
+            }
+        }
+    }
 }
+fn move_segments(
+    raw: &mut Value,
+    level: &crate::engine::level::LevelDef,
+    (left, right, near, far): (f32, f32, f32, f32),
+    delta: [f32; 3],
+) -> Result<(), String> {
+    let inside = |point: glam::Vec2| {
+        (left - 0.01..=right + 0.01).contains(&point.x)
+            && (near - 0.01..=far + 0.01).contains(&point.y)
+    };
+    for (index, wall) in level.wall_segments.iter().enumerate() {
+        let frame = wall.frame().ok_or("Invalid directed wall")?;
+        if inside(frame.start) && inside(frame.end) {
+            let record = objects::object_mut(raw, ObjectId::WallSegment(index))?;
+            super::wall_edit::segment::translate(record, delta)?;
+        } else if super::wall_edit::segment::intersects_bounds(frame, (left, right, near, far)) {
+            return Err("A directed wall crosses the room boundary. Move its endpoints inside the room before dragging.".into());
+        }
+    }
+    Ok(())
+}
+
 // A cabin is owned by its containing room or by its sole landing hall. Linked
 // destination IDs remain stable; their cached local heights follow moved targets.
 // A multi-storey shaft shared with another hall cannot be inferred as one room.
@@ -122,8 +167,11 @@ fn move_elevators(
             .and_then(Value::as_object_mut)
             .ok_or("Missing elevator")?;
         if relocating {
-            drop(record.insert("x".into(), json!(lift.x + delta[0])));
-            drop(record.insert("z".into(), json!(lift.z + delta[2])));
+            objects::shift_number(record, "x", delta[0]);
+            objects::shift_number(record, "z", delta[2]);
+        }
+        if delta[1] == 0.0 {
+            continue;
         }
         for (stop_index, stop) in lift.stops.iter().enumerate() {
             let height = if relocating && stop.is_landing() {
@@ -243,16 +291,18 @@ fn move_fog(raw: &mut Value, bounds: (f32, f32, f32, f32), delta: [f32; 3]) -> R
                     .ok_or("Invalid fog box")?;
                 for (axis, value) in values.iter_mut().enumerate() {
                     let component = if z_axis == 1 && axis == 1 { 2 } else { axis };
-                    *value = json!(
-                        value.as_f64().ok_or("Invalid fog coordinate")?
-                            + f64::from(*delta.get(component).ok_or("Invalid fog axis")?)
-                    );
+                    let offset = *delta.get(component).ok_or("Invalid fog axis")?;
+                    if offset != 0.0 {
+                        *value = json!(
+                            value.as_f64().ok_or("Invalid fog coordinate")? + f64::from(offset)
+                        );
+                    }
                 }
             }
             let object = record.as_object_mut().ok_or("Invalid fog record")?;
             for name in ["ground_y", "top_y"] {
-                if let Some(value) = object.get(name).and_then(Value::as_f64) {
-                    drop(object.insert(name.into(), json!(value + f64::from(delta[1]))));
+                if object.get(name).is_some_and(Value::is_number) {
+                    objects::shift_number(object, name, delta[1]);
                 }
             }
         }
@@ -263,7 +313,7 @@ fn move_fog(raw: &mut Value, bounds: (f32, f32, f32, f32), delta: [f32; 3]) -> R
 fn check_crossing_objects(
     level: &crate::engine::level::LevelDef,
     room: &crate::engine::level::RoomDef,
-    catalog: &crate::engine::assets::AssetCatalog,
+    catalog: Option<&crate::engine::assets::AssetCatalog>,
 ) -> Result<(), String> {
     let (left, right, near, far) = room.bounds();
     let intersects = |b: (f32, f32, f32, f32)| b.0 < right && b.1 > left && b.2 < far && b.3 > near;
@@ -284,7 +334,7 @@ fn check_crossing_objects(
         .chain(level.props.iter().map(|prop| {
             let size = prop
                 .size
-                .or_else(|| catalog.placeable(&prop.model).and_then(|entry| entry.size))
+                .or_else(|| catalog?.placeable(&prop.model)?.size)
                 .unwrap_or(crate::engine::level::PROP_FALLBACK_SIZE);
             let envelope =
                 prop.placement_bounds(surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0), size);
@@ -309,81 +359,78 @@ impl Document {
         pose: Transform,
         catalog: &crate::engine::assets::AssetCatalog,
     ) -> Result<Value, String> {
-        if let ObjectId::Wall(index) = id {
-            return super::wall_edit::edit_raw(self.raw(), self.level(), index, pose);
+        self.transform_raw(id, pose, Some(catalog))
+    }
+
+    pub(super) fn move_room_records(
+        &self,
+        raw: &mut Value,
+        index: usize,
+        delta: [f32; 3],
+        catalog: Option<&crate::engine::assets::AssetCatalog>,
+    ) -> Result<(), String> {
+        let room = self
+            .level()
+            .rooms
+            .get(index)
+            .ok_or("Room no longer exists")?;
+        let (left, right, near, far) = room.bounds();
+        if self.level().rooms.iter().enumerate().any(|(i, r)| {
+            let (a, b, c, d) = r.bounds();
+            i != index
+                && a <= right + 0.01
+                && b >= left - 0.01
+                && c <= far + 0.01
+                && d >= near - 0.01
+        }) {
+            return Err("This room shares a boundary or storey. Use Room shape on an outer edge, or separate the connected rooms before moving their contents.".into());
         }
-        let mut raw = self.raw().clone();
-        if let ObjectId::Room(index) = id {
-            let room = self
-                .level()
-                .rooms
-                .get(index)
-                .ok_or("Room no longer exists")?;
-            let (left, right, near, far) = room.bounds();
-            if self.level().rooms.iter().enumerate().any(|(i, r)| {
-                let (a, b, c, d) = r.bounds();
-                i != index
-                    && a <= right + 0.01
-                    && b >= left - 0.01
-                    && c <= far + 0.01
-                    && d >= near - 0.01
-            }) {
-                return Err("This room shares a boundary or storey. Move its related rooms explicitly with numeric controls; an isolated-room drag cannot infer that group.".into());
-            }
-            for key in [
-                "ramps",
-                "stairs",
-                "floor_regions",
-                "floor_patches",
-                "water",
-                "decals",
-                "routes",
-                "scripts",
-                "guardrails",
-                "half_walls",
-                "columns",
-                "archways",
-                "thresholds",
-                "baseboards",
-                "arc_walls",
-                "pillars",
-            ] {
-                if raw
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-                {
-                    return Err(format!(
-                        "Room drag needs review of {key}; use precise room controls to preserve those authored relationships."
-                    ));
-                }
-            }
-            check_crossing_objects(self.level(), room, catalog)?;
-            let [x, y, z] = pose.position;
-            let delta = [x - room.x, y - room.floor_y, z - room.z];
-            move_elevators(&mut raw, self.level(), room, delta)?;
-            move_contained_records(&mut raw, room.bounds(), delta);
-            move_fog(&mut raw, room.bounds(), delta)?;
-            if let Some(spawn) = raw.get_mut("spawn").and_then(Value::as_object_mut)
-                && spawn
-                    .get("x")
-                    .and_then(Value::as_f64)
-                    .is_some_and(|spawn_x| {
-                        spawn_x >= f64::from(left) && spawn_x <= f64::from(right)
-                    })
-                && spawn
-                    .get("z")
-                    .and_then(Value::as_f64)
-                    .is_some_and(|spawn_z| spawn_z >= f64::from(near) && spawn_z <= f64::from(far))
+        for key in [
+            "ramps",
+            "stairs",
+            "floor_regions",
+            "floor_patches",
+            "water",
+            "decals",
+            "routes",
+            "scripts",
+            "guardrails",
+            "half_walls",
+            "columns",
+            "archways",
+            "thresholds",
+            "baseboards",
+            "arc_walls",
+            "pillars",
+        ] {
+            if raw
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
             {
-                for (key, distance) in [("x", delta[0]), ("z", delta[2])] {
-                    if let Some(value) = spawn.get(key).and_then(Value::as_f64) {
-                        drop(spawn.insert(key.into(), json!(value + f64::from(distance))));
-                    }
+                return Err(format!(
+                    "Moving this room cannot safely carry {key}. Review those records first or use Room shape to resize an outer edge."
+                ));
+            }
+        }
+        check_crossing_objects(self.level(), room, catalog)?;
+        // An authored tile frame lives in world XZ. An omitted frame keeps
+        // the engine's global origin, even when its room moves.
+        if let Some(origin) = objects::object_mut(raw, ObjectId::Room(index))?
+            .get_mut("ceiling_tile_origin")
+            .and_then(Value::as_array_mut)
+        {
+            for (value, shift) in origin.iter_mut().zip([delta[0], delta[2]]) {
+                if shift != 0.0 {
+                    *value = Value::from(
+                        value.as_f64().ok_or("Invalid ceiling tile origin")? + f64::from(shift),
+                    );
                 }
             }
         }
-        objects::set_transform(&mut raw, self.level(), id, pose)?;
-        Ok(raw)
+        move_elevators(raw, self.level(), room, delta)?;
+        move_segments(raw, self.level(), room.bounds(), delta)?;
+        move_contained_records(raw, room.bounds(), delta);
+        move_fog(raw, room.bounds(), delta)
     }
 }

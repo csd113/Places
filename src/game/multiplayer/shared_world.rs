@@ -690,6 +690,12 @@ pub(in crate::game) struct Delivery {
     guidance: Option<(SyncSender<PeerGuidance>, Receiver<PeerGuidance>)>,
 }
 
+impl Delivery {
+    pub(in crate::game) fn here(&self, member: &str) -> Option<u32> {
+        (self.guest.as_deref() == Some(member)).then_some(self.guest_epoch)
+    }
+}
+
 impl SharedWorld {
     pub(in crate::game) fn show_request(&mut self, message: &'static str) {
         self.request_notice = Some((Instant::now(), message));

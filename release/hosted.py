@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GitHub-hosted application packaging and additive uploads to an existing draft.
 
-Never create tags/releases, publish a draft, replace assets, or bake gameplay maps.
+Never create tags/releases, publish a draft, replace assets, or build gameplay maps.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import tomllib
 import urllib.parse
 import zipfile
 
+from package_zip import PackageZip, archive_path_identity
 from verify_desktop import smoke_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -239,12 +240,17 @@ def verify_install(archive: Path, directory: str, signing: str) -> None:
         root = Path(extracted)
         installed = root / directory
         with zipfile.ZipFile(archive) as payload:
+            members = set()
             for entry in payload.infolist():
                 path = PurePosixPath(entry.filename)
+                key = path.as_posix().casefold()
                 if (not path.parts or path.parts[0] not in (directory, '__MACOSX')
                         or '..' in path.parts or '\\' in entry.filename or ':' in entry.filename
+                        or path.as_posix() != entry.filename.removesuffix('/') or key in members
+                        or '/assets/shared/menu/' in key + '/'
                         or stat.S_ISLNK(entry.external_attr >> 16)):
                     raise ValueError(f'Unexpected application archive member: {entry.filename}')
+                members.add(key)
             if os.name == 'nt':
                 payload.extractall(root)
         if os.name == 'nt':
@@ -262,12 +268,14 @@ def verify_install(archive: Path, directory: str, signing: str) -> None:
             plist = plistlib.loads((installed / 'Contents/Info.plist').read_bytes())
             if plist.get('CFBundleExecutable') != 'places' or plist.get('CFBundleIconFile') != 'Places.icns':
                 raise ValueError('Invalid application launcher or icon')
+            if digest(resources / 'Places.icns') != digest(ROOT / 'release/places-macos-icon.icns'):
+                raise ValueError('Bundled Mac icon differs from the approved artwork')
             run('iconutil', '-c', 'iconset', resources / 'Places.icns', '-o', root / 'Places.iconset')
         for name in ('LICENSE', 'THIRD_PARTY_LICENSES.txt', 'SDL3-LICENSE.txt', 'assets/catalog.json'):
             if not (resources / name).is_file():
                 raise ValueError(f'Missing packaged resource: {name}')
-        if (resources / 'assets/shared/menu').exists() or any(installed.rglob('*.placesmap')):
-            raise ValueError('The desktop ZIP must contain no menu or gameplay maps')
+        if any(installed.rglob('*.placesmap')):
+            raise ValueError('The desktop ZIP must contain no gameplay maps')
         print(f'Checking extracted {directory} and native icons at {root}')
         smoke_payload(installed)
 
@@ -283,11 +291,11 @@ def package() -> None:
     uploads.mkdir(parents=True, exist_ok=True)
     stage = OUTPUT / 'stage' if os.name == 'nt' else ROOT / 'target/local-app'
     suffix = '.exe' if os.name == 'nt' else ''
-    compiler = ROOT / f'target/release/places-map-compiler{suffix}'
+    editor = ROOT / f'target/release/places-editor{suffix}'
     if os.name == 'nt':
         runtime = Path(os.environ['PLACES_WINDOWS_RUNTIME'])
         # windows-deps.ps1 adds the staged SDL runtime to PATH.
-    run(sys.executable, ROOT / 'tests/release_luau.py', '--compiler', compiler)
+    run(sys.executable, ROOT / 'tests/release_luau.py', '--editor', editor)
     signing = 'unsigned'
     if os.name == 'nt':
         run(sys.executable, ROOT / 'release/package-windows.py', stage, '--with-editor',
@@ -344,21 +352,20 @@ def verify() -> None:
     records = verify_artifacts(OUTPUT / 'uploads', info)
     for record in records:
         print(f"{record['archive']}  {record['sha256']}  {record['source_commit']}  {record['signing']}")
-    # Preview the eventual page without changing a release or linking readers
-    # of the public README to a version that has not shipped yet.
-    base = f"https://github.com/{info['repository']}/releases/download/v{info['version']}"
+    # Build receipts verify filenames and signing, never public availability.
     with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf8') as summary:
         print('### Release notes preview', file=summary)
-        print('Confirm the demo filenames, in-game thumbnails and imported cards before publication.', file=summary)
-        print('\n```markdown', file=summary)
         for record in records:
             label = 'Mac (Apple silicon)' if record['layout'] == 'app' else 'Windows x64'
-            print(f"- [{label}]({base}/{record['archive']}) — {record['signing']}", file=summary)
-        print('\nEach ZIP includes the game, editor and map compiler. Extract it and open Places. '
-              'Choose **Build/Edit Levels** to create a map.\n', file=summary)
-        print(f'Download [Dead Shift]({base}/Dead-Shift.placesmap) or '
-              f'[The Long View]({base}/The-Long-View.placesmap). '
-              'Choose **Explore → Import file** for each intact `.placesmap`.\n```', file=summary)
+            print(f"- {label} — `{record['archive']}` — {record['signing']}", file=summary)
+        print('\nEach ZIP includes Places and Places Editor. Extract it and open Places. '
+              'Choose **Build/Edit Levels** to create a map. '
+              'Places Editor includes the map compiler.', file=summary)
+        print('\nFor each demo, choose **Explore → Import file** and select the intact `.placesmap`.', file=summary)
+        print('\n### Before publication', file=summary)
+        print('Link the two applications first. Add one direct `.placesmap` link per approved demo '
+              'only after checking its exact asset name, native thumbnails and imported cards. '
+              'Keep README downloads on the published release until the new files are available.', file=summary)
 
 
 def upload_plan(records: list[dict], assets: list[dict]) -> list[str]:
@@ -376,15 +383,19 @@ def upload_plan(records: list[dict], assets: list[dict]) -> list[str]:
     return pending
 
 
-def check_map(path: Path, compiler: Path, assets: Path) -> None:
+def check_map(path: Path, editor: Path, assets: Path) -> None:
     """Check an explicitly selected release map without packaging or uploading it."""
     if path.suffix != '.placesmap' or path.is_symlink() or not path.is_file():
         raise ValueError('Select a regular .placesmap file')
-    report = json.loads(run(compiler, 'validate', path, '--asset-root', assets, '--json'))
+    identity_before = archive_path_identity(path)
+    report = json.loads(run(editor, 'compile', 'validate', path, '--asset-root', assets, '--json'))
     if not report['dependencies_intact']:
         raise ValueError('Release map dependencies are not intact')
-    with zipfile.ZipFile(path) as archive:
-        if 'project.json' not in archive.namelist():
+    if archive_path_identity(path) != identity_before:
+        raise ValueError('Release map changed during validation')
+    with PackageZip(path, editor=editor) as archive:
+        records = set(archive.namelist())
+        if 'project.json' not in records:
             raise ValueError('Use a project export with an embedded thumbnail, not a raw level export')
         project = json.loads(archive.read('project.json'))
         document = project['project']
@@ -395,11 +406,23 @@ def check_map(path: Path, compiler: Path, assets: Path) -> None:
                 picture = document.get('thumbnail')
             if not picture or picture not in project['sources']:
                 raise ValueError(f'Missing thumbnail for release map level {level["id"]}')
-            key = project['sources'][picture]
+            # Native validation checks each source's bytes, declared role and PNG
+            # constraints. Compare the content hash even if record suffixes differ.
+            record = project['sources'][picture]
+            match = re.fullmatch(r'blobs/([a-fA-F0-9]{64})\.[^/]+', record)
+            if not match or record not in records:
+                raise ValueError(f'Invalid thumbnail record for release map level {level["id"]}')
+            key = match[1].lower()
             if key in pictures:
                 raise ValueError(f'Reused thumbnail for release map level {level["id"]}')
             pictures.add(key)
-    print(f'{path.name}: {len(pictures)} thumbnail(s), SHA-256 {digest(path)}')
+            print(f'{level["id"]}: {picture} ({key})')
+        archive.verify_source_identity()
+    checksum = digest(path)
+    if archive_path_identity(path) != identity_before:
+        raise ValueError('Release map changed during thumbnail review')
+    print(f'{path.name}: {len(pictures)} thumbnail(s), SHA-256 {checksum}')
+    print('Verify the actual in-game shot for each level on its imported Explore card.')
 
 
 def upload() -> None:
@@ -431,15 +454,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['preflight', 'package', 'verify', 'upload', 'check-map'])
     parser.add_argument('map', nargs='?', type=Path)
-    parser.add_argument('--compiler', type=Path, default=ROOT / (
-        'target/release/places-map-compiler.exe' if os.name == 'nt' else 'target/release/places-map-compiler'))
+    parser.add_argument('--editor', type=Path, default=ROOT / (
+        'target/release/places-editor.exe' if os.name == 'nt' else 'target/release/places-editor'))
     parser.add_argument('--asset-root', type=Path, default=ROOT / 'assets')
     args = parser.parse_args()
     if (args.command == 'check-map') != (args.map is not None):
         parser.error('check-map needs exactly one .placesmap filename')
     try:
         if args.command == 'check-map':
-            check_map(args.map, args.compiler, args.asset_root)
+            check_map(args.map, args.editor.resolve(strict=True), args.asset_root)
         else:
             {'preflight': preflight, 'package': package, 'verify': verify, 'upload': upload}[args.command]()
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:

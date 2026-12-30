@@ -11,27 +11,38 @@ impl Document {
     /// # Errors
     /// Rejects malformed selectors and missing referenced instances.
     pub fn set_trigger_filter(&mut self, id: ObjectId, mut filter: Value) -> Result<(), String> {
-        if !matches!(id, ObjectId::Trigger(_)) {
+        use crate::engine::level::TriggerFilterDef;
+        use serde::Deserialize as _;
+        let ObjectId::Trigger(index) = id else {
             return Err("Select a trigger".into());
-        }
-        let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
-        let object = object_mut(&mut raw, id)?;
+        };
+        let level = self.level();
+        let current = &level.volumes.get(index).ok_or("Missing trigger")?.filter;
         if filter.get("kind").and_then(Value::as_str) == Some("item")
             && filter.get("held").is_none()
-            && let Some(held) = object
-                .get("filter")
-                .and_then(|record| record.get("held"))
-                .cloned()
+            && let TriggerFilterDef::Item {
+                held: Some(held),
+                asset: _,
+                instance: _,
+            } = current
         {
             drop(
                 filter
                     .as_object_mut()
                     .ok_or("Invalid filter")?
-                    .insert("held".into(), held),
+                    .insert("held".into(), Value::Bool(*held)),
             );
         }
-        drop(object.insert("filter".into(), filter));
+        let requested = TriggerFilterDef::deserialize(&filter)
+            .map_err(|error| format!("Invalid trigger selector: {error}"))?;
+        if current == &requested {
+            return Ok(());
+        }
+        let mut raw = self.raw().clone();
+        if let Some(instance) = filter.get("instance").and_then(Value::as_str) {
+            objects::pin_referenced_id(&mut raw, level, instance)?;
+        }
+        drop(object_mut(&mut raw, id)?.insert("filter".into(), filter));
         self.accept_edit(raw)
     }
 

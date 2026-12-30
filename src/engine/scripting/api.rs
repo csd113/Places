@@ -830,7 +830,7 @@ pub(super) fn host<'scope>(
                 if !(0.1..=4.0).contains(&scale)
                     || model
                         .as_ref()
-                        .is_some_and(|id| !crate::game::representation::is_eligible(id))
+                        .is_some_and(|id| !crate::engine::representation::is_eligible(id))
                 {
                     return Err(error("Form requires an eligible model and scale 0.1..=4"));
                 }

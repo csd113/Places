@@ -176,7 +176,10 @@ pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Paint<'_>, hits: &mut
         Action::Author(crate::editor::authoring::Command::Open(
             crate::editor::authoring::Tool::WallTrim,
         )),
-        matches!(app.selected, Some(ObjectId::Wall(_))),
+        matches!(
+            app.selected,
+            Some(ObjectId::Wall(_) | ObjectId::WallSegment(_))
+        ),
     );
     generator_choices(app, v, hits);
 }

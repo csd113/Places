@@ -17,14 +17,22 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "SceneSearch"
+        "action": "scene.search"
+      }
+    },
+    {
+      "delay_ms": 180,
+      "action": {
+        "kind": "key",
+        "key": "A",
+        "command": true
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "text",
-        "text": "editor_prop"
+        "text": "editor_prop_1"
       }
     },
     {
@@ -38,7 +46,7 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Select(Prop(8))"
+        "action": "scene.select"
       }
     },
     {
@@ -52,21 +60,29 @@
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "SceneSearch"
+        "action": "scene.search"
+      }
+    },
+    {
+      "delay_ms": 180,
+      "action": {
+        "kind": "key",
+        "key": "A",
+        "command": true
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "text",
-        "text": "editor_prop"
+        "text": "editor_prop_2"
       }
     },
     {
       "delay_ms": 180,
       "action": {
         "kind": "control",
-        "action": "Select(Prop(9))"
+        "action": "scene.select"
       }
     },
     {

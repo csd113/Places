@@ -33,9 +33,10 @@ There is no inventory transfer or saved chapter checkpoint.
 
 Open this folder in Places Editor. Stable IDs are `beam`, `beam_pool`,
 `beam_office` and `beam_arcade`; `beam` remains the entry. `menu_entry_only: true`
-keeps the internal chapters out of Explore. Use Project Export or Build+Play for
-the complete campaign. A selected-member build is not a standalone distribution.
-Both Static and Full lightmaps are included.
+keeps the internal chapters out of Explore. Choose **Project/Export → Export
+complete project** to include all four chapters and the links between them.
+**Build Map** prepares only the selected member. The player renders lighting
+in real time.
 
 The maintained two-storey Home has a furnished kitchen/dining/utility wing and
 an upstairs bedroom. Pool combines changing rooms, a wet deck, a sunken basin
@@ -56,8 +57,8 @@ physical removal behavior and flashlight occlusion/hold behavior intact.
 
 The visitor uses the existing per-entity `shadow_only` rendering option. The
 posed model participates in the handheld flashlight shadow pass, while its
-colour and reflection geometry stays hidden. Ceiling and baked light do not
-reveal it. The same flashlight observation controls holding and release;
+colour and reflection geometry stays hidden. Ceiling lights do not reveal it.
+The same flashlight observation controls holding and release;
 obstacles, range and the beam cone still apply.
 
 Pursuit starts at 0.728 / 0.8064 / 0.896 / 0.9856 metres per second by chapter,

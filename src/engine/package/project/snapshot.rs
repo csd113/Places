@@ -69,7 +69,11 @@ pub fn snapshot(
     if ProjectManifest::from_json(&bytes)? != *project.manifest() {
         return Err("Project manifest changed during validation; reopen and retry".into());
     }
-    Ok(CapturedSources::capture(project, bytes, |_, _| false, check)?.files)
+    let captured = CapturedSources::capture(project, bytes, |_, _| false, check)?;
+    if !CapturedSources::unchanged(project.root(), project, &captured.files, check)? {
+        return Err("Project sources changed during validation. Reopen and retry.".into());
+    }
+    Ok(captured.files)
 }
 
 impl CapturedSources {
@@ -80,6 +84,7 @@ impl CapturedSources {
         retain: impl Fn(&ProjectManifest, &str) -> bool,
         check: &impl Fn() -> Result<(), String>,
     ) -> Result<Self, String> {
+        project.ensure_saved()?;
         let manifest = project.manifest();
         let mut inputs = Capture::default();
         inputs.insert(ProjectPath::new(MANIFEST_NAME.into())?, manifest_bytes)?;
@@ -150,6 +155,7 @@ impl CapturedSources {
             let _bytes = inputs.read(project, path, check)?;
         }
         check()?;
+        project.ensure_saved()?;
         Ok(Self {
             files: inputs.files,
             members,
@@ -166,6 +172,7 @@ impl CapturedSources {
         files: &SourceFiles,
         check: &impl Fn() -> Result<(), String>,
     ) -> Result<bool, String> {
+        project.ensure_saved()?;
         let (root, _) = ProjectFolder::resolve_manifest(input)?;
         if root != project.root() {
             return Ok(false);
@@ -177,6 +184,7 @@ impl CapturedSources {
                 return Ok(false);
             }
         }
+        project.ensure_saved()?;
         Ok(true)
     }
 }

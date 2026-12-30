@@ -604,6 +604,13 @@ mod platform {
 }
 
 #[cfg(windows)]
+pub(super) fn directory_id(
+    path: &Path,
+) -> Result<crate::engine::package::world::windows_identity::FileId, String> {
+    platform::directory_id(path).map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
 mod platform {
     use super::windows::{self, Disposition, Object};
     use super::{File, Path, fs, io};
@@ -700,6 +707,10 @@ mod platform {
             }
             mark_for_removal(directory)
         }
+    }
+
+    pub(super) fn directory_id(path: &Path) -> io::Result<FileId> {
+        FileId::from_file(&open_directory(path, SHARE_ALL)?)
     }
 
     fn open_directory(path: &Path, share: u32) -> io::Result<File> {

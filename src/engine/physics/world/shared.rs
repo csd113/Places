@@ -134,11 +134,7 @@ impl SharedPickupSweep<'_> {
     }
 
     pub(crate) fn clears_wall(&self, wall: &WallAabb) -> bool {
-        let half = Vec3::new(
-            (wall.max_x - wall.min_x) * 0.5,
-            (wall.max_y - wall.min_y) * 0.5,
-            (wall.max_z - wall.min_z) * 0.5,
-        );
+        let (half, position) = super::super::collision::wall_shape(wall);
         if half.min_element() <= 0.0 {
             return false;
         }
@@ -147,13 +143,8 @@ impl SharedPickupSweep<'_> {
         {
             return true;
         }
-        let center = Vec3::new(
-            wall.min_x + half.x,
-            wall.min_y + half.y,
-            wall.min_z + half.z,
-        );
         self.clears(
-            pose(center, Quat::IDENTITY),
+            position,
             SharedShape::cuboid(half.x, half.y, half.z).as_ref(),
         )
     }

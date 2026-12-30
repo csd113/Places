@@ -288,6 +288,9 @@
     {
       "id": "core:sink",
       "display_name": "Sink",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "asset_type": "prop",
       "source": "file",
@@ -348,6 +351,9 @@
     {
       "id": "core:washer_drum",
       "display_name": "Washer Drum",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "asset_type": "prop",
       "source": "file",
@@ -498,6 +504,7 @@
       "solid": false,
       "description": "Freestanding commercial privacy curtain module: two posts on foot plates, an extruded top track and a gathered pleated cloth panel.",
       "tags": [
+        "placement:fitted",
         "acoustic:cloth"
       ],
       "authoring": {
@@ -523,6 +530,7 @@
       "solid": false,
       "description": "Half-width end module that closes a curtain run.",
       "tags": [
+        "placement:fitted",
         "acoustic:cloth"
       ],
       "authoring": {
@@ -548,6 +556,7 @@
       "solid": false,
       "description": "L-shaped curtain module that turns a run through 90 degrees.",
       "tags": [
+        "placement:fitted",
         "acoustic:cloth"
       ],
       "authoring": {
@@ -637,6 +646,9 @@
     {
       "id": "core:crate",
       "display_name": "Crate",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "asset_type": "prop",
       "source": "file",
@@ -2259,6 +2271,9 @@
     {
       "id": "home:cabinet_base",
       "display_name": "Base Kitchen Cabinet",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -2281,6 +2296,9 @@
     {
       "id": "home:cabinet_wall",
       "display_name": "Wall Kitchen Cabinet",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -6087,6 +6105,9 @@
     {
       "id": "home:outlet",
       "display_name": "Domestic Wall Outlet",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -6109,6 +6130,9 @@
     {
       "id": "home:cabinet_strip",
       "display_name": "Under-Cabinet Strip",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -6153,6 +6177,9 @@
     {
       "id": "home:sink",
       "display_name": "Home Shaker Sink Unit",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -6197,6 +6224,9 @@
     {
       "id": "home:extractor_hood",
       "display_name": "Home Extractor Hood",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",
@@ -7365,6 +7395,9 @@
     {
       "id": "beach:crate",
       "display_name": "Beach Crate",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "beach",
       "asset_type": "prop",
@@ -7470,6 +7503,9 @@
     {
       "id": "beach:umbrella",
       "display_name": "Beach Umbrella",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "beach",
       "asset_type": "prop",
@@ -7491,6 +7527,9 @@
     {
       "id": "beach:lounge_chair",
       "display_name": "Beach Lounge Chair",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "beach",
       "asset_type": "prop",
@@ -8089,6 +8128,9 @@
     {
       "id": "frutiger_aero:tree_planter",
       "display_name": "Frutiger Aero Tree Planter",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "frutiger_aero",
       "asset_type": "prop",
@@ -8110,6 +8152,9 @@
     {
       "id": "frutiger_aero:seating_pod",
       "display_name": "Frutiger Aero Seating Pod",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "frutiger_aero",
       "asset_type": "prop",
@@ -8131,6 +8176,9 @@
     {
       "id": "frutiger_aero:display_kiosk",
       "display_name": "Frutiger Aero Display Kiosk",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "frutiger_aero",
       "asset_type": "prop",
@@ -8173,6 +8221,9 @@
     {
       "id": "frutiger_aero:bubble_sculpture",
       "display_name": "Frutiger Aero Bubble Sculpture",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "frutiger_aero",
       "asset_type": "prop",
@@ -8746,6 +8797,9 @@
     {
       "id": "arcade:ball_return",
       "display_name": "Ball Return",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -8790,6 +8844,9 @@
     {
       "id": "arcade:score_monitor",
       "display_name": "Bowling Score CRT Monitor",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -8812,6 +8869,9 @@
     {
       "id": "arcade:score_monitor_inactive",
       "display_name": "Inactive Bowling Score CRT Monitor",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -9120,6 +9180,9 @@
     {
       "id": "arcade:neon_bowl",
       "display_name": "BOWL Neon Sign",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -9142,6 +9205,9 @@
     {
       "id": "arcade:blacklight_fixture",
       "display_name": "Blacklight Fixture",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -9296,6 +9362,9 @@
     {
       "id": "arcade:gutter_segment",
       "display_name": "Gutter Segment",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -9318,6 +9387,9 @@
     {
       "id": "arcade:lane_divider",
       "display_name": "Lane Divider",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "arcade",
       "asset_type": "prop",
@@ -11115,6 +11187,9 @@
     {
       "id": "pool:pool_safety_sign",
       "display_name": "Pool Safety Sign",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "pool",
       "asset_type": "prop",
@@ -11203,6 +11278,9 @@
     {
       "id": "core:office_noticeboard",
       "display_name": "Office Noticeboard",
+      "tags": [
+        "placement:fitted"
+      ],
       "asset_class": "environment",
       "theme": "office",
       "asset_type": "prop",
@@ -11570,6 +11648,9 @@
     {
       "id": "janitor:cardboard_supply_box",
       "display_name": "Cardboard Supply Box",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11592,6 +11673,9 @@
     {
       "id": "janitor:cleaner_jug",
       "display_name": "Cleaner Jug",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11614,6 +11698,9 @@
     {
       "id": "janitor:detergent_bottle",
       "display_name": "Detergent Bottle",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11637,6 +11724,7 @@
       "id": "janitor:folded_towel",
       "display_name": "Folded Towel",
       "tags": [
+        "placement:loose",
         "acoustic:cloth"
       ],
       "asset_class": "environment",
@@ -11661,6 +11749,9 @@
     {
       "id": "janitor:janitor_cart",
       "display_name": "Janitor Cart",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11683,6 +11774,9 @@
     {
       "id": "janitor:lidded_storage_bin",
       "display_name": "Lidded Storage Bin",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11705,6 +11799,9 @@
     {
       "id": "janitor:metal_storage_rack",
       "display_name": "Metal Storage Rack",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11727,6 +11824,9 @@
     {
       "id": "janitor:mop_wringer_bucket",
       "display_name": "Mop Wringer Bucket",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11749,6 +11849,9 @@
     {
       "id": "janitor:paper_towel_roll",
       "display_name": "Paper Towel Roll",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11771,6 +11874,9 @@
     {
       "id": "janitor:perforated_supply_crate",
       "display_name": "Perforated Supply Crate",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11793,6 +11899,9 @@
     {
       "id": "janitor:spray_cleaner_bottle",
       "display_name": "Spray Cleaner Bottle",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11815,6 +11924,9 @@
     {
       "id": "janitor:string_mop",
       "display_name": "String Mop",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11837,6 +11949,9 @@
     {
       "id": "janitor:toilet_paper_roll",
       "display_name": "Toilet Paper Roll",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11881,6 +11996,9 @@
     {
       "id": "janitor:wet_floor_sign",
       "display_name": "Wet Floor Sign",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "janitor_closet",
       "asset_type": "prop",
@@ -11904,6 +12022,7 @@
       "id": "janitor:folded_towel_blue",
       "display_name": "Folded Towel \u2014 Slate Blue",
       "tags": [
+        "placement:loose",
         "acoustic:cloth"
       ],
       "asset_class": "environment",
@@ -13380,6 +13499,9 @@
     {
       "id": "home:kitchen_bin",
       "display_name": "Kitchen Swing-Lid Bin",
+      "tags": [
+        "placement:loose"
+      ],
       "asset_class": "environment",
       "theme": "home",
       "asset_type": "prop",

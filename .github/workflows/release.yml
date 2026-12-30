@@ -1,4 +1,5 @@
 name: Release builds
+run-name: ${{ github.ref_type == 'tag' && 'Release verification' || 'Development package smoke' }} · ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -31,6 +32,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Verify approved frontend resources
+        run: python3 -B release/export_maps.py --check-frontend assets
       - name: Release safety regression tests
         run: |
           python3 -m unittest discover -s release/tests -v
@@ -91,8 +94,8 @@ jobs:
       - name: Build Windows production executables
         if: runner.os == 'Windows'
         shell: bash
-        run: cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
-      - name: Package and verify native command-line tools
+        run: cargo build --locked --release --no-default-features --bin places --bin places-editor
+      - name: Package and verify final ZIP contents and native command-line tools
         shell: bash
         env:
           RELEASE_PLATFORM: ${{ matrix.platform }}

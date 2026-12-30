@@ -6609,25 +6609,7 @@ fn door_pose_hits_player(
 /// Separating-axis overlap of a live rectangular leaf and a physics item bound.
 /// The four footprint axes retain leaf thickness, including small item contacts.
 pub(crate) fn door_pose_hits_box(leaf: &DoorCollider, solid: &WallAabb) -> bool {
-    if !leaf.overlaps_body_y(solid.min_y, solid.max_y - solid.min_y) {
-        return false;
-    }
-    let half_run = leaf.width * 0.5;
-    let half_side = leaf.thickness * 0.5;
-    let leaf_x = leaf.dir_x.mul_add(half_run, leaf.hinge_x);
-    let leaf_z = leaf.dir_z.mul_add(half_run, leaf.hinge_z);
-    let dx = f32::midpoint(solid.min_x, solid.max_x) - leaf_x;
-    let dz = f32::midpoint(solid.min_z, solid.max_z) - leaf_z;
-    let box_x = (solid.max_x - solid.min_x) * 0.5;
-    let box_z = (solid.max_z - solid.min_z) * 0.5;
-    let ux = leaf.dir_x.abs();
-    let uz = leaf.dir_z.abs();
-    dx.abs() < half_side.mul_add(uz, half_run.mul_add(ux, box_x))
-        && dz.abs() < half_side.mul_add(ux, half_run.mul_add(uz, box_z))
-        && dx.mul_add(leaf.dir_x, dz * leaf.dir_z).abs()
-            < box_z.mul_add(uz, box_x.mul_add(ux, half_run))
-        && dx.mul_add(-leaf.dir_z, dz * leaf.dir_x).abs()
-            < box_z.mul_add(ux, box_x.mul_add(uz, half_side))
+    solid.overlaps_leaf(leaf)
 }
 
 /// True when a candidate door pose enters static collision.
@@ -6648,6 +6630,22 @@ fn door_pose_hits_static(
     walls: &[WallAabb],
     candidate: &DoorCollider,
 ) -> bool {
+    // Directed walls cannot host a hinge. Use the full leaf against them
+    // so that a diagonal crossing between centre-plane samples still blocks.
+    let (tip_x, tip_z) = candidate.point_at(1.0, 0.0);
+    let mut hits_segment = false;
+    index.for_each_swept_disc(
+        glam::Vec2::new(candidate.hinge_x, candidate.hinge_z),
+        glam::Vec2::new(tip_x, tip_z),
+        candidate.thickness * 0.5,
+        walls,
+        |wall| {
+            hits_segment |= wall.oriented.is_some() && wall.overlaps_leaf(candidate);
+        },
+    );
+    if hits_segment {
+        return true;
+    }
     let low = 0.05_f32
         .min(candidate.height * 0.25)
         .mul_add(1.0, candidate.hinge_y);
@@ -6660,15 +6658,12 @@ fn door_pose_hits_static(
         for y in [low, middle, high] {
             let mut blocked = false;
             index.for_each_point(px, pz, walls, |wall| {
-                if blocked {
+                if blocked || wall.oriented.is_some() {
                     return;
                 }
                 if y > wall.min_y + crate::engine::collision::STEP_EPS
                     && y < wall.max_y - crate::engine::collision::STEP_EPS
-                    && px > wall.min_x + crate::engine::collision::STEP_EPS
-                    && px < wall.max_x - crate::engine::collision::STEP_EPS
-                    && pz > wall.min_z + crate::engine::collision::STEP_EPS
-                    && pz < wall.max_z - crate::engine::collision::STEP_EPS
+                    && wall.contains_strict(px, pz, crate::engine::collision::STEP_EPS)
                 {
                     blocked = true;
                 }

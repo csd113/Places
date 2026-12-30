@@ -5,11 +5,10 @@ use crate::editor::App;
 use crate::editor::construction::Tool;
 use crate::engine::level::zombie_horde::{self, WindowEntry};
 
-pub(in crate::editor) const PAGE: usize = 23;
 const WINDOWS_PER_PAGE: usize = 5;
 
-pub(in crate::editor) const fn spawn_page(index: usize) -> usize {
-    index.saturating_mul(100).saturating_add(PAGE)
+pub(in crate::editor) const fn spawn_page(index: usize) -> super::Page {
+    super::Section::Spawns.at(index)
 }
 
 pub(super) fn draw(
@@ -101,7 +100,7 @@ pub(super) fn draw(
         MUTED,
         68,
     );
-    pagination(v, hits, PAGE, index, spawns.len());
+    pagination(v, hits, super::Section::Spawns, index, spawns.len());
 }
 
 pub(in crate::editor) fn draw_windows(

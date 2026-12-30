@@ -5,30 +5,29 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>)
         return;
     }
     ui::rect(v, [0.0, 38.0, 480.0, 204.0], [0.055, 0.08, 0.11, 1.0]);
-    let actor = app
-        .behavior
-        .as_ref()
-        .and_then(|draft| {
-            app.document
-                .as_ref()?
-                .objects()
-                .iter()
-                .find(|object| object.id == draft.id)
-                .map(|object| object.label.as_str())
-        })
-        .unwrap_or("Select an NPC");
-    ui::text(v, &format!("BEHAVIORS / {actor}"), 6.0, 42.0, ui::INK, 70);
     let Some(draft) = &app.behavior else {
         return;
     };
+    let heading = draft.template.as_ref().map_or_else(
+        || {
+            let actor = app
+                .document
+                .as_ref()
+                .and_then(|doc| doc.objects().iter().find(|object| object.id == draft.id))
+                .map_or("Select an NPC", |object| object.label.as_str());
+            format!("BEHAVIORS / {actor}")
+        },
+        |template| format!("SHARED TEMPLATE / {template}"),
+    );
+    ui::text(v, &heading, 6.0, 42.0, ui::INK, 70);
+    ui::popup_button(
+        v,
+        hits,
+        [425.0, 40.0, 48.0, 11.0],
+        "Close",
+        Action::ClosePopup,
+    );
     if draft.runtime.is_some() {
-        ui::popup_button(
-            v,
-            hits,
-            [425.0, 40.0, 48.0, 11.0],
-            "Close",
-            Action::ClosePopup,
-        );
         runtime(draft, v, hits);
         return;
     }
@@ -38,7 +37,9 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>)
         .and_then(|doc| doc.behavior_script(draft.id));
     ui::text(
         v,
-        if owner.is_some() {
+        if draft.template.is_some() {
+            "All instances / visual AI"
+        } else if owner.is_some() {
             "Execution: Luau"
         } else {
             "Execution: Visual"
@@ -47,13 +48,6 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>)
         42.0,
         ui::INK,
         45,
-    );
-    ui::popup_button(
-        v,
-        hits,
-        [425.0, 40.0, 48.0, 11.0],
-        "Close",
-        Action::ClosePopup,
     );
     for (x, width, label, command) in [
         (6.0, 62.0, "Enable AI", Command::Setup),
@@ -64,6 +58,14 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>)
         (323.0, 84.0, "New Luau copy", Command::GenerateCopy),
         (411.0, 62.0, "Edit source", Command::EditSource),
     ] {
+        if draft.template.is_some()
+            && matches!(
+                command,
+                Command::GenerateCopy | Command::EditSource | Command::UseVisual
+            )
+        {
+            continue;
+        }
         ui::button(
             v,
             hits,
@@ -71,6 +73,16 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>)
             label,
             Action::Behavior(command),
             command != Command::EditSource || owner.is_some(),
+        );
+    }
+    if draft.template.is_some() {
+        ui::text(
+            v,
+            "Changes affect every spawn using this template.",
+            251.0,
+            57.0,
+            ui::MUTED,
+            61,
         );
     }
     blocks(draft, v, hits);
@@ -88,7 +100,14 @@ fn properties(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let Some(draft) = &app.behavior else {
         return;
     };
-    ui::text(v, "PARAMETERS / world metres", 274.0, 72.0, ui::MUTED, 55);
+    let title = if draft.locations {
+        "CHOOSE ROOM CENTRE"
+    } else if draft.selected.is_none() {
+        "AGENT / empty fields use defaults"
+    } else {
+        "BLOCK / world metres"
+    };
+    ui::text(v, title, 274.0, 72.0, ui::MUTED, 55);
     if draft.locations {
         if let Some(doc) = &app.document {
             for (index, room) in doc
@@ -187,7 +206,20 @@ fn blocks(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         },
         Action::Behavior(Command::Alerts),
     );
-    ui::text(v, "ORDERED BLOCKS", 104.0, 72.0, ui::MUTED, 39);
+    for (x, width, label, command) in [
+        (104.0, 76.0, "Agent profile", Command::Agent),
+        (183.0, 37.0, "Up", Command::Move(false)),
+        (223.0, 41.0, "Down", Command::Move(true)),
+    ] {
+        ui::button(
+            v,
+            hits,
+            [x, 70.0, width, 11.0],
+            label,
+            Action::Behavior(command),
+            command == Command::Agent || draft.selected.is_some(),
+        );
+    }
     let rows = draft.rows();
     for (index, row) in rows
         .iter()
@@ -255,30 +287,72 @@ fn fields(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             .filter(|(path, _)| path == &field.path)
             .map_or_else(
                 || {
-                    field
-                        .value
-                        .as_str()
-                        .map_or_else(|| field.value.to_string(), str::to_owned)
+                    let value = field.display();
+                    if value.is_empty() {
+                        "None".into()
+                    } else if draft.plan.pointer(&field.path).is_none() {
+                        format!("{value} (default)")
+                    } else {
+                        value
+                    }
                 },
                 |(_, text)| format!("> {text}"),
             );
         ui::popup_button(
             v,
             hits,
-            [274.0, y + 8.0, 198.0, 11.0],
+            [
+                274.0,
+                y + 8.0,
+                if field.optional { 154.0 } else { 198.0 },
+                11.0,
+            ],
             &value,
             Action::Behavior(Command::Field(index)),
         );
+        if field.optional {
+            ui::button(
+                v,
+                hits,
+                [431.0, y + 8.0, 41.0, 11.0],
+                "Reset",
+                Action::Behavior(Command::ResetField(index)),
+                draft.plan.pointer(&field.path).is_some(),
+            );
+        }
     }
     let is_rule = draft
         .selected
         .as_deref()
         .and_then(|p| draft.plan.pointer(p))
         .is_some_and(|value| value.get("filter").is_some());
-    if is_rule {
+    if draft.selected.is_none() {
+        let home = draft
+            .plan
+            .get("home_bounds")
+            .is_some_and(serde_json::Value::is_object);
+        ui::popup_button(
+            v,
+            hits,
+            [274.0, 222.0, 96.0, 10.0],
+            if home {
+                "Clear home bounds"
+            } else {
+                "Set home bounds"
+            },
+            Action::Behavior(Command::Home),
+        );
+        ui::popup_button(
+            v,
+            hits,
+            [376.0, 222.0, 96.0, 10.0],
+            "Add shelter",
+            Action::Behavior(Command::Locations),
+        );
+    } else if is_rule {
         for (x, label, kind) in [
             (274.0, "Search", 0),
-            (340.0, "Routine", 1),
+            (340.0, "Task >", 1),
             (406.0, "Alert", 2),
         ] {
             ui::popup_button(

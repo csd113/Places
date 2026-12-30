@@ -2,9 +2,8 @@
 """Inventory maintained maps and engine fixtures; run their normal compiler path.
 
 Inventory is read-only unless --out is supplied. --run-packages is an explicit,
-serialized campaign using an already built compiler; it never invokes cargo,
-changes sources, or reduces the normal Static/Full lighting variants. Known negative
-fixtures stay in the inventory with their real intended contracts.
+serialized campaign using places-editor compile. It never invokes Cargo or
+changes sources. Known negative fixtures retain their intended contracts.
 """
 from __future__ import annotations
 
@@ -98,8 +97,8 @@ def inventory(root: Path = ROOT) -> list[dict]:
             rows.append(dict(key=relative.removesuffix(".placesmap").replace("/", "__"),
                              source=None, level=manifest["id"], package=relative,
                              package_sha256=digest(package), classification="package-only",
-                             scope_reason="Preserve/validate installed legacy package; recover authoring source before required-current/full rebuild. No invented source currency.",
-                             variants=[variant["lightmap_quality"] for variant in manifest["variants"]],
+                             scope_reason="Validate the saved package. Only authored sources can establish freshness.",
+                             world=manifest["world"], required_capabilities=manifest["required_capabilities"],
                              status="planned"))
     order = {source: index for index, source in enumerate(PROGRESSIVE_SOURCES)}
     return sorted(rows, key=lambda row: (order.get(row["source"], len(order)),
@@ -110,29 +109,33 @@ def supported(row: dict) -> bool:
     return row["classification"] not in ("loader-negative", "cpu-boundary-witness", "package-only")
 
 
-def planned_commands(row: dict, compiler: Path, out: Path, root: Path = ROOT,
+def planned_commands(row: dict, editor: Path, out: Path, root: Path = ROOT,
                      prepared_root: Path | None = None,
                      install_source_packages: bool = False) -> list[list[str]]:
     """Keep each source path distinct even when authored level IDs coincide."""
     if row["classification"] == "cpu-boundary-witness":
         return []
+    compile_map = [str(editor), "compile"]
     if row["source"] is None:
-        return [[str(compiler), "validate", str(root / row["package"]), "--json"]]
+        return [[*compile_map, "validate", str(root / row["package"]), "--json"]]
     source = root / row["source"]
     members = row.get("project_members")
     installed = row["source"].startswith(f"{MAP_ROOTS[0]}/") or bool(members)
     package_id = row.get("distribution_id", source.stem)
     package = root / "assets/levels" / (package_id + ".placesmap") if installed and install_source_packages else (
         prepared_root or out / "packages") / (row["key"] + ".placesmap")
-    build = [str(compiler), "export-project" if members else "build", str(source), "--out", str(package),
+    build = [*compile_map, "export-project" if members else "build", str(source), "--out", str(package),
              "--asset-root", str(root / "assets"), "--workers", "12", "--json"]
     if row["classification"] == "loader-negative":
         return [build]
-    verification = [[str(compiler), "verify", str(source),
+    verification = [[*compile_map, "verify", str(source),
                      *(["--level", member] if member else []), "--package", str(package),
                      "--asset-root", str(root / "assets"), "--require-current", "--json"]
                     for member in (members or [None])]
-    return [build, *verification, [str(compiler), "validate", str(package), "--json"]]
+    if members:
+        verification.append([*compile_map, "verify-project", str(source), "--package", str(package),
+                             "--asset-root", str(root / "assets"), "--require-current", "--json"])
+    return [build, *verification, [*compile_map, "validate", str(package), "--json"]]
 
 
 def write_new(path: Path, value: object) -> None:
@@ -142,23 +145,23 @@ def write_new(path: Path, value: object) -> None:
         stream.write("\n")
 
 
-def run_packages(rows: list[dict], compiler: Path, out: Path,
+def run_packages(rows: list[dict], editor: Path, out: Path,
                  prepared_root: Path | None = None,
                  install_source_packages: bool = False) -> int:
     """Record every result and retain independent failures without changing inputs."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("PLACES_")}
-    compiler_sha = digest(compiler)
+    editor_sha = digest(editor)
     results = []
     failures = []
     for row in rows:
-        commands = planned_commands(row, compiler, out, prepared_root=prepared_root,
+        commands = planned_commands(row, editor, out, prepared_root=prepared_root,
                                     install_source_packages=install_source_packages)
         if not commands:
             results.append(dict(key=row["key"], status="intended-cpu-contract", reason=row["scope_reason"]))
             continue
         records = []
         for number, command in enumerate(commands):
-            if command[1] in ("build", "export-project"):
+            if command[2] in ("build", "export-project"):
                 Path(command[command.index("--out") + 1]).parent.mkdir(parents=True, exist_ok=True)
             start_utc = datetime.now(timezone.utc).isoformat()
             start = time.monotonic()
@@ -189,11 +192,11 @@ def run_packages(rows: list[dict], compiler: Path, out: Path,
         results.append(dict(key=row["key"], status=status, commands=records))
         write_new(out / "commands" / f"{row['key']}.json", results[-1])
         print(f"{status}: {row['key']}", flush=True)
-    stable = digest(compiler) == compiler_sha
+    stable = digest(editor) == editor_sha
     if not stable:
-        failures.append("compiler-changed-during-campaign")
-    write_new(out / "package-results.json", dict(compiler_sha256=compiler_sha,
-                                               compiler_stable=stable, cases=results,
+        failures.append("editor-changed-during-campaign")
+    write_new(out / "package-results.json", dict(editor_sha256=editor_sha,
+                                               editor_stable=stable, cases=results,
                                                failures=failures))
     return 1 if failures else 0
 
@@ -201,7 +204,8 @@ def run_packages(rows: list[dict], compiler: Path, out: Path,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="New campaign directory; required for --run-packages")
-    parser.add_argument("--compiler", type=Path, default=ROOT / "target/release/places-map-compiler")
+    parser.add_argument("--editor", type=Path, default=ROOT / "target/release" / (
+        "places-editor.exe" if os.name == "nt" else "places-editor"))
     parser.add_argument("--prepared-root", type=Path,
                         help="Stable fixture package directory for safe unchanged reuse; receipts remain under new --out")
     parser.add_argument("--install-source-packages", action="store_true",
@@ -224,11 +228,11 @@ def main() -> int:
     if args.out:
         write_new(args.out / "inventory.json", report)
         write_new(args.out / "plan.json", [dict(key=row["key"], commands=planned_commands(
-            row, args.compiler.resolve(), args.out.resolve(), prepared_root=prepared_root,
+            row, args.editor.resolve(), args.out.resolve(), prepared_root=prepared_root,
             install_source_packages=args.install_source_packages)) for row in rows])
     else:
         print(json.dumps(report, indent=2))
-    return run_packages(rows, args.compiler.resolve(), args.out.resolve(), prepared_root,
+    return run_packages(rows, args.editor.resolve(strict=True), args.out.resolve(), prepared_root,
                         args.install_source_packages) if args.run_packages else 0
 
 

@@ -90,9 +90,6 @@ impl Layout {
             && point[1] >= 32.0_f32.mul_add(self.scale, top)
             && point[1] < 20.0_f32.mul_add(-self.scale, bottom)
     }
-    pub fn scene_list(self, point: [f32; 2]) -> bool {
-        self.left_dock(point)
-    }
 }
 pub(super) fn window_to_ui(
     drawable: DrawableSize,

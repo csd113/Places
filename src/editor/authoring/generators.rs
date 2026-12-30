@@ -1,5 +1,5 @@
 //! Source forms for construction attachments; ordinary preview/history owns admission.
-use super::{App, Draft, Field, Kind, Tool, Value, flag, number, text};
+use super::{App, Detail, Draft, Field, Tool, Value, flag, number, text};
 use crate::editor::document::ObjectId;
 use crate::engine::level::{LevelDef, LevelSurfaces, WALL_SLICE_EPS, WallOpeningDef};
 
@@ -27,7 +27,7 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
                 "home:baseboard_white_01",
             ),
         ],
-        Tool::Glazing => glazing_fields(),
+        Tool::Glazing => glazing_fields(None),
         Tool::EmptyWindow => vec![
             number("/offset", "Along wall / near edge m", "0.5"),
             number("/width", "Opening width m", "1.2"),
@@ -61,7 +61,9 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
         ],
         Tool::Tunnel => passage_fields(),
         Tool::RailPath => rail_path_fields(),
-        Tool::Wall
+        Tool::Detail(_)
+        | Tool::Wall
+        | Tool::WallSegment
         | Tool::Arrival
         | Tool::Logic
         | Tool::Connection
@@ -119,12 +121,6 @@ fn rail_path_fields() -> Vec<Field> {
         text("/post_material", "Post material / blank = rail", ""),
         number("/x", "Start X / world metres", "1"),
         number("/z", "Start Z / world metres", "1"),
-        Field {
-            path: "/path".into(),
-            label: "Next X,Z pairs e.g. [[4,1],[4,4]]",
-            kind: Kind::Json,
-            default: "[[4,1],[4,4]]",
-        },
         number("/y", "World base Y / blank = follow floor", ""),
         number("/rise", "Section rise / blank = follow floor", ""),
         text("/glass", "Glass infill / blank = open railing", ""),
@@ -148,18 +144,30 @@ pub(super) fn set_ribbed_glazing(draft: &mut Draft) {
     draft.preview = false;
 }
 
-fn glazing_fields() -> Vec<Field> {
+pub(super) fn glazing_fields(record: Option<&Value>) -> Vec<Field> {
+    let existing = record.is_some_and(|source| source.get("width").is_some());
+    let glazed = record.is_some_and(|source| source.get("glass").is_some_and(Value::is_string));
     vec![
         number("/offset", "Along wall / near edge m", "0.5"),
         number("/width", "Clear pane width m", "1.8"),
         number("/height", "Clear pane height m", "2.0"),
-        number("/sill", "Pane base above wall base m", "0.15"),
+        number(
+            "/sill",
+            "Pane base above wall base m",
+            if existing { "0" } else { "0.15" },
+        ),
         text(
             "/glass",
             "Glass material / installed ID",
             "core:glass_window_clear_01",
         ),
         text("/surround/material", "Frame material / blank = wall", ""),
+        flag(
+            "/solid",
+            "Solid pane / blocks movement",
+            if glazed { "false" } else { "true" },
+        ),
+        number("/glass_shine", "Pane shine 0..1 / inherit", ""),
         number("/surround/width", "Frame width m", "0.045"),
         number("/surround/projection", "Frame projection m", "0.018"),
     ]
@@ -167,15 +175,19 @@ fn glazing_fields() -> Vec<Field> {
 
 pub(super) fn owner(app: &App, tool: Tool) -> Result<Option<usize>, String> {
     match tool {
-        Tool::Recess | Tool::Surround | Tool::Glazing | Tool::EmptyWindow => match app.selected {
-            Some(ObjectId::Wall(i)) => Ok(Some(i)),
-            _ => Err("Select the carrier wall first".into()),
-        },
+        Tool::Detail(detail) if detail != Detail::Opening => Ok(None),
+        Tool::Detail(_) | Tool::Recess | Tool::Surround | Tool::Glazing | Tool::EmptyWindow => {
+            match app.selected {
+                Some(ObjectId::Wall(i)) => Ok(Some(i)),
+                _ => Err("Select the carrier wall first".into()),
+            }
+        }
         Tool::Tunnel => match app.selected {
             Some(ObjectId::Room(i)) => Ok(Some(i)),
             _ => Err("Select the room floor for both tunnel endpoints first".into()),
         },
         Tool::Wall
+        | Tool::WallSegment
         | Tool::Arrival
         | Tool::Logic
         | Tool::Connection
@@ -240,6 +252,30 @@ pub(super) fn collection_mut(
     crate::editor::document::record_array_mut(parent, tool.collection())
 }
 
+pub(super) fn admits(tool: Tool, record: &Value) -> bool {
+    if tool == Tool::Detail(Detail::Baseboard) {
+        return record.get("generated").and_then(Value::as_bool) != Some(true);
+    }
+    if tool == Tool::Detail(Detail::VoidBox) {
+        return record.get("deck_material").is_none_or(Value::is_null);
+    }
+    if matches!(tool, Tool::Rail | Tool::RailPath) {
+        let path = record
+            .get("path")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        return path == (tool == Tool::RailPath);
+    }
+    if tool == Tool::Glazing {
+        return glazable(record);
+    }
+    if matches!(tool, Tool::Detail(Detail::Opening) | Tool::Recess) {
+        let niche = record.get("recess").is_some_and(|value| !value.is_null());
+        return niche == (tool == Tool::Recess);
+    }
+    true
+}
+
 pub(super) fn glazable(record: &Value) -> bool {
     record.get("kind").and_then(Value::as_str) == Some("window")
         && record.get("recess").is_none_or(Value::is_null)
@@ -288,12 +324,118 @@ fn overlaps_window(window: &WallOpeningDef, other: &WallOpeningDef) -> bool {
     other.sill + other.clearance_at(highest) > window.sill + WALL_SLICE_EPS
 }
 
+pub(super) fn frame_room(
+    viewport: &mut crate::editor::viewport::Viewport,
+    room: &crate::engine::level::RoomDef,
+) {
+    let (left, right, near, far) = room.bounds();
+    let bounds = crate::engine::spatial::Aabb {
+        min: [left, room.floor_y, near],
+        max: [right, room.ridge_y().unwrap_or_else(|| room.eave_y()), far],
+    };
+    // Include a strip of the surrounding scene for the join. The guide itself
+    // stays on the exact footprint, independent of the authored illumination.
+    let context = crate::engine::spatial::Aabb {
+        min: [left - 1.0, room.floor_y, near - 1.0],
+        max: [right + 1.0, bounds.max[1], far + 1.0],
+    };
+    viewport.begin_room_preview(context);
+    viewport.highlight_placement(None, Some(bounds), &[]);
+}
+
+fn new_record(app: &App, tool: Tool) -> Result<Option<Value>, String> {
+    use serde_json::json;
+    let doc = app.document.as_ref().ok_or("Open a project first")?;
+    let anchor = super::room_anchor(app, doc);
+    let [x, y, z] = anchor.map_or_else(
+        || app.viewport.target(),
+        |room| {
+            [
+                room.width.mul_add(0.5, room.x),
+                room.floor_y,
+                room.depth.mul_add(0.5, room.z),
+            ]
+        },
+    );
+    let unique = |prefix| crate::editor::document::gameplay::unique_id(doc.raw(), prefix);
+    if tool == Tool::Logic {
+        return Ok(Some(json!({"id":unique("editor_logic")?})));
+    }
+    if tool == Tool::Arrival {
+        return Ok(Some(json!({"id":unique("arrival")?, "x":x, "z":z})));
+    }
+    if tool == Tool::Detail(Detail::Timer) {
+        return Ok(Some(json!({"id":unique("editor_timer")?})));
+    }
+    if tool == Tool::Sun {
+        return Ok(Some(json!({"id":unique("editor_moon")?})));
+    }
+    if tool == Tool::Detail(Detail::WeatherAlternate) {
+        let current = doc.raw().get("weather").filter(|value| !value.is_null())
+            .ok_or("Set the main snowfall first so both endpoints use the same seed count and material")?;
+        return Ok(Some(current.clone()));
+    }
+    if tool == Tool::Detail(Detail::GeometryIntent) {
+        return Ok(Some(
+            json!({"check":"room-leak","x":x-0.5_f32,"z":z-0.5_f32}),
+        ));
+    }
+    if tool == Tool::Detail(Detail::FogRegion) {
+        return Ok(Some(
+            json!({"id":unique("fog")?, "min":[x-2.0_f32,y,z-2.0_f32], "max":[x+2.0_f32,y+2.0_f32,z+2.0_f32]}),
+        ));
+    }
+    if tool == Tool::Detail(Detail::GroundFog) {
+        return Ok(Some(json!({"id":unique("ground_fog")?, "ground_y":y,
+                "min":[x-2.0_f32,z-2.0_f32], "max":[x+2.0_f32,z+2.0_f32]})));
+    }
+    let Some(room) = anchor else { return Ok(None) };
+    if tool == Tool::Light {
+        return Ok(Some(json!({"x":x,"z":z,"y":room.floor_y + room.height})));
+    }
+    if matches!(tool, Tool::Detail(Detail::Effect | Detail::Decal)) {
+        return Ok(Some(json!({"x":x,"y":y,"z":z})));
+    }
+    if tool == Tool::Detail(Detail::Ladder) {
+        // Top is the climber's feet, never the head or the ceiling plane.
+        let clear = room.eave_y() - crate::engine::collision::PLAYER_HEIGHT - 0.02;
+        let top = clear.clamp(y + 0.25, y + 2.5);
+        return Ok(Some(
+            json!({"x":x-0.5_f32,"z":z-0.3_f32,"bottom_y":y,"top_y":top}),
+        ));
+    }
+    if matches!(tool, Tool::Ramp | Tool::Stairs) {
+        return Ok(Some(super::circulation::new_run(tool, room)));
+    }
+    if tool == Tool::Water {
+        return Ok(Some(
+            json!({"x":x-1.0_f32,"z":z-1.0_f32,"surface_y":y-0.2_f32}),
+        ));
+    }
+    if matches!(
+        tool,
+        Tool::Wall
+            | Tool::Detail(
+                Detail::HalfWall | Detail::Archway | Detail::Baseboard | Detail::Threshold
+            )
+    ) {
+        return Ok(Some(json!({"x":room.x, "z":room.z,"y":y})));
+    }
+    if matches!(tool, Tool::Rail | Tool::GlobalPatch | Tool::GlobalRegion) {
+        return Ok(Some(json!({"x":room.x, "z":room.z})));
+    }
+    Ok(None)
+}
+
 pub(super) fn initialize(
     app: &App,
     tool: Tool,
     owner: Option<usize>,
     original: &mut Option<Value>,
 ) -> Result<(), String> {
+    if original.is_none() {
+        *original = new_record(app, tool)?;
+    }
     if tool == Tool::Deck
         && original
             .as_ref()
@@ -308,7 +450,8 @@ pub(super) fn initialize(
         return Err("This is a through-opening. Use New to add a separate recess; existing apertures are preserved".into());
     }
     if tool == Tool::RailPath && original.is_none() {
-        *original = Some(serde_json::json!({"length":1_u32}));
+        *original =
+            Some(serde_json::json!({"length":1_u32, "path":[[4.0_f32,1.0_f32],[4.0_f32,4.0_f32]]}));
     }
     if tool == Tool::Tunnel && original.is_none() {
         let room = app
@@ -329,9 +472,8 @@ pub(super) fn initialize(
                 "Keep doorway apertures clear. Add a separate window in the adjacent wall.".into(),
             );
         }
-        let record = original.get_or_insert_with(|| serde_json::json!({"kind":"window"}));
-        let object = record.as_object_mut().ok_or("Invalid opening")?;
-        drop(object.insert("solid".into(), Value::Bool(true)));
+        let _new =
+            original.get_or_insert_with(|| serde_json::json!({"kind":"window", "solid":true}));
     }
     if tool == Tool::Room && original.is_none() {
         *original = Some(super::default_room(
@@ -349,41 +491,43 @@ pub(super) fn open_index(app: &App, tool: Tool) -> usize {
     if tool == Tool::Deck {
         return super::decks::first(doc.level());
     }
-    if tool == Tool::RailPath {
-        return doc
-            .level()
-            .guardrails
-            .iter()
-            .position(|r| !r.path.is_empty())
-            .unwrap_or_else(|| doc.level().guardrails.len());
+    if tool == Tool::Route {
+        return super::routes::open_index(app, doc.level());
     }
-    if tool == Tool::Glazing
-        && let Some(ObjectId::Wall(i)) = app.selected
-    {
-        return doc
-            .raw()
-            .pointer(&format!("/walls/{i}/openings"))
+    if matches!(
+        tool,
+        Tool::Detail(Detail::Baseboard | Detail::VoidBox | Detail::Opening)
+            | Tool::Rail
+            | Tool::RailPath
+            | Tool::Recess
+            | Tool::Glazing
+    ) {
+        let parent = owner(app, tool).ok().flatten();
+        return collection(doc.raw(), tool, parent)
             .and_then(Value::as_array)
-            .map_or(0, |windows| {
-                windows.iter().position(glazable).unwrap_or(windows.len())
+            .map_or(0, |values| {
+                values
+                    .iter()
+                    .position(|record| admits(tool, record))
+                    .unwrap_or(values.len())
             });
     }
-    if tool == Tool::Recess
-        && let Some(ObjectId::Wall(i)) = app.selected
-    {
-        return doc.level().walls.get(i).map_or(0, |w| {
-            w.openings
-                .iter()
-                .position(|o| o.recess.is_some())
-                .unwrap_or(w.openings.len())
-        });
-    }
     match (tool, app.selected) {
-        (Tool::Light, Some(ObjectId::Light(i)))
+        (Tool::Room, Some(ObjectId::Room(i)))
+        | (Tool::Detail(Detail::Decal), Some(ObjectId::Decal(i)))
+        | (Tool::Detail(Detail::FogRegion), Some(ObjectId::FogRegion(i)))
+        | (Tool::Detail(Detail::GroundFog), Some(ObjectId::GroundFog(i)))
+        | (Tool::GlobalRegion, Some(ObjectId::FloorRegion(i)))
+        | (Tool::Ramp, Some(ObjectId::Ramp(i)))
+        | (Tool::Light, Some(ObjectId::Light(i)))
         | (Tool::Column, Some(ObjectId::Column(i)))
         | (Tool::Pillar, Some(ObjectId::Pillar(i)))
         | (Tool::ArcWall, Some(ObjectId::ArcWall(i)))
-        | (Tool::WallTrim | Tool::Wall, Some(ObjectId::Wall(i))) => i,
+        | (Tool::WallTrim | Tool::Wall | Tool::WallSegment, Some(ObjectId::Wall(i))) => i,
+        (Tool::WallTrim | Tool::WallSegment, Some(ObjectId::WallSegment(i))) => {
+            doc.level().walls.len().saturating_add(i)
+        }
+        (Tool::WallSegment, _) => doc.level().walls.len(),
         _ => 0,
     }
 }

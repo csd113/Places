@@ -11,7 +11,10 @@ use crate::engine::{
 use glam::{Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::{Document, ObjectId, document::record_array_mut};
+use super::{
+    Document, ObjectId,
+    document::{PreparedEdit, record_array_mut},
+};
 
 pub(super) const FOOTING_CUE: &str = "Place the railing on a floor or walkway edge";
 const GRADE_EPS_M: f32 = 0.025;
@@ -98,7 +101,7 @@ pub(super) fn candidate(
     start: [f32; 3],
     middle: &[[f32; 3]],
     end: [f32; 3],
-) -> Result<(Value, ObjectId), String> {
+) -> Result<(PreparedEdit, ObjectId), String> {
     if ![&start, &end]
         .into_iter()
         .chain(middle)
@@ -109,9 +112,9 @@ pub(super) fn candidate(
     }
     let mut raw = doc.raw().clone();
     let index = stage_path(&mut raw, start, middle, end)?;
-    let checked = doc.validate_candidate(&raw)?;
-    let owner = check_path(&checked, doc.level(), index, start)?;
-    Ok((raw, owner))
+    let checked = doc.prepare_candidate(raw)?;
+    let owner = check_path(checked.level(), doc.level(), index, start)?;
+    Ok((checked, owner))
 }
 
 fn stage_path(

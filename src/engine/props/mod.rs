@@ -219,6 +219,29 @@ pub struct PropAssets {
 
 pub(crate) type ModelInput = Result<Arc<[u8]>, String>;
 
+/// Decode a fitted albedo identically for the runtime and the editor picker.
+pub(crate) fn load_character_texture(
+    root: &Path,
+    path: &str,
+    id: &str,
+) -> Result<crate::engine::materials::RawImage, String> {
+    let decoded = crate::engine::materials::load_image_relative(root, path)?;
+    if decoded.width != 1024
+        || decoded.height != 1024
+        || decoded
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel.get(3) != Some(&255))
+    {
+        return Err(format!(
+            "Character texture `{id}` must be an opaque fitted 1024x1024 image"
+        ));
+    }
+    Ok(decoded)
+}
+
 impl PropAssets {
     fn read_input(&self, model_path: &str) -> ModelInput {
         let root = self
@@ -288,20 +311,7 @@ impl PropAssets {
             .root
             .as_deref()
             .ok_or("Character texture requires the installed assets")?;
-        let decoded = crate::engine::materials::load_image_relative(root, path)?;
-        if decoded.width != 1024
-            || decoded.height != 1024
-            || decoded
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel.get(3) != Some(&255))
-        {
-            return Err(format!(
-                "Character texture `{id}` must be an opaque fitted 1024x1024 image"
-            ));
-        }
+        let decoded = load_character_texture(root, path, id)?;
         if self.character_textures.len() >= 128 {
             return Err("Character texture budget exceeded (128 distinct appearances)".into());
         }
@@ -669,6 +679,15 @@ impl PropAssets {
             .filter_map(|entry| entry.as_ref().ok().map(|asset| &asset.model))
     }
 
+    /// Observe the same installed source models used to prepare the scene.
+    /// An inspector index must not extend the lifetime of an old preview.
+    pub(crate) fn resident_handles(&self) -> impl Iterator<Item = (String, Weak<LoadedPropAsset>)> {
+        self.models.values().filter_map(|result| {
+            let asset = result.as_ref().ok()?;
+            Some((asset.model_path.clone(), Arc::downgrade(asset)))
+        })
+    }
+
     pub(crate) fn resident_character_images(
         &self,
     ) -> impl Iterator<Item = &Arc<crate::engine::materials::RawImage>> {
@@ -754,6 +773,10 @@ pub(crate) fn rigid_model_bounds(
         .as_deref()
         .ok_or_else(|| format!("`{id}` has no runtime model."))?;
     let asset = assets.resolve(path)?;
+    rigid_asset_bounds(&asset)
+}
+
+pub(crate) fn rigid_asset_bounds(asset: &LoadedPropAsset) -> Result<([f32; 3], [f32; 3]), String> {
     if asset.model.is_animatable() || !asset.model.morph_targets.is_empty() {
         return Err("Rigid items and /give previews need a model without skin, animation clips or morph targets; animated models require an entity template.".to_string());
     }

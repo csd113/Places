@@ -266,6 +266,7 @@ impl AcousticScene {
             .iter()
             .map(|surface| box_key(surface.bounds))
             .collect();
+        scene.append_segments(level, &surfaces, &material, &mut rooms, &mut known);
         for bounds in level.item_collision_aabbs() {
             if known.insert(box_key(bounds)) {
                 scene.surfaces.push(Surface {
@@ -374,6 +375,51 @@ impl AcousticScene {
             }
         }
         rooms
+    }
+
+    fn append_segments(
+        &mut self,
+        level: &LevelDef,
+        surfaces: &LevelSurfaces<'_>,
+        material: &impl Fn(&str) -> AcousticMaterial,
+        rooms: &mut [RoomBuilder<'_>],
+        known: &mut std::collections::BTreeSet<BarrierKey>,
+    ) {
+        for segment in &level.wall_segments {
+            let Some(frame) = segment.frame() else {
+                continue;
+            };
+            let faces = ["left", "right"]
+                .map(|name| material(segment.face_ref(name, level.defaults.wall_ref()).id));
+            let barrier = face_average(faces);
+            for slice in surfaces.segment_slices(segment) {
+                if let Some(owner) = slice.room.and_then(|i| rooms.get_mut(i)) {
+                    owner.add_segment(slice, frame, faces, material(&level.defaults.wall));
+                }
+                let solid = WallAabb::segment(frame, &slice);
+                // The general collision pass must not add an unclipped copy
+                // of this carrier over its own pitched roof.
+                let _new = known.insert(box_key(solid));
+                slice.roof_bands(frame, |axis, [low, high], plane| {
+                    let mut bounds = solid;
+                    match axis {
+                        WallAxis::X => {
+                            bounds.min_x = low;
+                            bounds.max_x = high;
+                        }
+                        WallAxis::Z => {
+                            bounds.min_z = low;
+                            bounds.max_z = high;
+                        }
+                    }
+                    self.surfaces.push(Surface {
+                        bounds,
+                        material: barrier,
+                        plane: Some((plane, false)),
+                    });
+                });
+            }
+        }
     }
 
     /// Updates exact oriented leaves and invalidates cached paths on a pose change.
@@ -640,11 +686,23 @@ fn segment_box(from: Vec3, to: Vec3, b: WallAabb) -> bool {
 fn segment_span(from: Vec3, to: Vec3, b: WallAabb) -> Option<(f32, f32)> {
     let mut enter = 0.001_f32;
     let mut leave = 0.999_f32;
-    for (origin, end, low, high) in [
+    let world = [
         (from.x, to.x, b.min_x, b.max_x),
         (from.y, to.y, b.min_y, b.max_y),
         (from.z, to.z, b.min_z, b.max_z),
-    ] {
+    ];
+    // Keep the world-axis limits of each roof band, then intersect the
+    // actual sides and ends in wall space. Axis-only nodes stay on the fast path.
+    let local = b.oriented.map(|_| {
+        let (low, high) = b.local_bounds();
+        let start = b.local_point(from);
+        let end = b.local_point(to);
+        [
+            (start.x, end.x, low.x, high.x),
+            (start.z, end.z, low.z, high.z),
+        ]
+    });
+    for (origin, end, low, high) in world.into_iter().chain(local.into_iter().flatten()) {
         let delta = end - origin;
         if delta.abs() < 1.0e-6 {
             if origin < low || origin > high {
@@ -716,6 +774,7 @@ fn build_node<T>(
             max_y: f32::NEG_INFINITY,
             max_z: f32::NEG_INFINITY,
             step_up: 0.0,
+            oriented: None,
         },
         |mut b, s| {
             let item = bounds_of(s);
@@ -771,8 +830,11 @@ fn build_node<T>(
     index
 }
 
-fn box_key(bounds: WallAabb) -> [u32; 6] {
-    [
+// Distinct oriented walls can share an AABB. An axis-aligned prop inside
+// that same box must also remain a separate acoustic barrier.
+type BarrierKey = ([u32; 6], Option<[u32; 6]>);
+fn box_key(bounds: WallAabb) -> BarrierKey {
+    let extent = [
         bounds.min_x,
         bounds.max_x,
         bounds.min_y,
@@ -780,7 +842,19 @@ fn box_key(bounds: WallAabb) -> [u32; 6] {
         bounds.min_z,
         bounds.max_z,
     ]
-    .map(f32::to_bits)
+    .map(f32::to_bits);
+    let footprint = bounds.oriented.map(|rect| {
+        [
+            rect.start.x,
+            rect.start.y,
+            rect.tangent.x,
+            rect.tangent.y,
+            rect.length,
+            rect.half_thickness,
+        ]
+        .map(f32::to_bits)
+    });
+    (extent, footprint)
 }
 
 fn wall_material(
@@ -792,12 +866,15 @@ fn wall_material(
         WallAxis::X => ["north", "south"],
         WallAxis::Z => ["west", "east"],
     };
-    let [front, back] = names.map(|name| {
+    face_average(names.map(|name| {
         material(
-            wall.face_ref(name)
-                .map_or(default, |reference| reference.id),
+            wall.face_ref(name, crate::engine::level::MaterialRef::id(default))
+                .id,
         )
-    });
+    }))
+}
+
+fn face_average([front, back]: [AcousticMaterial; 2]) -> AcousticMaterial {
     AcousticMaterial {
         absorption: std::array::from_fn(|i| {
             f32::midpoint(

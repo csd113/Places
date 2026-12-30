@@ -353,6 +353,16 @@ pub fn referenced_material_ids(level: &LevelDef) -> Vec<String> {
             }
         }
     }
+    for wall in &level.wall_segments {
+        if let Some(material) = &wall.material {
+            push(material);
+        }
+        for face in ["left", "right", "start", "end", "top"] {
+            if let Some(material) = wall.faces.get(face) {
+                push(material);
+            }
+        }
+    }
     for patch in &level.floor_patches {
         push(&patch.material);
     }
@@ -471,6 +481,7 @@ fn push_architecture_materials(level: &LevelDef, push: &mut impl FnMut(&str)) {
         .walls
         .iter()
         .filter_map(|p| p.trim.as_ref())
+        .chain(level.wall_segments.iter().filter_map(|p| p.trim.as_ref()))
         .chain(level.columns.iter().filter_map(|p| p.trim.as_ref()))
         .chain(level.pillars.iter().filter_map(|p| p.trim.as_ref()))
         .chain(level.arc_walls.iter().filter_map(|p| p.trim.as_ref()))

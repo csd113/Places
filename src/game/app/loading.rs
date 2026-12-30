@@ -949,6 +949,15 @@ fn prepare_world(
     if !control.checkpoint(Phase::Characters) {
         return Ok(None);
     }
+    loaded.prop_hunt = crate::engine::prop_hunt::Forms::load(
+        &loaded.level,
+        &loaded.catalog,
+        assets,
+        &loaded.materials,
+    )?;
+    if let Some(forms) = &loaded.prop_hunt {
+        forms.validate_routes(&loaded.level, &records.collision, &records.navigation)?;
+    }
     if crate::engine::level::zombie_horde::enabled(&loaded.level) {
         crate::engine::level::zombie_horde::validate_zombie_assets(
             &loaded.level,
@@ -958,6 +967,7 @@ fn prepare_world(
     }
     let characters =
         CharacterScene::spawn_characters(&loaded.level, loaded.catalog.as_ref(), assets);
+    crate::engine::game_mode::validate_hunt_seats(&loaded.level, characters.characters().len())?;
     crate::game::zombie_horde::validate_character_capacity(
         &loaded.level,
         characters.characters().len(),

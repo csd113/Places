@@ -6,6 +6,13 @@ use crate::engine::{level::LevelDef, package::hash, project::ProjectPath};
 
 use super::{health::HealthSettings, tools::ToolSettings};
 
+mod hunt;
+pub(crate) use hunt::{
+    CAPABILITY as PROP_HUNT_CAPABILITY, enabled as prop_hunt_enabled, validate_authoring,
+    validate_hunt_seats, validate_playable, validate_starts,
+};
+pub use hunt::{PropHuntDef, PropHuntRules, prop_hunt};
+
 pub const MAX_MODE_BYTES: u64 = 16 * 1024;
 
 pub(crate) const PLAYER_WALK_SPEED_MPS: RangeInclusive<f32> = 1.0..=10.0;
@@ -21,6 +28,8 @@ pub struct ModeInfo {
     /// An authored value opts this map into Zombie Horde rules.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zombie_horde: Option<ZombieHordeSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prop_hunt: Option<PropHuntRules>,
 }
 
 impl Default for ModeInfo {
@@ -29,6 +38,7 @@ impl Default for ModeInfo {
             name: "Custom mode".into(),
             walk_speed: 3.75,
             zombie_horde: None,
+            prop_hunt: None,
         }
     }
 }
@@ -45,6 +55,12 @@ impl ModeInfo {
         }
         if !PLAYER_WALK_SPEED_MPS.contains(&self.walk_speed) {
             return Err("Walking speed must be between 1 and 10 metres per second".into());
+        }
+        if let Some(rules) = &self.prop_hunt {
+            if self.zombie_horde.is_some() {
+                return Err("Choose either Prop Hunt or Zombie Horde for this mode".into());
+            }
+            rules.validate()?;
         }
         if let Some(rules) = &self.zombie_horde {
             rules.validate()?;

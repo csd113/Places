@@ -27,6 +27,7 @@ pub(super) struct PreparedPreview {
     pub caustics: Option<crate::engine::render::PreparedCaustics>,
     pub build: Arc<LevelBuild>,
     pub assets: PropAssets,
+    pub float_count: usize,
     pub objects: Vec<PickObject>,
     pub characters: CharacterScene,
 }
@@ -273,9 +274,9 @@ impl Drop for PreviewWorker {
         self.cancel();
         // At most one CPU request is active. No GPU work or child process is
         // owned by this worker; joining releases its decoded asset cache.
-        if self.request.send(None).is_err() {
-            return;
-        }
+        // A disconnected receiver can still have a worker unwinding its
+        // decoder scopes. Always join before releasing the owning viewport.
+        let _stopped = self.request.send(None);
         if let Some(handle) = self.thread.take()
             && handle.join().is_err()
         {
@@ -295,6 +296,7 @@ fn prepare_update(
     reuse: &mut reuse::Reuse,
 ) -> Result<Update, String> {
     let started = std::time::Instant::now();
+    crate::engine::resources::checkpoint()?;
     let mut level = request.level;
     let stamp = if let Preview::Edit { environment, kind } = request.preview {
         let stamp = Stamp::new(&level, environment, kind)?;
@@ -318,6 +320,7 @@ fn prepare_update(
         None
     };
     let preview = prepare(level, request.preview, catalog, assets, textures, reuse)?;
+    crate::engine::resources::checkpoint()?;
     Ok(Update::Scene {
         preview: Box::new(preview),
         stamp,
@@ -336,6 +339,10 @@ fn prepare_test(
     crate::editor::test_prepare::validate(&level, catalog.assets())?;
     crate::engine::progress::stage("Preparing scene geometry");
     let mut preview = prepare_scene(level, Preview::Test, catalog, assets, textures, reuse)?;
+    crate::engine::game_mode::validate_hunt_seats(
+        &preview.loaded.level,
+        preview.characters.characters().len(),
+    )?;
     crate::game::zombie_horde::validate_character_capacity(
         &preview.loaded.level,
         preview.characters.characters().len(),
@@ -373,6 +380,16 @@ fn configure_editor(level: &mut LevelDef) {
     // The edit viewport has no item simulation. Draw movable props at their
     // authored pose in this private snapshot, including their shadow geometry.
     level.tools.pistol = false;
+    // An edit snapshot contains only visible points. The simulation can
+    // override their templates, so Test Map keeps the complete source list.
+    let visible: std::collections::BTreeSet<_> = level
+        .spawn_points
+        .iter()
+        .map(|point| point.template.as_str())
+        .collect();
+    level
+        .spawn_templates
+        .retain(|template| visible.contains(template.id.as_str()));
     for prop in &mut level.props {
         if prop.is_physics_movable() {
             prop.physics = None;
@@ -403,6 +420,53 @@ fn prepare_source(level: &mut LevelDef, environment: bool, catalog: &PropCatalog
     }
 }
 
+// Template-only models have no static placement to load their clips and
+// nodes. Reuse the same deduplicating, budgeted GLB batches as the world.
+fn prepare_template_models(
+    level: &LevelDef,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+) -> Result<(), String> {
+    assets.prepare_textures(level.spawn_templates.iter().filter_map(|template| {
+        catalog
+            .assets()
+            .placeable(&template.model)?
+            .model
+            .as_deref()
+    }))
+}
+
+// Static geometry skips these models. Warm the same cache as the player's
+// dynamic scene on this cancellable worker, including for tests without picks.
+fn prepare_floating_models(
+    level: &LevelDef,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+) -> Result<usize, String> {
+    let mut count = 0_usize;
+    for prop in level.props.iter().filter(|prop| prop.float.is_some()) {
+        let path = catalog
+            .get(&prop.model)
+            .model
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| format!("No installed model for floating prop {}", prop.model))?;
+        let _asset = assets.resolve(&path)?;
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+fn preview_entry(level: &LevelDef) -> LevelEntry {
+    LevelEntry {
+        id: level.id.clone(),
+        name: level.name.clone(),
+        retained_file: None,
+        author: level.author.clone(),
+        source_type: LevelSourceType::Installed,
+        path: std::path::PathBuf::new(),
+    }
+}
+
 fn prepare_scene(
     mut level: LevelDef,
     preview: Preview,
@@ -429,6 +493,7 @@ fn prepare_scene(
     let materials_started = std::time::Instant::now();
     textures.begin_level();
     let input_key = prepare_assets(&level, catalog, &root, assets, reuse)?;
+    let float_count = prepare_floating_models(&level, catalog, assets)?;
     let materials = resolve_materials(&level, catalog.assets(), None, Some(&root), textures)?;
     let light_sheets = crate::engine::loader::resolve_fixture_sheets(
         &level,
@@ -445,21 +510,39 @@ fn prepare_scene(
     let caustics_started = std::time::Instant::now();
     let caustics = crate::engine::render::PreparedCaustics::prepare(&level);
     let caustics_ms = caustics_started.elapsed().as_secs_f64() * 1_000.0_f64;
+    let template_started = std::time::Instant::now();
+    if matches!(
+        preview,
+        Preview::Edit {
+            environment: _,
+            kind: _
+        }
+    ) {
+        prepare_template_models(&level, catalog, assets)?;
+    }
+    let template_ms = template_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let picking_started = std::time::Instant::now();
-    let object_bounds = objects(&level, catalog, assets, &build.placement);
+    let object_bounds = match preview {
+        Preview::Edit {
+            environment: _,
+            kind: _,
+        } => objects(&level, catalog, assets, &build.placement),
+        Preview::Test => Vec::new(),
+    };
     let picking_ms = picking_started.elapsed().as_secs_f64() * 1_000.0_f64;
+    crate::engine::resources::checkpoint()?;
     let characters_started = std::time::Instant::now();
     let characters = CharacterScene::spawn_characters(&level, catalog, assets);
     let characters_ms = characters_started.elapsed().as_secs_f64() * 1_000.0_f64;
-    let entry = LevelEntry {
-        id: level.id.clone(),
-        name: level.name.clone(),
-        retained_file: None,
-        author: level.author.clone(),
-        source_type: LevelSourceType::Installed,
-        path: std::path::PathBuf::new(),
+    let entry = preview_entry(&level);
+    let prop_hunt = if matches!(preview, Preview::Test) {
+        crate::engine::game_mode::validate_playable(&level)?;
+        crate::engine::prop_hunt::Forms::load(&level, catalog, assets, &materials)?
+    } else {
+        None
     };
     let loaded = LoadedLevel {
+        prop_hunt,
         project_id: None,
         project_map_name: None,
         package_identity: None,
@@ -470,6 +553,7 @@ fn prepare_scene(
         entry,
     };
     textures.begin_level();
+    crate::engine::resources::checkpoint()?;
     let geometry_started = std::time::Instant::now();
     let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &build, true)?;
     let geometry_ms = geometry_started.elapsed().as_secs_f64() * 1_000.0_f64;
@@ -478,7 +562,7 @@ fn prepare_scene(
     let cache_metrics = textures.diagnostic_retention();
     #[cfg(not(feature = "visual-diagnostics"))]
     let cache_metrics = serde_json::Value::Null;
-    let metrics = serde_json::json!({"worker_thread_cpu_ms":cpu_started.zip(timing::cpu_ms()).map(|(begin,end)|end-begin),"cpu_prepare_ms":started.elapsed().as_secs_f64()*1_000.0_f64,"retained_build_bytes":build.retained_bytes(),"reused_build":reused_build,"reused_props":reused_props,"incremental":reuse.metrics,"source_ms":source_ms,"materials_ms":materials_ms,"props_ms":if reused_build {0.0_f64} else {build.timings.props_millis},"surfaces_ms":if reused_build {0.0_f64} else {build.timings.surfaces_millis},"picking_ms":picking_ms,"characters_ms":characters_ms,"geometry_ms":geometry_ms,"caustics_prepare_ms":caustics_ms,"cached_models":stats.models_loaded,"model_geometry_and_skin_bytes":stats.geometry_and_skin_bytes,"model_encoded_input_bytes":stats.encoded_input_bytes,"source_image_cache":cache_metrics,"model_texture_bytes":stats.texture_bytes,"cached_images":textures.len(),"image_decodes":textures.decoded_count()});
+    let metrics = serde_json::json!({"worker_thread_cpu_ms":cpu_started.zip(timing::cpu_ms()).map(|(begin,end)|end-begin),"cpu_prepare_ms":started.elapsed().as_secs_f64()*1_000.0_f64,"retained_build_bytes":build.retained_bytes(),"reused_build":reused_build,"reused_props":reused_props,"incremental":reuse.metrics,"source_ms":source_ms,"materials_ms":materials_ms,"props_ms":if reused_build {0.0_f64} else {build.timings.props_millis},"surfaces_ms":if reused_build {0.0_f64} else {build.timings.surfaces_millis},"template_models_ms":template_ms,"picking_ms":picking_ms,"characters_ms":characters_ms,"geometry_ms":geometry_ms,"caustics_prepare_ms":caustics_ms,"cached_models":stats.models_loaded,"model_geometry_and_skin_bytes":stats.geometry_and_skin_bytes,"model_encoded_input_bytes":stats.encoded_input_bytes,"source_image_cache":cache_metrics,"model_texture_bytes":stats.texture_bytes,"cached_images":textures.len(),"image_decodes":textures.decoded_count()});
     Ok(PreparedPreview {
         test: None,
         geometry,
@@ -487,6 +571,7 @@ fn prepare_scene(
         loaded,
         build,
         assets: assets.clone(),
+        float_count,
         objects: object_bounds,
         characters,
     })
@@ -500,42 +585,10 @@ fn prepare_assets(
     reuse: &mut reuse::Reuse,
 ) -> Result<String, String> {
     use crate::engine::package::{DependencyKind, PackageDependency, dependencies};
-    let mut paths: std::collections::BTreeSet<_> = level
-        .props
-        .iter()
-        .map(|prop| prop.model.as_str())
-        .chain(
-            level
-                .spawn_templates
-                .iter()
-                .map(|template| template.model.as_str()),
-        )
-        .filter_map(|id| catalog.get(id).model)
-        .chain(
-            level
-                .ceiling_lights
-                .iter()
-                .filter_map(|fixture| crate::engine::lighting::fixture_model_id(&fixture.fixture))
-                .filter_map(|id| catalog.get(id).model),
-        )
-        .collect();
-    paths.extend(crate::map_compiler::companion_models(level, catalog).map(str::to_owned));
-    // The compiler checks fitted stock and live panel parts separately
-    // from generic companions. A document reload rechecks those files too.
-    if crate::engine::electrical_panel::present(level) {
-        paths.extend(crate::engine::electrical_panel::asset_paths().map(str::to_owned));
-    }
-    let appearances: std::collections::BTreeSet<&str> = level
-        .props
-        .iter()
-        .filter_map(|prop| prop.character_texture.as_deref())
-        .chain(
-            level
-                .spawn_templates
-                .iter()
-                .filter_map(|template| template.character_texture.as_deref()),
-        )
-        .collect();
+    let crate::map_compiler::SceneAssets {
+        models: paths,
+        appearances,
+    } = crate::map_compiler::scene_assets(level, catalog);
     let models = paths
         .iter()
         .map(|path| (path.as_str(), DependencyKind::Model));
@@ -559,7 +612,9 @@ fn prepare_assets(
             sha256,
         });
     }
-    let inputs = format!("{dependencies:?}");
+    let inputs = crate::engine::package::hash::sha256_hex(
+        &crate::engine::canonical_json::canonical_json_bytes(&dependencies)?,
+    );
     if reuse.inputs != inputs {
         assets.synchronize_dependencies(&dependencies);
         // The next request may arrive before materials or geometry finish.

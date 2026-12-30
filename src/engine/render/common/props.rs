@@ -430,11 +430,11 @@ pub struct AdmittedPropAssembly {
 }
 
 pub struct AdmittedProp {
-    asset: Arc<crate::engine::props::LoadedPropAsset>,
+    pub(crate) asset: Arc<crate::engine::props::LoadedPropAsset>,
     pub casts_static_lighting: bool,
     variant_key: PropVariantKey,
-    transform: glam::Mat4,
-    bounds: crate::engine::spatial::Aabb,
+    pub(crate) transform: glam::Mat4,
+    pub(crate) bounds: crate::engine::spatial::Aabb,
 }
 
 /// Prop meshes and placeholders in authored order, admitted for one draw route.

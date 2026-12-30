@@ -2,9 +2,12 @@
 //! No typed level serialization replaces unknown authoring fields.
 
 mod bindings;
+mod capabilities;
 mod identity;
 mod values;
 
+pub(in crate::editor) use capabilities::{Capability, VariantCommand};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::objects::object_mut;
@@ -29,6 +32,7 @@ pub enum Target {
     Physics,
     Filter,
     Component(&'static str),
+    Variant(usize),
     State(usize),
     NewState,
     Light(usize),
@@ -79,6 +83,22 @@ impl Field {
     pub(crate) fn fallback(self) -> Value {
         serde_json::from_str(self.default).unwrap_or(Value::Null)
     }
+
+    pub(in crate::editor) fn optional(self) -> bool {
+        (self.target == Target::Defaults && self.key.ends_with("_shine"))
+            || matches!(
+                (self.target, self.key),
+                (
+                    Target::Component("fade"),
+                    "phase" | "fade_in_seconds" | "fade_out_seconds"
+                ) | (Target::Component("balloon"), "phase" | "shared_phase")
+                    | (Target::Component("nav_obstacle"), "size")
+                    | (Target::Component("interactable"), "reach")
+                    | (Target::Object, "dwell_seconds")
+                    | (Target::Binding(_), "cooldown_seconds")
+                    | (Target::ZombieHorde, "round_delay_seconds")
+            )
+    }
 }
 
 impl Document {
@@ -87,7 +107,8 @@ impl Document {
         self.raw().get(collection)?.get(index)
     }
 
-    pub(crate) fn pistol_component_object(&self, id: ObjectId) -> Option<&Value> {
+    /// Spawn points address their shared template for component edits only.
+    pub(crate) fn capability_object(&self, id: ObjectId) -> Option<&Value> {
         if let ObjectId::SpawnPoint(index) = id {
             let template_id = &self.level().spawn_points.get(index)?.template;
             return self
@@ -100,16 +121,21 @@ impl Document {
         self.component_object(id)
     }
 
-    pub(crate) fn component_value(&self, id: ObjectId, field: Field) -> Value {
+    pub(crate) fn component_value(
+        &self,
+        id: Option<ObjectId>,
+        field: Field,
+    ) -> Result<Value, String> {
+        let selected = || id.ok_or("Select an object to read this field");
         if field.key == "checkpoint_name" {
-            return self
-                .checkpoint_name(id)
-                .map_or(Value::Null, |name| json!(name));
+            return Ok(self
+                .checkpoint_name(selected()?)
+                .map_or(Value::Null, |name| json!(name)));
         }
         if field.target == Target::Identity
-            && let Some(identity) = self.reference_identity(id)
+            && let Some(identity) = self.component_identity(selected()?)
         {
-            return identity.into();
+            return Ok(identity.into());
         }
         let object = match field.target {
             Target::Map => Some(self.raw()),
@@ -119,7 +145,7 @@ impl Document {
             Target::GameMode => self.raw().get("game_mode"),
             Target::ZombieHorde => self.raw().pointer("/game_mode/zombie_horde"),
             Target::HordeReward => self
-                .component_object(id)
+                .component_object(selected()?)
                 .and_then(|object| object.get("horde_reward")),
             Target::Spawn => self.raw().get("spawn"),
             Target::Defaults => self.raw().get("defaults"),
@@ -131,30 +157,30 @@ impl Document {
                 .raw()
                 .get("environment")
                 .and_then(|value| value.get("fog")),
-            Target::Component("npc_pistol") => self.pistol_component_object(id),
+            Target::Component(_) | Target::Variant(_) | Target::NewState | Target::State(_) => {
+                self.capability_object(selected()?)
+            }
             Target::Identity
             | Target::Object
             | Target::Physics
             | Target::Filter
-            | Target::Component(_)
-            | Target::NewState
-            | Target::State(_)
             | Target::Light(_)
             | Target::Binding(_)
-            | Target::Condition(_, _) => self.component_object(id),
+            | Target::Condition(_, _) => self.component_object(selected()?),
         };
-        values::read(object, field)
+        Ok(values::read(object, field))
     }
 
     /// One form edit is atomic and undoable, including all reference checks.
     pub(crate) fn set_component_field(
         &mut self,
-        id: ObjectId,
+        id: Option<ObjectId>,
         field: Field,
         text: &str,
+        catalog: &crate::engine::assets::AssetCatalog,
     ) -> Result<(), String> {
         if field.key == "checkpoint_name" {
-            return self.set_checkpoint_name(id, text);
+            return self.set_checkpoint_name(id.ok_or("Select a checkpoint")?, text);
         }
         if field.target == Target::HordeReward
             && !crate::engine::level::zombie_horde::enabled(self.level())
@@ -163,38 +189,48 @@ impl Document {
         }
         let value = values::parse(field, text)?;
         if field.target == Target::NewState {
-            return self.add_state(id, text);
+            return self.add_state(id.ok_or("Select the state owner")?, text);
         }
         if let Target::State(index) = field.target
             && field.key == "name"
         {
-            return self.rename_state(id, index, text);
+            return self.rename_state(id.ok_or("Select the state owner")?, index, text);
         }
         if field.target == Target::Identity {
-            return self.rename_instance(id, value.as_str().ok_or("Identity must be text")?);
+            return self.rename_instance(
+                id.ok_or("Select an object to rename")?,
+                value.as_str().ok_or("Identity must be text")?,
+            );
         }
         let mut raw = self.raw().clone();
-        if !matches!(
-            field.target,
-            // Attached light parameters contain no object references. Like
-            // adding/removing a source, leave unrelated implicit IDs alone.
-            Target::Light(_)
-                | Target::Map
-                | Target::MapPresentation
-                | Target::Health
-                | Target::Tools
-                | Target::GameMode
-                | Target::ZombieHorde
-                | Target::Spawn
-                | Target::Defaults
-                | Target::Presentation
-                | Target::Fog
-        ) {
-            objects::pin_prop_ids(&mut raw, self.level())?;
-            super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
+        if field.kind == Kind::InstanceIds {
+            let current = self.component_value(id, field)?;
+            let linked = value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| current.as_array().is_none_or(|old| !old.contains(entry)))
+                .filter_map(Value::as_str)
+                .collect();
+            objects::pin_referenced_ids(&mut raw, self.level(), &linked)?;
+        } else if matches!(
+            (field.target, field.key),
+            (Target::Component("carry"), "item") | (Target::Condition(_, _), "target")
+        ) && let Some(target) = value.as_str()
+            && self.component_value(id, field)? != value
+        {
+            objects::pin_referenced_id(&mut raw, self.level(), target)?;
+        }
+        if let Target::Variant(index) = field.target
+            && field.key == "name"
+        {
+            return self.rename_variant(raw, id.ok_or("Select a material owner")?, index, text);
         }
         let record = field_record_mut(&mut raw, field, id)?;
         set_field_value(record, field, text, value);
+        if field.target == Target::Spawn {
+            return self.apply_player_start(raw, catalog, None);
+        }
         if field.target == Target::MapPresentation {
             remove_empty_presentation(&mut raw);
         }
@@ -213,88 +249,16 @@ impl Document {
         self.accept_edit(raw)
     }
 
-    pub(crate) fn add_component(&mut self, id: ObjectId, kind: &str) -> Result<(), String> {
-        if !(matches!(id, ObjectId::Prop(_) | ObjectId::Door(_))
-            || matches!(id, ObjectId::SpawnPoint(_)) && kind == "npc_pistol")
-        {
-            return Err("Capabilities belong to a prop or door".into());
-        }
-        let value = match kind {
-            "npc_pistol" => json!({"component":"npc_pistol","enabled":false,"targets":[]}),
-            "health" => json!({"component":"health","max_hp":6_u16,"starting_hp":6_u16}),
-            "interactable" => {
-                json!({"component":"interactable","prompt":"Interact","enabled":true})
-            }
-            "light" => {
-                json!({"component":"light","enabled":true,"switchable":false,"emission_scale":1.0_f32})
-            }
-            "light_response" => {
-                json!({"component":"light_response","enter_intensity":0.035_f32,"exit_intensity":0.005_f32,"release_seconds":0.2_f32})
-            }
-            "audio" => json!({"component":"audio","sound":"switch_click","gain":1.0_f32}),
-            "carry" => {
-                let identities = self.level().prop_instance_ids();
-                let item =
-                    self.level()
-                        .props
-                        .iter()
-                        .zip(identities)
-                        .find(|(prop, _)| {
-                            prop.is_physics_movable()
-                                && prop.physics.as_ref().is_some_and(
-                                    crate::engine::physics::PhysicsDef::allows_npc_carry,
-                                )
-                        })
-                        .map(|(_, identity)| identity)
-                        .ok_or("Add a pickup item before its NPC handoff")?;
-                json!({"component":"carry","item":item,"socket":"hand.R","offset":[0.0_f32,0.0_f32,0.0_f32],"rotation_degrees":[0.0_f32,0.0_f32,0.0_f32],"idle_clip":"carry_idle","walk_clip":"carry_walk"})
-            }
-            _ => return Err("Choose a supported capability".into()),
-        };
-        let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
-        let owner = if kind == "npc_pistol" {
-            pistol_owner_mut(&mut raw, id)?
-        } else {
-            object_mut(&mut raw, id)?
-        };
-        let components = component_array(owner)?;
-        if components
-            .iter()
-            .any(|entry| entry.get("component").and_then(Value::as_str) == Some(kind))
-        {
-            return Err("The capability already exists".into());
-        }
-        components.push(value);
-        self.accept_edit(raw)
-    }
-
-    pub(crate) fn remove_component(&mut self, id: ObjectId, kind: &str) -> Result<(), String> {
-        let mut raw = self.raw().clone();
-        let owner = if kind == "npc_pistol" {
-            pistol_owner_mut(&mut raw, id)?
-        } else {
-            object_mut(&mut raw, id)?
-        };
-        component_array(owner)?
-            .retain(|entry| entry.get("component").and_then(Value::as_str) != Some(kind));
-        self.accept_edit(raw)
-    }
-
     pub(crate) fn add_state(&mut self, id: ObjectId, name: &str) -> Result<(), String> {
-        if !matches!(id, ObjectId::Prop(_) | ObjectId::Door(_)) {
-            return Err("State belongs to a prop or door".into());
-        }
         let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
-        component_array(object_mut(&mut raw, id)?)?
+        component_array(capability_object_mut(&mut raw, id)?)?
             .push(json!({"component":"state","name":name,"value":false}));
         self.accept_edit(raw)
     }
 
     pub(crate) fn remove_state(&mut self, id: ObjectId, index: usize) -> Result<(), String> {
         let mut raw = self.raw().clone();
-        let components = component_array(object_mut(&mut raw, id)?)?;
+        let components = component_array(capability_object_mut(&mut raw, id)?)?;
         if components
             .get(index)
             .and_then(|entry| entry.get("component"))
@@ -378,7 +342,7 @@ fn atmosphere_record<'a>(
 fn field_record_mut(
     raw: &mut Value,
     field: Field,
-    id: ObjectId,
+    id: Option<ObjectId>,
 ) -> Result<&mut serde_json::Map<String, Value>, String> {
     match field.target {
         Target::Map => raw.as_object_mut().ok_or_else(|| "Invalid map".into()),
@@ -418,15 +382,20 @@ fn field_record_mut(
         | Target::Physics
         | Target::Filter
         | Target::Component(_)
+        | Target::Variant(_)
         | Target::NewState
         | Target::State(_)
         | Target::Light(_)
         | Target::Binding(_)
         | Target::Condition(_, _) => {
-            let owner = if field.target == Target::Component("npc_pistol") {
-                pistol_owner_mut(raw, id)?
+            let target = id.ok_or("Select an object to edit this field")?;
+            let owner = if matches!(
+                field.target,
+                Target::Component(_) | Target::Variant(_) | Target::NewState | Target::State(_)
+            ) {
+                capability_object_mut(raw, target)?
             } else {
-                object_mut(raw, id)?
+                object_mut(raw, target)?
             };
             values::record_mut(owner, field.target)
         }
@@ -448,8 +417,38 @@ fn set_field_value(
     record: &mut serde_json::Map<String, Value>,
     field: Field,
     text: &str,
-    value: Value,
+    mut value: Value,
 ) {
+    // A vector input submits all axes. Retain the original source number
+    // for any axis that still maps to the same engine coordinate.
+    if field.kind == Kind::Vector
+        && let Some(original) = record.get(field.key).and_then(Value::as_array)
+        && let Some(next) = value.as_array_mut()
+    {
+        for (old, new) in original.iter().zip(next) {
+            if let (Ok(before), Ok(after)) = (f32::deserialize(old), f32::deserialize(&*new))
+                && before.to_bits() == after.to_bits()
+            {
+                new.clone_from(old);
+            }
+        }
+    }
+    if field.target == Target::Component("fade") && field.key == "proximity" {
+        if value == Value::Bool(true) {
+            drop(record.insert("near_radius".into(), json!(3.0_f32)));
+            drop(record.insert("far_radius".into(), json!(6.0_f32)));
+        } else {
+            for key in [
+                "near_radius",
+                "far_radius",
+                "fade_in_seconds",
+                "fade_out_seconds",
+            ] {
+                drop(record.remove(key));
+            }
+        }
+        return;
+    }
     // A newly selected shape and its required dimensions must be validated
     // and installed as a single edit. Keep any previously authored dimensions
     // so switching back restores the original emitter.
@@ -476,7 +475,7 @@ fn set_field_value(
     }
 }
 
-fn pistol_owner_mut(
+pub(super) fn capability_object_mut(
     raw: &mut Value,
     id: ObjectId,
 ) -> Result<&mut serde_json::Map<String, Value>, String> {
@@ -484,7 +483,7 @@ fn pistol_owner_mut(
         let template = object_mut(raw, id)?
             .get("template")
             .and_then(Value::as_str)
-            .ok_or("Spawn point needs an NPC template")?
+            .ok_or("Spawn point needs an assigned template")?
             .to_string();
         return raw
             .get_mut("spawn_templates")
@@ -496,6 +495,9 @@ fn pistol_owner_mut(
             })
             .and_then(Value::as_object_mut)
             .ok_or_else(|| "Spawn template no longer exists".into());
+    }
+    if !matches!(id, ObjectId::Prop(_) | ObjectId::Door(_)) {
+        return Err("Components belong to a prop, a door or a spawn template.".into());
     }
     object_mut(raw, id)
 }

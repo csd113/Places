@@ -1,5 +1,5 @@
 //! Asset identities shared across all members and cache paths of one export.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,8 @@ pub(super) struct AssetInputs {
     bytes: Vec<u8>,
     catalog_hash: String,
     gameplay_hash: Option<String>,
+    models: Cell<Option<crate::engine::props::PropAssets>>,
+    textures: Cell<crate::engine::materials::TextureCache>,
     dependencies: RefCell<Dependencies>,
     reads: Arc<reads::AssetReads>,
 }
@@ -65,6 +67,8 @@ impl AssetInputs {
             bytes,
             catalog_hash,
             gameplay_hash,
+            models: Cell::default(),
+            textures: Cell::default(),
             dependencies: RefCell::default(),
             reads,
         })
@@ -95,6 +99,38 @@ impl AssetInputs {
 
     pub(super) fn scope(&self) -> reads::AssetReadScope {
         reads::enter(Some(Arc::clone(&self.reads)))
+    }
+
+    /// A single preparation cache per job. Take it out while in use so a
+    /// failed or interrupted operation cannot retain a partial working set.
+    pub(super) fn with_prepared<T>(
+        &self,
+        prepare: impl FnOnce(
+            &mut crate::engine::props::PropAssets,
+            &mut crate::engine::materials::TextureCache,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut models = self
+            .models
+            .take()
+            .unwrap_or_else(|| crate::engine::props::PropAssets::with_root(&self.root));
+        let mut textures = self.textures.take();
+        textures.begin_level();
+        let result = prepare(&mut models, &mut textures)?;
+        textures.begin_level();
+        self.textures.set(textures);
+        let stats = models.stats();
+        let bytes = stats
+            .geometry_and_skin_bytes
+            .saturating_add(stats.texture_bytes)
+            .saturating_add(stats.encoded_input_bytes);
+        let limit = usize::try_from(crate::engine::resources::cpu_budget() / 8)
+            .unwrap_or(usize::MAX)
+            .min(256 * 1024 * 1024);
+        if bytes <= limit {
+            self.models.set(Some(models));
+        }
+        Ok(result)
     }
 
     pub(super) fn dependency(

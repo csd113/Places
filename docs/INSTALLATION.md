@@ -1,22 +1,23 @@
 # Installation and paths
 
-Ship the executable **and** its external `assets/` payload. Maps are optional:
-a complete installation starts with zero maps and opens Explore with import
-instructions. Missing required resources are a startup error, distinct from an
-empty map list. The player never compiles a map at startup.
+For the [published 0.14.0 prerelease](../README.md#install-and-play-0140),
+use the matching application and demo downloads. The development instructions
+below target **0.15.0-dev**. That branch ships two executables, Places and
+Places Editor, with a shared `assets/` folder. The editor runs the map compiler
+in the application or from a terminal with `places-editor compile`.
 
-The real-time branch loads format 3 maps. Re-export legacy maps from editable
-projects using the [editor](EDITOR.md#saving-and-building). The release
-packaging and regression commands below describe the matching published
-versions. The Python release tools still expect the old lighting variants
-and cannot verify a format 3 release.
+An installation can start with zero maps. Open **Explore → Import file**
+to install a matching `.placesmap`. Missing required assets stop startup.
+The 0.15.0 player reads format 3 packages and renders lighting in real time.
+Use the [editor](EDITOR.md#saving-and-building) to re-export older maps from
+their editable projects. The player never compiles a map at startup.
 
 The Windows release `places.exe` uses the GUI subsystem, so opening it from
 Explorer starts the game without a terminal. Explicit game CLI arguments or
 `PLACES_VERBOSE=1` attach to an existing caller console when available; redirected
 output remains usable. PowerShell scripts should wait explicitly for a GUI
-executable, for example with `Start-Process -Wait`. Debug game builds and the
-editor/compiler retain console entry points. Normal player errors still use the
+executable, for example with `Start-Process -Wait`. Debug game builds and
+Places Editor retain console entry points. Normal player errors still use the
 bounded diagnostics journal and native error notices described below.
 
 ## Distribution layouts
@@ -46,41 +47,23 @@ Use the hosted build manifest and its checksums for the archive you downloaded.
 For this historical release, the hosted builds used platform-specific menu exports.
 Keep the assets and executables from the same download together. Older
 applications do not read the new packed asset storage.
-The local packager still stages both Mac layouts for development and supports
-`--bin-dir` for release binaries built into a separate Cargo target directory.
 
 For [0.14.0](https://github.com/csd113/Places/releases/tag/v0.14.0), choose
 **Explore → Import file** and select `Places-0.14.0-Demos.zip` or either
 individual demo, Dead Shift or The Long View. The same files work with
 `places --import <package>`. Leave the ZIP and `.placesmap` files intact.
-The individual maps are complete
-editable project packages: compiler `import-project <package> --out <new-folder>`
-recovers their authoring sources. Shared textures, models and audio stay with
-the app and are not duplicated in the levels download.
+The individual maps include their editable sources. Use the matching 0.14.0
+tools to recover those projects. Shared textures, models and audio stay with
+the app. See the [0.13.1 acceptance report](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.13.1.md)
+for the checks behind the earlier release.
 
-The separate collection inventory in `release/release-projects.json` contains
-three packages, 16 member maps and 32 Static/Full variants. It includes the
-nine-member Quiet Collection, all four Beam chapters and the three-member Long
-Way Home. Backrooms and five other retired projects retain their complete
-editable content in the [tracked archive](https://github.com/csd113/Places/blob/v0.14.0/maps/archive/projects/README.md).
-The inventory excludes archived projects, development gyms, labs and fixtures.
-Existing user imports and published 0.13.0 downloads remain available.
-The application-owned menu is separate from this gameplay inventory.
-
-Release builders stage the levels ZIP with the compiler that prepared its maps.
-The same packaged levels can then be imported on either supported platform,
-players do not need to rebuild them. Developer `verify --require-current`
-checks include compiler preparation identity, which can differ between Mac and
-Windows even with matching source. For example, after preparing maps on Mac:
-
-```sh
-python3 release/package-levels.py /path/to/ReleaseMaps \
-  /path/to/Places-0.13.1-Levels.zip --compiler /path/to/preparing/places-map-compiler
-```
+### 0.15.0 development packages
 
 Run local packaging commands from the matching source checkout after building
-the requested tools. The Windows runtime directory must contain SDL3, the
-Visual C++ runtime DLLs and the required notices. No menu export is needed.
+the [production executables](#desktop-verification-from-source). The Windows
+runtime directory must contain SDL3, the Visual C++ runtime DLLs and the
+required notices. Both examples stage the applications without gameplay maps.
+Neither requires a menu export.
 
 ```powershell
 python release/package-windows.py --with-editor --bin-dir C:\Validated `
@@ -94,21 +77,12 @@ On macOS, after building the native release executables:
 sh release/package.sh --with-editor /path/to/new-export-parent
 ```
 
-The legacy levels packager validates every archive record and dependency,
-requires each member to be current and checks for Static and Full variants.
-It refuses extra or missing packages and existing output. `LEVELS.json`
-records source/compiler/catalog identities, membership, sizes and SHA-256 hashes.
-The outer ZIP stores the already-compressed packages unchanged. Use the Windows
-packager without `--maps` for this release layout; `--maps` remains an explicit
-developer combined-install export option. Both commands above stage the app
-without gameplay maps.
-Native Mac build, launch, dependency/signing and same-levels-ZIP acceptance are
-required on the Mac; Windows preparation or cross-compilation cannot establish
-those results. A compiler preparation fingerprint can include its host target;
-the levels receipt identifies the actual preparing compiler.
-
-See the [0.13.1 acceptance report](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.13.1.md)
-for the native checks behind that release.
+The Mac packager stages a flat folder for local checks alongside
+`Places.app`. Only the app bundle goes in the hosted Mac ZIP. Use
+`--bin-dir` to stage existing binaries from a different build directory.
+For an optional combined developer installation, `--maps` selects existing
+packages to validate and copy. The [hosted application ZIPs](#0150-hosted-packaging)
+leave maps out.
 
 ## Desktop verification from source
 
@@ -118,24 +92,26 @@ standout features shipping in the release.
 
 On branch pushes and pull requests, [Rust verification](../.github/workflows/rust.yml)
 checks formatting and rejects tracked `.placesmap` files once on macOS. Both
-macOS ARM64 and Windows x64 MSVC check and lint the library, game, editor and
-compiler with the [pinned toolchain](../rust-toolchain.toml). These checks run
+macOS ARM64 and Windows x64 MSVC check and lint the shared library, game and
+editor with the [pinned toolchain](../rust-toolchain.toml). These checks run
 without authored maps or test fixtures. Production builds leave
 `visual-diagnostics` and `parallel-physics` disabled.
 
 ```sh
 cargo fmt --all --check
-cargo check --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler
-cargo clippy --locked --no-default-features --lib --bin places --bin places-editor --bin places-map-compiler -- -D warnings
+cargo check --locked --no-default-features --lib --bin places --bin places-editor
+cargo clippy --locked --no-default-features --lib --bin places --bin places-editor -- -D warnings
 git diff --check
 ```
 
-For manual release preparation, build the three optimized executables once.
-The Python source gate checks bounded Luau failures in the release compiler
-and validates maintained editor projects and assets without baking levels.
+For manual release preparation, build both optimized executables once.
+The source check calls `places-editor compile` to check bounded Luau failures
+and validate maintained editor projects and assets without a full level build.
+Pass `--editor /absolute/path/to/places-editor` after `source` if the executable
+is outside `target/release`.
 
 ```sh
-cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
+cargo build --locked --release --no-default-features --bin places --bin places-editor
 python3 release/verify_desktop.py source
 python3 -m unittest discover -s release/tests -v
 ```
@@ -152,8 +128,11 @@ Verify command discovery independently from a clean working directory with
 `python3 release/verify_desktop.py install <export-parent>/Places`. On a Mac
 run the same check on `<export-parent>/Places.app` and verify its signature with
 `codesign --verify --deep --strict <export-parent>/Places.app`. Add
-`--game-only` when verifying an installation staged without the editor and
-compiler. The check confirms that the launcher found the installed asset root.
+`--game-only` only for a developer installation staged without the editor.
+The normal check verifies both launchers, checks for debug and path-remapping
+sidecars and embedded build paths, and confirms that the player found the
+installed assets. It runs both `places-editor --help` and
+`places-editor compile --help` with isolated user storage.
 
 The opt-in native installation acceptance is separate from that CLI smoke.
 With a staged flat payload and a small, existing editor project and matching
@@ -169,33 +148,42 @@ It copies the payload and writes first-run, import and restart evidence only
 to the isolated output. It is not part of automatic release packaging and
 does not require any of the shipped gameplay projects.
 
-For the legacy distribution, check gameplay exports without producing a ZIP.
+### Check the maintained collection inventory
+
+The [collection inventory](../release/release-projects.json) names the
+nine-member Quiet Collection, four Beam chapters and three Long Way Home
+levels. The [distribution list](../maps/levels/lineup.txt) covers only
+the Quiet Collection. Neither list selects the public demos for a new release.
+For the full inventory, put the three complete project exports together in a
+directory and check them without producing a ZIP.
 
 ```sh
 python3 release/package-levels.py /path/to/ReleaseMaps --check-only \
-  --compiler /path/to/preparing/places-map-compiler
+  --editor /path/to/preparing/places-editor
 ```
 
-This checks all inventory members, Static/Full lighting, packaged weather,
-exact recoverable source bytes and current compiler/catalog identity. Export
-gameplay maps only when needed for a native or release check. Template/source
-validation and the desktop smoke checks do not require those exports.
+Use the editor that prepared the exports. Strict `verify-project --require-current`
+checks include compiler inputs that can differ between build targets. The same
+playable packages can be used with matching assets on either supported desktop.
+The check rejects missing or extra packages and validates each member’s
+format 3 world, capabilities, dependencies, weather, ground materials and
+exact recoverable source bytes. Source checks and application packaging do
+not need these exports.
 
 ## Installed resources
 
 ```text
 Places/
   places                     places.exe on Windows
-  places-map-compiler             optional authoring tool
-  places-editor              optional basic authoring application
+  places-editor              places-editor.exe on Windows, includes compile
   lib/libSDL3.0.dylib         macOS runtime, included by the exporter
   SDL3-LICENSE.txt            license for the exact bundled SDL runtime
   MACOS_RUNTIME.json         runtime identity and ad-hoc signing receipt
   assets/
     catalog.json, gameplay.json
-    shared/, environments/, entities/, diagnostic/, audio/
+    shared/, environments/, entities/, diagnostic/, audio/, editor/
     levels/                  optional compiled .placesmap files
-  docs/INSTALLATION.md
+  docs/INSTALLATION.md, docs/EDITOR.md
   THIRD_PARTY_LICENSES.txt
 ```
 
@@ -204,13 +192,13 @@ under `Contents/Resources/`. Unix prefix layouts may use `bin/places` alongside
 `share/places/assets/`. These paths are discovered from the executable, never
 from the process working directory. No writes are required in the installation.
 
-`sh release/package.sh [--with-compiler | --with-editor] [--maps <directory>] <export-parent>`
+`sh release/package.sh [--with-editor] [--maps <directory>] <export-parent>`
 stages the flat layout and Mac bundle from existing release binaries. It copies
 licenses, sound credits and runtime resources, excludes source artwork/masters,
-and includes no maps unless explicitly requested. The compiler is included in the payload only when requested.
-`--maps` validates existing
-packages against the staged assets; it does not bake maps. `--with-editor` includes
-the compiler, player and editor instructions. On macOS the exporter copies the
+and includes no maps unless explicitly requested. `--with-editor` adds the
+editor, its catalog previews, its guide and the integrated compiler. `--maps`
+requires the matching editor in the build directory for validation even for
+a game-only export. On macOS the exporter copies the
 linked SDL3 runtime and its license, rewrites player/tool load commands to relative
 paths and ad-hoc signs the completed payload. Unexpected non-system dependencies
 stop the export before publication. Apple system frameworks remain OS-provided.
@@ -225,24 +213,29 @@ by the executables and bundled SDL3; it is recorded in `MACOS_RUNTIME.json` and
 the bundle's `LSMinimumSystemVersion`. Targeting an older macOS from Rust alone
 does not make the payload compatible if the linked SDL3 needs a newer system.
 
-## 0.15.0 hosted downloads
+## 0.15.0 hosted packaging
+
+These are the target archive names for the development version. Use the
+[published release](../README.md#install-and-play-0140) for available downloads.
 
 | Download | Open the game | Open the editor | Compiler help |
 | --- | --- | --- | --- |
-| `Places-0.15.0-macOS-arm64.zip` | `Places.app` | **Build/Edit Levels** | `./Places.app/Contents/MacOS/places-map-compiler --help` |
-| `Places-0.15.0-Windows-x64.zip` | `Places/places.exe` | **Build/Edit Levels** or `places-editor.exe` | `.\places-map-compiler.exe --help` inside `Places` |
+| `Places-0.15.0-macOS-arm64.zip` | `Places.app` | **Build/Edit Levels** | `./Places.app/Contents/MacOS/places-editor compile --help` |
+| `Places-0.15.0-Windows-x64.zip` | `Places/places.exe` | **Build/Edit Levels** or `places-editor.exe` | `.\places-editor.exe compile --help` inside `Places` |
 
 Extract the whole ZIP. Keep the Windows DLLs and assets together as described
 in `Start Here.txt`. The direct Mac editor is
-`Places.app/Contents/MacOS/places-editor`. Both games open a static main menu
+`Places.app/Contents/MacOS/places-editor`. Both games open the main menu
 without loading a level. Download demos individually and import each intact
 `.placesmap` through **Explore → Import file**.
 
 For each new or updated official map, capture a recognizable room, landmark
 or encounter in-game on each shipping level. Check that the shot reads at card
-size. Use the editor to attach the images and export the complete project.
+size. Attach each image in the editor and export the complete project.
+Use a static 16:9 RGB or RGBA PNG with eight bits per channel, at most
+1280×720 and 4 MiB. The entry level can use the project thumbnail.
 Run `python3 release/hosted.py check-map /path/to/demo.placesmap`
-with a matching release compiler (use `--compiler` if it isn't under
+with a matching release editor (use `--editor` if it isn't under
 `target/release`). This validates the package and requires a distinct thumbnail
 for each level. Import that exact file in the game and visually check each
 thumbnail in the level selector against its in-game shot. A placeholder or a
@@ -252,7 +245,7 @@ Keep already published maps unchanged.
 The [hosted workflow](../.github/workflows/release.yml) runs only on numeric
 `vMAJOR.MINOR.PATCH` tags or manual dispatch. It builds the exact event
 revision once per native platform. On Apple silicon, `sh release/package.sh --build-app`
-includes the Cargo build. Windows stages the three optimized binaries with
+includes the Cargo build. Windows stages both optimized binaries with
 the matching SDL3 and Visual C++ runtime files. Each runner extracts
 its final ZIP to a path with spaces and checks installed asset discovery and
 the native executables. A read-only job downloads both artifacts and checks
@@ -266,7 +259,9 @@ signing results. Put the two app links first in the release notes and README, fo
 direct links to the individual demos and the import instructions. Verify those
 links against the release filenames. Omit demo bundles and duplicate app ZIPs.
 Smoke-test the extracted game, icons, handoff and failure recovery on both
-desktops. Confirm editor and CLI exports with the required GPU backend.
+desktops. Build the same saved project through the editor and the headless
+command. Compare their identities and records, import the exports and check
+real-time lighting in the native player.
 
 Optional macOS notarization uses **only** the matching release tag and GitHub
 Actions secrets: `PLACES_MACOS_P12` (base64 of the Developer ID certificate and
@@ -280,17 +275,17 @@ signing only; partial or invalid credentials fail the macOS job.
 
 For your first install, extract the ZIP's entire `Places` folder to a stable
 location you choose, such as `C:\Games\Places`. Open `places.exe` in that folder.
-Use `places-editor.exe` for the editor.
-`Places/places-map-compiler.exe` is the command-line compiler. The x64 player,
-editor viewport and compiler reflection
-capture require a Vulkan-capable GPU and a working Windows Vulkan driver. If
+Use `places-editor.exe` for the editor. In PowerShell in that folder, run
+`.\places-editor.exe compile --help` for the headless compiler. The x64 player
+and editor viewport require a Vulkan-capable GPU and a working Windows Vulkan
+driver. If
 Places cannot open a compatible device, install or update the graphics driver
 from your GPU vendor. The ordinary renderer does not require NVIDIA hardware
 or ray-query support. Rust, Python and the repository are not runtime
 dependencies.
 
-When upgrading, extract the new ZIP separately and close the player, editor and
-map compiler. Replace the whole installed `Places` folder with the new ZIP's
+When upgrading, extract the new ZIP separately, let any build finish and close
+both applications. Replace the whole installed `Places` folder with the new ZIP's
 inner `Places` folder at the same exact path. The version is in the outer ZIP
 filename. Launch from the same path each time, such as `C:\Games\Places\places.exe`,
 because Windows Firewall program rules use the executable's full path.
@@ -311,7 +306,7 @@ build receipt or sidecar file.
 For an optional combined developer install, run the native exporter from the
 checkout root. Use the same `C:\Validated` binaries as above,
 plus a directory of verified gameplay packages. Add `--with-editor` to include
-both authoring tools.
+Places Editor and its compiler.
 
 ```powershell
 python release/package-windows.py --with-editor --bin-dir C:\Validated `
@@ -327,21 +322,26 @@ loader come from the system or the GPU driver installation, not the payload.
 The exporter preserves those notices and the exact SDL license alongside the
 payload. It validates PE
 architecture and every selected package against the staged assets, then checks
-the staged player's complete discovered member inventory. It never bakes maps.
-Use a new output root: an existing `Places` product is refused. `WINDOWS_RUNTIME.json`
-records actual input identities and source-worktree status; `PAYLOAD_SHA256.json`
+the staged player's complete discovered member inventory.
+Choose a new output root. The exporter refuses an existing `Places` product.
+`WINDOWS_RUNTIME.json` records actual input identities. `PAYLOAD_SHA256.json`
 covers the payload files. `--build-receipt` can preserve the exact gated build/source
 receipt. The Unix shell exporter is not the Windows packaging entry point.
 
 ## macOS launch
 
-Build and export from the checkout root, retaining the verified collection in
-`assets/levels`:
+From a development checkout on Apple silicon, install the
+[Mac prerequisites](../README.md#build-placesapp-yourself-mac) and run
+`sh release/package.sh --build-app`. Open `target/local-app/Places.app`.
+This local app is ad-hoc signed without notarization.
+
+For a combined developer installation, put only the selected verified packages
+in `assets/levels` and stage the existing production binaries in a dedicated
+output folder.
 
 ```sh
-cargo build --locked --release --no-default-features --bin places --bin places-editor --bin places-map-compiler
 sh release/package.sh --with-editor \
-  --maps assets/levels "$HOME/Places Exports/0.13.0"
+  --maps assets/levels "$HOME/Places Exports/Development"
 ```
 
 Keep the entire `Places` directory together when moving it. Launch the direct
@@ -349,10 +349,12 @@ binary from Terminal; neither `cd` into the installation nor a resource override
 is needed. Quote paths containing spaces:
 
 ```sh
-"$HOME/Places Exports/0.13.0/Places/places"
-"$HOME/Places Exports/0.13.0/Places/places" --paths
-"$HOME/Places Exports/0.13.0/Places/places" --import "$HOME/Downloads/example.placesmap"
-"$HOME/Places Exports/0.13.0/Places/places-editor" "/absolute/path/my project"
+bin="$HOME/Places Exports/Development/Places"
+"$bin/places" --paths
+"$bin/places" --import "$HOME/Downloads/example.placesmap"
+"$bin/places"
+"$bin/places-editor" "/absolute/path/my project"
+"$bin/places-editor" compile check-project "/absolute/path/my project"
 ```
 
 The equivalent bundle binaries live at `Places.app/Contents/MacOS/`; its SDL3
@@ -364,7 +366,7 @@ profile. The exporter never changes the source binaries in `target/release`.
 
 The maintained environment distribution is `environments.placesmap`: Central
 Hub plus eight destinations, with only the hub exposed in Explore. Each
-destination has a physical return door. The former eight standalone environment
+destination has a return elevator. The former eight standalone environment
 packages are retired; [the retirement inventory](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
 records their exact IDs. It Only Exists in the Beam and The Long Way Home remain
 separate active optional project packages. The Backrooms and the other retired
@@ -378,8 +380,8 @@ PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=hub ./target/release/places
 ```
 
 For an installation export, use the [macOS combined-install command](#macos-launch)
-from the checkout root once the verified collection is in `assets/levels`. This validates and copies packages
-without baking. Include the
+from the checkout root once the verified collection is in `assets/levels`. This
+validates and copies the packages. Include the
 `environments/janitor_closet/` resources used by Pool; the exporter now carries them alongside
 the other catalog resources. Keep user-imported maps and recovery copies intact;
 the repository retirement does not delete anyone's installed user maps.
@@ -418,11 +420,10 @@ The **Player > Body colour** setting in **Settings > Multiplayer** selects the
 local mannequin's colour and saves it with the other preferences. The default is
 muted teal (`#4F7774`); existing settings acquire that default without changing
 other preferences.
-The body stays hidden in normal first-person play, even when looking down.
+First-person play shows the hands during supported interactions.
 On maps that enable health, death uses the existing physical ragdoll and keeps
 the view attached to its head, including roll. Healing does not revive a dead
-player; an explicit reset or respawn starts a new body. Tool arms and multiplayer
-spectating are not yet implemented.
+player. An explicit reset or respawn starts a new body.
 
 The player persists settings, installed packages and saved editor projects.
 Quiet Collection favor completions also persist as small atomic JSON receipts
@@ -446,10 +447,9 @@ First-run and relaunch preserve existing saves. A separate confirmed collection
 reset publishes an empty receipt before clearing live favors, invalidates older
 gameplay checkpoints and retains other installations' saves. Save/reset failures
 remain visible; an unsuccessful clear retains remembered progress.
-The 0.13.0 player uses a dedicated bundled live-menu scene, independent of
-optional gameplay maps. A map-free install offers the live menu, empty Explore
-with import guidance, Settings and Credits. The exporter always includes the
-menu scene and its dependencies.
+The 0.15.0 menu opens independently of installed gameplay maps. An empty
+**Explore** shows import guidance. **Build/Edit Levels** opens the bundled
+editor. Find **Credits** at the bottom of **Settings**.
 
 On first player launch, required directories are created and checked for write
 access. Existing files are preserved. A non-directory, inaccessible or unwritable
@@ -517,13 +517,27 @@ follows the native filesystem; Windows/Linux native path acceptance is still due
 
 ## Editor and compiler integration
 
-Use `paths::assets()`, `paths::user()` and `paths::initialize_user()`; do not add
-another resolver. `UserPaths::projects()` is a default folder, not a project
-manifest. Keep `ProjectFolder::open` and confined `ProjectPath` source resolution.
-Save validated authoring documents atomically, then invoke `places-map-compiler build
-<project> --level <id> --out <explicit-output.placesmap>`; installed compiler
-discovery works without `--asset-root`. `BuildRequest.asset_root` should come from
-the same resolver. The default output still uses `project::output_path`.
+The editor uses `UserPaths::projects()` as the default workspace and
+`ProjectFolder::open` to resolve a project’s declared files. **Build Map**
+saves and prepares the selected level. **Project/Export → Export complete
+project** includes every level and the editable source files. Both run the
+shared compiler on a worker inside Places Editor.
+
+From a terminal, pass `compile` as the first argument to the same executable.
+For a project named `compile`, use `places-editor ./compile` to edit it.
+The following commands use an editor-saved project and a new output path.
+
+```sh
+places-editor compile check-project "/absolute/path/my project"
+places-editor compile build "/absolute/path/my project" --level entry --out "/absolute/path/room.placesmap"
+places-editor compile verify "/absolute/path/my project" --level entry --package "/absolute/path/room.placesmap" --require-current
+```
+
+Replace `entry` with the declared level ID. Without `--level`, the editor
+builds the project’s entry level. Without `--out`, a level build uses a
+`.placesmap` beside its source. See the
+[command-line contract](MAP_COMPILER.md#command-line-contract) for project
+export, recovery, worker limits, machine-readable progress and cancellation.
 
 ### Graphics and map preparation
 
@@ -535,9 +549,10 @@ tier admitted by the device. Use `PLACES_VERBOSE=1` to check adapter selection.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.
-Its compiler/player paths can be overridden independently; editor play uses an
-isolated profile below the shared user cache. Project-local Luau, complete project
-export/recovery and per-map menu artwork are implemented.
+**Test Map** previews unsaved work. **Project/Export → Play export** opens
+the most recent build in the player using an isolated profile below the user
+cache. The player defaults to the sibling executable. Override its path with
+`--game` or `PLACES_GAME` when working with separate builds.
 Custom runtime asset importing remains deferred. Historical packages with old
 schemas may need re-exporting from maintained sources. A stale compiler identity
 fails strict currentness checks but does not by itself make a package unplayable.

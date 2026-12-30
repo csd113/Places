@@ -59,13 +59,13 @@ pub(super) fn candidate(
     // The room's own local material-only patches may intentionally be accents.
     // They are separate authored records, and remain untouched.
     let mut boundary_trim = 0_usize;
-    for (i, w) in doc.level().walls.iter().enumerate() {
-        let floor_y = crate::engine::level::LevelSurfaces::new(doc.level())
-            .floor_y_at(w.width.mul_add(0.5, w.x), w.depth.mul_add(0.5, w.z))
-            .unwrap_or(0.0);
-        if (floor_y - room.floor_y).abs() > 0.01 {
-            continue;
-        }
+    let hosts = if walls || trim {
+        room_indices(doc, index, "walls")?
+    } else {
+        Vec::new()
+    };
+    for i in hosts {
+        let w = doc.level().walls.get(i).ok_or("Wall no longer exists")?;
         let probes = match w.axis() {
             crate::engine::level::WallAxis::X => [
                 ("north", w.width.mul_add(0.5, w.x), w.z - 0.01),
@@ -83,10 +83,6 @@ pub(super) fn candidate(
         if faces.is_empty() {
             continue;
         }
-        // Partial wall overlap needs a deliberately split carrier first.
-        if !inside(room, w.x, w.z) || !inside(room, w.x + w.width, w.z + w.depth) {
-            return Err("A wall extends beyond the selected room. Split it before applying a room-local style.".into());
-        }
         let wall = objects::object_mut(&mut raw, ObjectId::Wall(i))?;
         if walls {
             let overrides = wall
@@ -96,8 +92,8 @@ pub(super) fn candidate(
                 .ok_or("Invalid wall faces")?;
             for (face, _, _) in &faces {
                 drop(overrides.insert((*face).to_string(), json!(style.wall)));
+                changed = changed.saturating_add(1);
             }
-            changed = changed.saturating_add(1);
         }
         if trim && let Some(t) = wall.get_mut("trim").and_then(Value::as_object_mut) {
             if faces.len() == 2 {
@@ -106,6 +102,11 @@ pub(super) fn candidate(
                 boundary_trim = boundary_trim.saturating_add(1);
             }
         }
+    }
+    if walls || trim {
+        let (painted, shared) = style_segments(doc, index, &mut raw, style, walls, trim)?;
+        changed = changed.saturating_add(painted);
+        boundary_trim = boundary_trim.saturating_add(shared);
     }
     let light_count = style_fixtures(doc, index, &mut raw, style, fixtures, ceiling, catalog)?;
     preserve_trim_geometry(doc, &raw, catalog)?;
@@ -117,6 +118,67 @@ pub(super) fn candidate(
         ),
         None,
     ))
+}
+
+fn style_segments(
+    doc: &Document,
+    index: usize,
+    raw: &mut Value,
+    style: &Style,
+    walls: bool,
+    trim: bool,
+) -> Result<(usize, usize), String> {
+    let room = doc
+        .level()
+        .rooms
+        .get(index)
+        .ok_or("Select one existing room")?;
+    let mut changed = 0_usize;
+    let mut boundary_trim = 0_usize;
+
+    let surfaces = crate::engine::level::LevelSurfaces::new(doc.level());
+    for (slot, run) in doc.level().wall_segments.iter().enumerate() {
+        let slices = surfaces.segment_slices(run);
+        if !slices.iter().any(|part| part.room == Some(index)) {
+            continue;
+        }
+        if slices.iter().any(|part| part.room != Some(index)) {
+            return Err(format!(
+                "Wall segment {} crosses this room boundary. Keep wall finishes and trim off or split the run before styling.",
+                slot.saturating_add(1)
+            ));
+        }
+        let frame = run.frame().ok_or("Wall endpoints are invalid")?;
+        let record = objects::object_mut(raw, ObjectId::WallSegment(slot))?;
+        let mut painted = 0_u8;
+        for (key, across) in [
+            ("left", -frame.half_thickness - 0.01),
+            ("right", frame.half_thickness + 0.01),
+        ] {
+            let centre = frame.point(frame.length * 0.5, across);
+            if !inside(room, centre.x, centre.y) {
+                continue;
+            }
+            painted = painted.saturating_add(1);
+            if walls {
+                let faces = record
+                    .entry("faces")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or("Invalid wall faces")?;
+                drop(faces.insert(key.into(), json!(style.wall)));
+                changed = changed.saturating_add(1);
+            }
+        }
+        if trim && let Some(t) = record.get_mut("trim").and_then(Value::as_object_mut) {
+            if painted == 2 {
+                drop(t.insert("material".into(), json!(style.trim)));
+            } else {
+                boundary_trim = boundary_trim.saturating_add(1);
+            }
+        }
+    }
+    Ok((changed, boundary_trim))
 }
 
 fn style_fixtures(

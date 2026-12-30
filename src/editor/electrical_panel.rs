@@ -41,11 +41,24 @@ pub(super) fn candidate(
     let (index, target) = cached
         .as_ref()
         .ok_or("Wait for the wall preview to finish")?
-        .target(doc.level(), ray)?;
+        .surface_target(doc.level(), ray)?;
     if !matches!(target, DoorwayTarget::WallFace(_)) {
         return Err("Point at solid wall next to the opening".into());
     }
-    fit_candidate(doc, index, ray, grid)
+    if let ObjectId::WallSegment(i) = index {
+        let [width, height, depth] = SIZE;
+        let bounds = Aabb {
+            min: [-width * 0.5, -height * 0.5, 0.0],
+            max: [width * 0.5, height * 0.5, depth],
+        };
+        let (position, yaw) =
+            super::document::mounting::segment_hit(doc.level(), i, ray, bounds, grid)?;
+        return mount(doc, position, yaw);
+    }
+    let ObjectId::Wall(i) = index else {
+        return Err("Choose a straight wall.".into());
+    };
+    fit_candidate(doc, i, ray, grid)
 }
 
 pub(super) fn fit_candidate(
@@ -65,6 +78,11 @@ pub(super) fn fit_candidate(
         return Err("Choose a clear solid wall area closer to the cabinet centre".into());
     }
     let position = Vec3::from_array(face.normal()).mul_add(Vec3::splat(MOUNT_GAP), fitted);
+    mount(doc, position, yaw)
+}
+
+fn mount(doc: &Document, position: Vec3, yaw: f32) -> Result<(Value, ObjectId), String> {
+    let level = doc.level();
     let surfaces = LevelSurfaces::new(level);
     let floor_y = surfaces
         .floor_y_at(position.x, position.z)

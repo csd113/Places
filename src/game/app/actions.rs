@@ -160,6 +160,31 @@ mod wire {
 }
 
 pub use wire::Action;
+
+impl Action {
+    /// Accept UI input in a round, but never a developer teleport, extra
+    /// viewpoint, item override, or map-specific gameplay command.
+    pub(super) const fn available_during_round(&self) -> bool {
+        matches!(
+            self,
+            Self::Key {
+                key: _,
+                pressed: _,
+                repeat: _
+            } | Self::Escape {}
+                | Self::Text { text: _, submit: _ }
+                | Self::Capture { name: _ }
+                | Self::Checkpoint { name: _ }
+                | Self::Resize {
+                    width: _,
+                    height: _
+                }
+                | Self::Focus { focused: _ }
+                | Self::Audio(_)
+                | Self::Quit {}
+        )
+    }
+}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Step {

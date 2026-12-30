@@ -92,7 +92,8 @@ fn selected_at(
                 && inside.z >= region.z
                 && inside.z <= region.z + region.depth
         }),
-        ObjectId::Decal(_)
+        ObjectId::WallSegment(_)
+        | ObjectId::Decal(_)
         | ObjectId::Column(_)
         | ObjectId::Pillar(_)
         | ObjectId::ArcWall(_)
@@ -511,6 +512,11 @@ pub(super) fn generate(
     selected: ObjectId,
     parameters: Parameters,
 ) -> Result<Vec<Proposal>, String> {
+    if matches!(selected, ObjectId::WallSegment(_)) {
+        return Err(
+            "Wall decals need a cardinal face. Choose a rectangular wall or a floor detail.".into(),
+        );
+    }
     if !matches!(
         selected,
         ObjectId::Room(_)

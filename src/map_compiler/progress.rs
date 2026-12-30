@@ -1,5 +1,5 @@
-//! Opt-in compiler feedback. When disabled, engine preparation pays only
-//! for an atomic check. Active workers publish counts, never terminal output.
+//! One compiler job owns its counters, cancellation and current operation.
+//! Terminal display and signals are optional and belong to the CLI session.
 
 use std::fmt::Write;
 use std::io::{self, IsTerminal};
@@ -9,10 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::engine::progress::{Counter, Reporter, Subscription};
+use crate::engine::progress::{Counter, Reporter};
 pub(crate) use crate::engine::progress::{check_cancelled, stage};
 
-static ACTIVE: Mutex<Option<Arc<State>>> = Mutex::new(None);
 const TICK: Duration = Duration::from_millis(100);
 const PLAIN_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -42,6 +41,8 @@ struct State {
     current: Mutex<Option<Current>>,
     cancelled: Arc<AtomicBool>,
     cancellation_observed: AtomicBool,
+    cleanup_incomplete: AtomicBool,
+    workers: AtomicUsize,
     stopped: AtomicBool,
     mode: Mode,
     terminal: bool,
@@ -84,91 +85,66 @@ impl Current {
     }
 }
 
-pub(super) enum Failure<E = String> {
+#[derive(Debug)]
+pub(crate) enum Failure<E = String> {
     Failed(E),
     Cancelled(E),
 }
 
-/// A CLI-owned session. Dropping it clears the line and joins its display job.
-/// It never hides the cursor or changes terminal modes.
-pub struct Session {
-    state: Arc<State>,
-    display: Option<JoinHandle<()>>,
-    reporting: Option<Subscription>,
+impl<E: std::fmt::Display> std::fmt::Display for Failure<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(error) | Self::Cancelled(error) => error.fmt(formatter),
+        }
+    }
 }
 
-impl Session {
-    /// Starts feedback and installs cooperative Ctrl-C handling, once per CLI.
-    /// Call after pinning process-wide environment, before starting a build.
-    ///
-    /// # Errors
-    /// Returns an error if another session exists, signal handling cannot be
-    /// installed, or the display thread cannot be started.
-    pub fn start(mode: Mode) -> Result<Self, String> {
-        let mut active = ACTIVE.lock().map_err(|error| error.to_string())?;
-        if active.is_some() {
-            return Err("a compiler progress session is already active".into());
-        }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let signal_flag = Arc::clone(&cancelled);
-        ctrlc::set_handler(move || signal_flag.store(true, Ordering::Relaxed))
-            .map_err(|error| format!("could not install Ctrl-C handling: {error}"))?;
-        let state = Arc::new(State {
-            current: Mutex::new(None),
-            cancelled,
-            cancellation_observed: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            mode,
-            terminal: use_terminal(
-                mode,
-                io::stderr().is_terminal(),
-                std::env::var("TERM").as_deref().ok(),
-                std::env::var_os("CI").is_some(),
-            ),
-        });
-        let reporter = Arc::clone(&state);
-        let reporting = crate::engine::progress::subscribe(reporter)?;
-        let display = if mode == Mode::Off {
-            None
-        } else {
-            let display_state = Arc::clone(&state);
-            Some(
-                std::thread::Builder::new()
-                    .name("compiler-progress".into())
-                    .spawn(move || {
-                        while !display_state.stopped.load(Ordering::Relaxed) {
-                            display_state.refresh(false);
-                            std::thread::park_timeout(TICK);
-                        }
-                    })
-                    .map_err(|error| format!("could not start compiler progress: {error}"))?,
-            )
-        };
-        *active = Some(Arc::clone(&state));
-        drop(active);
-        Ok(Self {
-            state,
-            display,
-            reporting: Some(reporting),
-        })
+/// A single independently cancellable job. Cloning shares the observer,
+/// never the worker or a terminal signal handler.
+#[derive(Clone)]
+pub(crate) struct Context {
+    state: Arc<State>,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self::with_cancellation(Arc::default())
+    }
+}
+
+impl Context {
+    pub(crate) fn with_cancellation(cancelled: Arc<AtomicBool>) -> Self {
+        Self::new(cancelled, Mode::Off, false)
     }
 
-    /// True after the user presses Ctrl-C, including with progress disabled.
-    #[must_use]
-    pub fn interrupted(&self) -> bool {
+    fn new(cancelled: Arc<AtomicBool>, mode: Mode, terminal: bool) -> Self {
+        Self {
+            state: Arc::new(State {
+                current: Mutex::new(None),
+                cancelled,
+                cancellation_observed: AtomicBool::new(false),
+                cleanup_incomplete: AtomicBool::new(false),
+                workers: AtomicUsize::new(1),
+                stopped: AtomicBool::new(false),
+                mode,
+                terminal,
+            }),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.state.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
         self.state.cancelled.load(Ordering::Relaxed)
     }
 
-    pub(super) fn classify(
-        &self,
-        result: Result<super::BuildReport, String>,
-    ) -> Result<super::BuildReport, Failure> {
-        self.state.classify(result)
+    pub(crate) fn retained_artifacts(&self) -> bool {
+        self.state.cleanup_incomplete.load(Ordering::Relaxed)
     }
 
-    /// Reads actual counters without touching compiler workers.
-    #[must_use]
-    pub fn snapshot(&self) -> Option<Snapshot> {
+    pub(crate) fn snapshot(&self) -> Option<Snapshot> {
         self.state
             .current
             .lock()
@@ -177,94 +153,151 @@ impl Session {
             .map(Current::snapshot)
     }
 
-    /// Requests cooperative cancellation at the compiler's safe boundaries.
-    pub fn cancel(&self) {
-        self.state.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    pub(crate) fn cancellation_token(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.state.cancelled)
-    }
-
-    /// Clears a prior cancellation. Call only after joining the previous build.
-    pub fn reset_cancellation(&self) {
+    pub(super) fn run<T>(
+        &self,
+        source: &Path,
+        selected: Option<&str>,
+        workers: usize,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, Failure> {
+        let observer: Arc<dyn Reporter> = self.state.clone();
+        let _binding = crate::engine::progress::subscribe(observer).map_err(Failure::Failed)?;
+        let _admission = crate::engine::resources::enter(Some(
+            crate::engine::resources::DecodeBudget::new(Arc::clone(&self.state.cancelled)),
+        ));
         self.state
-            .cancellation_observed
+            .cleanup_incomplete
             .store(false, Ordering::Relaxed);
-        self.state.cancelled.store(false, Ordering::Relaxed);
+        let scope = self.scope(source, selected);
+        self.state.workers.store(workers, Ordering::Relaxed);
+        let result = self
+            .state
+            .classify(check_cancelled().and_then(|()| operation()));
+        scope.finish(&result);
+        result
+    }
+
+    pub(super) fn member<T>(
+        &self,
+        source: &Path,
+        id: &str,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let scope = self.scope(source, Some(id));
+        let result = operation();
+        scope.finish(&self.state.classify(result.as_ref()));
+        result
+    }
+
+    fn scope(&self, source: &Path, selected: Option<&str>) -> BuildScope<'_> {
+        let name = source
+            .file_name()
+            .unwrap_or(source.as_os_str())
+            .to_string_lossy();
+        let label = selected.map_or_else(|| name.to_string(), |level| format!("{name} / {level}"));
+        let previous = self.state.current.lock().ok().and_then(|mut current| {
+            let now = Instant::now();
+            current.replace(Current {
+                source: label,
+                stage: "reading and validating source".into(),
+                started: now,
+                work: None,
+                last_plain: now,
+                last_count: 0,
+                last_interrupted: false,
+            })
+        });
+        self.state.refresh(true);
+        BuildScope {
+            state: Some(&self.state),
+            previous,
+        }
+    }
+}
+
+/// Only the CLI installs Ctrl-C and manages terminal rendering.
+pub struct Session {
+    context: Context,
+    display: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    /// Starts feedback and installs cooperative Ctrl-C handling once per CLI.
+    /// # Errors
+    /// Returns an error if signal handling or the display thread cannot start.
+    pub fn start(mode: Mode) -> Result<Self, String> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal_flag = Arc::clone(&cancelled);
+        ctrlc::set_handler(move || signal_flag.store(true, Ordering::Relaxed))
+            .map_err(|error| format!("could not install Ctrl-C handling: {error}"))?;
+        let terminal = use_terminal(
+            mode,
+            io::stderr().is_terminal(),
+            std::env::var("TERM").as_deref().ok(),
+            std::env::var_os("CI").is_some(),
+        );
+        let context = Context::new(cancelled, mode, terminal);
+        let display = if mode == Mode::Off {
+            None
+        } else {
+            let state = Arc::clone(&context.state);
+            Some(
+                std::thread::Builder::new()
+                    .name("compiler-progress".into())
+                    .spawn(move || {
+                        while !state.stopped.load(Ordering::Relaxed) {
+                            state.refresh(false);
+                            std::thread::park_timeout(TICK);
+                        }
+                    })
+                    .map_err(|error| format!("could not start compiler progress: {error}"))?,
+            )
+        };
+        Ok(Self { context, display })
+    }
+
+    pub(super) const fn context(&self) -> &Context {
+        &self.context
+    }
+
+    pub(super) fn cancellation_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.context.state.cancelled)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        drop(self.reporting.take());
-        self.state.stopped.store(true, Ordering::Relaxed);
+        self.context.state.stopped.store(true, Ordering::Relaxed);
         if let Some(display) = self.display.take() {
             display.thread().unpark();
             let _joined = display.join();
         }
-        if self.state.terminal {
+        if self.context.state.terminal {
             crate::engine::logging::progress_line(None);
         }
-        if let Ok(mut active) = ACTIVE.lock() {
-            *active = None;
-        }
     }
-}
-
-fn active() -> Option<Arc<State>> {
-    ACTIVE.lock().ok()?.as_ref().map(Arc::clone)
 }
 
 fn use_terminal(mode: Mode, tty: bool, term: Option<&str>, ci: bool) -> bool {
     mode == Mode::Auto && tty && !matches!(term, Some("dumb" | "")) && !ci
 }
 
-/// One source's lifetime, including early errors and cached-package returns.
-pub(crate) struct BuildScope {
-    state: Option<Arc<State>>,
-    // A staged member or spool temporarily replaces the enclosing export.
+/// A project member's stages temporarily replace the overall operation.
+struct BuildScope<'a> {
+    state: Option<&'a State>,
     previous: Option<Current>,
 }
 
-impl BuildScope {
-    pub(crate) fn start(source: &Path, selected: Option<&str>) -> Self {
-        let state = active();
-        let mut previous = None;
-        if let Some(shared) = &state {
-            if let Ok(mut current) = shared.current.lock() {
-                let now = Instant::now();
-                previous = current.replace(Current {
-                    source: ascii(
-                        &source
-                            .file_name()
-                            .unwrap_or(source.as_os_str())
-                            .to_string_lossy(),
-                    ),
-                    stage: "reading and validating source".into(),
-                    started: now,
-                    work: None,
-                    last_plain: now,
-                    last_count: 0,
-                    last_interrupted: false,
-                });
-            }
-            if let Some(level) = selected
-                && let Ok(mut current) = shared.current.lock()
-                && let Some(build) = current.as_mut()
-            {
-                build.source = format!("{} / {level}", build.source);
-            }
-            shared.refresh(true);
-        }
-        Self { state, previous }
+impl BuildScope<'_> {
+    fn finish<T, E>(mut self, result: &Result<T, Failure<E>>) {
+        self.complete(match result {
+            Ok(_) => "complete",
+            Err(Failure::Cancelled(_)) => "interrupted",
+            Err(Failure::Failed(_)) => "failed",
+        });
     }
 
-    pub(crate) fn finish(mut self, result: &Result<super::BuildReport, String>) {
-        self.complete(result);
-    }
-
-    fn complete(&mut self, result: &Result<super::BuildReport, String>) {
+    fn complete(&mut self, status: &str) {
         if let Some(state) = self.state.take()
             && let Ok(mut current) = state.current.lock()
             && let Some(build) = current.take()
@@ -274,26 +307,19 @@ impl BuildScope {
                 crate::engine::logging::progress_line(None);
             }
             if state.mode != Mode::Off {
-                let status = match state.classify(result.as_ref()) {
-                    Ok(report) if !report.rebuilt => "current; verified package reused",
-                    Ok(_) => "complete",
-                    Err(Failure::Cancelled(_)) => "interrupted",
-                    Err(Failure::Failed(_)) => "failed",
-                };
                 crate::engine::logging::warn(format_args!(
                     "[compile {}] {}: {status}",
                     elapsed(build.started.elapsed()),
-                    build.source
+                    ascii(&build.source)
                 ));
             }
         }
     }
 }
 
-impl Drop for BuildScope {
+impl Drop for BuildScope<'_> {
     fn drop(&mut self) {
-        // Unwinding still leaves a clean terminal and an honest final status.
-        self.complete(&Err("build did not complete".into()));
+        self.complete("failed");
     }
 }
 
@@ -319,6 +345,14 @@ impl Reporter for State {
 
     fn refresh(&self) {
         self.refresh(true);
+    }
+
+    fn worker_limit(&self) -> Option<usize> {
+        Some(self.workers.load(Ordering::Relaxed))
+    }
+
+    fn cleanup_incomplete(&self) {
+        self.cleanup_incomplete.store(true, Ordering::Relaxed);
     }
 
     fn cancellation_observed(&self) {
@@ -347,7 +381,7 @@ impl State {
         if let Ok(mut current) = self.current.lock()
             && let Some(build) = current.as_mut()
         {
-            build.stage = ascii(label);
+            label.clone_into(&mut build.stage);
             build.work = counter;
             build.last_count = 0;
         }
@@ -426,7 +460,7 @@ fn frame(build: &Current, width: usize, interrupted: bool) -> String {
     let label = if interrupted {
         "cancellation requested".into()
     } else {
-        build.stage.clone()
+        ascii(&build.stage)
     };
     let mut tail = String::new();
     if !interrupted && let Some(work) = &build.work {
@@ -457,7 +491,7 @@ fn frame(build: &Current, width: usize, interrupted: bool) -> String {
     // Keep the stage/count visible before the filename at narrow widths; leave
     // one terminal column unused to avoid automatic line wrapping.
     let core = format!("{clock} {label}{tail}");
-    let full = format!("{clock} {} | {label}{tail}", build.source);
+    let full = format!("{clock} {} | {label}{tail}", ascii(&build.source));
     if full.len() <= width {
         full
     } else if core.len() <= width {

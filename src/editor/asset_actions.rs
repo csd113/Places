@@ -36,7 +36,32 @@ impl Operation {
 pub(super) enum MaterialTarget {
     Surface,
     Ceiling,
-    WallFace(usize, WallSide),
+    WallFace(ObjectId, WallSide),
+}
+
+pub(super) fn wall_faces(
+    level: &crate::engine::level::LevelDef,
+    id: ObjectId,
+) -> Option<(
+    &'static [WallSide],
+    &std::collections::HashMap<String, String>,
+)> {
+    use WallSide::{East, End, Left, North, Right, South, Start, Top, West};
+    if let ObjectId::WallSegment(index) = id {
+        return Some((
+            &[Left, Right, Start, End, Top],
+            &level.wall_segments.get(index)?.faces,
+        ));
+    }
+    let ObjectId::Wall(index) = id else {
+        return None;
+    };
+    let wall = level.walls.get(index)?;
+    let faces: &'static [WallSide] = match wall.axis() {
+        crate::engine::level::WallAxis::X => &[North, South],
+        crate::engine::level::WallAxis::Z => &[West, East],
+    };
+    Some((faces, &wall.faces))
 }
 
 #[derive(Clone, Copy)]
@@ -80,10 +105,8 @@ impl App {
         }
     }
 
-    pub(super) fn chosen_prop(&self) -> &str {
-        self.browser
-            .dock_choice(Catalog::Models)
-            .unwrap_or("core:chair")
+    pub(super) fn chosen_prop(&self) -> Option<&str> {
+        self.browser.dock_choice(Catalog::Models)
     }
 
     pub(super) fn choose_catalog_tile(&mut self, index: usize) -> Result<(), String> {
@@ -139,9 +162,11 @@ impl App {
         let (id, use_asset) = self.asset_use(operation)?;
         let target = match use_asset {
             Use::PlaceProp => match id {
-                crate::engine::electrical_panel::MODEL => "Solid wall face",
+                crate::engine::electrical_panel::MODEL | super::lighting::WALL_SWITCH => {
+                    "Solid wall face"
+                }
                 crate::engine::escalator::MODEL => "Two landings",
-                _ => "View centre",
+                _ => "Click a floor",
             }
             .into(),
             Use::PlaceFixture => if fixture_mount(id) == LightMount::Wall {
@@ -199,7 +224,7 @@ impl App {
                 let material = match self.material_target() {
                     MaterialTarget::Surface => record.get("material"),
                     MaterialTarget::Ceiling => record.get("ceiling_material"),
-                    MaterialTarget::WallFace(wall, side) if selected == ObjectId::Wall(wall) => {
+                    MaterialTarget::WallFace(wall, side) if selected == wall => {
                         record.get("faces").and_then(|faces| faces.get(side.key()))
                     }
                     MaterialTarget::WallFace(..) => None,
@@ -219,7 +244,11 @@ impl App {
             Use::PlaceFixture => {
                 return self.start_asset_placement(
                     Tool::Light,
-                    PlacementAsset::Fixture(FixturePlacement::new(choice)?),
+                    PlacementAsset::Fixture(FixturePlacement::new(
+                        choice,
+                        &self.catalog,
+                        |path| self.viewport.placement_model(path),
+                    )?),
                 );
             }
             Use::PlaceLeaf(style) => {
@@ -298,11 +327,10 @@ impl App {
                 let eligible = match surface {
                     MaterialTarget::Surface => super::Document::supports_surface_material(target),
                     MaterialTarget::Ceiling => matches!(target, ObjectId::Room(_)),
-                    MaterialTarget::WallFace(index, side) => {
-                        target == ObjectId::Wall(index)
-                            && doc.level().walls.get(index).is_some_and(|wall| {
-                                WallSide::length_faces(wall.axis()).contains(&side)
-                            })
+                    MaterialTarget::WallFace(wall, side) => {
+                        target == wall
+                            && wall_faces(doc.level(), wall)
+                                .is_some_and(|(sides, _)| sides.contains(&side))
                     }
                 };
                 if !eligible {
@@ -364,7 +392,11 @@ impl App {
     ) -> Result<Use, &'static str> {
         Ok(match catalog {
             Catalog::Models
-                if id == crate::engine::electrical_panel::MODEL && doc.level().walls.is_empty() =>
+                if matches!(
+                    id,
+                    crate::engine::electrical_panel::MODEL | super::lighting::WALL_SWITCH
+                ) && doc.level().walls.is_empty()
+                    && doc.level().wall_segments.is_empty() =>
             {
                 return Err("Add a wall");
             }
@@ -383,7 +415,10 @@ impl App {
                     .get(id)
                     .is_some_and(crate::engine::assets::AssetEntry::is_light) =>
             {
-                if fixture_mount(id) == LightMount::Wall && doc.level().walls.is_empty() {
+                if fixture_mount(id) == LightMount::Wall
+                    && doc.level().walls.is_empty()
+                    && doc.level().wall_segments.is_empty()
+                {
                     return Err("Add a wall");
                 }
                 if fixture_mount(id) == LightMount::Ceiling && doc.level().rooms.is_empty() {

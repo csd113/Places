@@ -7,7 +7,7 @@ use super::{
 };
 use crate::engine::level::LevelDef;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Focus {
     pub hidden: [bool; 4],
     pub isolated: Option<ObjectId>,
@@ -26,6 +26,7 @@ pub(super) const fn layer(id: ObjectId) -> usize {
         | ObjectId::ArcWall(_)
         | ObjectId::Room(_)
         | ObjectId::Wall(_)
+        | ObjectId::WallSegment(_)
         | ObjectId::Ramp(_)
         | ObjectId::FloorRegion(_)
         | ObjectId::Door(_) => 0,
@@ -66,12 +67,30 @@ impl Focus {
             && let Some(room) = level.rooms.get(i)
         {
             let [x, y, z] = pose.position;
+            if let ObjectId::WallSegment(index) = id
+                && let Some(run) = level
+                    .wall_segments
+                    .get(index)
+                    .and_then(crate::engine::level::WallSegmentDef::frame)
+            {
+                return y >= room.floor_y - 0.1
+                    && y < room.eave_y()
+                    && super::document::wall_edit::segment::intersects_bounds(run, room.bounds());
+            }
             return x >= room.x - 0.2
                 && x <= room.x + room.width + 0.2
                 && z >= room.z - 0.2
                 && z <= room.z + room.depth + 0.2
                 && y >= room.floor_y - 0.1
                 && y < room.eave_y();
+        }
+        if matches!(isolated, ObjectId::WallSegment(_))
+            && matches!(
+                id,
+                ObjectId::Door(_) | ObjectId::Light(_) | ObjectId::Prop(_)
+            )
+        {
+            return near_selection(level, isolated, pose.position);
         }
         if let ObjectId::Wall(i) = isolated
             && let Some(w) = level.walls.get(i)
@@ -98,6 +117,31 @@ impl Focus {
                 .unwrap_or(false)
     }
 
+    /// Some collections have form records but no selectable scene IDs.
+    /// Keep their visibility and command admission in the same place.
+    fn omitted_collections(&self, mut visit: impl FnMut(&'static str, fn(&mut LevelDef))) {
+        macro_rules! omit {
+            ($($name:ident),+ $(,)?) => {
+                $(visit(stringify!($name), |level| level.$name.clear());)+
+            };
+        }
+        if self.hidden[0] || self.isolated.is_some() {
+            omit!(
+                guardrails, half_walls, archways, thresholds, baseboards, stairs
+            );
+        }
+        // Preserve floor and support context under object isolation.
+        if self.hidden[0] {
+            omit!(floor_patches, ladders, void_walls, water);
+        }
+        if self.hidden[3] {
+            omit!(effects);
+        }
+        if self.hidden[3] || self.isolated.is_some() {
+            omit!(zombie_horde_spawns);
+        }
+    }
+
     pub(super) fn check_edit(
         &self,
         raw: &serde_json::Value,
@@ -105,40 +149,19 @@ impl Focus {
         objects: &[super::document::ObjectInfo],
         candidate: &serde_json::Value,
     ) -> Result<(), String> {
-        super::Document::check_locked_scene(raw, objects, candidate)?;
-        // Exact raw equality proves every multiplicity, including duplicates and
-        // unknown fields. Only examine collections with a protected record.
-        let mut unchanged = std::collections::BTreeMap::new();
-        for object in objects {
-            if self.editable(raw, object.id) && self.included(level, object.id) {
-                continue;
+        let mut omitted = None;
+        self.omitted_collections(|key, _| {
+            if omitted.is_none() && raw.get(key) != candidate.get(key) {
+                omitted = Some(key);
             }
-            let (key, i) = object.id.collection();
-            if *unchanged
-                .entry(key)
-                .or_insert_with(|| raw.get(key) == candidate.get(key))
-            {
-                continue;
-            }
-            if let Some(old) = raw.get(key).and_then(|a| a.get(i))
-                && !candidate
-                    .get(key)
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|a| {
-                        let before = raw
-                            .get(key)
-                            .and_then(serde_json::Value::as_array)
-                            .map_or(0, |records| records.iter().filter(|r| *r == old).count());
-                        a.iter().filter(|r| *r == old).count() >= before
-                    })
-            {
-                return Err(format!(
-                    "{} is locked, hidden or outside isolation. Show and unlock it before changing its attachments.",
-                    object.label
-                ));
-            }
+        });
+        if let Some(key) = omitted {
+            return Err(format!(
+                "The {} collection is hidden. Choose Layers > Show all before editing it.",
+                key.replace('_', " ")
+            ));
         }
-        Ok(())
+        super::Document::check_locked_scene(raw, level, objects, candidate, self)
     }
 
     pub fn preview(&self, level: &LevelDef) -> (LevelDef, Vec<(ObjectId, ObjectId)>) {
@@ -164,6 +187,7 @@ impl Focus {
         retain!(decals, Decal);
         retain!(rooms, Room);
         retain!(walls, Wall);
+        retain!(wall_segments, WallSegment);
         retain!(columns, Column);
         retain!(pillars, Pillar);
         retain!(arc_walls, ArcWall);
@@ -177,18 +201,7 @@ impl Focus {
         retain!(fog_regions, FogRegion);
         retain!(ground_fog, GroundFog);
         retain!(spawn_points, SpawnPoint);
-        if self.hidden[0] || self.isolated.is_some() {
-            filtered.guardrails.clear();
-            filtered.half_walls.clear();
-            filtered.archways.clear();
-            filtered.thresholds.clear();
-            filtered.baseboards.clear();
-            filtered.stairs.clear();
-        }
-        if self.hidden[0] {
-            filtered.decals.clear();
-            filtered.floor_patches.clear();
-        }
+        self.omitted_collections(|_, clear| clear(&mut filtered));
 
         (filtered, map)
     }
@@ -197,7 +210,7 @@ impl App {
     pub(super) fn editable(&self, id: ObjectId) -> bool {
         self.document.as_ref().map_or_else(
             || self.focus.visible(id),
-            |doc| self.focus.editable(doc.raw(), id),
+            |doc| self.focus.editable(doc.raw(), id) && self.focus.included(doc.level(), id),
         )
     }
     pub(super) fn check_focused_edit(&self, candidate: &serde_json::Value) -> Result<(), String> {
@@ -247,8 +260,8 @@ impl App {
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 drop(r.insert("editor_locked".into(), serde_json::Value::Bool(!locked)));
-                let expected = doc.raw().clone();
-                doc.apply_authoring_edit(&expected, raw)?;
+                doc.remember_focus(&self.focus);
+                doc.accept_edit(raw)?;
                 self.changed();
                 self.status = if locked {
                     "Object unlocked."
@@ -258,6 +271,9 @@ impl App {
                 .into();
             }
             _ => return Ok(false),
+        }
+        if let Some(document) = &mut self.document {
+            document.remember_focus(&self.focus);
         }
         Ok(true)
     }
@@ -318,6 +334,22 @@ fn near_selection(level: &LevelDef, id: ObjectId, [x, y, z]: [f32; 3]) -> bool {
                 && z <= r.z + r.depth
                 && y >= r.floor_y
                 && y <= r.eave_y()
+        }),
+        ObjectId::WallSegment(i) => level.wall_segments.get(i).is_some_and(|wall| {
+            let Some(run) = wall.frame() else {
+                return false;
+            };
+            let point = glam::Vec2::new(x, z);
+            let relative = run.local(point);
+            (-0.2..=run.length + 0.2).contains(&relative.x)
+                && relative.y.abs() <= run.half_thickness + 0.2
+                && crate::engine::level::LevelSurfaces::new(level)
+                    .segment_slices(wall)
+                    .iter()
+                    .any(|slice| {
+                        (slice.start - 0.2..=slice.end + 0.2).contains(&relative.x)
+                            && (slice.bottom - 0.01..=slice.top_at(point) + 0.01).contains(&y)
+                    })
         }),
         ObjectId::Wall(i) => level.walls.get(i).is_some_and(|w| {
             x >= w.x - 0.2

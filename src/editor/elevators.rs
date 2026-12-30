@@ -58,12 +58,15 @@ fn title(lift: &ElevatorDef) -> &str {
 }
 
 impl App {
+    pub(super) fn cancel_elevator_tool(&mut self) {
+        self.elevators.name = None;
+        if self.elevators.mode.take().is_some() {
+            self.viewport.highlight(None, &[]);
+        }
+    }
+
     pub(super) fn elevator_action(&mut self, action: Action) -> Result<bool, String> {
         let Action::Elevator(command) = action else {
-            self.elevators.name = None;
-            if self.elevators.mode.take().is_some() {
-                self.viewport.highlight(None, &[]);
-            }
             return Ok(false);
         };
         let _document = self.document.as_ref().ok_or("Open a project first")?;
@@ -137,8 +140,7 @@ impl App {
     fn apply_elevator_edit(&mut self, raw: serde_json::Value) -> Result<(), String> {
         self.check_focused_edit(&raw)?;
         let doc = self.document.as_mut().ok_or("Open a project")?;
-        let expected = doc.raw().clone();
-        doc.apply_authoring_edit(&expected, raw)?;
+        doc.accept_edit(raw)?;
         self.elevators.mode = None;
         self.viewport.highlight(None, &[]);
         self.changed();
@@ -587,7 +589,7 @@ fn external_target(doc: &Document, state: &State) -> Result<(String, ElevatorDef
     let level = levels
         .get(state.level.checked_rem(levels.len()).unwrap_or(0))
         .ok_or("Add another level to the project first")?;
-    let (_, _, target) = doc.project().read_level(Some(level))?;
+    let target = doc.member_level(level)?;
     let lift = target
         .elevators
         .get(
@@ -596,7 +598,7 @@ fn external_target(doc: &Document, state: &State) -> Result<(String, ElevatorDef
                 .checked_rem(target.elevators.len())
                 .unwrap_or(0),
         )
-        .ok_or("Place and save an elevator in that level first")?;
+        .ok_or("Place an elevator in that level first")?;
     Ok(((*level).into(), lift.clone()))
 }
 

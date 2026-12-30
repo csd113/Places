@@ -1,6 +1,10 @@
-//! Ownership boundary for compiler export and previous-member seed staging.
-use std::ffi::OsStr;
+//! Ownership boundary for compiler export staging.
 use std::path::{Path, PathBuf};
+mod files;
+
+#[cfg(windows)]
+type Directories =
+    std::collections::BTreeMap<PathBuf, crate::engine::package::world::windows_identity::FileId>;
 
 #[cfg(unix)]
 pub(super) fn open_trusted_directory(path: &Path) -> Result<std::fs::File, String> {
@@ -13,19 +17,42 @@ pub struct OwnedStaging {
     path: PathBuf,
     #[cfg(unix)]
     owned: unix::Directory,
+    #[cfg(windows)]
+    directories: std::cell::RefCell<Directories>,
+    files: files::Inventory,
 }
 
 impl OwnedStaging {
     pub fn reserve(output: &Path) -> Result<Self, String> {
+        Self::reserve_at(output, false)
+    }
+
+    /// Recovery publishes the owned directory itself, so it must live
+    /// beside its destination even when spool storage could live elsewhere.
+    pub fn reserve_recovery(output: &Path) -> Result<Self, String> {
+        Self::reserve_at(output, true)
+    }
+
+    fn reserve_at(output: &Path, require_sibling: bool) -> Result<Self, String> {
         #[cfg(unix)]
         {
-            let (path, owned) = unix::Directory::reserve(output)?;
-            Ok(Self { path, owned })
+            let (path, owned) = unix::Directory::reserve(output, require_sibling)?;
+            Ok(Self {
+                path,
+                owned,
+                files: files::Inventory::default(),
+            })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
+            let _ = require_sibling;
             let path = super::create_temporary_directory(output)?;
-            Ok(Self { path })
+            let root = super::receive::directory_id(&path)?;
+            Ok(Self {
+                path,
+                directories: std::cell::RefCell::new(Directories::from([(PathBuf::new(), root)])),
+                files: files::Inventory::default(),
+            })
         }
     }
 
@@ -35,21 +62,43 @@ impl OwnedStaging {
         &self,
         operation: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<T, String> {
-        #[cfg(unix)]
         self.check()?;
         operation(&self.path)
     }
 
     /// Keeps path-only compiler APIs inside the recorded private directory.
-    #[cfg(unix)]
     pub fn path(&self) -> Result<&Path, String> {
         self.check()?;
         Ok(&self.path)
     }
 
-    #[cfg(unix)]
     pub fn check(&self) -> Result<(), String> {
-        self.owned.check_path(&self.path)
+        #[cfg(unix)]
+        {
+            self.owned.check_path(&self.path)
+        }
+        #[cfg(windows)]
+        {
+            self.check_directory(Path::new(""))
+        }
+    }
+
+    fn check_directory(&self, relative: &Path) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            if relative.as_os_str().is_empty() {
+                return self.check();
+            }
+            self.owned.check_child(relative, &self.path.join(relative))
+        }
+        #[cfg(windows)]
+        {
+            let id = super::receive::directory_id(&self.path.join(relative))?;
+            if self.directories.borrow().get(relative) != Some(&id) {
+                return Err("Staging directory was replaced. Retaining the files.".into());
+            }
+            Ok(())
+        }
     }
 
     pub fn display(&self) -> std::path::Display<'_> {
@@ -63,45 +112,54 @@ impl OwnedStaging {
 
     /// Creates subdirectories for path-only writers. Unix records their
     /// identities so cleanup can refuse an unrecorded directory.
-    #[cfg(unix)]
     pub fn create_directories(&self, relative: &Path) -> Result<(), String> {
-        self.owned.create_directories(relative)
-    }
-
-    /// Opens a completed ordinary build inside the owned root. Unix unlinks
-    /// the staged file while the reader holds it, so only one member is staged.
-    pub fn take_member(&self, name: &OsStr) -> Result<std::fs::File, String> {
-        let mut components = Path::new(name).components();
-        if !matches!(components.next(), Some(std::path::Component::Normal(_)))
-            || components.next().is_some()
-        {
-            return Err("Invalid staged member filename".into());
-        }
+        self.check()?;
         #[cfg(unix)]
         {
-            self.owned.take_member(name)
+            self.owned.create_directories(relative)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            std::fs::File::open(self.path.join(name)).map_err(|error| error.to_string())
+            let mut child = PathBuf::new();
+            for component in relative.components() {
+                let std::path::Component::Normal(name) = component else {
+                    return Err("Staging requires ordinary relative components".into());
+                };
+                child.push(name);
+                if self.directories.borrow().contains_key(&child) {
+                    self.check_directory(&child)?;
+                } else {
+                    let path = self.path.join(&child);
+                    std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+                    let id = super::receive::directory_id(&path)?;
+                    let _prior = self.directories.borrow_mut().insert(child.clone(), id);
+                }
+            }
+            Ok(())
         }
     }
 
     pub fn cleanup(&self) -> Result<(), String> {
         #[cfg(unix)]
         {
-            self.owned.cleanup(&self.path).map_err(|error| {
-                format!(
-                    "Retained staging artifacts for {}: {error}",
-                    self.path.display()
-                )
-            })
+            self.owned
+                .cleanup(&self.path, &self.files.borrow())
+                .map_err(|error| {
+                    format!(
+                        "Retained staging artifacts for {}: {error}",
+                        self.path.display()
+                    )
+                })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            // Restore the legacy export and seed teardown for platforms
-            // without Unix staging handles. A completed job frees its name.
-            std::fs::remove_dir_all(&self.path).map_err(|error| error.to_string())
+            self.check()?;
+            self.remove_known_files()?;
+            for relative in self.directories.borrow().keys().rev() {
+                self.check_directory(relative)?;
+                std::fs::remove_dir(self.path.join(relative)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
         }
     }
 }
@@ -133,7 +191,10 @@ mod unix {
     }
 
     impl Directory {
-        pub(super) fn reserve(output: &Path) -> Result<(PathBuf, Self), String> {
+        pub(super) fn reserve(
+            output: &Path,
+            require_sibling: bool,
+        ) -> Result<(PathBuf, Self), String> {
             // SAFETY: geteuid returns the calling process's effective user ID.
             let owner = unsafe { libc::geteuid() };
             let output_parent = output
@@ -142,8 +203,11 @@ mod unix {
                 .unwrap_or_else(|| Path::new("."));
             // Preserve same-volume staging when its namespace is trusted.
             // Shared non-sticky output folders use a trusted system temp root.
-            let (parent_path, parent) = prepare_parent(output_parent, owner)
-                .or_else(|_| prepare_parent(&std::env::temp_dir(), owner))?;
+            let (parent_path, parent) = match prepare_parent(output_parent, owner) {
+                Ok(location) => location,
+                Err(reason) if require_sibling => return Err(reason),
+                Err(_) => prepare_parent(&std::env::temp_dir(), owner)?,
+            };
             let base = parent_path.join(output.file_name().ok_or("Missing staging filename")?);
             for attempt in 0_u8..16 {
                 let path = super::super::temporary_path(&base, attempt);
@@ -242,34 +306,20 @@ mod unix {
             Ok(())
         }
 
-        pub(super) fn take_member(&self, name: &OsStr) -> Result<File, String> {
-            let member = fs::openat(
-                &self.handle,
-                name,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                Mode::empty(),
-            )
-            .map(File::from)
-            .map_err(|error| error.to_string())?;
-            let stat = fs::fstat(&member).map_err(|error| error.to_string())?;
-            if stat.st_uid != self.owner
-                || stat.st_nlink != 1
-                || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            {
-                return Err(
-                    "Unexpected staged member ownership or type; retained artifacts".into(),
-                );
-            }
-            check_identity(
-                &stat,
-                &fs::statat(&self.handle, name, NOFOLLOW).map_err(|error| error.to_string())?,
-            )?;
-            fs::unlinkat(&self.handle, name, AtFlags::empty())
-                .map_err(|error| error.to_string())?;
-            Ok(member)
+        pub(super) fn check_child(&self, relative: &Path, path: &Path) -> Result<(), String> {
+            let created = self.created_dirs.borrow();
+            let recorded = created
+                .get(relative)
+                .ok_or("Unrecorded staged subdirectory")?;
+            let named = fs::statat(fs::CWD, path, NOFOLLOW).map_err(|e| e.to_string())?;
+            check_identity(recorded, &named)
         }
 
-        pub(super) fn cleanup(&self, path: &Path) -> Result<(), String> {
+        pub(super) fn cleanup(
+            &self,
+            path: &Path,
+            files: &super::files::Contents,
+        ) -> Result<(), String> {
             self.check_path(path)?;
             let root = fs::fstat(&self.handle).map_err(|error| error.to_string())?;
             remove_contents(
@@ -278,6 +328,7 @@ mod unix {
                 self.owner,
                 Path::new(""),
                 &self.created_dirs.borrow(),
+                files,
             )?;
             // Only the empty directory entry is removed by name. All
             // descendant operations used the original directory handle.
@@ -339,6 +390,7 @@ mod unix {
         owner: libc::uid_t,
         relative: &Path,
         created_dirs: &BTreeMap<PathBuf, Stat>,
+        files: &super::files::Contents,
     ) -> Result<(), String> {
         for item in Dir::read_from(directory).map_err(|error| error.to_string())? {
             let entry = item.map_err(|error| error.to_string())?;
@@ -367,7 +419,7 @@ mod unix {
                     &stat,
                     &fs::fstat(&child).map_err(|error| error.to_string())?,
                 )?;
-                remove_contents(&child, root, owner, &child_path, created_dirs)?;
+                remove_contents(&child, root, owner, &child_path, created_dirs, files)?;
                 check_identity(
                     &stat,
                     &fs::statat(directory, name, NOFOLLOW).map_err(|error| error.to_string())?,
@@ -375,6 +427,17 @@ mod unix {
                 fs::unlinkat(directory, name, AtFlags::REMOVEDIR)
                     .map_err(|error| error.to_string())?;
             } else if kind == FileType::RegularFile && stat.st_nlink == 1 {
+                let path = relative.join(OsStr::from_bytes(name.to_bytes()));
+                let claim = files
+                    .get(&path)
+                    .ok_or("Unrecorded file in private staging")?;
+                let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+                let file = File::from(
+                    fs::openat(directory, name, flags, Mode::empty())
+                        .map_err(|error| error.to_string())?,
+                );
+                claim.check(&file)?;
+                check_identity(&stat, &fs::fstat(&file).map_err(|error| error.to_string())?)?;
                 fs::unlinkat(directory, name, AtFlags::empty())
                     .map_err(|error| error.to_string())?;
             } else {

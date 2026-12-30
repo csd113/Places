@@ -36,6 +36,26 @@ impl Document {
             .map_or(0, Vec::len)
     }
 
+    pub(in crate::editor) fn enable_event_interaction(
+        object: &mut serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        let components = super::component_array(object)?;
+        if let Some(existing) = components
+            .iter()
+            .find(|entry| entry.get("component").and_then(Value::as_str) == Some("interactable"))
+        {
+            if existing.get("enabled").and_then(Value::as_bool) == Some(false) {
+                return Err(
+                    "Enable the Interact component in Object settings before linking its event."
+                        .into(),
+                );
+            }
+        } else {
+            components.push(json!({"component":"interactable","enabled":true,"prompt":"Interact"}));
+        }
+        Ok(())
+    }
+
     /// Insert the action in the selected existing event or materialize a new event.
     /// Missing interactability on a prop is made explicit in the same undo step.
     pub(crate) fn add_binding_action(
@@ -56,19 +76,12 @@ impl Document {
             return Err("Select a prop, door, trigger, fixture or sound".into());
         }
         let mut raw = self.raw().clone();
-        objects::pin_prop_ids(&mut raw, self.level())?;
-        super::super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
+        let targets = crate::editor::logic::referenced_ids(&action);
+        objects::pin_referenced_ids(&mut raw, self.level(), &targets)?;
         self.declare_transition(&mut raw, &action)?;
         let object = object_mut(&mut raw, id)?;
         if event == EventKindName::Interact && matches!(id, ObjectId::Prop(_)) {
-            let components = super::component_array(object)?;
-            if !components
-                .iter()
-                .any(|entry| entry.get("component").and_then(Value::as_str) == Some("interactable"))
-            {
-                components
-                    .push(json!({"component":"interactable","enabled":true,"prompt":"Interact"}));
-            }
+            Self::enable_event_interaction(object)?;
         }
         let draft = object.get("editor_trigger_policy").cloned();
         let bindings = object
@@ -148,17 +161,18 @@ impl Document {
 
     pub(crate) fn condition_choices(&self) -> Vec<Value> {
         let mut result = Vec::new();
-        for collection in ["props", "doors"] {
-            for object in self
+        for (collection, ids) in [
+            ("props", self.level().prop_instance_ids()),
+            ("doors", self.level().door_instance_ids()),
+        ] {
+            for (object, target) in self
                 .raw()
                 .get(collection)
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
+                .zip(ids)
             {
-                let Some(target) = object.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
                 for component in object
                     .get("components")
                     .and_then(Value::as_array)
@@ -181,6 +195,9 @@ impl Document {
         condition: Value,
     ) -> Result<(), String> {
         let mut raw = self.raw().clone();
+        if let Some(target) = condition.get("target").and_then(Value::as_str) {
+            objects::pin_referenced_id(&mut raw, self.level(), target)?;
+        }
         let record =
             super::values::record_mut(object_mut(&mut raw, id)?, super::Target::Binding(binding))?;
         let conditions = record
@@ -188,9 +205,6 @@ impl Document {
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or("Invalid conditions")?;
-        if conditions.len() >= 8 {
-            return Err("The editor supports eight conditions per event".into());
-        }
         conditions.push(condition);
         self.accept_edit(raw)
     }

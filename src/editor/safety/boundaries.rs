@@ -7,11 +7,12 @@ use crate::engine::collision::{
 };
 use crate::engine::level::{LevelDef, LevelSurfaces, WalkableFloor, WallAxis};
 use crate::engine::spatial::Aabb;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const SAMPLES: u16 = 12;
 const EDGE_INSET: f32 = 0.02;
 
-pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
+pub(super) fn check(level: &LevelDef, report: &mut SafetyReport, cancel: &AtomicBool) {
     let floor = WalkableFloor::from_level(level);
     let surfaces = LevelSurfaces::new(level);
     let collision = level.collision_aabbs();
@@ -21,6 +22,9 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
         .map(|door| crate::engine::door::DoorRuntime::new(door, level).collider())
         .collect();
     for (index, room) in level.rooms.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let (x0, x1, z0, z1) = room.bounds();
         for (start, end, outward) in [
             ([x0, z0], [x1, z0], [0.0, -1.0]),
@@ -48,6 +52,9 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
         }
     }
     for (index, ramp) in level.ramps.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let (x0, x1, z0, z1) = ramp.bounds();
         let base = surfaces
             .ramp_room(ramp)
@@ -88,7 +95,7 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
             );
         }
     }
-    regions(level, report);
+    regions(level, report, cancel);
 }
 
 fn unsupported_ramp(level: &LevelDef, index: usize, report: &mut SafetyReport) {
@@ -206,8 +213,11 @@ fn edge(
     });
 }
 
-fn regions(level: &LevelDef, report: &mut SafetyReport) {
+fn regions(level: &LevelDef, report: &mut SafetyReport, cancel: &AtomicBool) {
     for (index, region) in level.floor_regions.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let rooms: Vec<_> = level
             .rooms
             .iter()

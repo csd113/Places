@@ -3,21 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Seek, Write as _};
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{PackageReader, hash};
+use super::{DependencyKind, Manifest, PackageReader, hash};
 use crate::engine::project::{
     MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath, links::ProjectLinks,
 };
 
 mod snapshot;
-mod source_metadata;
 pub use snapshot::snapshot;
 pub(crate) use snapshot::{CapturedMembers, CapturedSources, SourceFiles};
-pub(crate) use source_metadata::previous_output;
 
 pub const INDEX: &str = "project.json";
 /// Revision 3 requires independent release and automatic Places target metadata.
@@ -55,7 +53,7 @@ fn deserialize_release_project<'de, D: serde::Deserializer<'de>>(
     let raw = serde_json::Value::deserialize(deserializer)?;
     if raw.get("package_version").is_none() {
         return Err(D::Error::custom(
-            "compiled project is missing package_version; recompile with the current places-map-compiler",
+            "compiled project is missing package_version; recompile with places-editor compile",
         ));
     }
     serde_json::from_value(raw).map_err(D::Error::custom)
@@ -78,24 +76,17 @@ pub fn read_index<R: Read + Seek>(
 pub(crate) fn read_index_metadata<R: Read + Seek>(
     reader: &mut PackageReader<R>,
 ) -> Result<Option<ProjectPackage>, String> {
-    read_index_for(reader, SourceAdmission::Playable)
-}
-
-pub(super) fn read_index_for<R: Read + Seek>(
-    reader: &mut PackageReader<R>,
-    admission: SourceAdmission,
-) -> Result<Option<ProjectPackage>, String> {
     if reader.has_view() || !reader.contains(INDEX) {
         return Ok(None);
     }
     let bytes = reader.read_entry(INDEX, super::MAX_MANIFEST_BYTES)?;
     crate::engine::project::check_editable_source(&bytes)?;
     let index: ProjectPackage = serde_json::from_slice(&bytes).map_err(|e| {
-        format!("Invalid project package: {e}; recompile with the current places-map-compiler")
+        format!("Invalid project package: {e}; recompile with places-editor compile")
     })?;
     if index.schema != "places-project-package" || index.package_format != PROJECT_FORMAT_VERSION {
         return Err(
-            "Unsupported project package schema/version; recompile with the current places-map-compiler"
+            "Unsupported project package schema/version; recompile with places-editor compile"
                 .into(),
         );
     }
@@ -143,7 +134,7 @@ pub(super) fn read_index_for<R: Read + Seek>(
             }
             let _inserted = expected.insert(record.clone());
         }
-        validate_member_release(reader, &index, compiled, admission)?;
+        validate_member_release(reader, &index, compiled)?;
     }
     let mut source_bytes = 0_u64;
     let mut paths = BTreeSet::new();
@@ -218,7 +209,6 @@ fn validate_member_release<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
     compiled: &ProjectMap,
-    admission: SourceAdmission,
 ) -> Result<(), String> {
     // Admit every member before discovery, selection or expensive preparation.
     // Reading by physical hash does not mutate the reader's selected view.
@@ -228,7 +218,7 @@ fn validate_member_release<R: Read + Seek>(
         .ok_or("Missing member manifest")?;
     let manifest_bytes = reader.read_blob(manifest_record, super::MAX_MANIFEST_BYTES)?;
     let names: Vec<_> = compiled.records.keys().cloned().collect();
-    let manifest = source_metadata::Member::read(&manifest_bytes, &names, admission)?;
+    let manifest = Manifest::from_json_metadata(&manifest_bytes, &names)?;
     if manifest.id != compiled.id
         || manifest.package_id != index.project.id
         || manifest.package_version != index.project.package_version
@@ -387,15 +377,8 @@ fn verify_records<R: Read + Seek>(
     Ok(())
 }
 
-/// Editor-only admission. Older prepared bytes are never passed to the player.
-/// A format match alone is not a promise that newer authoring semantics work.
-fn editor_target(index: &ProjectPackage) -> Result<(), String> {
-    if index.places_version == "0.13.1" {
-        return Ok(());
-    }
-    super::release::admit_places_version(&index.places_version)
-}
-
+/// Editable recovery verifies ownership, records and sources without needing
+/// to install the original playable world or load its model dependencies.
 fn recovery_member<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
@@ -411,12 +394,15 @@ fn recovery_member<R: Read + Seek>(
         .get("manifest.json")
         .ok_or("Missing member manifest")?;
     let names: Vec<_> = member.records.keys().cloned().collect();
-    let manifest = source_metadata::Member::read(
+    let manifest = Manifest::from_json_metadata(
         &reader.read_blob(manifest_record, super::MAX_MANIFEST_BYTES)?,
         &names,
-        SourceAdmission::EditorRecovery,
     )?;
-    if manifest.uses_embedded_assets() {
+    if manifest
+        .dependencies
+        .iter()
+        .any(|asset| asset.kind == DependencyKind::Embedded)
+    {
         return Err(format!(
             "Package member '{id}' uses embedded assets that are not in its editable project. Original package kept. Use the original project and asset files to rebuild."
         ));
@@ -431,7 +417,7 @@ fn recovery_member<R: Read + Seek>(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SourceAdmission {
+enum SourceAdmission {
     Playable,
     EditorRecovery,
 }
@@ -555,6 +541,7 @@ fn validate_runtime_rules(
     if crate::engine::game_mode::GameMode::from_level(compiled)
         != crate::engine::game_mode::GameMode::from_level(level)
         || compiled.game_mode != level.game_mode
+        || compiled.prop_hunt != level.prop_hunt
         || compiled.script_sources != level.script_sources
         || compiled.scripts != level.scripts
         || compiled.transitions != level.transitions
@@ -686,25 +673,40 @@ pub fn recover(
     target: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    recover_inner(source, target, check, false).map(drop)
+    recover_inner(source, target, check, SourceAdmission::Playable).map(drop)
+}
+
+/// In-process receipts for the temporary, editable copy of a package.
+/// Stamps are captured on the writer handles and never serialized.
+#[derive(Clone, Debug)]
+pub(crate) struct RecoveredSource {
+    pub(crate) path: ProjectPath,
+    pub(crate) size: u64,
+    pub(crate) digest: String,
+    pub(crate) stamp: super::world::PackageFileIdentity,
+}
+
+pub(crate) struct Recovery {
+    pub(crate) fingerprint: String,
+    pub(crate) sources: Vec<RecoveredSource>,
 }
 
 pub(crate) fn recover_for_editor(
     source: &Path,
     target: &Path,
     check: &impl Fn() -> Result<(), String>,
-) -> Result<String, String> {
-    recover_inner(source, target, check, true)
+) -> Result<Recovery, String> {
+    recover_inner(source, target, check, SourceAdmission::EditorRecovery)
 }
 
 /// Suggest a folder using the same bounded source metadata as Open Package.
 /// Recovery stages the archive and rechecks all sources and records before
 /// publishing anything, even if the selected file changed after this read.
 pub(crate) fn recovery_project_id(path: &Path) -> Result<String, String> {
-    let (_, project_index) = PackageReader::for_source_recovery(super::archive::open_file(path)?)
+    let (_, project_index) = PackageReader::new_indexed(super::archive::open_file(path)?)
         .map_err(|error| error.to_string())?;
     let index = project_index.ok_or("Compiled single maps have no editable sources. Open the original JSON or project, or use a package exported with sources.")?;
-    editor_target(&index)?;
+    super::release::admit_places_version(&index.places_version)?;
     Ok(index.project.id)
 }
 
@@ -715,15 +717,16 @@ pub(crate) fn editor_package_index(
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(ProjectPackage, String), String> {
     let (mut reader, project_index) =
-        PackageReader::for_source_recovery(super::archive::open_file(path)?)
-            .map_err(|e| e.to_string())?;
+        PackageReader::new_indexed(super::archive::open_file(path)?).map_err(|e| e.to_string())?;
     let index = project_index.ok_or("The opened project package no longer exists at this path")?;
-    editor_target(&index)?;
+    super::release::admit_places_version(&index.places_version)?;
     verify_records(&mut reader, check)?;
     Ok((index, index_fingerprint(&mut reader)?))
 }
 
-fn index_fingerprint<R: Read + Seek>(reader: &mut PackageReader<R>) -> Result<String, String> {
+pub(crate) fn index_fingerprint<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+) -> Result<String, String> {
     Ok(hash::sha256_hex(
         &reader.read_entry(INDEX, super::MAX_MANIFEST_BYTES)?,
     ))
@@ -733,128 +736,196 @@ fn recover_inner(
     source: &Path,
     target: &Path,
     check: &impl Fn() -> Result<(), String>,
-    editor: bool,
-) -> Result<String, String> {
+    admission: SourceAdmission,
+) -> Result<Recovery, String> {
     let _scope = crate::engine::resources::admission_scope();
     crate::engine::progress::stage("validating complete project archive");
-    if target.try_exists().map_err(|e| e.to_string())? {
-        return Err("Recovery destination already exists; choose a new folder".into());
-    }
-    let temporary = super::archive::create_temporary_directory(target)?;
+    check()?;
+    let destination = recovery_destination(target)?;
+    let input = super::archive::open_file(source)?;
+    let source_id = super::world::PackageFileIdentity::from_file(&input)?;
+    let staging = super::archive::OwnedStaging::reserve_recovery(&destination)?;
     let result = (|| {
-        // All later passes read our own immutable snapshot. Reopening a caller's
-        // path after validation could otherwise recover a replacement archive.
-        let staged = temporary.join(".recovery-package");
-        stage_package(source, &staged, check)?;
-        let file = super::archive::open_file(&staged)?;
-        let (mut reader, project_index) = if editor {
-            PackageReader::for_source_recovery(file)
-        } else {
-            PackageReader::new_indexed(file)
-        }
-        .map_err(|error| error.to_string())?;
+        let staged = staging.path()?.join(".recovery-package");
+        let (mut file, identity) = stage_package(input, &staging, &staged, check)?;
+        let (mut reader, project_index) =
+            PackageReader::new_indexed(&mut file).map_err(|error| error.to_string())?;
         let Some(index) = project_index else {
             if reader.contains("manifest.json") {
                 let names = reader.names().to_vec();
                 let manifest = reader.read_entry("manifest.json", super::MAX_MANIFEST_BYTES)?;
-                let mode = if editor {
-                    SourceAdmission::EditorRecovery
-                } else {
-                    SourceAdmission::Playable
-                };
-                drop(source_metadata::Member::read(&manifest, &names, mode)?);
-                return Err("This .placesmap is a compiled single map without editable sources. Open its original JSON or project folder, or use a package made with Export all levels + sources.".into());
+                drop(Manifest::from_json_metadata(&manifest, &names)?);
+                return Err("This .placesmap is a compiled single map without editable sources. Open its original JSON or project folder, or use a package made with Export complete project.".into());
             }
             return Err("Not a Places map package (missing project and map manifests)".into());
         };
-        if editor {
-            editor_target(&index)?;
-            validate_sources(&mut reader, &index, SourceAdmission::EditorRecovery, check)?;
-            verify_records(&mut reader, check)?;
-        } else {
-            validate_contents(&mut reader, &index, check)?;
-        }
+        super::release::admit_places_version(&index.places_version)?;
+        validate_sources(&mut reader, &index, admission, check)?;
+        verify_records(&mut reader, check)?;
         let fingerprint = index_fingerprint(&mut reader)?;
-        crate::engine::progress::stage("recovering editable source files");
-        let mut total = 0_u64;
-        for (path, blob) in &index.sources {
-            check()?;
-            let bytes = reader.read_blob(blob, source_limit(path)?)?;
-            total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-            if total > MAX_SOURCE_BYTES {
-                return Err("Editable project sources exceed 64 MiB".into());
-            }
-            let destination = temporary.join(path.as_str());
-            fs::create_dir_all(destination.parent().ok_or("Source has no parent")?)
-                .map_err(|e| e.to_string())?;
-            let mut output = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&destination)
-                .map_err(|e| e.to_string())?;
-            output
-                .write_all(&bytes)
-                .and_then(|()| output.sync_all())
-                .map_err(|e| e.to_string())?;
-        }
+        let sources = recover_sources(&mut reader, &index, &staging, check)?;
         drop(reader);
-        fs::remove_file(&staged).map_err(|e| e.to_string())?;
-        let project = ProjectFolder::open(&temporary)?;
-        if project.manifest() != &index.project {
-            return Err("Recovery manifest disagrees with project index".into());
+        staging.check()?;
+        let _identity = super::archive::temporary_identity(&staged, &file)?;
+        drop(file);
+        staging.remove_file(&staged)?;
+
+        crate::engine::progress::stage("confirming source package and recovery destination");
+        let mut named = super::archive::open_file(source)?;
+        if super::world::PackageFileIdentity::from_file(&named)? != source_id {
+            return Err(
+                "Source package was replaced during recovery. Reopen it before retrying.".into(),
+            );
         }
-        let files = snapshot(&project, check)?;
-        if files.keys().ne(index.sources.keys()) {
-            return Err("Recovery has missing or undeclared source files".into());
+        let current = super::archive::copy_bounded(
+            &mut named,
+            &mut std::io::sink(),
+            identity.0,
+            super::archive::MAX_PROJECT_TRANSPORT_BYTES,
+            check,
+        )?;
+        if current != identity || super::world::PackageFileIdentity::from_file(&named)? != source_id
+        {
+            return Err(
+                "Source package changed during recovery. Reopen it before retrying.".into(),
+            );
         }
-        check()?;
-        // Never replace even an empty directory that appeared while validating.
-        if target.symlink_metadata().is_ok() {
-            return Err("Recovery destination appeared while importing".into());
+        verify_recovery(&index, staging.path()?, check)?;
+        staging.check_recovery(check)?;
+        if recovery_destination(target)? != destination {
+            return Err("Recovery destination changed during import".into());
         }
         crate::engine::progress::stage("publishing recovered source project");
-        super::archive::rename_noreplace(&temporary, target)
+        let owned = staging.path()?;
+        source_id.check_named(source)?;
+        check()?;
+        super::archive::rename_noreplace(owned, &destination)
             .map_err(|error| format!("Could not publish recovered project: {error}"))?;
-        Ok(fingerprint)
+        Ok(Recovery {
+            fingerprint,
+            sources,
+        })
     })();
-    if result.is_err() {
-        fs::remove_dir_all(&temporary).map_err(|e| {
-            format!(
-                "Recovery failed; staging cleanup {}: {e}",
-                temporary.display()
-            )
-        })?;
-    }
-    result
+    result.map_err(|error| {
+        match staging
+            .cleanup()
+            .inspect_err(|_| crate::engine::progress::cleanup_incomplete())
+        {
+            Ok(()) => error,
+            Err(cleanup) => format!(
+                "{error}; recovery staging cleanup {}: {cleanup}",
+                staging.display()
+            ),
+        }
+    })
 }
 
-/// Copy through a hard transport cap before parsing any untrusted archive.
-fn stage_package(
-    source: &Path,
-    target: &Path,
+fn recovery_destination(target: &Path) -> Result<std::path::PathBuf, String> {
+    match target.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Cannot inspect recovery destination: {error}")),
+        Ok(_) => return Err("Recovery destination already exists; choose a new folder".into()),
+    }
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    Ok(directory.join(
+        target
+            .file_name()
+            .ok_or("Recovery destination requires a folder name")?,
+    ))
+}
+
+fn recover_sources<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    index: &ProjectPackage,
+    staging: &super::archive::OwnedStaging,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<Vec<RecoveredSource>, String> {
+    let mut sources = Vec::with_capacity(index.sources.len());
+    let work = crate::engine::progress::Work::start(
+        "Recovering editable sources",
+        index.sources.len(),
+        "files",
+    );
+    let mut total = 0_u64;
+    for (path, blob) in &index.sources {
+        check()?;
+        let limit = source_limit(path)?;
+        let relative = Path::new(path.as_str());
+        staging.create_directories(relative.parent().ok_or("Source has no parent")?)?;
+        let destination = staging.path()?.join(relative);
+        let mut output = staging.create_file(&destination)?;
+        let (bytes, digest) = reader.copy_entry_to(blob, limit, &mut output, check)?;
+        total = total.saturating_add(bytes);
+        if total > MAX_SOURCE_BYTES {
+            return Err("Editable project sources exceed 64 MiB".into());
+        }
+        output.sync_all().map_err(|error| error.to_string())?;
+        staging.seal(&destination, &output)?;
+        sources.push(RecoveredSource {
+            path: path.clone(),
+            size: bytes,
+            digest,
+            stamp: super::world::PackageFileIdentity::from_file(&output)?,
+        });
+        work.advance(1);
+    }
+    work.finish();
+    Ok(sources)
+}
+
+fn verify_recovery(
+    index: &ProjectPackage,
+    temporary: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut input = super::archive::open_file(source)?;
-    let mut output = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(target)
-        .map_err(|e| e.to_string())?;
-    let mut total = 0_u64;
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        check()?;
-        let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        total = total.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        if total > super::archive::MAX_PROJECT_TRANSPORT_BYTES {
-            return Err("Recovery source grew beyond the transport limit".into());
-        }
-        output
-            .write_all(buffer.get(..count).ok_or("Invalid recovery copy size")?)
-            .map_err(|e| e.to_string())?;
+    let project = ProjectFolder::open(temporary)?;
+    if project.manifest() != &index.project {
+        return Err("Recovery manifest disagrees with project index".into());
     }
-    output.sync_all().map_err(|e| e.to_string())
+    let files = snapshot(&project, check)?;
+    if files.keys().ne(index.sources.keys()) {
+        return Err("Recovery has missing or undeclared source files".into());
+    }
+    for (path, bytes) in files {
+        check()?;
+        let expected = index
+            .sources
+            .get(&path)
+            .and_then(|name| hash::sha256_from_blob_name(name))
+            .ok_or("Invalid recovered source identity")?;
+        if hash::sha256_checked(&bytes)? != expected {
+            return Err(format!(
+                "Recovered source '{}' changed during import",
+                path.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Copy once through a hard transport cap. Verify and recover exclusively from
+/// that open handle, then compare the source bytes again immediately before commit.
+fn stage_package(
+    input: fs::File,
+    staging: &super::archive::OwnedStaging,
+    target: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(fs::File, (u64, String)), String> {
+    let declared = input.metadata().map_err(|error| error.to_string())?.len();
+    let mut output = staging.create_file(target)?;
+    let identity = super::archive::copy_bounded(
+        input,
+        &mut output,
+        declared,
+        super::archive::MAX_PROJECT_TRANSPORT_BYTES,
+        check,
+    )?;
+    output.sync_all().map_err(|error| error.to_string())?;
+    output.rewind().map_err(|error| error.to_string())?;
+    staging.seal(target, &output)?;
+    Ok((output, identity))
 }

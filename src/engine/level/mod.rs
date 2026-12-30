@@ -19,12 +19,14 @@ pub(crate) mod structure;
 mod surfaces;
 pub use surfaces::{
     FLOOR_CUT_EPS, LevelSurfaces, MIN_STRUCTURE_M, RIM_BACKING, RIM_PROBE_M, RIM_SEGMENT_M,
-    RoomFloorGrid, axis_positions, cut_positions, wall_point,
+    RoomFloorGrid, SegmentSlice, axis_positions, cut_positions, wall_point,
 };
 pub(crate) use surfaces::{FlightPart, FloorEdge, FloorRect};
 mod tessellation;
 pub(in crate::engine) use tessellation::{surface_cells, wall_segments};
 pub(crate) mod trim;
+mod wall_segment;
+pub use wall_segment::{WallFrame, WallSegmentDef};
 mod water_motion;
 pub(crate) mod zombie_horde;
 pub use water_motion::WaterMotionDef;
@@ -56,6 +58,11 @@ const fn default_ceiling_height() -> f32 {
 /// Shared by every room ownership lookup so walls, floors, ceilings, fixtures
 /// and collision agree on where a room ends.
 pub const ROOM_EDGE_EPS_M: f32 = 0.01;
+
+/// Authored gloss is a finite coefficient, from matte to fully glossy.
+pub(crate) fn valid_shine(coefficient: f32) -> bool {
+    (0.0..=1.0).contains(&coefficient)
+}
 
 /// A level's reference to one surface material: the material id plus an
 /// optional per-surface `shine` override.
@@ -90,6 +97,17 @@ impl<'a> MaterialRef<'a> {
     #[must_use]
     pub const fn with_shine(id: &'a str, shine: Option<f32>) -> Self {
         Self { id, shine }
+    }
+
+    /// A surface may change the finish independently of the inherited material.
+    /// Selecting an explicit material starts from that material's own finish.
+    #[must_use]
+    pub(crate) const fn layer(self, material: Option<&'a str>, shine: Option<f32>) -> Self {
+        match material {
+            Some(id) => Self::with_shine(id, shine),
+            None if shine.is_some() => Self::with_shine(self.id, shine),
+            None => self,
+        }
     }
 
     /// True when a shine value has been authored for this surface.
@@ -352,20 +370,18 @@ impl RoomDef {
         )
     }
 
-    /// This room's floor material reference, if it overrides the level default.
-    #[must_use]
-    pub fn floor_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    /// Floor finish including independently authored shine.
+    pub(crate) fn floor_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .floor_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
-    /// This room's ceiling material reference, if it overrides the default.
-    #[must_use]
-    pub fn ceiling_ref(&self) -> Option<MaterialRef<'_>> {
-        self.ceiling_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.ceiling_shine))
+    /// Ceiling finish including independently authored shine.
+    pub(crate) fn ceiling_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .ceiling_ref()
+            .layer(self.ceiling_material.as_deref(), self.ceiling_shine)
     }
 
     /// Room footprint as `(x0, x1, z0, z1)`, normalised and finite-safe.
@@ -471,20 +487,14 @@ pub struct FloorRegionDef {
 }
 
 impl FloorRegionDef {
-    /// The region's floor material reference, if it overrides the room's floor.
-    #[must_use]
-    pub fn floor_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub(crate) fn floor_ref<'a>(&'a self, base: MaterialRef<'a>) -> MaterialRef<'a> {
+        base.layer(self.material.as_deref(), self.shine)
     }
 
-    /// The region's transition-face material reference, if authored.
-    #[must_use]
-    pub fn edge_ref(&self) -> Option<MaterialRef<'_>> {
-        self.edge_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.edge_shine))
+    pub(crate) fn edge_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.edge_material.as_deref(), self.edge_shine)
     }
 
     /// Region footprint as `(x0, x1, z0, z1)`, normalised.
@@ -3139,8 +3149,7 @@ pub struct RampDef {
     /// Per-surface shine override for [`Self::material`].
     #[serde(default)]
     pub shine: Option<f32>,
-    /// Material for the ramp's side faces; falls back to the room's wall
-    /// material.
+    /// Material for the ramp's side faces, falling back to the level wall.
     #[serde(default)]
     pub edge_material: Option<String>,
     /// Per-surface shine override for [`Self::edge_material`].
@@ -3318,23 +3327,17 @@ impl RampDef {
     /// Finish for drawing, traction, item contacts and impacts. Acoustics
     /// uses the containing room's material before the level default.
     pub(crate) fn top_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
-        self.floor_ref().unwrap_or_else(|| defaults.floor_ref())
+        defaults
+            .floor_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
-    /// The ramp's top material reference, if authored.
+    /// Side faces use the wall finish independently of the walking surface.
     #[must_use]
-    pub fn floor_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
-    }
-
-    /// The ramp's side-face material reference, if authored.
-    #[must_use]
-    pub fn edge_ref(&self) -> Option<MaterialRef<'_>> {
-        self.edge_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.edge_shine))
+    pub fn edge_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.edge_material.as_deref(), self.edge_shine)
     }
 
     /// Ramp footprint as `(x0, x1, z0, z1)`, normalised.
@@ -3797,34 +3800,27 @@ impl StairDef {
     /// Finish for drawing, traction, item contacts and impacts. Acoustics
     /// uses the containing room's material before the level default.
     pub(crate) fn top_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
-        self.tread_ref().unwrap_or_else(|| defaults.floor_ref())
+        defaults
+            .floor_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
-    /// The tread material reference, if authored.
+    /// Risers inherit an authored tread finish. With no stair material the
+    /// vertical faces use the level wall, while the treads use the floor.
     #[must_use]
-    pub fn tread_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
-    }
-
-    /// The riser material reference: its own, else the tread's.
-    #[must_use]
-    pub fn riser_ref(&self) -> Option<MaterialRef<'_>> {
-        self.riser_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.riser_shine))
-            .or_else(|| self.tread_ref())
+    pub fn riser_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
+            .layer(self.riser_material.as_deref(), self.riser_shine)
     }
 
     /// The closed-side material reference: its own, else the riser's, else the
     /// tread's.
     #[must_use]
-    pub fn side_ref(&self) -> Option<MaterialRef<'_>> {
-        self.side_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.side_shine))
-            .or_else(|| self.riser_ref())
+    pub fn side_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.riser_ref(defaults)
+            .layer(self.side_material.as_deref(), self.side_shine)
     }
 
     /// The staircase's walking surface as a detached value; the single
@@ -3932,7 +3928,7 @@ impl StairDef {
 }
 
 /// Player initial spawn position and orientation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnDef {
     pub x: f32,
     pub z: f32,
@@ -4091,6 +4087,10 @@ impl WallDef {
             .map(|id| MaterialRef::with_shine(id, self.shine))
     }
 
+    pub(crate) fn resolved_body<'a>(&'a self, fallback: MaterialRef<'a>) -> MaterialRef<'a> {
+        fallback.layer(self.material.as_deref(), self.shine)
+    }
+
     /// The material reference for one named length face.
     ///
     /// `faces` wins over the wall's own [`Self::material`], exactly as before.
@@ -4099,20 +4099,13 @@ impl WallDef {
     /// (or falls back to the level default); a face with a different material
     /// keeps that material's default.
     #[must_use]
-    pub fn face_ref(&self, name: &str) -> Option<MaterialRef<'_>> {
-        let face_material = self.faces.get(name).map(String::as_str);
-        let id = face_material.or(self.material.as_deref())?;
-        let shine = match self.face_shine.get(name) {
-            Some(value) => Some(*value),
-            // A face with no override of its own — or one that names the same
-            // material — keeps the wall's own shine; a face with a different
-            // material keeps that material's default.
-            None if face_material.is_none() || face_material == self.material.as_deref() => {
-                self.shine
-            }
-            None => None,
-        };
-        Some(MaterialRef::with_shine(id, shine))
+    pub fn face_ref<'a>(&'a self, name: &str, fallback: MaterialRef<'a>) -> MaterialRef<'a> {
+        wall_segment::face_ref(
+            name,
+            self.resolved_body(fallback),
+            &self.faces,
+            &self.face_shine,
+        )
     }
 
     #[must_use]
@@ -4387,6 +4380,7 @@ impl ArchitectureBox {
             min_z: self.min[2],
             max_z: self.max[2],
             step_up: 0.0,
+            oriented: None,
         }
     }
 }
@@ -4509,30 +4503,26 @@ impl HalfWallDef {
             .unwrap_or(0.0)
     }
 
-    /// Length-face material reference, if it overrides `defaults.wall`.
+    /// Length-face finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
     /// End-face material reference: its own, else the length faces'.
     #[must_use]
-    pub fn end_ref(&self) -> Option<MaterialRef<'_>> {
-        self.end_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.end_shine))
-            .or_else(|| self.material_ref())
+    pub fn end_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.end_material.as_deref(), self.end_shine)
     }
 
     /// Cap material reference: its own, else the length faces'.
     #[must_use]
-    pub fn cap_ref(&self) -> Option<MaterialRef<'_>> {
-        self.cap_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.cap_shine))
-            .or_else(|| self.material_ref())
+    pub fn cap_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.cap_material.as_deref(), self.cap_shine)
     }
 
     /// The piece's solid box, if its dimensions are usable.
@@ -4630,21 +4620,19 @@ impl ColumnDef {
         }
     }
 
-    /// Body material reference, if it overrides `defaults.wall`.
+    /// Body finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
     /// Cap material reference: its own, else the body's.
     #[must_use]
-    pub fn cap_ref(&self) -> Option<MaterialRef<'_>> {
-        self.cap_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.cap_shine))
-            .or_else(|| self.material_ref())
+    pub fn cap_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.cap_material.as_deref(), self.cap_shine)
     }
 
     /// The piece's solid box, if its dimensions are usable.
@@ -5037,46 +5025,38 @@ impl ArcWallDef {
 
     /// Material reference of the inner (concave) face.
     #[must_use]
-    pub fn inner_ref(&self) -> Option<MaterialRef<'_>> {
-        self.inner_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.inner_shine))
-            .or_else(|| self.material_ref())
+    pub fn inner_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.inner_material.as_deref(), self.inner_shine)
     }
 
     /// Material reference of the outer (convex) face.
     #[must_use]
-    pub fn outer_ref(&self) -> Option<MaterialRef<'_>> {
-        self.outer_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.outer_shine))
-            .or_else(|| self.material_ref())
+    pub fn outer_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.outer_material.as_deref(), self.outer_shine)
     }
 
     /// Material reference of the top cap.
     #[must_use]
-    pub fn cap_ref(&self) -> Option<MaterialRef<'_>> {
-        self.cap_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.cap_shine))
-            .or_else(|| self.material_ref())
+    pub fn cap_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.cap_material.as_deref(), self.cap_shine)
     }
 
     /// Material reference of the radial ends.
     #[must_use]
-    pub fn end_ref(&self) -> Option<MaterialRef<'_>> {
-        self.end_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.end_shine))
-            .or_else(|| self.material_ref())
+    pub fn end_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.end_material.as_deref(), self.end_shine)
     }
 
-    /// Body material reference, if it overrides `defaults.wall`.
+    /// Body finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 }
 
@@ -5258,21 +5238,19 @@ impl PillarDef {
         boxes
     }
 
-    /// Body material reference, if it overrides `defaults.wall`.
+    /// Body finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
     /// Cap material reference: its own, else the body's.
     #[must_use]
-    pub fn cap_ref(&self) -> Option<MaterialRef<'_>> {
-        self.cap_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.cap_shine))
-            .or_else(|| self.material_ref())
+    pub fn cap_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.cap_material.as_deref(), self.cap_shine)
     }
 }
 
@@ -5420,21 +5398,19 @@ impl ArchwayDef {
         rise.mul_add(shape, self.spring_height())
     }
 
-    /// Face material reference, if it overrides `defaults.wall`.
+    /// Face finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
     /// Reveal/soffit material reference: its own, else the faces'.
     #[must_use]
-    pub fn reveal_ref(&self) -> Option<MaterialRef<'_>> {
-        self.reveal_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.reveal_shine))
-            .or_else(|| self.material_ref())
+    pub fn reveal_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.reveal_material.as_deref(), self.reveal_shine)
     }
 
     /// The solid boxes the archway contributes: one per pier, plus the
@@ -5642,21 +5618,19 @@ impl GuardrailDef {
         surfaces.floor_y_at(self.x, self.z).unwrap_or(0.0)
     }
 
-    /// Rail material reference, if it overrides `defaults.wall`.
+    /// Rail finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 
     /// Post material reference: its own, else the rail's.
     #[must_use]
-    pub fn post_ref(&self) -> Option<MaterialRef<'_>> {
-        self.post_material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.post_shine))
-            .or_else(|| self.material_ref())
+    pub fn post_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.material_ref(defaults)
+            .layer(self.post_material.as_deref(), self.post_shine)
     }
 
     /// The barrier's solid box: the run's whole swept volume, from just below
@@ -5810,12 +5784,12 @@ impl ThresholdDef {
         surfaces.floor_y_at(self.x, self.z).unwrap_or(0.0)
     }
 
-    /// Strip material reference, if it overrides `defaults.floor`.
+    /// Strip finish, including a shine override on the inherited floor material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .floor_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 }
 
@@ -5985,12 +5959,12 @@ impl BaseboardDef {
         surfaces.floor_y_at(self.x, self.z).unwrap_or(0.0)
     }
 
-    /// Board material reference, if it overrides `defaults.wall`.
+    /// Board finish, including a shine override on the inherited wall material.
     #[must_use]
-    pub fn material_ref(&self) -> Option<MaterialRef<'_>> {
-        self.material
-            .as_deref()
-            .map(|id| MaterialRef::with_shine(id, self.shine))
+    pub fn material_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        defaults
+            .wall_ref()
+            .layer(self.material.as_deref(), self.shine)
     }
 }
 
@@ -7200,6 +7174,18 @@ pub struct AnimatedDoorBox {
     pub grounding: bool,
 }
 
+impl AnimatedDoorBox {
+    pub(crate) const MAX_LOCAL_M: f32 = 32.0;
+
+    pub(crate) const fn allows_center(value: f32) -> bool {
+        value.abs() <= Self::MAX_LOCAL_M
+    }
+
+    pub(crate) const fn allows_size(value: f32) -> bool {
+        value > 0.0 && value <= Self::MAX_LOCAL_M
+    }
+}
+
 /// Offline fit of a centred, floor-reference, local-X static model module.
 ///
 /// `length` and `rise` describe the span before the placement's uniform scale.
@@ -8123,6 +8109,9 @@ pub struct LevelDef {
     /// Authored placements and links belong to this level, outside portable mode rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zombie_horde_spawns: Vec<zombie_horde::Spawn>,
+    /// Team starts are level-relative. Changing presets never moves them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_hunt: Option<crate::engine::game_mode::PropHuntDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounter: Option<crate::engine::entities::encounter::EncounterDef>,
     /// Map-dependent inventory; tools remain distinct from carried physics props.
@@ -8213,6 +8202,9 @@ pub struct LevelDef {
     pub defaults: LevelDefaults,
     #[serde(default)]
     pub walls: Vec<WallDef>,
+    /// Free-angle straight runs, with their own ordered centreline endpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wall_segments: Vec<WallSegmentDef>,
     #[serde(default)]
     pub floor_patches: Vec<FloorPatchDef>,
     /// Rectangular local floor areas with their own vertical offset (recesses,
@@ -8698,13 +8690,16 @@ fn grid_aligned_fixture_centre(
     if !period.is_finite() || period <= 0.0 {
         return None;
     }
+    Some(ceiling_grid_centre(room, light.x, light.z, period))
+}
+
+/// Centre of the nearest panel in the room's tile frame. Both interactive
+/// fixture placement and preparation use the material's valid grid period.
+pub(crate) fn ceiling_grid_centre(room: &RoomDef, x: f32, z: f32, period: f32) -> (f32, f32) {
     let half = period * 0.5;
     let snap = |value: f32| period.mul_add(((value - half) / period).round(), half);
-    // Snap in the room's own ceiling tile frame, so a room that authored an
-    // origin/rotation is honoured; an unauthored frame is the world origin at
-    // zero rotation, which is exactly the historical formula.
-    let (local_x, local_z) = room.ceiling_tile_local(light.x, light.z);
-    Some(room.ceiling_tile_world(snap(local_x), snap(local_z)))
+    let (local_x, local_z) = room.ceiling_tile_local(x, z);
+    room.ceiling_tile_world(snap(local_x), snap(local_z))
 }
 
 impl LevelDef {
@@ -9099,6 +9094,21 @@ impl LevelDef {
                     .saturating_add(crossings(zs, z, far));
             }
         }
+        for frame in self.wall_segments.iter().filter_map(WallSegmentDef::frame) {
+            let corners = frame.corners();
+            let low = corners
+                .into_iter()
+                .fold(glam::Vec2::INFINITY, glam::Vec2::min);
+            let high = corners
+                .into_iter()
+                .fold(glam::Vec2::NEG_INFINITY, glam::Vec2::max);
+            if high.x > x0 && low.x < x1 && high.y > z0 && low.y < z1 {
+                // A cut line crosses a convex footprint on at most two edges.
+                count = count
+                    .saturating_add(crossings(xs, low.x, high.x))
+                    .saturating_add(crossings(zs, low.y, high.y));
+            }
+        }
         count.saturating_mul(2)
     }
 
@@ -9297,7 +9307,9 @@ impl LevelDef {
             });
         }
 
-        let mut wall_quads = surfaces.wall_mesh_quads(&self.walls);
+        let mut wall_quads = surfaces
+            .wall_mesh_quads(&self.walls)
+            .saturating_add(surfaces.segment_mesh_quads(&self.wall_segments));
         // Architectural pieces. Ramps and staircases are walking surfaces (their
         // top faces join the floor count); half walls, columns, archways,
         // guardrails, thresholds and baseboards are wall-like solids and trim.
@@ -9418,7 +9430,9 @@ impl LevelDef {
             *replacement = replacement.saturating_add(1);
         }
         for wall in walls {
-            if let Some([_, _, supplied]) = matches.get_mut(&key(wall)) {
+            if wall.oriented.is_none()
+                && let Some([_, _, supplied]) = matches.get_mut(&key(wall))
+            {
                 *supplied = supplied.saturating_add(1);
             }
         }
@@ -9431,7 +9445,9 @@ impl LevelDef {
         // known ordinary source occurrences before removing any replacements,
         // including when a caller has already supplied a filtered wall list.
         for wall in self.collision_aabbs() {
-            if let Some([_, source, _]) = matches.get_mut(&key(&wall)) {
+            if wall.oriented.is_none()
+                && let Some([_, source, _]) = matches.get_mut(&key(&wall))
+            {
                 *source = source.saturating_add(1);
             }
         }
@@ -9443,7 +9459,8 @@ impl LevelDef {
             .iter()
             .copied()
             .filter(|wall| {
-                if let Some([remaining, _, _]) = matches.get_mut(&key(wall))
+                if wall.oriented.is_none()
+                    && let Some([remaining, _, _]) = matches.get_mut(&key(wall))
                     && *remaining > 0
                 {
                     *remaining = remaining.saturating_sub(1);
@@ -9490,6 +9507,7 @@ impl LevelDef {
         }
 
         self.append_scenery_colliders(&surfaces, &mut aabbs, explicit_fixed_shapes);
+        self.append_segment_colliders(&surfaces, &mut aabbs);
         aabbs
     }
 
@@ -9499,7 +9517,23 @@ impl LevelDef {
         let mut aabbs = Vec::new();
         self.append_wall_colliders(surfaces, &mut aabbs);
         self.append_scenery_colliders(surfaces, &mut aabbs, false);
+        self.append_segment_colliders(surfaces, &mut aabbs);
         aabbs
+    }
+
+    /// Keep the oriented suffix separate from the ordinary PCL1 stream.
+    /// This order is also used when admitting the companion record.
+    fn append_segment_colliders(&self, surfaces: &LevelSurfaces<'_>, solids: &mut Vec<WallAabb>) {
+        for wall in &self.wall_segments {
+            if let Some(frame) = wall.frame() {
+                solids.extend(
+                    surfaces
+                        .segment_slices(wall)
+                        .iter()
+                        .map(|slice| WallAabb::segment(frame, slice)),
+                );
+            }
+        }
     }
 
     fn append_wall_colliders(&self, surfaces: &LevelSurfaces<'_>, aabbs: &mut Vec<WallAabb>) {
@@ -9647,7 +9681,11 @@ impl PropDef {
     /// Span barriers use small overlapping boxes following the same sheared
     /// baseline as the visible section. This closes slat gaps without leaving
     /// a full-height rectangular blocker above the low end of a ramp.
-    fn push_solid_colliders(&self, surfaces: &LevelSurfaces<'_>, out: &mut Vec<WallAabb>) {
+    pub(crate) fn push_solid_colliders(
+        &self,
+        surfaces: &LevelSurfaces<'_>,
+        out: &mut Vec<WallAabb>,
+    ) {
         if let Some(stock) = crate::engine::props::model_collision::stock(self) {
             let floor = surfaces.floor_y_at(self.x, self.z).unwrap_or(0.0);
             let transform = self.placement_matrix(floor);
@@ -9718,6 +9756,11 @@ impl PropDef {
         if !self.solid || self.is_physics_movable() {
             return None;
         }
+        self.placement_collider(surfaces)
+    }
+
+    /// The initial occupied box, independent of whether physics may move it.
+    pub(crate) fn placement_collider(&self, surfaces: &LevelSurfaces<'_>) -> Option<WallAabb> {
         let size = self.resolved_size(PROP_FALLBACK_SIZE);
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !self.x.is_finite()

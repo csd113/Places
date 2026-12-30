@@ -68,9 +68,9 @@ pub(super) fn factor_prepared_props(
     for segment in factored.segments() {
         super::progress::check_cancelled()?;
         let bytes = segment.read_verified()?;
-        let _name = insert_blob(blobs, bytes, ".props.shared", "props-shared");
+        let _name = insert_blob(blobs, bytes, ".props.shared", "props-shared")?;
     }
-    world.props = insert_blob(blobs, recipe, ".props.recipe", "props");
+    world.props = insert_blob(blobs, recipe, ".props.recipe", "props")?;
     factored.cleanup()?;
     crate::engine::logging::info(format_args!(
         "[compiler] prepared props exact sharing: {original_bytes} -> {stored_bytes} raw bytes; {original_archive_bytes} -> {shared_archive_bytes} archive bytes including manifest allowance"

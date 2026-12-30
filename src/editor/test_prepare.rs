@@ -19,7 +19,9 @@ pub(super) fn validate(level: &LevelDef, catalog: &AssetCatalog) -> Result<(), S
     crate::engine::resources::checkpoint()?;
     crate::engine::loader::validate_level(level)?;
     crate::engine::level::zombie_horde::validate_playable(level)?;
+    crate::engine::resources::checkpoint()?;
     crate::engine::project::validate_level_assets(level, catalog)?;
+    crate::engine::resources::checkpoint()?;
     crate::engine::scripting::check_level(level)?;
     crate::engine::resources::checkpoint()
 }
@@ -38,29 +40,18 @@ impl PreparedTest {
             ));
         }
         let mut warnings = Vec::new();
-        let horde_collision =
-            crate::engine::level::zombie_horde::enabled(&loaded.level).then(|| {
-                crate::engine::package::collision::CompiledCollision::from_level(&loaded.level)
-            });
-        let (bytes, _report) = if let Some(collision) = &horde_collision {
-            crate::map_compiler::bake_navigation_with_collision(
-                &loaded.level,
-                collision,
-                1,
-                &mut warnings,
-            )?
-        } else {
-            crate::map_compiler::bake_navigation(&loaded.level, 1, &mut warnings)?
-        };
+        let collision =
+            crate::engine::package::collision::CompiledCollision::from_level(&loaded.level);
         crate::engine::resources::checkpoint()?;
-        let grid = crate::engine::package::navigation::read_navigation(&bytes)?;
-        let navigation = crate::engine::nav::NavMesh::from_record(grid)?;
-        let world = if let Some(collision) = horde_collision {
-            CollisionWorld::from_compiled_playable(&loaded.level, collision, navigation)?
-        } else {
-            CollisionWorld::from_level_with_navigation(&loaded.level, navigation)
+        let (navigation, _report) =
+            crate::map_compiler::prepare_navigation(&loaded.level, &collision, 1, &mut warnings)?;
+        crate::engine::resources::checkpoint()?;
+        if let Some(forms) = &loaded.prop_hunt {
+            forms.validate_routes(&loaded.level, &collision, &navigation)?;
         }
-        .with_ground_materials(&loaded.level, &loaded.materials);
+        let world = CollisionWorld::from_compiled_playable(&loaded.level, collision, navigation)?
+            .with_ground_materials(&loaded.level, &loaded.materials);
+        crate::engine::resources::checkpoint()?;
         crate::engine::progress::stage("Preparing gameplay physics");
         if crate::engine::level::zombie_horde::enabled(&loaded.level) {
             crate::engine::level::zombie_horde::validate_zombie_assets(
@@ -69,16 +60,20 @@ impl PreparedTest {
                 assets,
             )?;
         }
+        crate::engine::resources::checkpoint()?;
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;
         let warning = warnings.into_iter().take(4).collect::<Vec<_>>().join(" ");
-        crate::engine::progress::stage("Gameplay ready / uploading scene");
+        crate::engine::progress::stage("Preparing gameplay audio");
         let mut audio = crate::game::audio::WorldAudio::default();
         audio.prepare(&loaded.level, &loaded.catalog, &[]);
+        crate::engine::resources::checkpoint()?;
         let acoustics = crate::engine::audio::acoustics::AcousticScene::for_playback(
             &loaded.level,
             loaded.catalog.assets(),
         );
+        crate::engine::resources::checkpoint()?;
+        crate::engine::progress::stage("Gameplay ready / uploading scene");
         Ok(Self {
             world,
             physics,

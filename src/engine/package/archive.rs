@@ -39,15 +39,7 @@ pub(crate) fn open_file(path: &Path) -> Result<std::fs::File, String> {
         }
     };
     check(&std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?)?;
-    let mut options = std::fs::OpenOptions::new();
-    let _read = options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let _flags = options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options
-        .open(path)
+    let file = crate::engine::paths::open_regular(path, crate::engine::paths::FileLinks::Follow)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     check(&file.metadata().map_err(|e| e.to_string())?)?;
     Ok(file)
@@ -104,27 +96,19 @@ impl<R: Read + Seek> PackageReader<R> {
     /// # Errors
     /// Returns an error when the input is malformed, out of bounds or unsupported.
     pub fn new(input: R) -> Result<Self, OpenError> {
-        Self::open(input, None).map(|(reader, _)| reader)
+        Self::open(input, false).map(|(reader, _)| reader)
     }
 
     /// Retains the validated index when the caller will verify the complete project.
     pub(crate) fn new_indexed(
         input: R,
     ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
-        Self::open(input, Some(project::SourceAdmission::Playable))
-    }
-
-    /// The only opening mode which can accept older member metadata. Keep
-    /// mandatory project validation even for large multi-member archives.
-    pub(super) fn for_source_recovery(
-        input: R,
-    ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
-        Self::open(input, Some(project::SourceAdmission::EditorRecovery))
+        Self::open(input, true)
     }
 
     fn open(
         input: R,
-        admission: Option<project::SourceAdmission>,
+        retain_index: bool,
     ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
         let read_trace = std::env::var_os("PLACES_LOAD_TRACE")
             .map(|_| std::sync::Arc::new(read_trace::Counters::default()));
@@ -149,12 +133,8 @@ impl<R: Read + Seek> PackageReader<R> {
             view: None,
             project_ids: None,
         };
-        let project = if admission.is_some() || directory.requires_project_validation {
-            project::read_index_for(
-                &mut opened,
-                admission.unwrap_or(project::SourceAdmission::Playable),
-            )
-            .map_err(OpenError::NotArchive)?
+        let project = if retain_index || directory.requires_project_validation {
+            project::read_index_metadata(&mut opened).map_err(OpenError::NotArchive)?
         } else {
             None
         };
@@ -323,7 +303,9 @@ impl<R: Read + Seek> PackageReader<R> {
                 "package entry '{name}' declares {declared} bytes but decompressed {read}"
             ));
         }
-        if actual != name && hash::sha256_from_blob_name(actual) != Some(hash::sha256_hex(&bytes)) {
+        if actual != name
+            && hash::sha256_from_blob_name(actual) != Some(hash::sha256_checked(&bytes)?)
+        {
             return Err(format!("project record hash mismatch: {actual}"));
         }
         if let Some(observation) = timing {
@@ -373,7 +355,7 @@ impl<R: Read + Seek> PackageReader<R> {
         let expected = hash::sha256_from_blob_name(name)
             .ok_or_else(|| format!("package blob '{name}' has no content hash in its name"))?;
         let bytes = self.read_entry(name, limit)?;
-        let actual = hash::sha256_hex(&bytes);
+        let actual = hash::sha256_checked(&bytes)?;
         if actual != expected {
             return Err(format!(
                 "package blob '{name}' has hash {actual}, expected {expected}"
@@ -727,8 +709,28 @@ pub struct PendingEntry {
     pub bytes: Vec<u8>,
 }
 
+/// Virtual metadata keeps the same compression method when addressed by hash
+/// inside a project. Project tools can inspect the manifest without a decoder
+/// for the heavy prepared records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordKind {
+    Metadata,
+    Binary,
+}
+
+impl RecordKind {
+    pub(crate) fn for_name(name: &str) -> Self {
+        if name.starts_with("blobs/") {
+            Self::Binary
+        } else {
+            Self::Metadata
+        }
+    }
+}
+
 /// One owned compiler spool record, pinned by its decoded length and digest.
 pub(crate) struct SpoolEntry {
+    pub kind: RecordKind,
     pub compressed: Option<CompressedRecord>,
     pub name: String,
     pub path: PathBuf,
@@ -804,16 +806,34 @@ pub(crate) fn write_archive_with_level_guarded(
             "package would hold {total} uncompressed bytes (limit {MAX_TOTAL_BYTES})"
         ));
     }
-    // Own the temporary before writing or cleaning it up. Exclusive creation
-    // never truncates a pre-existing file or follows a pre-existing symlink.
-    let (temporary, file) = create_temporary(path)?;
-    let result = write_archive_to(file, &entries, &check, compression).and_then(|()| check());
-    if let Err(error) = result {
-        return Err(cleanup_failed_write(&temporary, error));
-    }
-    crate::engine::progress::stage("Checking source and installing finished package");
-    publish_package(&temporary, path, publish_check)
-        .map_err(|error| cleanup_failed_write(&temporary, error))
+    write_checked(
+        path,
+        &check,
+        publish_check,
+        |file| write_archive_to(file, &entries, &check, compression),
+        |temporary| {
+            let mut reader =
+                PackageReader::new(open_file(temporary)?).map_err(|error| error.to_string())?;
+            if reader.len() != entries.len() {
+                return Err("Written package entry count changed".into());
+            }
+            let work = crate::engine::progress::Work::start(
+                "Verifying written package",
+                entries.len(),
+                "records",
+            );
+            for entry in &entries {
+                check()?;
+                let limit = u64::try_from(entry.bytes.len()).map_err(|error| error.to_string())?;
+                let digest = hash::sha256_from_blob_name(&entry.name)
+                    .unwrap_or_else(|| hash::sha256_hex(&entry.bytes));
+                verify_written_entry(&mut reader, &entry.name, limit, &digest, &check)?;
+                work.advance(1);
+            }
+            work.finish();
+            Ok(())
+        },
+    )
 }
 
 /// Streams a complete project from owned spool files into an atomic package.
@@ -830,60 +850,121 @@ pub(crate) fn write_project_archive_files_guarded(
 
 pub(crate) fn write_project_archive_files_with_level_guarded(
     path: &Path,
-    entries: Vec<SpoolEntry>,
-    check: impl Fn() -> Result<(), String>,
-    publish_check: impl Fn() -> Result<(), String>,
-    compression: i64,
-) -> Result<(), String> {
-    if !(1..=19).contains(&compression) {
-        return Err("Invalid archive compression level".into());
-    }
-    write_archive_files(path, entries, check, publish_check, compression, true)
-}
-
-pub(crate) fn write_archive_files_with_level_guarded(
-    path: &Path,
-    entries: Vec<SpoolEntry>,
-    check: impl Fn() -> Result<(), String>,
-    publish_check: impl Fn() -> Result<(), String>,
-    compression: i64,
-) -> Result<(), String> {
-    write_archive_files(path, entries, check, publish_check, compression, false)
-}
-
-fn write_archive_files(
-    path: &Path,
     mut entries: Vec<SpoolEntry>,
     check: impl Fn() -> Result<(), String>,
     publish_check: impl Fn() -> Result<(), String>,
     compression: i64,
-    is_project: bool,
 ) -> Result<(), String> {
     if !(1..=19).contains(&compression) {
         return Err("Invalid archive compression level".into());
     }
     check()?;
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    validate_spool_entries(&entries, is_project)?;
-    let (temporary, file) = create_temporary(path)?;
-    let result = write_project_archive_to(file, &entries, &check, compression)
-        .and_then(|()| check())
-        .and_then(|()| {
-            crate::engine::progress::stage("Validating written package and index");
-            let mut reader =
-                PackageReader::new(open_file(&temporary)?).map_err(|error| error.to_string())?;
-            if is_project {
-                let _index = project::read_index(&mut reader)?.ok_or("Missing project index")?;
+    validate_spool_entries(&entries)?;
+    write_checked(
+        path,
+        &check,
+        publish_check,
+        |file| write_project_archive_to(file, &entries, &check, compression),
+        |temporary| {
+            let (mut reader, index) = PackageReader::new_indexed(open_file(temporary)?)
+                .map_err(|error| error.to_string())?;
+            let project = index.ok_or("Missing project index")?;
+            super::release::admit_places_version(&project.places_version)?;
+            if reader.len() != entries.len() {
+                return Err("Written project record count changed".into());
             }
+            let work = crate::engine::progress::Work::start(
+                "Verifying written project",
+                entries.len(),
+                "records",
+            );
+            for entry in &entries {
+                check()?;
+                verify_written_entry(&mut reader, &entry.name, entry.bytes, &entry.sha256, &check)?;
+                work.advance(1);
+            }
+            work.finish();
             Ok(())
-        })
-        .and_then(|()| check());
-    if let Err(error) = result {
-        return Err(cleanup_failed_write(&temporary, error));
+        },
+    )
+}
+
+fn verify_written_entry(
+    reader: &mut PackageReader<std::fs::File>,
+    name: &str,
+    length: u64,
+    digest: &str,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let (bytes, actual) = reader.copy_entry_to(name, length, &mut std::io::sink(), check)?;
+    if bytes != length || actual != digest {
+        return Err(format!(
+            "Written record '{name}' failed integrity verification"
+        ));
     }
-    crate::engine::progress::stage("Checking source and installing finished package");
-    publish_package(&temporary, path, publish_check)
-        .map_err(|error| cleanup_failed_write(&temporary, error))
+    Ok(())
+}
+
+/// Keep a handle to the exclusively created file through validation and the
+/// final rename. A replacement at the temporary name belongs to someone else.
+fn write_checked(
+    path: &Path,
+    check: &impl Fn() -> Result<(), String>,
+    publish_check: impl FnOnce() -> Result<(), String>,
+    encode: impl FnOnce(std::fs::File) -> Result<(), String>,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let (temporary, owned) = create_temporary(path)?;
+    let result = (|| {
+        let file = owned.try_clone().map_err(|error| error.to_string())?;
+        encode(file)?;
+        check()?;
+        let written = temporary_identity(&temporary, &owned)?;
+        verify(&temporary)?;
+        crate::engine::progress::stage("Checking source and installing finished package");
+        publish_package(&temporary, path, || {
+            publish_check()?;
+            if temporary_identity(&temporary, &owned)? != written {
+                return Err("Written package changed before publication".into());
+            }
+            check()
+        })
+    })();
+    result.map_err(|error| match temporary_identity(&temporary, &owned) {
+        Ok(_) => cleanup_failed_write(&temporary, error),
+        Err(ownership) => {
+            crate::engine::progress::cleanup_incomplete();
+            format!("{error}; retained {}: {ownership}", temporary.display())
+        }
+    })
+}
+
+pub(super) fn temporary_identity(
+    path: &Path,
+    file: &std::fs::File,
+) -> Result<(u64, std::time::SystemTime), String> {
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    let current = path.symlink_metadata().map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt as _;
+        opened.nlink() == 1 && (opened.dev(), opened.ino()) == (current.dev(), current.ino())
+    };
+    #[cfg(not(unix))]
+    let same = opened.created().map_err(|error| error.to_string())?
+        == current.created().map_err(|error| error.to_string())?;
+    if !same
+        || !current.is_file()
+        || current.file_type().is_symlink()
+        || opened.len() != current.len()
+    {
+        return Err("Temporary package ownership changed".into());
+    }
+    Ok((
+        opened.len(),
+        opened.modified().map_err(|error| error.to_string())?,
+    ))
 }
 
 /// An existing Unix archive must be locked before replacing its directory
@@ -895,34 +976,34 @@ pub(crate) fn publish_package(
     check: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let publication_error = |error| format!("could not publish {}: {error}", target.display());
+    match target.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err("Package target must be an ordinary file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            check()?;
+            return rename_noreplace(temporary, target).map_err(publication_error);
+        }
+        Err(error) => return Err(publication_error(error)),
+    }
     #[cfg(unix)]
     let _existing = {
         use std::os::unix::fs::MetadataExt as _;
-        match std::fs::metadata(target) {
-            Ok(_) => {
-                let file = open_file(target)?;
-                file.try_lock().map_err(|error| format!(
-                    "Map package is in use or cannot be locked: {error}. Retry publication after the checkpoint operation."
-                ))?;
-                let opened = file.metadata().map_err(publication_error)?;
-                let current = std::fs::metadata(target).map_err(publication_error)?;
-                if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
-                    return Err("Map package changed before publication".into());
-                }
-                file
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                check()?;
-                return rename_noreplace(temporary, target).map_err(publication_error);
-            }
-            Err(error) => return Err(publication_error(error)),
+        let file = open_file(target)?;
+        file.try_lock().map_err(|error| format!(
+            "Map package is in use or cannot be locked: {error}. Retry publication after the checkpoint operation."
+        ))?;
+        let opened = file.metadata().map_err(publication_error)?;
+        let current = target.symlink_metadata().map_err(publication_error)?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err("Map package changed before publication".into());
         }
+        file
     };
     check()?;
     std::fs::rename(temporary, target).map_err(publication_error)
 }
 
-fn validate_spool_entries(entries: &[SpoolEntry], is_project: bool) -> Result<(), String> {
+fn validate_spool_entries(entries: &[SpoolEntry]) -> Result<(), String> {
     if entries.len() > MAX_ENTRIES {
         return Err(format!(
             "package has {} entries (limit {MAX_ENTRIES})",
@@ -951,21 +1032,15 @@ fn validate_spool_entries(entries: &[SpoolEntry], is_project: bool) -> Result<()
                 return Err("Project index exceeds manifest limit".into());
             }
         } else if entry.bytes > super::MAX_BINARY_BYTES
-            || (is_project
-                && hash::sha256_from_blob_name(&entry.name).as_deref()
-                    != Some(entry.sha256.as_str()))
+            || hash::sha256_from_blob_name(&entry.name).as_deref() != Some(entry.sha256.as_str())
         {
             return Err(format!("Invalid project spool record '{}'", entry.name));
         }
     }
-    if is_project && !has_index {
+    if !has_index {
         return Err("Project archive requires project.json".into());
     }
-    let limit = if is_project {
-        MAX_PROJECT_TOTAL_BYTES
-    } else {
-        MAX_TOTAL_BYTES
-    };
+    let limit = MAX_PROJECT_TOTAL_BYTES;
     if total > limit {
         return Err(format!(
             "package would hold {total} uncompressed bytes (limit {limit})"
@@ -995,7 +1070,7 @@ fn write_project_archive_to(
         }
         let mut input = open_spool_file(entry)?;
         writer
-            .start_file(entry.name.as_str(), file_options(&entry.name, compression))
+            .start_file(entry.name.as_str(), record_options(entry.kind, compression))
             .map_err(|error| format!("could not start entry '{}': {error}", entry.name))?;
         let (_, digest) = copy_bounded(&mut input, &mut writer, entry.bytes, entry.bytes, check)
             .map_err(|error| format!("could not write entry '{}': {error}", entry.name))?;
@@ -1034,27 +1109,14 @@ fn open_spool_file(entry: &SpoolEntry) -> Result<std::fs::File, String> {
         }
     };
     check(&std::fs::symlink_metadata(&entry.path).map_err(|error| error.to_string())?)?;
-    let mut options = std::fs::OpenOptions::new();
-    let _read = options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let _flags = options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        // Open the reparse point itself so handle validation can reject links.
-        let _flags = options.custom_flags(0x0020_0000);
-    }
-    let input = options
-        .open(&entry.path)
-        .map_err(|error| error.to_string())?;
+    let input =
+        crate::engine::paths::open_regular(&entry.path, crate::engine::paths::FileLinks::Reject)
+            .map_err(|error| error.to_string())?;
     check(&input.metadata().map_err(|error| error.to_string())?)?;
     Ok(input)
 }
 
-fn copy_bounded(
+pub(super) fn copy_bounded(
     input: impl Read,
     output: &mut impl Write,
     declared: u64,
@@ -1156,6 +1218,7 @@ pub(crate) fn cleanup_failed_write(path: &Path, error: String) -> String {
     if let Err(cleanup_error) = std::fs::remove_file(path)
         && cleanup_error.kind() != std::io::ErrorKind::NotFound
     {
+        crate::engine::progress::cleanup_incomplete();
         format!(
             "{error}; could not remove partial package {}: {cleanup_error}",
             path.display()
@@ -1196,13 +1259,16 @@ fn write_archive_to(
 }
 
 pub(crate) fn file_options(name: &str, compression: i64) -> zip::write::SimpleFileOptions {
-    let binary = name.starts_with("blobs/");
+    record_options(RecordKind::for_name(name), compression)
+}
+
+fn record_options(kind: RecordKind, compression: i64) -> zip::write::SimpleFileOptions {
+    let binary = kind == RecordKind::Binary;
     zip::write::SimpleFileOptions::default()
         .compression_method(if binary {
             zip::CompressionMethod::Zstd
         } else {
-            // Keep bootstrap metadata readable by older players so they can
-            // report the named required capability before touching new blobs.
+            // Keep bootstrap metadata readable without decoding heavy records.
             zip::CompressionMethod::Deflated
         })
         .compression_level(Some(if binary {

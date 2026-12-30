@@ -2,6 +2,9 @@
 use super::{App, Command, Draft, Field, Hit, Kind, Paint, Tool, Value, flag, number, text, ui};
 use crate::editor::document::{Document, ObjectId};
 
+const HEADER_FIELDS: usize = 7;
+const STOP_FIELDS: usize = 4;
+
 pub(super) fn fields(record: Option<&Value>) -> Vec<Field> {
     let mut result = vec![
         text("/id", "Unique elevator ID", "lift"),
@@ -17,6 +20,7 @@ pub(super) fn fields(record: Option<&Value>) -> Vec<Field> {
             "Show disabled Basement button",
             "false",
         ),
+        number("/speed_mps", "Speed m/s (0.25 to 4)", "1.5"),
     ];
     let count = record
         .and_then(|r| r.get("stops"))
@@ -88,7 +92,7 @@ pub(super) fn link_destinations(
         if level == doc.level_id() {
             return Err("Choose 'This map / floor' for local travel".into());
         }
-        let (_, _, target) = doc.project().read_level(Some(level))?;
+        let target = doc.member_level(level)?;
         let arrival = stop
             .get("arrival_elevator")
             .and_then(Value::as_str)
@@ -119,6 +123,9 @@ pub(super) fn choose(doc: &Document, draft: &mut Draft, index: usize) -> Result<
     let Some((field, current)) = draft.fields.get(index) else {
         return Ok(false);
     };
+    if !matches!(field.kind, Kind::InitialStop | Kind::Level | Kind::Arrival) {
+        return Ok(false);
+    }
     let record = draft.record()?;
     let mut choices = Vec::new();
     match field.kind {
@@ -133,7 +140,7 @@ pub(super) fn choose(doc: &Document, draft: &mut Draft, index: usize) -> Result<
         Kind::Arrival => {
             let level_path = field.path.replace("arrival_elevator", "level");
             if let Some(level) = record.pointer(&level_path).and_then(Value::as_str) {
-                let (_, _, target) = doc.project().read_level(Some(level))?;
+                let target = doc.member_level(level)?;
                 choices.extend(target.elevators.iter().map(|lift| lift.id.clone()));
             } else {
                 choices.push(String::new());
@@ -146,7 +153,7 @@ pub(super) fn choose(doc: &Document, draft: &mut Draft, index: usize) -> Result<
                 );
             }
             if choices.is_empty() {
-                return Err("Place and save an arrival elevator in that level first".into());
+                return Err("Place an arrival elevator in that level first".into());
             }
         }
         Kind::InitialStop => {
@@ -162,8 +169,7 @@ pub(super) fn choose(doc: &Document, draft: &mut Draft, index: usize) -> Result<
                 );
             }
         }
-        Kind::Json
-        | Kind::Text
+        Kind::Text
         | Kind::Number
         | Kind::Bool
         | Kind::Choice {
@@ -229,34 +235,31 @@ pub(super) fn edit_stop(draft: &mut Draft, add: bool) -> Result<(), String> {
             )?;
         }
     }
-    draft.fields = fields(Some(&record))
-        .into_iter()
-        .map(|field| {
-            let value = record.pointer(&field.path).map_or_else(
-                || field.default.into(),
-                |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-            );
-            (field, value)
-        })
-        .collect();
-    draft.original = Some(record);
-    draft.active = None;
-    draft.preview = false;
+    draft.replace_record(record);
     Ok(())
+}
+
+pub(super) const fn field_page(index: usize) -> usize {
+    if index < HEADER_FIELDS {
+        0
+    } else {
+        (index.saturating_sub(HEADER_FIELDS) / STOP_FIELDS).saturating_add(1)
+    }
 }
 
 pub(super) fn draw(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     let record = draft.record().unwrap_or(Value::Null);
-    let count = record
-        .get("stops")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+    let count = draft.fields.len().saturating_sub(HEADER_FIELDS) / STOP_FIELDS;
     let start = if draft.page == 0 {
         0
     } else {
-        6_usize.saturating_add(draft.page.saturating_sub(1).saturating_mul(4))
+        HEADER_FIELDS.saturating_add(draft.page.saturating_sub(1).saturating_mul(STOP_FIELDS))
     };
-    let take = if draft.page == 0 { 6 } else { 4 };
+    let take = if draft.page == 0 {
+        HEADER_FIELDS
+    } else {
+        STOP_FIELDS
+    };
     for (row, (index, (field, value))) in draft
         .fields
         .iter()
@@ -265,7 +268,8 @@ pub(super) fn draw(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         .take(take)
         .enumerate()
     {
-        let y = f32::from(u16::try_from(row).unwrap_or(0)).mul_add(18.0, 66.0);
+        let pitch = if draft.page == 0 { 16.0 } else { 18.0 };
+        let y = f32::from(u16::try_from(row).unwrap_or(0)).mul_add(pitch, 66.0);
         let label = match field.kind {
             Kind::Level if value.is_empty() => "This map".into(),
             Kind::Arrival if value.is_empty() => {
@@ -285,8 +289,7 @@ pub(super) fn draw(draft: &Draft, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 .and_then(Value::as_str)
                 .unwrap_or(value)
                 .to_owned(),
-            Kind::Json
-            | Kind::Number
+            Kind::Number
             | Kind::Text
             | Kind::Choice {
                 options: _,

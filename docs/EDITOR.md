@@ -1,45 +1,68 @@
 # Places Editor
 
-Open `maps/projects/ragdoll-lab` in a source checkout. Try **Test Map** to walk
-around, then follow the [build and play walkthrough](ARCHITECTURE.md#one-walk-through-the-whole-system)
-to try the mannequin interaction in the player.
+Choose **Build/Edit Levels** in Places, then **New Map**. Give the project a
+name and choose a parent folder. The starter is a six-metre room with a floor,
+ceiling, four joined walls, a light and a player start. Switch **Neutral
+inspection** to **Authored lighting** to check what the light actually reaches.
+Choose **Test Map** to walk inside and **Esc** to return. Save the source before
+sharing the playable export.
+
+For a map brief, an example prompt and instructions for operating this editor
+through its visible controls, see the [agent guide](https://github.com/csd113/Places/blob/0.15.0-dev/docs/ai-levelbuild-doc.md).
+
+**Tools** (Cmd/Ctrl K) searches commands. Type a task like *wall*, *script* or
+*Prop Hunt*. Tab and Shift Tab step through visible controls. Enter activates
+the focused control. Start with [Basic and Advanced](#basic-and-advanced-authoring),
+[room tools](#basic-authoring) or [projects and recovery](#complete-projects-and-source-recovery).
+For a complete example in a source checkout, see the
+[build and play walkthrough](ARCHITECTURE.md#one-walk-through-the-whole-system).
 
 | To do this | Choose |
 | --- | --- |
 | Walk through unsaved changes with live lighting | **Test Map** |
 | Start at the camera or a floor you select | [**Play Here**](#spawn-and-test-here) |
-| Save the editable source | **Save Map** |
+| Save all edited levels and scripts in a project folder | **Save Map** |
+| Check project sources and links without a build | **Check** |
 | Save and compile the selected level for the player | **Build Map** |
 | Include all levels and their editable sources | **Project/Export → Export complete project** |
+| Replace the complete package you opened | **Update** |
+| Keep its editable sources in a new folder | **Recover editable project** |
 
 ## What belongs to the editor
 
-Choose **Build/Edit Levels** from the static game menu or run the editor
+Choose **Build/Edit Levels** from the game menu or run the editor
 directly. During a game handoff, `--notify-ready` writes `ready` on its own
 line to stdout after the editor initializes its window, renderer and tools.
 Diagnostics then go to stderr. A direct launch needs no handoff arguments.
 
 The editor owns documents, undo history, selection, panels, numeric input,
-preview jobs, the embedded test session and the compiler process. It reuses
-the engine scene, validation and renderer, and it reuses shared Map Compiler
-preparation for previews and Quick Test. Final package publication goes through
-the compiler executable, not a second writer.
+preview jobs, the embedded test session and the player handoff. Both adapters
+call the shared [Rust compiler](MAP_COMPILER.md#command-line-contract) in the
+editor process. The graphical editor starts a background job. The terminal
+command enters the compiler before initializing SDL or the renderer.
 
 [`Document`](../src/editor/document.rs) keeps both the authoritative raw JSON and
-a typed [`LevelDef`](../src/engine/level/mod.rs). Edits are applied to the raw
-source and validated before they enter history, so unknown authoring fields are
-preserved while supported fields stay typed. A project can hold several member
-levels; switching levels keeps their histories and dirty states.
+a typed [`LevelDef`](../src/engine/level/mod.rs). One command path validates edits
+to the source before they enter history. Editing a supported field leaves
+unrelated extension data and omitted defaults intact. Each member level keeps
+its selection, history and saved state when you switch levels. Undo and Redo
+check references in both directions, including links from unchanged members.
+If a history step would remove a destination that another level now uses,
+change the referring exit or elevator link first.
 
 [Focused edits](../src/editor/focus.rs) check locks first. An exact match of
 the raw collection preserves every protected record, including duplicates.
 When a collection changes, the editor counts each protected value before and
 after the edit so reordering cannot conceal a removal.
 
-The [control layout](../src/editor/ui.rs) runs for each input event and again
-when focus needs reconciliation. `ui::hits` applies the same anchors, clipping
-and display scale as `ui::build` but skips vertex generation. The displayed
-frame uses `ui::build` after the event queue and window updates.
+The [visible layout](../src/editor/ui.rs) retains one set of controls and
+vertices until geometry, contents or interaction state change. Pointer press
+and release must address the same enabled command, selection and target at
+the same edit revision. Disabled controls explain the prerequisite. Keyboard
+activation and native inspection resolve the same semantic command IDs. A
+floor picker temporarily exposes only its unobscured scene area. The event
+loop can wait when idle and continues polling live previews, uploads, tool
+jobs, simulation and capture while they have work.
 
 The editor's own source is under [`src/editor/`](../src/editor/). The shared
 engine is under [`src/engine/`](../src/engine/); normal editing does not start
@@ -47,22 +70,40 @@ the game's frame loop.
 
 ## Saving and building
 
-**Save Map** validates the selected raw document, checks source and manifest
-conflicts, and replaces the file atomically. `places.project.json` remains the
-project map; level files remain ordinary level JSON. A save never silently
-rewrites the manifest.
+In a project folder, **Save Map** (Cmd/Ctrl S) saves all edited levels and
+scripts. Returning an edit to its saved value clears the corresponding dirty
+state. Closing, creating or opening another map with pending edits offers
+**Save**, **Discard** and **Cancel**. A refused save keeps the edits open.
+In a [temporary package session](#complete-projects-and-source-recovery),
+Save also requests an update of the original archive.
 
-**Build Map** saves dirty levels and runs the selected member build.
+The [save transaction](../src/editor/document/save.rs) holds a project writer
+lock while it checks the manifest, visited sources, scripts and cross-level
+references. It stages the changed files together. This includes new mode
+copies and any requested manifest, member or thumbnail change. An ordinary
+scene save leaves the manifest bytes alone. One file uses atomic replacement.
+A multi-file save uses a single [journal](../src/editor/document/save/staged.rs)
+and advances savepoints only after publication and verification.
+
+If another editor is saving, wait for it to finish. If the files changed
+outside the editor, reconcile the conflict before retrying. After an
+interruption, reopen the project in Places Editor. It verifies the pending
+transaction before restoring the previous files. If it cannot establish their
+identity, keep the project, journal and staged files together and read the
+reported conflict. Do not remove a lock or staged file to force a save.
+
+**Check** saves and validates the project, including members and links,
+without writing a package. **Build Map** saves and compiles the selected
+member beside its level source. For a saved project the equivalent command is
 
 ```sh
-places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
-  --asset-root <assets> --events --progress off
+places-editor compile build "<project>" --level <id> --out "<sibling.placesmap>"
 ```
 
-The editor displays compiler events for one job at a time. The compiler
-prepares one neutral world per level. All quality settings share that
-world. The editor or player renders it. A failed publication preserves
-the previous package.
+The compiler prepares one world per level for all real-time lighting
+qualities. See [build progress and cancellation](#build-progress-and-cancellation)
+for how to check the result and [complete export](#complete-projects-and-source-recovery)
+to include linked levels and editable sources.
 
 After a successful build, choose **Open Map Folder**. In the standalone player,
 select **Explore → Import file** and open the resulting `.placesmap`.
@@ -134,36 +175,29 @@ changing what a released package contains.
 - Map settings fields: [`fields::map`](../src/editor/ui/components/fields.rs)
 - Preview and Quick Test: [`src/editor/viewport/`](../src/editor/viewport/) and
   [`src/editor/test_session.rs`](../src/editor/test_session.rs)
-- Compiler/player process jobs: [`src/editor/process.rs`](../src/editor/process.rs)
+- [In-process compiler jobs and player handoff](../src/editor/process.rs)
 - Map presentation resolution: [`src/game/presentation.rs`](../src/game/presentation.rs)
 
-External links below to older revision reports are historical evidence, not the
-current contract. The current contracts are this guide, [ARCHITECTURE.md](ARCHITECTURE.md),
-[ENGINE.md](ENGINE.md), [GAME.md](GAME.md) and [MAP_COMPILER.md](MAP_COMPILER.md).
+See also [architecture](ARCHITECTURE.md), [engine](ENGINE.md),
+[game](GAME.md) and [compiler](MAP_COMPILER.md).
 
 ## Day-to-day reference
 
-Project/Export > Package version edits the distributable's numeric `major.minor.patch`
-release. It starts at `1.0.0`, is saved with project metadata and survives complete
-export/source recovery. Increase it when publishing changed content. Build/Export
-silently stamp the actual Places version; Explore details show the package release.
-
 Run `places-editor` with the external `assets/` payload described in
 [INSTALLATION.md](INSTALLATION.md). First-person quick testing runs entirely
-inside the editor. Keep `places-map-compiler` beside it for final builds and use
-`places` to check exported projects. Compiling the applications requires no maps.
+inside the editor. Use `places` to check exported projects. Compiling the applications requires no maps.
 
 ```sh
 /path/to/places-editor /path/to/project
 /path/to/places-editor --new /existing/parent/my-room
-/path/to/places-editor /path/to/project --level entry \
-  --compiler /path/to/places-map-compiler
+/path/to/places-editor /path/to/project --level entry
+/path/to/places-editor compile check-project /path/to/project
 ```
 
 All tools share installation/user-path resolution and preserve the launch
-directory. Use `--asset-root` or `PLACES_ASSET_ROOT` for assets and
-`--compiler` or `PLACES_COMPILER` for the compiler. The standalone
-`PlayJob` API supports a separate player path (`--game` or `PLACES_GAME`).
+directory. Use `--asset-root` or `PLACES_ASSET_ROOT` for assets.
+Open a project literally named `compile` with `./compile`. Package play
+can use a separate player path (`--game` or `PLACES_GAME`).
 The embedded test does not launch that executable.
 
 **New Map** (Cmd/Ctrl N) asks for a name, then a parent folder. The editor
@@ -181,61 +215,60 @@ Other permitted characters become underscores. Unsafe filenames, duplicate
 IDs and occupied destinations are refused before saving edits. Changing the
 menu title later leaves the ID and source path intact.
 
-**Open Map** lets
-you choose an existing project folder, a standalone JSON map, or a source-bearing
-package.
-To build a loose map, choose **Open Map > JSON map or .placesmap** (or
-**Paste map file path**), choose the JSON, confirm a new project
-folder, then click **Build Map**. It writes the `.placesmap` next to the
-project's level JSON, leaving the original JSON alone. Current
-`places-level` revision 1 files are copied unchanged. Legacy JSON with no
-`schema` and `format_version: 3` gets the current header in the imported copy.
-Other legacy versions are refused. If the map needs other maps or scripts, open
-its owning project instead. **Project/Export > Import JSON map** adds a standalone
-source to the current project instead of creating one.
+**Open Map → Project folder** opens a project containing `places.project.json`.
+For a standalone `places-level` revision 1 JSON file, choose **JSON map or
+.placesmap** or **Paste map file path**, then confirm a new project folder.
+The editor keeps the source bytes and stable ID, leaving the original alone.
+The default destination is under the user's `projects/` folder. The command
+line option `--new` also requires a new path.
 
-To update a `.placesmap`, choose it from the same **Open Map** menu. Complete
-projects made with **Export complete project** open in a temporary editor
-workspace. Opening doesn't change the package. Make your edits, then click
-**Update** or **Save Map** (Cmd/Ctrl S) to build and atomically replace it at
-the same path. No additional project folder or backup is kept after a normal
-close. A job stopped before publication preserves the original package. If the
-file has changed outside the editor, reopen it before updating.
+To bring a standalone map into an existing project, use **Project/Export →
+Import JSON map**. A new member uses `levels/<id>.json`. Check the ID and
+destination if the editor reports a collision, including a difference only in
+letter case. The import checks installed assets, destination markers, carried
+flags, elevator links and script references before publication. Open or
+recover the owning project for a map that depends on external modules.
+See [package recovery and updates](#complete-projects-and-source-recovery)
+for the two ways to work with a source-bearing archive.
 
-The editor accepts complete project archives (project format 3, member format
-2) targeting this version or Places 0.13.1, when the embedded authoring sources
-pass current validation. Older prepared records are not made playable by
-opening them. An update rebuilds the package for this Places version.
-A single-map **Build Map** package doesn't contain exact editable sources.
-Open its original JSON or project folder, or ask for a complete export with
-sources. The editor can't safely recreate authored placements, scripts, or
-assets from compiled records alone.
-
-The default destination is in the user's `projects/` folder. `--new` requires
-a new path. The starter contains a six-metre room and a built-in light.
+### Keyboard and pointer controls
 
 | Control | Action |
 | --- | --- |
-| Left click geometry or a scene row | Select; outlined bounds/axes show selection |
+| Left click geometry or a scene row | Select and show bounds or axes |
 | Right drag / middle drag / wheel | Orbit / pan / zoom |
 | Hold right mouse + W/A/S/D/Q/E | Fly forward/left/back/right/down/up |
 | F or Frame | Frame selection, or the scene if nothing is selected |
 | Numeric fields / adjacent minus and plus | Set position, dimensions, yaw, prop pitch/roll and uniform scale |
 | Arrows / Page Up, Page Down | Move selection on X/Z / Y |
-| R / plus, minus | Rotate / scale selection |
+| R / plus, minus | Adjust yaw / width or scale where supported |
 | Grid / Snap / Step | Show metre grid, enable snapping, cycle transform step |
 | Cmd/Ctrl S, Z, Shift Z (or Y), D | Save, undo, redo, duplicate |
 | Delete / Backspace | Delete, provided semantic references remain valid |
-| Cmd/Ctrl N, O, B, P | New, open, final build, first-person test in editor |
+| Cmd/Ctrl N, O, B, P | New, open, build, first-person test in editor |
+| Cmd/Ctrl K, Cmd/Ctrl Shift M | Search commands, switch Basic and Advanced |
 | Esc | Return from testing, cancel placement/numeric entry, or close a popup |
 | Tab / Shift Tab, Enter | Focus next/previous visible control, activate focused control |
 
 Click a value, use Cmd/Ctrl A to clear it, Enter to apply, Esc to cancel.
+While a field has focus, text and numeric editing take priority over scene
+shortcuts. A click must begin and end on the same enabled control with the
+same selection, record and document revision. A keyboard command in between
+cancels the pending click. Release the right or middle mouse button to stop
+camera motion, including over the progress panel.
+
+Placement, navigation endpoints, room selection, circuit painting and floor
+picks take the next relevant scene click. That click cannot also start a
+wall drag. **Esc** cancels the current pick or closes the active popup first.
+Starting an unrelated editing command disarms a pending pick. Grid, Snap,
+Step and workspace changes can leave it active. Read the prompt before
+clicking again. Wait for the current preview before selecting geometry.
+
 The 3D grid has one-metre spacing independent of the snap step. Its height
 follows the placement start, then a selected room floor or wall base, then
 the walkable surface at the camera target, with zero as the fallback. The
 editor clips the grid to the visible workspace and fades distant lines.
-Rooms/walls use minimum-corner coordinates and axis-aligned footprints. Their
+Rooms and rectangular walls use minimum-corner coordinates and axis-aligned footprints. Their
 quarter-turn rotation swaps dimensions about the centre and displays zero yaw
 afterwards. Unsafe rotations of profiled/per-face/opening data are refused.
 Prop Y is relative to the room base. All scale fields change uniform scale.
@@ -248,59 +281,52 @@ to view shadows, material response and atmosphere. The **Lighting** control
 cycles Low, Medium, High and Ultra independently of the player settings.
 Test Map uses the same [lighting engine](ENGINE.md#real-time-lighting).
 
-Save validates the raw authoritative scene and uses an owned sibling temporary
-plus atomic rename. Unknown fields remain intact; the manifest remains byte-for-byte during scene saves. Explicit Project metadata operations save edits first and atomically publish the changed manifest.
-Unsupported versions, duplicate keys, numbers that cannot be preserved exactly,
-external source/manifest changes and unsafe paths are refused. Per-level histories
-and dirty states survive switching. Close/New Map/Open Map with unsaved changes offers
-Save, Discard, Cancel; failed saves retain edits. Places editors share a project
-writer lock from conflict checks through publication. If the project is busy,
-retry. A stale source must be reconciled before saving. Other programs do not
-necessarily honor the lock. Save-all preflights visited sources, but a later
-failure may leave an already saved subset. The save error lists those paths
-and any newly published game-mode copies separately. Open **Error details** in
-the footer to read the complete save or build error. You can return to it after
-editing or dismiss it when resolved. Numeric and Project input errors appear
-next to the active value so you can correct it and retry.
+### Build progress and cancellation
 
-Build Map saves all dirty levels and compiles the selected source to its sibling
-`.placesmap`. One job runs at a time. Save is unavailable during compilation;
-further edits remain in memory. The footer identifies the job and current
+One job runs at a time. Save is unavailable during compilation.
+Further edits remain in memory. The footer identifies the job and current
 stage. Elapsed time covers the job. Counts and percentages measure the
-current stage when a total is available. Success requires confirmation of
-publication and a successful compiler exit.
+current stage when a total is available. The job retains the project,
+member, destination and revision it started from. Editing during a build
+leaves newer work dirty even after the saved version succeeds.
 
-**Details** distinguishes the selected level (including a stale-row build,
-which keeps other level outputs) from complete-project export, validation and
-source recovery. Feedback and **Cancel build** remain visible above editor
-popups. Cancel requests
-safe cooperative shutdown with a bounded kill/reap fallback; the job stays active
-until the compiler is reaped. A job stopped before publication preserves any
-existing package. A late request preserves a confirmed publication or reuse.
-The editor checks the terminal event against the process exit code and matches
-the reported output path on success. A missing or contradictory result leaves
-the job unconfirmed even if the file exists. The editor keeps the diagnostic
-and destination path so you can check the package before retrying.
-Source files saved before compilation stay saved.
+**Details** identifies the selected member or complete project and reports
+stage progress and reuse. **Cancel build** requests cooperative cancellation
+through the worker's own context. It stays active until the worker retires.
+The worker's typed result confirms success, reuse, cancellation or failure.
+A stopped job preserves the previous output before publication. If publication
+already succeeded, a late cancel cannot turn it into a failure. Source files
+saved before compilation stay saved. **Stop** for package play instead asks
+the separate player to exit.
 
 The editor records the last successful and failed builds separately in the user-data
 `diagnostics/` folder in `editor-build-success.json` and
 `editor-build-failure.json`. Each receipt includes the observed job
 progress and the compiler result or failure.
 
-After a build, export or package update fails, **Error details** keeps that
-run's diagnostic. **Copy log** copies a text report and
+After a save, build, export or package update fails, open **Error details**
+in the footer. You can return to the diagnostic after editing or dismiss it
+when resolved. Numeric and project errors also appear beside the active
+value for correction. For compiler failures **Copy log** copies a text report and
 **Export Error Log...** opens the system save dialog. Choose a new `.txt`
 filename. The editor refuses to replace a file. Cancelling keeps the details
 open. The report uses the displayed failure, its last compiler update and
 relevant diagnostics captured for that job. Nothing is sent automatically.
 
-A selected member with project transitions needs its siblings for play.
-Choose **Project/Export → Export complete project** to include the linked
-levels and their exact editable sources. For older source-bearing projects,
-use **Open Map**, recover the editable project and export again. A
-compiled-only legacy map requires the original source.
-Finish/cancel builds or stop play before switching levels/projects or closing.
+**Project/Export → Check saved levels** requires saved changes. It checks the
+complete export separately. Each member row checks its sibling package when
+present and otherwise the member in the export. Read the reason for an
+outdated, missing or invalid result. In a project folder, select a member
+that needs rebuilding to switch to that level and build it. Single-member
+builds are unavailable in a temporary package session. The
+size breakdown counts each physical record once after ZIP decoding, before
+internal codecs. It does not measure installed cache size or runtime memory.
+
+Use **Play export** to run the last successful package in a separate player.
+Choose **Show folder** to locate that output. Newer edits are still in the
+editor. Finish or cancel the job or stop the player before leaving the project.
+
+### Workspace and catalog
 
 The authoring camera and picking use the full drawable. The renderer clips
 scene rasterization inside opaque docks when no neighboring pixels are needed
@@ -316,48 +342,48 @@ on it chooses the asset. Search, theme changes, paging and choosing preserve the
 source, Undo and placement drafts. To act on a choice, use a button below the
 tiles. The controls show the target or a prerequisite.
 
-- **Props** has **Place** for a new prop at the view centre and **Replace** for
-  an eligible selected prop. Built-in mechanisms use their native placement
-  tools or arrive as complete presets. **Physics** opens the Physics Prop form.
+- **Props** has **Place** for a new prop. Point at a visible floor to preview
+  it, click to place it or press Esc to cancel. **Replace** changes an
+  eligible selected prop. Built-in mechanisms use their own placement tools
+  or complete presets. **Physics** opens the prop physics controls.
 - **Materials** has **Apply** for the selected surface. Assets > Surface and the
   room's Material chooser let you switch between the floor and ceiling. A wall
   face chooser applies to that face and offers **Inherit wall material**.
 - **Lighting** and the fixture chooser have **Place** to start pointer
   placement. Click a room floor for a ceiling housing or a solid wall face for
   a wall fixture. **Apply** changes the fixture family on a selected light at
-  its existing position. Use **Mount surface** when changing its carrier.
+  its existing position. Use **Mount to surface** to preview a new carrier
+  before applying the change.
 - **Doors** has **Place** to fit a chosen slab style to a wall or doorway, and
   **Apply** to change the selected door's style. Complete exit-door and shutter
   presets have **Place** at the view centre.
 
 Finish or cancel an active placement before starting an asset action. A
-successful edit adds one Undo step. Search edits only while its field has focus.
-Wheel paging applies within the catalog, while the map wheel still zooms.
+successful edit adds one Undo step. Focus the search field to filter, then
+use the theme and paging controls. The wheel pages in the catalog and zooms
+in the scene. Tab to a tile and press Enter to choose it. A missing preview
+image leaves a valid asset selectable. Model previews use the installed
+mesh, textures and tint. Only visible artwork is requested.
 
 The right dock shows only the selected object's relevant dimensions, material,
-prop pose, light power/range/RGB/mount, or door style/swing. **Advanced** discloses
-remaining pose fields and specialized settings; **Exact transform** opens the
-validated precision sheet. **All tools** (also **Tools** in the top bar) retains
+prop pose, light power/range/RGB/mount, or door style/swing. **Advanced** shows
+remaining pose fields and specialized settings. **Exact transform** opens the
+validated precision sheet. **Tools** in the top bar includes
 geometry, surface grime, reuse, components, attachments, scripts, navigation,
 circuits, safety and project export. **Scene** opens a searchable, paged object list;
 **Layers** retains hidden/locked/isolation controls. Neither competes with the map
 as a permanent object list. Tabs, catalog presentation and Advanced disclosure
 preserve unfinished placement drafts and do not create document history.
 
-The **Basic / Advanced** button next to **Places / Editor** shows the active
-workspace mode. Use it to switch between guided defaults and precision forms.
-Workspace mode and the inspector's disclosure each keep their own state.
-Undo/redo, save status, Test Map, Play Here and Build Map remain in the top bar.
 **Open Map Folder** opens the selected project map source's actual parent folder.
 When a source-bearing `.placesmap` is open, it opens the folder containing the
 original package instead of the temporary editable workspace. It is unavailable
 without a map, and a missing or moved source, package or folder is reported
 instead of opening an unrelated directory.
-The narrow footer contains grid/snap/step, view mode and current feedback;
-**Help** holds the longer shortcut guide. Tab/Shift Tab focus visible controls,
-and Enter activates the focused control; hidden Advanced controls lose focus.
-The charcoal/slate panels use restrained teal selection cues and visible focus
-outlines. These bitmap controls do not imply screen-reader support.
+The footer contains grid, snap, step, view mode and feedback. **Help** holds
+the longer shortcut guide. A mint outline identifies keyboard focus. Hidden
+Advanced controls lose focus. These native controls do not imply screen-reader
+support.
 
 ### Christmas props
 
@@ -430,22 +456,75 @@ complete export.
 
 ## Developer diagnostics
 
-Compiler `build --events --progress off` emits versioned NDJSON `started`,
-`progress`, `finished` events on stdout. Final outcomes are `success`, `failed`,
-`cancelled`; success carries `BuildReport`. Diagnostics use stderr. Keep stdin
-open while building; send `{"command":"cancel"}` plus newline, or close stdin,
-to cancel. Neither UI nor event consumers scrape human terminal output.
+The [compiler event protocol](MAP_COMPILER.md#reports-and-events) is available
+through `places-editor compile`. The graphical editor receives progress and
+results directly from the Rust worker.
 
-For developer evidence, `--capture-dir /existing/directory` enables F12 numbered
-PNG framebuffer captures without overwriting existing files. These are evidence,
-never map assets.
-`--verify-script /absolute/script.json` runs an explicit bounded native acceptance
-sequence through the ordinary editor event handlers, with actual framebuffer
-captures and document/state checkpoints. This permits repeatable native checks
-and is inactive during normal editing. Use `wait_test` to require a running
-embedded test. Checkpoints expose `runtime.active` and `runtime.preparing`.
-Scripts written for the retired external launch must replace `wait_play`,
-`play` and `pending_play` with these embedded test checks.
+`--capture-dir /existing/directory` enables numbered F12 framebuffer captures
+without overwriting existing files. Keep diagnostic images separate from map
+assets. The [native verifier](../src/editor/verification.rs) runs only with
+`--verify-script /absolute/script.json`. The JSON names an absolute `output`
+directory and a list of 1 to 256 `actions`. Each step contains an `action`
+and an optional `delay_ms` of at most 30,000. Steps use the ordinary editor
+event handlers. A `checkpoint` records the current frame's controls and document
+state. Use `wait_idle` for preparation and jobs or `wait_test` to require a
+running Test Map session. Inspect `runtime.active` and `runtime.preparing`.
+
+### Addressing a visible control
+
+Read `visible_controls` in the checkpoint. Each row exposes the command,
+region-qualified `id`, optional `target`, label, role, value, unit, enabled
+state, reason, bounds, centre, focus and shortcut. A `control` action uses
+the command or ID as its `action` and clicks the centre of one matching
+control. A unique visible command works on its own. If several rows match,
+choose the ID and target from the intended row. Hidden, covered, disabled,
+ambiguous and stale requests fail before the click.
+
+For example, open **Project/Export → Levels** with `project.levels`. If the
+visible **Receiving** row has `command` equal to `project.switch` and
+`target` equal to `receiving`, use the following action in that step.
+
+```json
+{"kind":"control","action":"project.switch","target":"receiving"}
+```
+
+For operations tied to a particular document, copy any needed `project`,
+`member`, `revision` and `selection` preconditions from `context`. If
+`context.draft.key` is present, pass its string as `draft` to require the
+same active form owner. This matters when **Next record** changes the
+opening being edited while the carrier wall and revision stay the same.
+For instance, an `author.field` target such as `/width` can recur on several
+openings. The draft key distinguishes them. `author.preview`, `author.apply`,
+`author.delete` and `author.remove-pane` carry the form target directly.
+Copy session handles from the current checkpoint. A draft key identifies
+the owner and, in an authoring catalog, the field being chosen. It does
+not compare the text currently typed.
+
+`context.tool` distinguishes navigation start and goal, circuit painting and
+preview, elevator placement and linking, escalator modes and Prop Hunt floor
+picking. When available, `context.tool_target` identifies the switch,
+elevator or team slot. Inspect `focused`, `focused_target`, `input` and the
+checkpoint's `diagnostics` before retrying a rejected action. These fields
+describe native editor state and do not provide a second editing API.
+
+### Measuring editor work
+
+The native verifier records per-action handler and idle-wait milliseconds
+in `timings.jsonl`. Use `places-editor --debug profile PATH_TO_ISOLATED_PROJECT`
+for reversible in-memory transform and history measurements.
+`places-editor --debug responsiveness PATH_TO_ISOLATED_PROJECT` additionally
+measures cold and warm picker operations, thumbnail preparation, safety scans,
+preview preparation and exact transform restoration. It compares cached and
+uncached results across themes, types and queries. These CPU measurements
+exclude GPU upload and input-to-present latency.
+
+For native performance evidence, `places-editor PROJECT --performance-test`
+requests Immediate presentation and removes the normal loop delay. It refuses
+a surface that cannot select Immediate. Set `PLACES_LOAD_TRACE` to a fresh
+JSONL path for frame intervals, successful presentations, actual mode,
+physical drawable, focus and the SDL-reported refresh rate. Run outside
+compilation and capture work. Confirm that display pacing is uncapped before
+drawing throughput conclusions. Startup and action timings measure latency.
 
 For an explicit CPU authoring comparison, run
 `places-editor --debug document-session /absolute/isolated-project LEVEL_ID`.
@@ -467,13 +546,15 @@ and must not be summed. OS RSS and private commit remain separate measurements.
 
 ## Basic authoring
 
-Build exposes **Room**, **Wall**, **Door** and **Doorway opening** beside the
-viewport. Choose a fixture in Lighting and use **Place**. New Room reuses the adjacent-room draft: Preview and Apply
-accept its room-height defaults, then the gold edge handles stretch it in place.
-Build Map stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
+In **Build**, use **Room**, **Wall**, **Door** and **Opening** beside the
+viewport. The **Advanced** workspace calls the last tool **Doorway opening**.
+Choose a fixture in **Lighting** and use **Place**. **New Room** starts
+with a draft next to the selected room. Check the footprint and ceiling
+height in **Preview**, then **Apply**. The gold edge handles let you
+[resize the room](#basic-and-advanced-authoring) in place.
 
-New maps start with an open floor, ceiling and light. In Basic mode, click a
-floor and choose **Add perimeter walls** in Properties to enclose one room.
+The starter room already has perimeter walls. To enclose an open room,
+click its floor and choose **Add perimeter walls** in Properties.
 For several rooms, choose **Select rooms** in Properties with a room or
 nothing selected. Click floors to toggle the mint outlines and checkmarks.
 Use the room rows and their floor elevations to reach stacked floors. Choose
@@ -490,13 +571,29 @@ place. The tool leaves breaks between wall pieces and short end gaps open.
 Use **Wall** for any intentional infill. Each new wall can be moved, split,
 resized or finished separately.
 
-To draw manually, choose **Wall**, click
-the start on the floor, move the pointer to preview, then click the end.
-The segment follows X or Z and defaults to 0.20m thickness and the
-room's ceiling profile. In the numeric fields, use the floor's world Y
-as the base and leave height blank to follow that storey's roof. A height
-value fixes the distance above the base. Snap uses the toolbar step and
-nearby wall endpoints.
+### Straight and diagonal walls
+
+Choose **Wall**, click the start on the floor, move the pointer to preview
+the footprint and click the end. Draw in any direction. The preview gives
+the length, angle and current snap. Hold **Shift** to release grid, axis,
+endpoint and edge snaps. A new wall defaults to 0.20 m thick and follows
+the room's ceiling profile.
+
+For a precise run, search Commands for **New wall by endpoints / angle**.
+Enter start and end X/Z in metres, or supply a length and heading from
+the start. Zero degrees points along +X and 90 degrees along +Z.
+Use the floor's world Y as the base and leave height blank to follow
+that storey's roof. Enter a height for a fixed distance above the base.
+Select a wall to adjust its endpoints. **Reverse wall** swaps direction
+while keeping each finish on the same physical face.
+
+Dragging a plain rectangular wall's endpoint off axis converts that wall
+in one undo step. A wall with openings must stay on its axis. Keep the
+opening on a straight axis section and join the diagonal beside it.
+[Directed walls](ENGINE.md#directed-walls) can have their own side and
+end materials, shine and trim.
+
+
 When the segment follows a room floor edge, the intended wall face is placed
 flush with that edge and the authored thickness stays inside the room; a line
 inside the floor stays centred. One wall may span adjoining rooms on the same
@@ -510,7 +607,7 @@ a body near a floor edge snaps its nearest face to that edge. The opposite
 endpoint remains fixed. Axis handles and Move / exact size remain available for
 precise edits. Existing off-grid placements are not migrated automatically.
 
-**Make Doorway** on a selected wall cuts an opening only. **Add Door** fits an
+**Opening** cuts a passage through a wall. **Door** fits an
 interactive leaf into an existing doorway, or creates the opening and leaf as one
 undo step. Point at the intended wall face; the preview shows the result before
 the click. For a ceiling fixture, choose it in Lighting, select **Place**, then
@@ -633,6 +730,8 @@ To repair a barricade in Quick Test or in game, pick up a loose board with
 the board in your hands. Aim away from the slot to drop it, or left-click to
 throw it.
 
+### Materials and structural details
+
 The material picker shows **24 small tiles in four rows** by default.
 Medium tiles show 15 in three rows. Each 160 × 120 preview includes
 the material tint. Focus a tile to read its full name and ID.
@@ -675,7 +774,7 @@ the stair or ramp edges. Overlapping a global region with a flight or ramp
 fails validation. Water can cover both the treads and adjacent basin bed.
 Picking a tread selects its supporting room.
 
-Select a room, then `Shape >` to choose a snapped world-space rectangular
+Select a room, then **Room shape** to choose a snapped world-space rectangular
 opening or add an upper floor. A cut replaces the selected room with up to four
 strips and removes **both its floor and its ceiling** inside the rectangle.
 It preserves materials, tile frames and unknown record data in each strip.
@@ -686,7 +785,10 @@ modifiers are refused. Connect storeys through a separate shaft/landings; ramps
 and regions affect every overlapping room footprint and ramps cannot span
 different room floor planes. These operations are one undo step each.
 
-`Safety >` runs a bounded background review of the current revision. Findings
+### Safety check
+
+**Tools → Safety check** runs a bounded background review of the current
+revision in either workspace. Findings
 separate void/drop and player-collision risks, geometry overlap, duplicate or
 coplanar sheets, and material/depth uncertainty. The editor reuses the production
 prepared-geometry checker, samples room/ramp edges at the player's crouched jump
@@ -709,7 +811,7 @@ span many branches, even when only the feet of a model touch the floor.
 **Review limits** reports incomplete coverage when a limit is reached.
 These limits do not alter collision resolution or export validation.
 
-Construction/Safety is available directly in Simple and Advanced modes. It shares
+The review shares
 the offline wall-plane/thickness classification, rectangular endpoint checks,
 emitted opaque wall UV measurements and room-surface comparisons. Short gaps and
 tails within 5 cm can offer **Weld / trim this endpoint** when one solid carrier
@@ -774,24 +876,25 @@ that would affect protected context is refused for explicit review. Clearing a
 decision is a separate authoring action; source validity checks always remain
 active. Metadata details are in [the project and package contracts](ARCHITECTURE.md#data-that-crosses-the-boundaries).
 
-`Add props / signs >` in Basic mode, or the scene-object creation sheet in
-Advanced mode, includes **Add Wall Sign**. Click a rectangular wall's broad
-face to preview and place the hub's existing decal; Escape or loss of
-focus cancels the uncommitted preview. The sign sheet opens after placement
-and through `Wall sign >` / `Configure >` on an existing vertical decal.
+### Wall signs
+
+Choose **Tools → Props / sounds / signs → Add Wall Sign**. Point at a
+rectangular wall's broad face to preview the sign and click to place it.
+Escape or loss of focus cancels the uncommitted preview. The sign sheet
+opens after placement. Select a vertical decal to edit it again.
 Choose the printed artwork (HOME, POOL, OFFICE, COSMIC LANES, LANTERN HOLLOW,
 WINTER, BEACH, FRUTIGER AERO, CENTRAL HUB or PLACES). Lettering and the subtitle
 belong to those committed images; the current decal format has no free-text field.
 
 Smaller/Larger and the Width/Height inspector preserve the hub sheets' 4:1
-ratio. The complete Pose sheet accepts both dimensions together. Position is
+ratio. **Exact transform** accepts both dimensions together. Position is
 the world-space centre, and Spin is rotation in the wall plane. Facing chooses
 the next cardinal wall normal and mounts to the nearest compatible wall as
 one undo step. Mount to wall repeats alignment without adding another offset;
 snapping affects tangent coordinates only. The whole rotated rectangular
 footprint must fit solid wall coverage, including a continuous lintel across
-opening slices. Unsupported curved/angled/end-cap mounts require explicit
-source authoring. Manual transforms remain available for deliberate placement.
+opening slices. Automatic sign mounting needs a straight cardinal wall face.
+Use the numeric transform for deliberate positioning.
 
 Wall signs use ordinary scene selection, move axes, lock/hide/isolate,
 duplicate/delete, Undo/Redo and Save. Duplicate finds a disjoint supported
@@ -801,17 +904,20 @@ a locked sign prevents that carrier edit. The existing depth-biased decal
 renderer, lighting, package dependencies and source recovery are shared by
 editor, export and Play; no generated text texture or new sign prop is added.
 
-`+ Environment / gameplay >` opens one focused creation sheet for built-in light
-fixtures, ambient/positional sounds, entities, closed doors, triggers, regional
-fog, ground fog and entity spawn points. Objects share the scene list, viewport
-selection, numeric transforms and undo history. `Configure >` opens the selected
-object's capability sheet; the viewport remains the central workspace when the
-sheet closes. The model row of a prop opens the built-in model library. Choose a
-tile and select **Replace** to update the selected prop.
+### Fixtures, sounds and gameplay objects
+
+Open **Tools → Props / sounds / signs** for built-in fixtures, sound emitters,
+entities, doors, triggers, fog and spawn points. Choose an installed model
+or sound when prompted. Objects share the scene list, viewport selection,
+numeric transforms and Undo history. **Object settings** opens the selected
+object's controls. The model row of a prop opens the built-in library.
+Choose a tile and select **Replace** to update the selected prop.
 
 Lights expose fixture family, illumination power/range/colour, separate visible
-face emission, enabled state and runtime switching. `Ceiling / wall` selects a
-compatible built-in housing. With Snap enabled, newly placed fixtures and props
+face emission, enabled state and runtime switching. Use **Fixture details**
+for a full record. **Wall > ceiling** or **Ceiling > wall** starts a mount
+change for review. Choose a compatible housing and inspect the preview
+before applying. With Snap enabled, newly placed fixtures and props
 mount against their real carrier using the fixture back or transformed model
 bounds, with 2 mm separation outside the geometry checker's coplanarity tolerance.
 `Mount surface` repeats this explicitly; manual position and rotation
@@ -825,11 +931,13 @@ Y local, Z and Yaw. Set **Chimney** in Properties to the distance from the hood
 underside to the ceiling at Scale 1. At other scales, divide that distance by
 Scale. The chimney adjustment leaves the canopy and duct width unchanged.
 
-Sound emitters have no runtime model. Choose an installed cue, gain, looping,
-play-on-load and enabled state. `Positional` uses the emitter's world position;
-turn it off for level-wide ambience. A cue's ambient/positional policy can be
-overridden per emitter. Triggers can start a configured emitter, including its
-loop policy. Sounds use the existing preloaded shared audio backend in Play.
+Sound emitters have no runtime model. Use **Listen** to preview a cue quietly
+for up to three seconds. Set gain, looping, play-on-load, enabled state and
+the **World** or **Real** clock. **Positional** uses the emitter's world
+position. Turn it off for level-wide ambience. Adjust near and far distances
+for a custom range or choose **Use cue range** to restore the installed
+profile when available. With play-on-load off, an event can start the emitter
+and use its loop policy.
 
 Under Assets → Props, choose **Physics** to open the Physics Prop placement form.
 **Lock Object Physics** starts off and **Allow Physics Block Pickup** starts on
@@ -867,6 +975,15 @@ The shared runtime validates references and enforces action and occupancy limits
 Configure policy before adding actions if preferred; an empty trigger keeps a
 validated editor draft and produces no runtime action until an action is added.
 
+### Spawn templates and encounters
+
+Open **Tools → Spawn templates / groups / encounter** to manage templates, points, groups
+and the encounter as a single draft. Add a template and choose its installed
+model. **Replace components** can copy from a placed actor. Add a point,
+choose its template and optionally assign a group. Choose **Apply all** to
+commit the draft. Select a point to edit individual capabilities of its
+shared template. Changes to that template affect every point that uses it.
+
 Entity spawn points are visible movable markers, separate from live placements.
 Choose a built-in prop or character, set **Model scale** and **Lifetime s**
 (zero keeps the spawn alive until removal or reset), or select an existing
@@ -876,10 +993,8 @@ adds an idle AI body and an animation component for Luau `navigate` and
 `animate`. It uses the installed mannequin and Feltling walk clips or the
 Tall Guest run clip. Reapplying the preset updates a clip-only animation
 to the model's idle pose and preserves animations with playback settings.
-Duplicated points share the template and receive
-independent one-active-spawn groups. Editing a shared template affects its points.
-A trigger's spawn action names the point; the ordinary shared entity runtime
-creates and expires the instance. This wiring is reused by Luau and future game-mode work.
+A trigger's spawn action names the point. The shared entity runtime creates
+and expires the instance. For a player's own spawn, use [Player Start](#spawn-and-test-here).
 
 Regional fog fills a bounding box; ground fog independently fades upward from
 its authored base. Transform sets their footprint and height. Configure sets
@@ -926,9 +1041,10 @@ with a unique name, floor X/Z and facing. Add a latch in each map
 for each flag you want to keep, using the same ID on both sides. On the
 departure map wire `enter_volume` to `exit`, select the target level and
 marker, and list the latch IDs on the next page, separated by commas. A blank
-list transfers nothing. Wiring checks the saved destination. If you rename
-a marker or change a latch later, `check-project` and export identify the
-broken link and both maps. Use [Export complete project](MAP_COMPILER.md#project-builds-and-exports)
+list transfers nothing. Wiring resolves destination markers and flags against
+the other member. Fix referring exits before removing a required marker or
+latch. **Check project** and export check the saved links between members.
+Use [Export complete project](MAP_COMPILER.md#project-builds-and-exports)
 and test travel in the native player.
 
 ## Laboratory kit
@@ -963,160 +1079,205 @@ to arrive at `dock` in Receiving. Blue rails there show the carried flag.
 
 ## Luau source workflow
 
-`Scripts >` opens the selected map’s modules. Create/open/edit source, Save,
-Check and inspect bounded Diagnostics in one focused sheet. Select a trigger,
-choose Actions / Script handler, open a module and Link handler. Enter/exit,
-once, cooldown, actor filters and ordinary action removal remain the trigger
-controls. **Test Map** includes unsaved scripts. Each new test starts with fresh
-script state. **Export complete project** includes scripts for every map. See [the API, limits and lifecycle](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/SCRIPTING.md)
-and [the native stage 6 evidence](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#editor-0120-task6).
+Open **Tools → Scripts / Luau**. The module list shows scope and pending edits.
+Choose an existing module, a blank module or an [event template](#event-templates-and-behavior-blocks).
+Inside source text, Enter and Tab edit the buffer. **Check** uses the live
+sources. Open **Diagnostics** and use **Open at error** when the checker
+identifies a module. The control includes a line number when available.
+Changing the buffer invalidates the prior result. Each **Test Map** starts
+with fresh script state and includes pending edits.
 
-## Complete projects and source recovery (stage 7)
+Use the scope controls to link or detach a module. **Scene** writes an
+undoable link in the level. **Member** loads a module for that member from
+the manifest. **Project** loads it for every member. Saving a manifest scope
+publishes pending sources after checking affected members. A shared source
+edit affects every linked map. Detaching keeps the file. Remove dependent
+actions or controllers before detaching their module.
 
-`Project/Export >` groups name/author/description, adding a level by name, switching
-the selected level, using it as the entry, attaching a selected-level thumbnail,
-and allowed transition destinations. The existing New Map/Open Map controls remain.
-Metadata changes save current edits first. Level membership/manifest metadata
-changes publish immediately; scene transitions use the ordinary level history.
-There is no delete/rename-level command that could break authored references.
+To use a script from an event, choose the owner and event, open a linked
+module, then choose **Link handler** and its exported handler. Verify the
+owner in the picker. Configure once, cooldown, trigger filters, actions and
+conditions on the event. Complete export includes declared modules.
 
-Use **Project → Level menu image** to choose or preview the selected level’s
-image. Complete export keeps the original PNG at `thumbnails/<sha256>.png`.
-For a new or updated official map, use a recognizable in-game shot from that
-level. Import the exported file and check the image on its **Explore** card
-before release. See the [image and release checks](INSTALLATION.md#0150-hosted-downloads).
-Custom texture/model/sound importing remains unsupported and has no placeholder UI.
+## Complete projects and source recovery
 
-**Export complete project** takes an explicit `.placesmap` path. It saves edits,
-then builds every project level and includes the editable sources. It uses the
-same compiler and progress controls as Build Map, shares identical records by
-hash, and publishes one archive. An existing destination must belong to this
-project and remain unchanged through compilation. After a refused export, reopen
-the export field to correct the same destination. Build Map compiles only the
-selected level. A map with transitions needs complete Export for playback in the
-player.
+### Choosing a member and its menu caption
 
-`Project/Export >` is available in an empty editor, so recovery needs no dummy project.
-Recover editable project takes a project package and a **new** destination folder.
-It validates the complete archive, every authored source, script and thumbnail,
-then publishes the folder atomically without replacing any existing path. A
-successful recovery opens the source project. A normal single-map compiled package
-has no editable recovery payload and is refused with an explanation. The player’s
-Import action installs compiled data for playing; it does not recover authoring files.
+Choose **Project/Export → Levels** or find **Switch level** in Tools.
+The [level picker](../src/editor/projects/members.rs) filters by menu title
+or stable level ID. Page through the results and select the intended ID.
+**Open** marks the member being edited, **Entry** marks the starting level
+and `*` marks unsaved level edits. Switching keeps each member's pending
+edits and Undo history. The toolbar's **Unsaved changes** also covers
+pending scripts and unpublished package edits.
 
-Check project and Migration check validate all declared version-1 source data and
-bounded script initialization. Version 1 needs no conversion. Unsupported versions
-are refused without writing; no legacy conversion is currently implemented.
-A migration check never claims that it upgraded a file.
+**Use selected as entry** changes the starting level. **Explore menu** can
+show **All maps** or **Entry only**. Internal destinations remain available
+for travel in either case. **Selected map title** and **Selected map
+description** edit that member's menu caption. A blank title uses its ID.
+These captions are separate from the project **Name**, **Author** and
+**Description**. None of them rename a level ID or source path.
 
-Allowed transitions is a comma-separated list of declared project level IDs for
-this selected level. Trigger Actions / Change project level adds an ordinary
-`change_level` action and declares its destination. Scripts may use
-`api.change_level(id)` only for a destination in this list; `api.reset()` uses the
-existing reset-to-start action. First navigation request per frame wins. Reset
-cancels pending navigation. A transition loads only its destination, at its authored
-spawn, with fresh VMs, world actions and player state; campaign progress persistence
-is not implemented. See [project and package contracts](ARCHITECTURE.md#data-that-crosses-the-boundaries).
+**Package version** starts at `1.0.0` and uses `major.minor.patch`. Increase
+it when distributing changed content. The compiler stamps the target Places
+version separately. Project metadata, menu images and membership publish
+with pending edits in the same save operation. In an opened package they
+remain in the working project until you update the archive.
+
+**Level menu image** offers **Choose PNG**, **Paste path**, preview and
+**Remove**. Use a static 16:9 RGB or RGBA 8-bit PNG up to 1280×720 and 4 MiB.
+The project stores the original bytes at `thumbnails/<sha256>.png`.
+Only the entry level can inherit a package image. Removing its image also
+clears that fallback while keeping shared PNGs intact. Check the chosen
+level's **Explore** card after importing an export. See the
+[image and packaging checks](INSTALLATION.md#0150-hosted-packaging).
+World textures, models and sounds come from the installed catalog.
+
+### Linking levels
+
+**Allowed transitions** takes comma-separated destination IDs from this
+project. Adding a **Change project level** action declares its destination.
+The transition list uses the level's ordinary history. Scripts can call
+`api.change_level(id)` for a declared destination. The first navigation
+request in a frame wins and `api.reset()` cancels pending travel. A basic
+transition starts the destination at its authored spawn with fresh world
+and script state. Use [linked exits](#logic-and-linked-exits) to choose an
+arrival and carry specific flags.
+
+### Exporting, updating and recovering
+
+**Export complete project** saves the project, builds every member and
+includes the editable manifest, levels, scripts, mode copies and thumbnails
+in one `.placesmap`. Choose a path in an existing writable folder. A linked
+map needs its siblings, so use the complete export to test travel in Places.
+**Build Map** produces a single playable member without the editable source
+set. Use its original project or JSON to continue authoring.
+
+The [publication guard](MAP_COMPILER.md#publication-and-cancellation) checks
+an existing destination's identity. A single build requires matching map and
+package IDs. A complete export can replace only a complete archive of the
+same project. The destination must remain unchanged during compilation.
+Choose a fresh name to keep another output. After a refusal, reopen the
+export field to correct the path.
+
+- **Open Map → JSON map or .placesmap** opens an editable complete package in
+  a temporary project. Opening alone leaves the original unchanged. **Save
+  Map** or **Update** rebuilds every member and requests replacement at the
+  original path. The guard checks the last opened or successfully updated
+  package index. If another writer changed the package, resolve the conflict
+  before trying again. After a cancelled or failed update, keep the working
+  project open while deciding what to do with unpublished edits.
+- **Recover editable project** validates a complete package and writes the
+  exact embedded sources to a **new** project folder. Choose this option
+  for a permanent editable copy. It is available from **Project / Recover**
+  in an empty editor and **Project/Export** in an open project. An existing
+  destination is refused. The editor opens the folder after publication.
+- **Explore → Import file** in Places installs playable content. It cannot
+  reconstruct editable sources from an ordinary single-member package.
 
 ## Navigation inspection
 
-Open `Navigation >` for the optional inspection panel. `Bake current source`
-uses the production navigation compiler on the current document snapshot, without
-building lighting or writing a package. Any source change, undo or level change
-hides stale coverage and routes until another explicit bake.
+Open **Tools → Navigation inspection**, then **Prepare navigation**.
+The production navigation compiler checks the current document snapshot in
+the background. **Cancel navigation** requests a stop. Neither operation
+saves a source, changes lighting or writes a package. A source change, Undo
+or level switch hides stale coverage and routes. Prepare again when the
+panel reports **STALE**.
 
-Cycle through baked bodies or authored actors; the panel shows radius, height,
-step limit and door capability. Coverage colors connected regions and marks
+Cycle through prepared bodies or authored actors. The panel shows radius,
+height, step limit and door capability. Coverage colors connected regions and marks
 clearance/door refusals red. Use the height slice to inspect overlapping floors,
 or show all floors. The displayed cell count makes the 12,000-cell overlay cap
-visible. The underlying query still uses the complete baked graph.
+visible. The underlying query still uses the complete navigation graph.
 
-`Start at agent` uses the selected actor or spawn point's authored position.
-For a class-only entry, `Pick start` and `Pick goal` select floor cells
-in the viewport. Green/pink endpoint markers and the route remain in the scene.
+**Start at agent** uses the selected actor or spawn point's authored position.
+Use **Pick start** and **Pick goal** to select floor cells in the viewport.
+Press Esc to cancel a pending pick. **Clear route** removes the route and
+its markers. Choose **Build** in the panel to return to the build tools.
 Feedback distinguishes invalid endpoints, disconnected/unreachable routes,
-complete routes and budget-limited partial routes; it also reports expansions.
+complete routes and budget-limited partial routes. It also reports expansions.
 The inspection uses authored door state. Moving props and actor avoidance must
 be verified in Play, where current physics and actor bodies are available.
 
-### Readable native editor UI (0.12.0)
+## Object settings and capabilities
 
-The scene's **Find** control filters object names/identities. Empty text restores
-the full list. **Pose** stages a complete transform: edit several fields, Preview,
-then Apply once. Preview does not mutate the document; Cancel restores the scene.
-A refused Add clears selection so later transforms cannot edit an old object.
-Prop Y is an offset above the first local floor; it does not imply upper-storey
-ownership. Room cuts still remove both floor and ceiling.
+Use **Tools → Find scene object** to search by name or identity. Clear the
+query to restore the full list. Select an object, then open **Object settings**
+or the relevant inspector action. **Capabilities** groups identity, interaction,
+typed state, events, light circuits, physics, AI, beam response and attached
+audio according to the selected owner. **Manage components** adds or removes
+supported components. An installed choice picker shows valid assets or clips
+for the current model. Use its filter to narrow a long list.
 
-**Configure → Capabilities** groups identity/interaction, typed state, events,
-light circuits, physics details, AI/beam response and attached audio. Forms show
-six rows with pagination. Events select the exact binding before editing its
-conditions/actions or linking Luau; adding an exit event preserves the enter
-event. Trigger identity and held policy are independent, and receipt can use
-overlap, centre, or settled centre. Existing source extensions survive edits.
-Instance/state renaming updates structured references and refuses maps with
-Luau modules, whose dynamically constructed references cannot be safely guessed.
+Instance and state renames update structured references. A map with Luau
+modules can require a manual review of scripted names before the editor
+can accept a rename. **Tools → Events and actions** edits a specific owner
+and binding. Select a condition, action, sequence or step before editing,
+moving, copying or removing it. Review the order before applying. An exit
+binding is separate from an enter binding. For triggers, choose the allowed
+actor or item, held policy when applicable and the receipt rule for physical
+items. Receipt can use overlap, centre or settled centre.
 
-Physics details expose the reset group and independent standable dimensions.
-**Use fitted catalog shape** installs an existing bounded fixed profile;
-arbitrary hull/compound construction remains source tooling. The sound chooser's
-**Listen** control plays one preloaded cue quietly for at most three seconds.
-**Project → Map settings** exposes spawn, default materials, global presentation,
-and fog. Existing `requires_full_lighting`, `hold_in_static` and
-`static_switch` fields survive source round trips. Live circuits work on
-all four lighting tiers.
+**Project/Export → Map settings** includes presentation, fog, **Start pose**
+and **Finishes**. Set default floor, wall and ceiling materials and shine for
+surfaces that inherit them. A surface override stays independent until reset.
+**Map crosshair** is an undoable map default. In Places, `/crosshair help`
+explains player overrides.
 
-The editor requests the native high-density drawable and uses an independent,
-committed antialiased Roboto Mono atlas. Text/buttons scale uniformly with the
-window; world texture quality does not affect UI text. The retained slate/mint
-workspace groups project/distribution controls in Project, scene creation and
-transforms in the left column, and build/view controls across the toolbar.
-A mint outline identifies keyboard focus; numeric and script entry retain their
-normal editing keys. Project → Map crosshair toggles the selected map's default
-through normal undo/save history. Game `/crosshair help` documents overrides.
+### Physics and placement
 
-Project → Level menu image offers Choose PNG, Paste path, preview and Remove.
-Use a 16:9 RGB/RGBA8 PNG up to 1280×720 and 4 MiB. The validated file is copied
-under a content hash into `thumbnails/` and embedded unchanged in project export.
-Per-map images appear before names in Explore maps. Only the entry map inherits
-a package thumbnail; other maps use their own image or the neutral P fallback.
-Removing an entry image also clears that package fallback, while leaving shared
-PNG files intact. Browsing decodes only bounded visible images, not level worlds.
+Select an editable prop and open **Physics & placement**. Choose **Body**
+for scenery, fixed, dynamic or kinematic behavior. Use **Contacts** for
+contact dimensions and related settings. **Shape** supports fitted profiles
+and explicit boxes, spheres, cylinders, convex hulls and compounds.
+**Compound parts** edits individual primitives, while a hull needs at least
+four non-coplanar points. If fitting needs a resident model, make the prop
+visible, let the scene finish loading and reopen the sheet.
+
+Inspect **Water**, **Model**, **Materials**, **Lights** and **Light details**
+for the selected placement. **Mechanism** appears for supported models.
+The sheet explains conflicts when a controller already owns motion or when
+an attachment requires a fixed body. Use **Check draft**, then **Apply
+changes** to commit the validated settings. **Cancel** discards the draft.
+The simpler **Use fitted catalog fixed shape** action uses the installed
+profile where available.
 
 Entity Configure includes **Shadow only**, independent of **Solid** and AI.
 It retains the posed model solely for real handheld-flashlight shadow casting;
-Play hides the colour/reflection/emission mesh. Inspect preview keeps the authoring mesh selectable; Environment preview applies
-the runtime policy. Spawn-point Configure applies the flag to its shared template.
+Play hides the colour/reflection/emission mesh. **Neutral inspection** keeps
+the authoring mesh selectable. **Authored lighting** applies the runtime
+policy. A spawn point applies the flag to its shared template.
 Undo/save/reopen retain it. Use a supported animated model; unsupported or
 character-budget-exceeded placements fail closed with a diagnostic. See the
 [map and package contract](ARCHITECTURE.md#data-that-crosses-the-boundaries).
 
 
-## Relay Annex authoring tools
+## Structure and environment tools
 
-`Geometry > Space and environment` groups complete-record forms for ramps,
-stairs, guardrails, water, sky, snow/weather, directional sources, the selected
-room ceiling, selected-floor overrides, explicit GLOBAL patches/regions and legacy actor routes. Select a room
-before changing its ceiling or making an owned floor section. The form's record
-number addresses its collection; previous/next and New choose records. Blank
-optional scalar fields keep engine defaults. Vector components require numbers.
-Preview validates the complete candidate; Apply enters one undo step. Escape or
-Cancel restores the scene. Unchanged and unknown source fields remain intact.
+**Tools → Environment / space** groups room, structure, effects and behavior
+forms. You can also search Tools for a specific task. Select a room before
+changing its ceiling or making an owned floor section. Use the record arrows
+to edit another record or **New** to start one. Field pages stay within a
+record. Optional values can inherit defaults. Use **Reset** where offered.
+Vector components require numbers. **Preview** validates the candidate,
+**Apply** enters one Undo step and **Cancel** restores the scene. Unchanged
+and unknown source fields remain intact.
 
-Add Ramp opens a creation draft before validating the default pose. Enter its
-complete destination and dimensions, then Preview/Apply. A bad default target
-therefore cannot strand the author without transform controls. Staircases use the
-longer footprint axis as the run; landings remain ordinary room sections. Rails
-have explicit world base Y and optional rise, or follow the floor when omitted.
+Start a ramp with **Add Ramp**, then enter its destination and dimensions.
+Staircases use the longer footprint axis as the run. Landings are ordinary
+room sections. Rails have an explicit world base Y and optional rise, or
+follow the floor when omitted. For stairs, ramps and ladders, inspect the
+preview guides, entry and exit heights, landing contact and sampled clearance.
+A missing landing may be intentional while the next floor is being built.
+Check both ends again after adding it. Resolve a blocked centre line or low
+headroom before relying on the route. Walk it in **Test Map**.
 
 A selected-floor override splits only that room into owned rectangular sections,
 keeps its ceiling plane and adds short boundary faces for an elevation change.
 Other storeys retain their materials/elevations. Existing overlapping global
 regions/patches, slopes and ambiguous same-plane carriers are refused explicitly;
 use the GLOBAL forms to remove/rework those records first. Their warning explicitly
-identifies the effect on every overlapping storey. This uses ordinary level geometry
-and does not
-change legacy global patch/region semantics. Water preview includes X/Z elevation
+identifies the effect on every overlapping storey. Water preview includes X/Z elevation
 slices with real room/ramp/stair samples and the selected water depth band.
 
 ### Room and water audio
@@ -1141,11 +1302,11 @@ recordings. Reopen the level or use **Test Map** to check the choices.
 These [installed selections](MAP_COMPILER.md#installed-audio) are separate
 from the sound emitter list and need no play-on-load or trigger action.
 
-### Route and logic forms
+### Routes and item contacts
 
-Legacy route forms preserve ordered existing steps and offer Move, Wait and Pose
-steps. Field labels identify step numbers; pages keep the sheet compact. The
-validated path preview is sampled for display; admission retains the finer
+Route forms preserve ordered existing steps and offer Move, Wait and Pose
+steps. Field labels identify step numbers. The editor displays a sampled
+path preview. Validation retains the finer
 collision/support check. Walking support follows the actor's current storey and
 cannot silently fall to another floor. Navigation AI remains its separate system.
 
@@ -1157,62 +1318,25 @@ bands. Green means eligible occupancy under the real receipt/filter policy;
 script conditions and completion remain separate. Ordinary gameplay warns after
 a blocked release or sustained held-motion refusal. The overlay is opt-in.
 
-Project/Export > Selected map title stores bounded `display_name` metadata. Inactive
-menu rows read that metadata without loading inactive world semantics. Empty
-titles retain stable-ID fallback. Guidance wraps authored paragraphs and splits
-long words; Page Up/Page Down browse six-line pages; Enter/Escape retain dismissal.
+## Basic and Advanced authoring
 
-Project/Export > Explore menu switches between **All maps** and **Entry only**. The
-project-level setting saves scene edits first and publishes metadata atomically.
-Entry only opens the declared entry map from Explore while retaining every
-internal destination for transitions, direct diagnostic selection and import
-conflict checks. Map settings, Allowed transitions, Map crosshair and Explore menu
-have separate controls; the selected-level image remains in its dedicated sheet.
+The editor starts in **Basic**. The mode button or Cmd/Ctrl Shift M switches
+to Advanced and back. Both modes share the document, selection, source
+buffers and Undo history. Mode changes add no edits. **Basic** puts common
+construction and finish choices beside the scene. **Advanced** exposes
+additional pose fields and specialized controls. Use **Tools** in either
+mode to find a task by title or command name. Cmd/Ctrl A clears the search.
+Page Up and Page Down browse matches. Disabled commands explain what to
+select or finish first.
 
-For explicit CPU latency checks, run `places-editor --debug profile PATH_TO_ISOLATED_PROJECT`.
-It reports document operations and performs reversible in-memory transform/history
-work. Native `--verify-script` recipes retain per-action handler and idle-wait
-milliseconds in `timings.jsonl`. These commands measure editor work.
-`places-editor --debug responsiveness PATH_TO_ISOLATED_PROJECT` additionally measures
-cold/warm picker and thumbnail operations, safety scans, Inspect/Environment CPU
-preparation and exact transform/history restoration against the real project.
-It checks picker results against the uncached filter across themes, types and
-queries. It opens no window, saves no source and writes no package. Preview
-CPU time does not include GPU upload or input-to-present latency.
+Select a scene row to reach a floor or object hidden by another storey.
+Labels such as Room1 identify footprints. A floor is a vertical storey.
+Display labels leave stable object and level references intact. Choose
+**Exact transform** to enter several related changes, then preview and
+apply them together. A wall's **Endpoints / angle** control edits its run.
+**Cancel** restores the previous view.
 
-For native performance evidence, `places-editor PROJECT --performance-test`
-requests Immediate presentation and removes the normal 16 ms loop delay. It
-refuses a surface that cannot select Immediate; it does not alter saved player
-settings or ordinary editor pacing. Set `PLACES_LOAD_TRACE` to a fresh JSONL
-path for frame/pump intervals, successful presentation flags, actual mode,
-physical drawable, focus and the SDL-reported display refresh rate. The same
-opt-in logs split device/driver bootstrap and pipeline creation from project
-preparation. Run outside compilation/capture work. Inspect steady successful
-frames and verify display pacing before drawing FPS conclusions;
-request-to-ready and action-handler milliseconds are latency measurements.
-
-### Selection, structure and build review
-
-Model/entity, fixture and material pickers show committed previews in a grid.
-Type to search, Backspace or Cmd/Ctrl A to clear, cycle the theme button,
-scroll or use Left/Right to page, and use Tab/Enter to select a tile and then
-activate a separate asset action. Missing artwork is
-labelled and does not disable a valid asset. Only visible artwork is decoded,
-one tile per frame; at most 24 tiles are retained. Model previews use the shipped
-GLB's bind pose, actual textures and tint; they do not continuously animate or
-render the entire catalog.
-
-**Project/Export → Check saved levels** runs the installed compiler in a
-background worker. Verified packages can be reused. Rebuild a stale member
-from its saved source. An integrity failure or missing output stays visible
-with its cause. Both the project export
-and individual outputs are considered, so an old individual file cannot hide a
-valid project member. The panel pages through all levels and gives a cause per row. Select an individual row
-to build that level. Verification output is bounded, each check has a 60-second
-deadline, and cancel/close terminates and reaps the active verifier with an
-eight-second maximum shutdown grace. Cancellation retains the last published
-package. Entry-byte breakdowns are after ZIP decoding and before internal codecs; installed cache
-and runtime RAM are separate and are not inferred from package size.
+### Move or resize a room
 
 Drag the selected prop, light or isolated room's colored viewport axis. Toolbar
 snapping applies, Escape/focus loss cancels, release commits one undo step, and
@@ -1224,39 +1348,21 @@ boundaries and coordinate-bearing global terrain/scripts
 receive a refusal requiring explicit numeric/group review. It does not guess
 which neighboring authored room should move.
 
-For stairs and floor clearance, see the structural backing section of the map
-authoring guide. Connect two floors previews the shaft cut and landings before
-applying ordinary editable records. Cancel leaves source unchanged.
+To resize from the room's minimum corner, set **Width** or **Depth** in the
+inspector or exact transform. Width moves the east edge and depth moves the
+south edge. To move a different edge, drag its gold handle or choose **Room
+shape** and enter the West, East, North or South displacement in metres.
+The opposite edge stays fixed. Release commits one Undo step. Escape or loss
+of focus cancels the drag.
 
-
-## Simple and Advanced authoring
-
-The editor starts in **Simple**. `Mode` switches instantly to the existing
-Advanced inspector and back; both operate on the same document, selection,
-source buffers and undo history. Mode switching never converts level data.
-Horizontal footprints are labelled Room1, Room2, etc.; Floor denotes a
-vertical storey. Physical walking areas use Surface in controls and prompts. Display labels do not rename stable object or level references.
-
-`New Room` opens a six-field form for position, size, floor height and ceiling
-height. Its default footprint starts east of the selected room on the same
-storey. Preview does not modify the document. Apply creates one history step;
-Cancel restores the source view. A room supplies floor and ceiling; walls,
-openings, doors and stairs are explicit geometry choices. `Move / exact size`,
-`Choose model`, `Rooms / stairs` and `Events / scripts` expose focused workflows.
-The existing actual-asset thumbnail browser, themes and numerical controls
-remain available in both modes.
-
-Select a room and drag a yellow edge handle to move that edge while keeping the
-opposite edge fixed. The toolbar controls snapping; live dimensions show metres.
-Release commits one undo step; Escape or loss of window focus cancels. Shape also
-provides West/East/North/South numerical displacement fields. Connected outer
-edges can expand; moving a shared boundary or overlapping another room is refused.
+Room height and ceiling edits preserve independent wall heights and adjust
+supported full-height perimeter walls to the room's ceiling profile.
 Perimeter wall slabs and their doors, wall fixtures and surface decals move in
-one transaction. Side-wall openings keep their world positions. Unsupported
-shrinks, cut openings, spanning walls and uncertain elevated fixed-prop attachments
-are refused for explicit review. Ordinary content remains in world coordinates;
-this is not a freeform wall topology solver. Axis handles provide translation
-alongside precise controls for other supported scene objects.
+one transaction. Side-wall openings keep their world positions. A resize
+leaves ordinary contents in place. Move objects that would lose support,
+split a spanning wall or resize an outside edge if a shared boundary prevents
+the requested edit. Use **Connect floors with stairs** to preview a shaft
+cut and landings before applying them.
 
 ## Event templates and behavior blocks
 
@@ -1305,19 +1411,14 @@ Run the behavior in **Test Map** or **Play Here**, then press **Esc**.
 last result when you stopped. Run another test to refresh the snapshot.
 
 Visual ownership metadata is stored beside the NPC as `editor_behavior` and
-preserves the ordinary serialized AI component and Luau contracts. This phase
-adds no package or source-format compatibility layer. Prepared data contracts
-remain unchanged. The broad compiler source fingerprint includes renderer/debug
-files, so this phase changes the compiler freshness stamp even though it does
-not require a package-format migration.
+preserves the ordinary serialized AI component and Luau contracts.
 
 ## Light flicker
 
-In either mode, select a ceiling or wall fixture and choose **Light flicker**
-(also available in **Configure**). The effect button switches between two
-independent forms; Apply changes only the displayed effect. Closing keeps pending
-fields. Reload explicitly discards them. Applied changes use ordinary undo/redo,
-Save, project export/import and Build Map.
+In either mode, select a ceiling or wall fixture and choose **Flicker / glow**.
+Use **Apply fixture / circuit settings** to keep the lighting controller
+or **Reload / discard pending fields** to discard its pending edits before
+opening **Asset glow / Pulse**. Both tools use ordinary Undo, Redo and Save.
 
 **Actual illumination** controls the selected fixture, or every fixture already
 assigned to its shared circuit. Set a circuit in **Configure > Components > Light
@@ -1333,13 +1434,12 @@ controls switch power between those two states. Shadows and the fixture
 face follow the change. Indirect light settles as the renderer updates
 nearby probes. Check the timing in **Test Map**.
 
-**Glow only** animates the face/material emission with frequency, drop depth and
-phase, using the existing `animated_emissions` flicker effect. It does not change
-room illumination. Its asset ID explicitly applies to **all matching fixtures or
-material surfaces in the level**, including other instances of the selected
-fixture. Depth 0.6 can lower the face glow to 40% of its authored value. Off removes
-that asset's animation entry. Applying Flicker replaces an existing Pulse entry
-for that same asset; other assets and actual-illumination controllers are retained.
+**Asset glow / Pulse** opens the same record as **Tools → Animated emission**.
+It changes visible emission across **all matching fixtures or material
+surfaces in the level**. Choose an installed light or material, review the
+effect, frequency, depth and phase, then preview and apply. For flicker,
+depth 0.6 can lower the glow to 40% of its authored value. Removing that
+record leaves the fixture's illumination controller alone.
 
 **Actual illumination** creates a linked Luau module that controls the
 game's lights through `api.light`. **Edit generated Luau / handlers** opens
@@ -1366,9 +1466,9 @@ changing Casts light; then reapply with the new arrangement. Editor metadata
 instance IDs or changing the package format. Blank/custom scripts remain available.
 
 
-## Pillars and automatic trim (0.13.1)
+## Pillars and automatic trim
 
-Open **Customize > Geometry / stairs** and choose **Rectangular
+Open **Tools → Geometry / stairs** and choose **Rectangular
 pillar** or **Circular pillar**. The first sheet edits useful dimensions and
 position. Rectangles use a minimum X/Z corner; circles use their centre and one
 radius. Blank base Y follows the floor and blank height follows the ceiling.
@@ -1415,28 +1515,21 @@ The existing Frame command uses bounding-box distance and can place its camera
 outside a nearby outer wall. Zoom/orbit inside before judging a close contact;
 that general camera behavior is outside this trim phase.
 
-The small native validation source is
-[`editor_trim_contacts.json`](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/tests/fixtures/levels/editor_trim_contacts.json).
-It includes bare and trimmed wall-floor contacts, both pillar shapes, all four
-band choices, a straight wall entering a circular pillar, and an angled arc
-junction. Production maps are not inputs to ordinary tests.
-
 ## Review a wall-alignment plan
 
-Run the read-only native planner against the saved level:
+The native planner can review a saved level without editing it.
 
 ```sh
 places --repair-geometry --level path/to/level.json --plan plan.json
-python3 src/map_compiler/geometry_check/repair_alignment.py --plan plan.json --check
 ```
 
 Review the proposed wall, baseboard and floor edits. Apply them manually in the
-native editor, validate and save there, then run the planner again. Neither
-command applies edits to a level source.
+native editor, validate and save there, then run the planner again.
 
-## Construction generators (0.13.1)
+## Construction generators
 
-**Customize > Geometry / stairs** opens the same geometry menu in both modes. Select a carrier wall for **Wall recess / niche** or
+**Tools → Geometry / stairs** opens the same geometry menu in both modes.
+Select a carrier wall for **Wall recess / niche** or
 **Door/window surround**. Recess width/height describe the aperture; a fitted
 5 mm liner on each side carries the side material. Depth cuts from the chosen
 north/west or south/east face and must retain at least 5 cm of solid wall.
@@ -1451,6 +1544,14 @@ is omitted at a floor-level doorway. Delete in the surround form removes its
 surround, preserving the aperture. Frame and trim must fit the carrier edges.
 Use the record arrows to choose an opening. The niche form's later page has
 back/side materials and optional frame controls.
+
+Select a straight wall, then use **Tools → Opening shape and dimensions**
+to edit a cut. Choose **Window / bare opening** or **Window / glass** for
+a window. Select the intended record before changing the installed glass,
+pane shine, frosting or collision. **Remove pane** previews a bare opening.
+Applying it clears glass, frosting, shine and the pane's blocker together
+while keeping the aperture, sill and surround. Use the opening record's
+delete action only when you intend to remove the cut.
 
 When changing a wall, opening or room, keep the whole rectangular cut
 inside the wall and under the roof across its width. The same fit check
@@ -1490,7 +1591,7 @@ mouths, and the room supplies the floor. Both start 2.40 m wide with a 2.35 m
 crown. Select the carrier room and use **Edit passages** to adjust the
 endpoints, width, height, shell and material.
 
-To build by measurement, open **Customize > Geometry / stairs > Edit
+To build by measurement, open **Tools → Geometry / stairs → Edit
 passages** on the carrier room. Choose **New** for another passage.
 Enter the two mouth centres relative to the room, then cycle **Passage
 shape** on the second page. **Rectangle** uses the crouch limits above.
@@ -1514,13 +1615,13 @@ generator repair. Existing angled geometry is preserved.
 
 ## Light circuits and preview
 
-Choose **Lighting → Circuits / preview**. The checked fixture list
-supports one or several lights; **Paint** lets viewport clicks add/remove fixtures,
-then **Circuits / preview** returns to the assignment sheet. Opening a linked fixture
-or its switch selects that circuit's members. Choose a fixed prop in the right
-column, or **New switch** to add the existing wall-switch asset at the view centre.
-**Assign switch** links the checked fixtures in one undo step. Move the switch
-to its desired mount afterward. No source IDs or script authoring are required.
+Choose **Lighting → Circuits / preview**. Check one or more fixtures or
+choose **Paint** and click fixtures in the scene to toggle membership.
+Return to the assignment sheet to review the list. Opening a linked fixture
+or its switch selects that circuit's members. Choose a fixed prop in the
+right column or **New switch** to mount a switch on a wall. **Assign switch**
+links the checked fixtures in one Undo step. Esc cancels a pending paint
+selection without changing the saved assignment.
 
 Assignment makes the fixtures switchable. A fixture with multiple apertures
 still has one controller. Power affects the light reaching the room and the
@@ -1539,24 +1640,25 @@ through later flicker requests; switching on resumes the current requested patte
 The flicker form still owns one generated module per controller. Membership changes
 retarget that generated controller atomically; joining conflicting controllers asks
 the author to disable one. Custom edited/shared modules retain their existing
-ownership refusals. **Preview off/on** changes only the preview. Use
-**Test Map** to exercise the game events.
+ownership refusals. **Preview off** temporarily shows the scene with the
+chosen fixtures off. **Restore and edit circuit** returns to the assignment
+sheet. Esc restores the original lighting and view. Use **Test Map** to
+exercise the game events.
 
 A compatible power, colour or intensity edit can reuse the installed
 geometry. Other edits prepare an updated scene on the preview worker.
 A newer edit, cancellation or undo invalidates older results. Previewing a
 change leaves the saved files and published packages alone.
 
-### Utility props and HVAC (0.13.1)
+### Utility props and HVAC
 
-Props / scene objects > Static prop (catalog) creates a passive prop; Configure
-opens its model picker. The Backrooms utility kit includes six HVAC modules.
-Select one for **Customize > Duct joins**, or Duct in the precision inspector.
+Use **Assets → Props** to place a passive prop. The Backrooms utility kit
+includes six HVAC modules. Select one and open **Tools → Duct joins**.
 Choose a source end and direction or target, preview the framed result, then
 Apply one reversible pose. Green A/pink B guides mark outward end normals.
 Joins require matching scale and preserve rectangular aperture orientation.
-Use Pose for free pitch/roll and height; these small ducts are decorative,
-separate from crouch tunnels.
+Use **Exact transform** for pitch, roll and height. These small ducts are
+decorative and separate from crouch tunnels.
 
 Five operational fluorescent variants appear in Add Light and use the existing
 Mount and Circuits workflow. Passive prop versions and static utility
@@ -1564,9 +1666,9 @@ doors are labeled explicitly. The editor viewport is silent; Play owns local
 HVAC playback. See the [kit guide](../assets/references/backrooms/phase6/INTEGRATION.md)
 and its non-release showcase for placement, collision and source conventions.
 
-### Reuse tools: room prefabs, room styles and prop variation (0.13.1)
+## Room prefabs, styles and prop variation
 
-**Reuse tools** is visible over the viewport in Simple and Advanced modes. Select
+Open **Tools → Surface grime / reuse** in either workspace. Select
 one room before opening it for capture or styles; select a room or one fixed prop
 for variation. The sheet names its scope. Every operation first shows a private
 preview; Apply enters one ordinary undo step. Esc/Cancel discards it. Show all
@@ -1581,11 +1683,12 @@ room only on commit. Sources are map-local editable JSON, retained by ordinary
 save/reopen and project source export/recovery. No extra source file can go missing
 because a working directory changed.
 
-Capture includes the room and local tunnels, contained walls with openings,
-recesses, surrounds and trim, rectangular/circular pillars, fixed furnishings,
+Capture includes the room and local tunnels, contained straight and diagonal
+walls, openings, recesses, surrounds and trim, rectangular/circular pillars, fixed furnishings,
 interactive doors and ceiling/wall fixtures. It retains real catalog assets and
 self-contained native circuits; each stamp receives its own entity and circuit
-identities. Unsupported global geometry/gameplay content, partial carriers,
+identities. A diagonal wall must fit inside the captured room. Unsupported
+global geometry or gameplay content, partial carriers,
 ambiguous overlapping rooms, moving/fitted/scripted props, script bindings and
 flicker-owned fixtures receive a specific refusal. This bounded tool translates
 X/Z, preserves elevation and does not generate a layout. Sources have at most
@@ -1639,7 +1742,7 @@ update. Surface and furnishing overrides retain their ordinary three-way merge.
 This explicit refusal prevents updating children against the source's old carrier
 frame after an instance room was independently reshaped.
 
-## Contextual surface details (issue #33, 0.13.1)
+## Contextual surface details
 
 Select a room floor, rectangular wall, interactive door or vent object, then open
 **Reuse tools > Surface details**. Choose Contextual/all, Floor-edge grime,
@@ -1698,11 +1801,19 @@ The controls remain modular within Reuse. Normal tests require no full-map build
 
 ## Gameplay checkpoints
 
-Each level defaults to Gameplay saves: Off in Project. Add to scene > Checkpoint
-volume creates a named amber trigger; ordinary selection/transform, Events/actions,
-undo/save/reopen apply. Persistent checkpoint playback requires a final exported project in the player. See [the supported persistence contract](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/CHECKPOINTS.md).
+Turn on **Gameplay saves** for the selected level in **Project/Export**.
+**Tools → Props / sounds / signs → Checkpoint volume** adds a named amber
+trigger. Use its transform and event controls as for any other trigger.
+Check persistent saves and Continue in the player with an exported project.
 
 ## Spawn and test here
+
+To change where players start, choose **Tools → Player start** or **Map
+settings → Start pose**. Enter the coordinates and facing, or choose
+**Pick floor in scene** and click a supported floor. **Face camera
+direction** sets the heading. The editor checks standing clearance and
+support on the chosen storey. These changes use Undo and Save. **Test Map**
+lets you verify the start before building.
 
 The **Play Here** button beside Test Map is available in both control modes.
 Choose **From camera** (Cmd/Ctrl Shift P) to retain the editor camera's actual
@@ -1715,24 +1826,27 @@ picks; points in voids or without standing clearance report a reason.
 The temporary pose lasts for one [Quick Test](#quick-test). Press **Esc**
 to return to your edits. **Test Map** still starts at the authored spawn.
 
+## Elevators
+
 The **Build > Elevator** placement tool fits a doorway to the actual wall face
 and automatically chooses its facing direction. The preview and click share
 that fitted pose, including off-grid wall positions. It creates/fits the host
 opening in the same undoable edit and refuses insufficient room gaps, occupied
 openings, thick host walls and cabin/ceiling intersections with an explanation.
 
-The keyboard-accessible **Tools > Geometry / stairs > Space / environment >
-Elevator: enter coordinates** creates a first cabin through the existing numeric
-form. Enter its ID, door-centre X/Z and yaw; **Destinations >** edits each landing's
-world Y, label and optional project-level/arrival reference. The initial two-stop
-vertical default is unchanged: for a single cabin, visit destination 2 and remove
-it before Preview. The initial local landing must remain. Numeric entry uses the
-exact authored pose and needs a clear shaft and matching hall opening; it does
-not perform pointer host fitting. **Build > Elevator** retains that fitting tool.
-Preview/Apply/Undo operate on complete `elevators[]` records;
-`<`/`>` select existing records. The second page edits the stop list. Embedded
-testing supports local rides, doors and positional cues. To check cross-level
-destinations, **Export complete project** and import it in the player. See [Elevators](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/ELEVATORS.md).
+To link two placed cabins, select the first, choose **Link** and click the
+second. **Esc** cancels a pending link. Use **Tools → Elevator links** to
+edit a cabin by ID, door-centre X/Z, yaw, initial stop and speed (0.25 to
+4 m/s). **Destinations** edits each landing's world Y, label and optional
+project level and arrival lift. Create that arrival lift first. A new numeric
+record starts with two stops. Remove the second if you only need the
+initial local landing. Keep that first landing.
+
+Numeric entry needs a clear shaft and matching hall opening at the exact
+authored pose. Use **Build → Elevator** for automatic fitting. Preview and
+apply the complete record as one edit. Test local rides, doors and positional
+cues in **Test Map**. Use a complete project export in the player for
+cross-level destinations.
 
 
 ### Elevators embedded in pillars
@@ -1744,21 +1858,20 @@ a smaller pillar or a gap that intrudes into an adjacent room is refused with
 **Not enough space**. Circular hosts receive a flat fitted entrance and a curved
 shell. The edit saves ordinary architectural pieces and the elevator together;
 one Undo restores the original solid host. Existing links and other rooms are
-preserved. See [dimensions and clearance](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/ELEVATORS.md#space-and-artwork).
+preserved.
 
 ## Advanced live cinematics
 
-**Advanced / All tools > Cinematics** edits ordered camera and existing Script
-rows on ordinary sequences, using a normal player Trigger or selected interactable
-prop as controller. Prop interaction retries after close and spends Once only on
-success. Preview validates without mutation; Cancel discards the draft. Capture
-start/end views, choose a completion destination and Apply as one undoable edit.
+**Tools → Cinematics** edits ordered Move, Follow, Orbit, Wait and Script
+steps on a sequence. Use a player trigger or an interactable prop as the
+controller. Set the motion target separately from the look-at target for a
+tracking shot. A prop interaction spends Once only on success. Capture start
+and end views for a Move, choose a completion destination, preview, then
+apply as one undoable edit.
 Use **Test Map** for camera and NPC behavior. To check a level change, use
 **Export complete project** and import it in the player.
-See [Live in-engine cinematics](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/CINEMATICS.md) for camera fields, busy/once policy,
-interruption behavior and the source contract.
 
-### Single and paired hollow-metal exit doors
+## Single and paired hollow-metal exit doors
 
 In the Doors browser, choose **Hollow-metal exit door** or **Hollow-metal exit
 door pair** and select **Place**. This creates a complete compound prop at the
@@ -1766,10 +1879,9 @@ view target. You can also choose either model in Props and use **Place**.
 Select its prop entry for position/yaw/uniform scale, fit the specified actual
 wall opening and use Test. Existing slab style choices remain unchanged.
 Active-mechanism model replacement is refused to preserve authored wiring.
-See [exact placement, behavior and source contract](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/EXIT_DOORS.md).
 
 
-### Numeric walls and native creature drafts
+## Numeric walls and native creature drafts
 
 **Tools > Geometry / stairs > Wall: enter coordinates** provides minimum-corner
 X/Z, X/Z extents, world base Y, optional height and wall material. Preview,
@@ -1799,9 +1911,9 @@ posed-clearance rules remain authoritative. All list limits and native ownership
 checks use the existing engine admission path. No hearing or speed controls are
 introduced.
 
-### Numeric stair shafts and fixtures
+## Numeric stair shafts and fixtures
 
-Tools > Geometry / stairs > Space / environment > Stair shaft / numeric cut
+**Tools → Shaft**
 accepts one-based lower/upper Room numbers and a world-space rectangular footprint.
 Preview cuts both selected floor/ceiling planes, preserving their other sections,
 and adds one tall lower-floor carrier with the upper ceiling. Apply is one undo
@@ -1821,11 +1933,11 @@ clearance in the actual authored map.
 Tools > Props / sounds / signs > Light: enter coordinates creates a fixture
 through the normal Preview/Apply form. X/Z and explicit world ceiling Y select
 an exact storey; blank Y follows the first containing room's ceiling. Fixture
-uses its catalog ID. Blank Power/Range retain legacy defaults. Page exposes yaw
-and alignment. Space / environment > Light / numeric placement edits existing
-records using < / > or creates another with New. Pointer placement is retained.
+uses its catalog ID. Blank Power and Range use defaults. Page exposes yaw
+and alignment. **Tools → Fixture details / light settings** edits existing
+records using the record arrows or creates another with **New**.
 
-### Player health rules
+## Player health rules
 
 Health is opt-in and disabled by default, including in existing maps. Open
 **Project/Export > Game Modes > Health, recovery and display** and turn on **Enable health for this map**
@@ -1850,8 +1962,8 @@ capability. The action heals instantly only when the map allows health kits.
 Use the event's **Once per reset** option for a one-use station; repeated events
 otherwise remain reusable. This action does not create or remove a pickup mesh.
 
-Health rules are currently selected per map. Reusable Game Modes, rule-set
-import/export and scripted modifiers are not implemented by these controls.
+Health rules apply to the selected map and can be reused through
+[Game Modes](#game-modes).
 
 Player maximum and starting HP are separate whole-number settings in **Project/Export >
 Game Modes > Health, recovery and display**. Select an NPC, open **Capabilities > Entity health**,
@@ -1878,7 +1990,7 @@ the test retires that body, and starting another test creates a fresh session.
 NPC ragdolls and the other final-package-only features listed in the test notice
 still require packaged validation.
 
-### Player tool inventory
+## Player tool inventory
 
 Open **Project/Export > Game Modes > Crowbar**, then enable **Give player crowbar**.
 It is off by default for new and old maps. Set damage in whole HP, reach in
@@ -1895,7 +2007,7 @@ a test discards its temporary inventory/swing state. NPC death reaction policy
 is separate from the HP changes; this step adds no automatic NPC defeat behavior.
 
 
-## Game Modes (0.14.0 foundation)
+## Game Modes
 
 Open **Tools > Project / export > Game Modes**. This section edits the selected
 map, using its normal undo/redo and Save controls. Opening it never turns on
@@ -1932,6 +2044,31 @@ Personal presets live in the Places user-data `game_modes/` folder (up to 128).
 This version has no dedicated mode import/export UI, mode-specific Luau
 rules or arbitrary modifiers. Existing general map scripts remain
 available separately; they are not included in these presets.
+
+### Prop Hunt
+
+Place a few stationary props. Open Commands, search for **Prop Hunt** and
+choose **Enable Prop Hunt**. Set the head start to 5–300 seconds and the
+hunt to 10–1,800 seconds. The defaults are 30 and 180 seconds.
+
+1. Under **Disguises**, search the models already placed on this map.
+   Choose up to 64 installed models. **Details** explains rejected
+   placements. Fixed structures, moving objects, active mechanisms and
+   animated meshes cannot serve as disguises.
+2. Under **Team starts**, add a Hunter and a Prop. Use **Pick floor** or
+   enter X and Z. Set the facing, inspect the footprint and choose
+   **Apply start**. A second pair allows up to four players. Give each
+   Prop a clear walking route to a copyable object and enough space to
+   assume its full size. Keep a normal player start for **Test Map**.
+3. Use **Check setup** to review blockers. You can save an incomplete
+   draft. Turn off Horde, player health, starter weapons and gameplay
+   saves. Clear encounters and outgoing transitions. **Build Map**
+   [checks the routes and visible models](MAP_COMPILER.md#prop-hunt).
+
+The mode copy stores durations and the allowed catalog IDs. Positions and
+facing belong to each level. Changes use the same history as the scene.
+Test Map lets you walk the room. Open the built map in the game to
+[host a round](GAME.md#prop-hunt).
 
 ### Starter pistol
 

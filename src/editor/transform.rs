@@ -13,8 +13,10 @@ pub(super) struct Draft {
     pub fields: Vec<String>,
     pub active: Option<usize>,
     pub preview: bool,
+    prepared: Option<Box<super::document::PreparedEdit>>,
     pub error: Option<Error>,
-    expected: serde_json::Value,
+    expected: super::document::EditRevision,
+    target: super::document::ObjectHandle,
 }
 
 pub(super) enum Error {
@@ -42,8 +44,12 @@ impl Draft {
                 .collect(),
             active: None,
             preview: false,
+            prepared: None,
             error: None,
-            expected: document.raw().clone(),
+            expected: document.revision(),
+            target: document
+                .handle(id)
+                .ok_or("The selected object no longer exists")?,
         })
     }
 
@@ -90,18 +96,33 @@ impl App {
     pub(super) fn transform_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
             Action::Transform => self.popup = Some(Popup::Transform(Box::new(Draft::new(self)?))),
+            Action::TransformEdit => {
+                if let Some(Popup::Transform(draft)) = &mut self.popup
+                    && let Some(document) = &self.document
+                    && draft.preview
+                {
+                    draft.active = None;
+                    draft.prepared = None;
+                    draft.preview = false;
+                    self.viewport.rebuild(document.level());
+                    self.status = "Editing pose. Changes are pending until Apply.".into();
+                }
+            }
             Action::TransformField(index) => {
                 if let Some(Popup::Transform(draft)) = &mut self.popup {
                     draft.active = Some(index);
                     draft.preview = false;
+                    draft.prepared = None;
                 }
             }
             Action::TransformPreview | Action::TransformApply => {
-                let Some(Popup::Transform(draft)) = &self.popup else {
+                let Some(Popup::Transform(draft)) = &mut self.popup else {
                     return Err("Open the transform sheet first".into());
                 };
                 let document = self.document.as_ref().ok_or("Open a project first")?;
-                if document.raw() != &draft.expected {
+                if document.revision() != draft.expected
+                    || document.handle(draft.id) != Some(draft.target)
+                {
                     return Err("The scene changed; reopen the transform sheet".into());
                 }
                 let pose = match draft.transform() {
@@ -114,14 +135,11 @@ impl App {
                         return Ok(true);
                     }
                 };
-                let validated = document.transform_candidate(draft.id, pose).and_then(
-                    |(candidate, preview)| {
-                        self.check_focused_edit(&candidate)?;
-                        Ok((candidate, preview))
-                    },
-                );
-                let (candidate, preview) = match validated {
-                    Ok(candidate_and_preview) => candidate_and_preview,
+                let candidate = match draft.prepared.take().map_or_else(
+                    || document.prepare_placement(draft.id, pose, Some(&self.catalog)),
+                    |validated| Ok(*validated),
+                ) {
+                    Ok(candidate) => candidate,
                     Err(error) => {
                         crate::engine::logging::warn(&error);
                         self.set_transform_error(Error::Pose(error));
@@ -129,18 +147,18 @@ impl App {
                     }
                 };
                 if action == Action::TransformApply {
-                    let expected = draft.expected.clone();
                     self.document
                         .as_mut()
                         .ok_or("Open a project first")?
-                        .apply_authoring_edit(&expected, candidate)?;
+                        .commit_candidate(candidate)?;
                     self.popup = None;
                     self.changed();
                     self.status = "Complete transform applied as one undo step.".into();
                 } else {
-                    self.viewport.rebuild_draft(&preview);
+                    self.viewport.rebuild_draft(candidate.level());
                     if let Some(Popup::Transform(preview_draft)) = &mut self.popup {
                         preview_draft.preview = true;
+                        preview_draft.prepared = Some(Box::new(candidate));
                         preview_draft.active = None;
                         preview_draft.error = None;
                     }
@@ -155,6 +173,10 @@ impl App {
 
     fn set_transform_error(&mut self, error: Error) {
         if let Some(Popup::Transform(draft)) = &mut self.popup {
+            if let Error::Field(index) = &error {
+                draft.active = Some(*index);
+                self.ui_focus = Some(super::ui::ControlId::popup(Action::TransformField(*index)));
+            }
             draft.error = Some(error);
         }
     }

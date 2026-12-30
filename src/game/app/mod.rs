@@ -16,6 +16,7 @@ mod loading;
 mod local_horde;
 mod local_join;
 mod local_play;
+mod local_prop_hunt;
 mod local_world;
 mod mannequin_bowling;
 mod map_import;
@@ -778,6 +779,7 @@ const DISPLAY_CONFIRM_SECONDS: u32 = 10;
 )]
 struct FrameLoop<'a> {
     editor_launch: Option<Command>,
+    menu_background: Option<game::menu_background::MenuBackground>,
     checkpoints: checkpoints::Session,
     campaign: crate::game::campaign::CampaignSave,
     diagnostic_tick: Instant,
@@ -894,7 +896,7 @@ struct FrameLoop<'a> {
 }
 
 impl FrameLoop<'_> {
-    /// Starts at the static main menu unless a map was explicitly requested.
+    /// Open the menu without preparing a world unless a map was requested.
     fn start(&mut self, editor_error: Option<String>) {
         if let Some(error) = editor_error {
             self.game.set_app_state(AppState::MainMenu);
@@ -910,7 +912,7 @@ impl FrameLoop<'_> {
 
     fn mark_main_menu_ready(&mut self) {
         self.startup = StartupPhase::Ready;
-        self.trace.record("menu_ready", 0, "static menu");
+        self.trace.record("menu_ready", 0, "controls available");
         if let Some(actions) = &self.actions
             && let Err(error) = actions.notify("checkpoint:main_menu")
         {
@@ -919,11 +921,41 @@ impl FrameLoop<'_> {
         }
     }
 
+    fn stop_menu_background(&mut self) {
+        if let Some(mut background) = self.menu_background.take() {
+            background.stop(self.renderer);
+        }
+    }
+
+    fn update_menu_background(&mut self) {
+        let front_end = self.current_level.is_none()
+            && self.load_intent.is_none()
+            && self.startup == StartupPhase::Ready
+            && matches!(
+                self.game.app_state(),
+                AppState::MainMenu
+                    | AppState::LevelSelect
+                    | AppState::LocalGames
+                    | AppState::Settings
+            );
+        if front_end {
+            let animated = self.settings.quality_level() != quality::QualityLevel::Low;
+            self.menu_background.get_or_insert_default().update(
+                self.renderer,
+                animated,
+                Instant::now(),
+            );
+        } else {
+            self.stop_menu_background();
+        }
+    }
+
     /// Runs frames until the game stops.
     fn run(&mut self) {
         while self.game.is_running() {
             self.frame();
         }
+        self.stop_menu_background();
         self.stop_local_host();
         // An active guest quitting the app owes the same Leave as a menu exit.
         // Joins still in progress need cancellation, not a gameplay frame.
@@ -1130,10 +1162,69 @@ impl FrameLoop<'_> {
         self.reconcile_local_chat();
         self.sync_menu_pointer();
         self.sync_mouse_capture();
+        self.update_menu_background();
         if self.game.frame_count() == 1 {
             perf::startup_mark("input responsive");
         }
 
+        if self.prop_hunt_active() {
+            self.update_round_frame();
+        } else {
+            self.update_ordinary_world();
+        }
+        self.publish_frame_camera();
+        self.update_audio_mix();
+        self.update_game_audio();
+        self.write_nav_debug(false);
+        if self.gameplay_active() {
+            self.subtitles.tick(self.game.delta_seconds());
+        }
+        let frame_update_done = Instant::now();
+        self.render_and_present(frame_begin, frame_update_done);
+    }
+
+    /// Round authority advances before input, including while a menu owns
+    /// local focus. No local world script, pickup, clock or cheat can dispatch
+    /// a second action for the same press or alter the host's playing field.
+    fn update_round_frame(&mut self) {
+        self.prop_hunt_tick();
+        if !self.prop_hunt_active() {
+            return;
+        }
+        self.items.input.invalidate();
+        self.items.target = None;
+        self.renderer.set_visual_style(
+            self.effective_presentation().visual_style.shader_value(),
+            self.ready_seconds,
+        );
+        if self.gameplay_active() && !self.prop_hunt_locked() {
+            self.game.walk_round(
+                self.input_handler.state_mut(),
+                self.settings,
+                &mut self.items.world,
+            );
+        } else {
+            self.input_handler.clear_gameplay_inputs();
+            let _pressed = self.game.take_interact_press();
+        }
+        self.prop_hunt_sync();
+        if self.game.take_interact_press() && self.gameplay_active() && !self.prop_hunt_locked() {
+            let _consumed = self.prop_hunt_use();
+        }
+        if !self.prop_hunt_active() {
+            return;
+        }
+        self.log_player_state();
+        self.sync_local_avatar(self.visual_delta_seconds());
+        self.sync_shared_world();
+        self.advance_weather();
+        self.renderer
+            .update_water_player(self.game.player_position, self.game.feet_y());
+        let _stats = self.renderer.update_dynamic(self.visual_delta_seconds());
+        self.renderer.sync_characters();
+    }
+
+    fn update_ordinary_world(&mut self) {
         self.subtitles.synchronize_conversation(self.game);
         self.update_simulation_frame();
         self.reconcile_gameplay_reset();
@@ -1171,16 +1262,6 @@ impl FrameLoop<'_> {
         self.reconcile_cinematic_input();
         // Publish dynamic transforms once per frame.
         self.update_world_presentation();
-        self.publish_frame_camera();
-        self.update_audio_mix();
-        self.update_game_audio();
-        self.write_nav_debug(false);
-        if self.gameplay_active() {
-            self.subtitles.tick(self.game.delta_seconds());
-        }
-        let frame_update_done = Instant::now();
-
-        self.render_and_present(frame_begin, frame_update_done);
     }
 
     /// Shared clock gate keeps the camera, NPCs and physical world running together.
@@ -1324,7 +1405,8 @@ impl FrameLoop<'_> {
     }
 
     fn gameplay_controls_blocked(&self) -> bool {
-        (self.game.health_settings().enabled && self.game.player_health().is_dead())
+        self.prop_hunt_locked()
+            || (self.game.health_settings().enabled && self.game.player_health().is_dead())
             || self.cinematic_controls_blocked()
     }
 
@@ -3566,6 +3648,9 @@ impl FrameLoop<'_> {
             .as_ref()
             .and_then(|actions| actions.receive(event))
         {
+            if self.prop_hunt_active() && !received.action.available_during_round() {
+                return true;
+            }
             return self.handle_scripted_action(received);
         }
 
@@ -3646,7 +3731,7 @@ impl FrameLoop<'_> {
         // Development diagnostics share the normal native capture path and
         // never request a level rebuild or alter the player's settings.
         #[cfg(feature = "visual-diagnostics")]
-        if self.handle_visual_diagnostic_event(event) {
+        if !self.prop_hunt_active() && self.handle_visual_diagnostic_event(event) {
             return true;
         }
 
@@ -3691,7 +3776,7 @@ impl FrameLoop<'_> {
                 self.multiplayer.presence.roster = None;
                 self.game.handle_escape(); // Opens Pause menu
             } else if !self.gameplay_controls_blocked() {
-                if !self.handle_tool_key(event) {
+                if self.prop_hunt_active() || !self.handle_tool_key(event) {
                     self.input_handler
                         .handle_gameplay_event(event, &self.settings.bindings);
                 }
@@ -4301,6 +4386,7 @@ impl FrameLoop<'_> {
     }
 
     fn unload_world_for_menu(&mut self) {
+        self.prop_hunt_reset();
         // Hosts are closed by stop_local_host so its Hosting status owns the
         // graceful Leave frame. Calling the generic stop path first would
         // cancel the worker and turn the guest's confirmed exit into a lost
@@ -4377,6 +4463,12 @@ impl FrameLoop<'_> {
 
     fn open_level_editor(&mut self) {
         if !self.game.is_running() {
+            return;
+        }
+        // Play Export runs under the original editor's lifetime and isolated
+        // user paths. Closing the player returns to that open document.
+        if editor_owned_player() {
+            self.game.stop();
             return;
         }
         match Self::bundled_editor() {
@@ -4542,6 +4634,7 @@ impl FrameLoop<'_> {
                 }
                 self.renderer.cancel_prepared_install();
                 self.pending_commit = None;
+                self.stop_menu_background();
                 self.load_generation = id;
                 self.load_intent = Some(intent);
                 self.load_source = Some(source);
@@ -5438,7 +5531,10 @@ impl FrameLoop<'_> {
     fn apply_launch_overrides(&mut self, intent: LoadIntent, resuming_checkpoint: bool) {
         if self.launch_overrides {
             self.launch_overrides = false;
-            if matches!(intent, LoadIntent::Play) && !resuming_checkpoint {
+            if matches!(intent, LoadIntent::Play)
+                && !resuming_checkpoint
+                && !self.prop_hunt_active()
+            {
                 if let Ok(value) = std::env::var("PLACES_PLAY_HERE") {
                     let result = game::play_spawn::Pose::parse(&value)
                         .ok_or_else(|| "Invalid Play here launch pose".to_string())
@@ -5486,6 +5582,9 @@ impl FrameLoop<'_> {
             return;
         };
         let generation = pending.id;
+        if !matches!(pending.intent, LoadIntent::Graphics) {
+            self.prop_hunt_reset();
+        }
         let guard = self.checkpoints.resume.take().map(|resume| resume.package);
         game::checkpoint::PackageGuard::through_commit(guard, || {
             self.install_loaded_world(pending);
@@ -5580,7 +5679,9 @@ impl FrameLoop<'_> {
         if matches!(intent, LoadIntent::Graphics) {
             self.game.set_app_state(self.load_return_state);
         } else {
-            spawn_level_demonstration(self.renderer, &loaded);
+            if loaded.prop_hunt.is_none() {
+                spawn_level_demonstration(self.renderer, &loaded);
+            }
             install_timer.step("dynamic-content");
             self.set_installed_spawn(&loaded.level, &collision, resumed.as_deref());
             self.install_resumed_game(resumed, collision, transport.as_deref());
@@ -5595,8 +5696,10 @@ impl FrameLoop<'_> {
                 self.install_physical_items(&loaded.level, prepared_items);
             }
             install_timer.step("physical-items");
-            self.update_item_triggers(true);
-            self.install_checkpoint_presentation(checkpoint);
+            if loaded.prop_hunt.is_none() {
+                self.update_item_triggers(true);
+                self.install_checkpoint_presentation(checkpoint);
+            }
             if matches!(intent, LoadIntent::Play) {
                 self.game.set_app_state(AppState::Playing);
             }
@@ -5849,6 +5952,13 @@ impl FrameLoop<'_> {
         cam_yaw: f32,
         cam_pitch: f32,
     ) {
+        if self.prop_hunt_active() {
+            self.append_prop_hunt_hud();
+            if !self.prop_hunt_locked() && self.gameplay_active() {
+                ui::append_crosshair(self.ui_scratch, drawable);
+            }
+            return;
+        }
         let flashlight_lit = self.flashlight_is_lit();
         let pistol_ammo = self.game.pistol_ammo();
         let health_settings = self.game.health_settings();
@@ -6219,19 +6329,33 @@ impl FrameLoop<'_> {
 
     fn listener_pose(&self) -> (Vec3, Vec3) {
         match self.effective_camera {
-            Some((camera, cinematic)) if cinematic || self.game.player_is_dead() => (
-                camera.position,
-                Vec3::new(
-                    camera.yaw.sin() * camera.pitch.cos(),
-                    camera.pitch.sin(),
-                    -camera.yaw.cos() * camera.pitch.cos(),
-                ),
-            ),
+            Some((camera, cinematic))
+                if cinematic || self.game.player_is_dead() || self.prop_hunt_active() =>
+            {
+                (
+                    camera.position,
+                    Vec3::new(
+                        camera.yaw.sin() * camera.pitch.cos(),
+                        camera.pitch.sin(),
+                        -camera.yaw.cos() * camera.pitch.cos(),
+                    ),
+                )
+            }
             Some((_, _)) | None => (self.game.player_position, self.game.view_direction()),
         }
     }
 
     fn select_frame_camera(&self) -> render::RenderCamera {
+        if self.prop_hunt_active() {
+            return self.prop_hunt_camera().unwrap_or_else(|| {
+                render::RenderCamera::new(
+                    self.game.view_position(),
+                    self.game.player_yaw,
+                    self.game.player_pitch,
+                    self.settings.fov_degrees,
+                )
+            });
+        }
         if self.bench.camera_override().is_none()
             && self.bench.camera_position_override().is_none()
             && let Some(camera) = self.console_runtime.player_model.camera()
@@ -6336,7 +6460,13 @@ impl FrameLoop<'_> {
         let render_pitch = frame_camera.pitch;
 
         let skip_render = self.bench.skip_render();
-        if !skip_render {
+        if !skip_render && self.menu_background.is_some() {
+            self.renderer.render_menu_backdrop();
+        } else if !skip_render && self.prop_hunt_concealed() {
+            self.renderer.render_backdrop();
+        } else if !skip_render && self.prop_hunt_active() {
+            self.renderer.render_scene(frame_camera);
+        } else if !skip_render {
             let mut camera = self.prepare_flashlight(render_position, render_yaw, render_pitch);
             camera.up = frame_camera.up;
             self.publish_tool_view();
@@ -6392,7 +6522,13 @@ impl FrameLoop<'_> {
                 "surface_not_presented"
             },
             self.load_generation,
-            if ready { "ready" } else { "loading" },
+            if ready {
+                "ready"
+            } else if self.menu_background.is_some() {
+                "menu"
+            } else {
+                "loading"
+            },
         );
         if presented && !self.presentation.has_presented {
             self.presentation.has_presented = true;
@@ -6690,6 +6826,11 @@ fn editor_ready(mut stdout: std::process::ChildStdout) -> Result<(), String> {
         })
 }
 
+fn editor_owned_player() -> bool {
+    std::env::var("PLACES_EDITOR_PLAY").as_deref() == Ok("1")
+        && std::env::var_os("PLACES_LEVEL").is_some()
+}
+
 fn native_inputs(
     sdl: &Sdl,
     window: &Window,
@@ -6698,6 +6839,18 @@ fn native_inputs(
         .event_pump()
         .map_err(|error| format!("Failed to init event pump: {error}"))?;
     let action_events = sdl.event().map_err(|error| error.to_string())?;
+    if editor_owned_player() {
+        // The isolated editor player owns a private stdin pipe. A closed
+        // writer means Stop or a closed editor, including during startup.
+        let events = action_events.event_sender();
+        let _monitor = std::thread::Builder::new()
+            .name("places-editor-lifetime".into())
+            .spawn(move || {
+                let _closed = std::io::stdin().read_exact(&mut [0_u8]);
+                let _quit = events.push_event(sdl3::event::Event::Quit { timestamp: 0 });
+            })
+            .map_err(|error| format!("Could not monitor the editor: {error}"))?;
+    }
     actions::Actions::from_env(&action_events, window.id()).map(|actions| (pump, actions))
 }
 
@@ -6724,6 +6877,9 @@ fn run_player(
     let mut trace = begin_player_trace();
     let (sdl_context, video_subsystem, mut window, mut settings, mut bench) = bootstrap()?;
     diagnostics::previous_session_notice(interrupted);
+    let menu_background = std::env::var_os("PLACES_LEVEL")
+        .is_none()
+        .then(game::menu_background::MenuBackground::preload_poster);
 
     let Some(mut started) =
         startup::start(&sdl_context, &mut window, &settings, &mut bench, &mut trace)?
@@ -6757,6 +6913,7 @@ fn run_player(
     timing.step("audio");
     let mut frame_loop = FrameLoop {
         editor_launch: None,
+        menu_background,
         checkpoints: checkpoints::Session::default(),
         campaign: crate::game::campaign::CampaignSave::default(),
         diagnostic_tick: Instant::now(),

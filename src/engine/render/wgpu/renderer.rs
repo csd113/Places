@@ -9,6 +9,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+#[path = "menu.rs"]
+mod menu;
+
 #[path = "scene_lighting.rs"]
 mod scene_lighting;
 
@@ -560,6 +563,7 @@ struct PreparedInstall {
     prop_cursor: usize,
     phase: UploadPhase,
     prepared_caustics: Option<super::caustics::PreparedCaustics>,
+    prepared_float_count: usize,
     uploaded_caustics: Option<super::caustics::Caustics>,
     uploaded_decals: Option<WgpuDecals>,
     decal_upload: Option<super::decals::DecalUpload>,
@@ -735,6 +739,10 @@ pub struct WgpuRenderer {
     /// precede the device) already has the ordering constraint that matters.
     world_pipeline: Option<WorldPipeline>,
     startup_pipelines: Option<startup::StartupPipelines>,
+    /// UI-only frames bypass the world's postprocess target. An image can
+    /// remain resident without being visible in a covered view or its capture.
+    backdrop: Option<startup::Backdrop>,
+    menu: Option<menu::Frame>,
     flashlight: Option<crate::engine::render::common::Flashlight>,
     remote_flashlight: Option<crate::engine::render::common::Flashlight>,
     live: Option<super::lighting::Lighting>,
@@ -991,10 +999,11 @@ struct RuntimeObject {
 /// Stages neutral membership edits for one synchronous runtime update.
 /// Intermediate debris can be retired before any frame sees it.
 #[derive(Clone, Copy)]
-enum RuntimePlacement {
+enum RuntimePlacement<'a> {
     Yaw(f32),
     Pose { rotation: [f32; 4], occludes: bool },
     Display([f32; 4]),
+    Installed(crate::engine::render::RuntimeInstance<'a>),
 }
 
 pub(in crate::engine::render) struct RuntimeModelBatch<'a> {
@@ -1266,6 +1275,8 @@ impl WgpuRenderer {
             drawable_size,
             world_pipeline: None,
             startup_pipelines: None,
+            backdrop: None,
+            menu: None,
             flashlight: None,
             remote_flashlight: None,
             live: None,
@@ -2233,33 +2244,58 @@ impl WgpuRenderer {
         )
     }
 
+    pub(in crate::engine::render) fn spawn_runtime_instance(
+        &mut self,
+        key: u64,
+        instance: crate::engine::render::RuntimeInstance<'_>,
+    ) -> bool {
+        self.spawn_runtime_model_inner(
+            key,
+            instance.model,
+            instance.position,
+            RuntimePlacement::Installed(instance),
+            instance.scale,
+            true,
+        )
+    }
+
+    fn runtime_source(
+        &mut self,
+        model: &str,
+    ) -> Option<Arc<crate::engine::props::LoadedPropAsset>> {
+        let path = self
+            .prop_catalog
+            .get(model)
+            .model
+            .filter(|path| !path.is_empty());
+        let resolved = path.as_deref().unwrap_or(model);
+        match self.prop_assets.resolve(resolved) {
+            Ok(asset) => Some(asset),
+            Err(error) => {
+                self.prop_assets.report_failure(resolved, &error);
+                None
+            }
+        }
+    }
+
     fn spawn_runtime_model_inner(
         &mut self,
         key: u64,
         model: &str,
         position: [f32; 3],
-        rotation: RuntimePlacement,
+        rotation: RuntimePlacement<'_>,
         scale: f32,
         upload: bool,
     ) -> bool {
         if self.check_device_lost() || self.prepared_install.is_some() {
             return false;
         }
-        // The catalogue maps a registry id to its model path; a string the
-        // catalogue does not know is tried as a model path directly, so the
-        // call serves both the engine's registry ids and raw paths.
-        let path = self
-            .prop_catalog
-            .get(model)
-            .model
-            .filter(|path| !path.is_empty());
-        let resolved_path = path.as_deref().unwrap_or(model);
-        let asset = match self.prop_assets.resolve(resolved_path) {
-            Ok(asset) => asset,
-            Err(error) => {
-                self.prop_assets.report_failure(resolved_path, &error);
-                return false;
-            }
+        let asset = if let RuntimePlacement::Installed(instance) = rotation {
+            Arc::clone(instance.asset)
+        } else if let Some(asset) = self.runtime_source(model) {
+            asset
+        } else {
+            return false;
         };
         let replacing = self.runtime_objects.get(&key).map(|current| current.id);
         let (yaw, pose, occludes) = match rotation {
@@ -2269,6 +2305,9 @@ impl WgpuRenderer {
                 occludes,
             } => (0.0, Some(pose), occludes),
             RuntimePlacement::Display(pose) => (0.0, Some(pose), true),
+            RuntimePlacement::Installed(instance) => {
+                (0.0, Some(instance.rotation), instance.occludes)
+            }
         };
         let Some(mut candidate) = self
             .dynamic
@@ -2321,7 +2360,10 @@ impl WgpuRenderer {
         // spend the admitted destination bytes before the GPU sees them.
         self.reserve_runtime_geometry(plan);
         candidate.occludes = occludes;
-        candidate.receives_impacts = !matches!(rotation, RuntimePlacement::Display(_));
+        candidate.receives_impacts = !matches!(
+            rotation,
+            RuntimePlacement::Display(_) | RuntimePlacement::Installed(_)
+        );
         let id = self.dynamic.commit_model_spawn(candidate, replacing);
         let slot = self.dynamic.len().saturating_sub(1);
         let _previous_value = self.runtime_objects.insert(key, RuntimeObject { id, slot });
@@ -4402,6 +4444,7 @@ impl WgpuRenderer {
             prop_cursor: 0,
             phase: UploadPhase::Transport,
             prepared_caustics: None,
+            prepared_float_count: 0,
             uploaded_caustics: None,
             uploaded_decals: None,
             decal_upload: None,
@@ -4446,6 +4489,12 @@ impl WgpuRenderer {
     pub fn set_prepared_caustics(&mut self, prepared: Option<super::caustics::PreparedCaustics>) {
         if let Some(pending) = &mut self.prepared_install {
             pending.prepared_caustics = prepared;
+        }
+    }
+
+    pub const fn set_prepared_floating_props(&mut self, count: usize) {
+        if let Some(pending) = &mut self.prepared_install {
+            pending.prepared_float_count = count;
         }
     }
 
@@ -5083,6 +5132,16 @@ impl WgpuRenderer {
             &mut pending.assets,
             &crate::engine::electrical_panel::Panel::resolve(level),
         );
+        if pending.prepared_float_count != 0 {
+            let spawned =
+                scene.spawn_floating_props(level, &pending.loaded.catalog, &mut pending.assets);
+            if spawned != pending.prepared_float_count {
+                return Err(format!(
+                    "Could only place {spawned} of {} floating props in the preview",
+                    pending.prepared_float_count
+                ));
+            }
+        }
         // Prepare every caster before committing any part of the incoming world.
         let _update = scene.update(0.0);
         let mut visibility = DynamicVisibility::new();
@@ -5946,6 +6005,26 @@ impl WgpuRenderer {
         self.frozen_transition.is_some()
     }
 
+    pub(crate) fn render_backdrop(&mut self) {
+        self.render_background(startup::Backdrop::Clear);
+    }
+
+    pub(crate) fn render_menu_backdrop(&mut self) {
+        self.render_background(startup::Backdrop::Menu);
+    }
+
+    fn render_background(&mut self, source: startup::Backdrop) {
+        self.invalidate_frame();
+        self.backdrop = Some(source);
+        if self.check_device_lost() {
+            return;
+        }
+        self.ensure_ready();
+        if self.fatal.is_none() && !self.needs_configure && !self.drawable_size.is_empty() {
+            self.render_startup_frame();
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one cohesive frame submission: prepare, encode and present"
@@ -5956,6 +6035,7 @@ impl WgpuRenderer {
         workspace: Option<[f32; 4]>,
         inspection: bool,
     ) {
+        self.backdrop = None;
         if self.frozen_transition.is_some() {
             self.render_transition_frame();
             return;
@@ -5979,6 +6059,7 @@ impl WgpuRenderer {
             return;
         }
         if self.startup_pipelines.is_some() {
+            self.backdrop = Some(startup::Backdrop::Clear);
             self.render_startup_frame();
             return;
         }
@@ -7670,7 +7751,7 @@ impl WgpuRenderer {
             .as_ref()
             .and_then(PostProcess::presented_view)
             .is_some();
-        if presented_ready {
+        if presented_ready && self.backdrop.is_none() {
             self.render_ui_into_presented(ui_vertices);
         } else if !ui_vertices.is_empty() {
             self.render_ui_into_surface(ui_vertices);
@@ -8357,7 +8438,7 @@ impl WgpuRenderer {
     ) -> Result<crate::engine::loader::RawImage, String> {
         self.validate_capture_device()?;
         self.prepare_capture_ambient();
-        if self.startup_pipelines.is_some() {
+        if self.backdrop.is_some() || self.startup_pipelines.is_some() {
             return self.capture_startup_frame();
         }
         if self.frozen_transition.is_some() {

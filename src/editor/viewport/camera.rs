@@ -5,6 +5,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use crate::engine::render::{DrawableSize, RenderCamera};
 use crate::engine::spatial::Aabb;
 
+#[derive(Clone, Copy)]
 pub(super) struct Camera {
     pub target: Vec3,
     pub yaw: f32,

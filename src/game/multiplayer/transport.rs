@@ -2,6 +2,7 @@
 
 use super::horde::{Intent, Scene};
 use super::play::Pose;
+use super::prop_hunt;
 use super::protocol::{Invitation, map_display_name};
 use super::scene::LevelScene;
 use super::session::Role;
@@ -171,6 +172,15 @@ pub(super) enum PlayMessage {
         epoch: u32,
         intent: Intent,
     },
+    Hunt {
+        epoch: u32,
+        host_epoch: u32,
+        scene: Box<prop_hunt::Snapshot>,
+    },
+    HuntUse {
+        epoch: u32,
+        intent: prop_hunt::Intent,
+    },
 }
 
 pub(super) struct Connection<'a> {
@@ -228,6 +238,7 @@ enum Interest {
 const POSE_SLOT: u8 = 0;
 const SCENE_SLOT: u8 = 1;
 const HORDE_SLOT: u8 = 2;
+const HUNT_SLOT: u8 = 3;
 
 #[derive(Clone, Copy)]
 struct FrameInfo {
@@ -323,6 +334,9 @@ impl<'a> Connection<'a> {
             PlayMessage::HordeIntent {
                 epoch: _,
                 intent: _
+            } | PlayMessage::HuntUse {
+                epoch: _,
+                intent: _
             } | PlayMessage::World {
                 packet: WorldPacket::Intent {
                     epoch: _,
@@ -356,6 +370,11 @@ impl<'a> Connection<'a> {
                 scene: _,
             } => QueueClass::Replaceable(SCENE_SLOT),
             PlayMessage::Horde { epoch: _, scene: _ } => QueueClass::Replaceable(HORDE_SLOT),
+            PlayMessage::Hunt {
+                epoch: _,
+                host_epoch: _,
+                scene: _,
+            } => QueueClass::Replaceable(HUNT_SLOT),
             PlayMessage::World {
                 packet: WorldPacket::State { epoch: _, frame: _ },
             } => QueueClass::WorldState,
@@ -380,6 +399,10 @@ impl<'a> Connection<'a> {
                         epoch: _,
                         intent: _,
                     },
+            }
+            | PlayMessage::HuntUse {
+                epoch: _,
+                intent: _,
             }
             | PlayMessage::HordeIntent {
                 epoch: _,
@@ -500,6 +523,7 @@ impl<'a> Connection<'a> {
     pub(super) fn discard_scene_updates(&mut self) {
         self.discard_replaceable_slot(SCENE_SLOT);
         self.discard_replaceable_slot(HORDE_SLOT);
+        self.discard_replaceable_slot(HUNT_SLOT);
     }
 
     fn discard_replaceable_slot(&mut self, slot: u8) {

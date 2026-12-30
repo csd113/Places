@@ -65,12 +65,17 @@ PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=hub \
   ./local/environment-collection-0.12.0/payload-collection-final/places
 ```
 
-This uses the accepted package installed as `assets/levels/environments.placesmap`.
-Only export again after editing the authoritative project:
+For the current editor, use **Project/Export → Export complete project**.
+To verify the same saved inputs from a terminal, use the integrated compiler
+and a separate output directory.
 
 ```sh
-./target/release/places-map-compiler export-project maps/projects/environments \
-  --out assets/levels/environments.placesmap --asset-root assets --variants off --workers 6
+work=$(mktemp -d) || exit 1
+out="$work/environments.placesmap"
+./target/release/places-editor compile export-project maps/projects/environments \
+  --out "$out" --asset-root assets --workers 6
+./target/release/places-editor compile verify-project maps/projects/environments \
+  --package "$out" --asset-root assets --require-current
 ```
 
 The [retirement handoff](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
@@ -79,7 +84,7 @@ records superseded standalone IDs, preserved material and deferred work.
 `local/environment-collection-0.12.0/` holds the stage's explicit developer
 evidence and preserved direct executables. Its final report/handoff records
 native acceptance, delivery commands, platform limits and package identity.
-Ordinary Cargo tests and CI never bake this collection.
+Ordinary Cargo tests and CI work without a collection export.
 
 
 ## Lantern Hollow street (introduced in collection 1.0.1)
@@ -101,9 +106,8 @@ the favor completes when Jun is seated. The signed elevator at the street's east
 end returns to the Hub, whose ledger remembers the favor across restarts.
 
 Collection release 1.0.5 is independent of the game version. Export records the
-current Places target automatically. Use the complete project for travel/save
-acceptance. The command above requests Static preparation; Full lighting solves
-remain explicit feature or final-stage work.
+current Places target automatically. Use the complete project to check travel
+and saved progress. All lighting tiers share the same prepared world.
 
 
 ## Hub elevators (collection 1.0.4)
@@ -118,7 +122,7 @@ their existing behavior. Hints name the elevators.
 For explicit acceptance, export this project and start at the Hub in the native
 player with an isolated save. Check each signed bay, the return ride, the retained
 pose and audio, and that favors still unlock the reward room after a restart.
-Use normal Static and Full variants for release.
+Check real-time lighting with the same package throughout the trip.
 
 ## Fixed-cabin rides (collection 1.0.5)
 

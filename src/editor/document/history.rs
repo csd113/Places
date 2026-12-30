@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use super::identity::IdentityMap;
 use serde_json::Value;
 
 const MAX_REVISIONS: usize = 64;
@@ -9,15 +10,17 @@ const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 /// any clone, rather than traversing every historical JSON tree on each edit.
 struct Revision {
     value: Value,
+    identities: IdentityMap,
     serialized_bytes: usize,
     heap_bytes: usize,
 }
 
 impl Revision {
-    fn new(value: Value, serialized_bytes: usize) -> Self {
-        let heap_bytes = value_heap_charge(&value);
+    fn new(value: Value, identities: IdentityMap, serialized_bytes: usize) -> Self {
+        let heap_bytes = value_heap_charge(&value).saturating_add(identities.heap_charge());
         Self {
             value,
+            identities,
             serialized_bytes,
             heap_bytes,
         }
@@ -65,9 +68,10 @@ impl History {
         !self.redo.is_empty()
     }
 
-    pub(super) fn edit(&mut self, previous: Value, byte_count: usize) {
+    pub(super) fn edit(&mut self, previous: Value, identities: IdentityMap, byte_count: usize) {
         self.redo.clear();
-        self.undo.push_back(Revision::new(previous, byte_count));
+        self.undo
+            .push_back(Revision::new(previous, identities, byte_count));
         trim(&mut self.undo);
     }
 
@@ -75,6 +79,7 @@ impl History {
         &mut self,
         redo: bool,
         current: &mut Value,
+        identities: &mut IdentityMap,
         byte_count: usize,
     ) -> Option<usize> {
         let (source, destination) = if redo {
@@ -84,7 +89,8 @@ impl History {
         };
         let revision = source.pop_back()?;
         let previous = std::mem::replace(current, revision.value);
-        destination.push_back(Revision::new(previous, byte_count));
+        let previous_ids = std::mem::replace(identities, revision.identities);
+        destination.push_back(Revision::new(previous, previous_ids, byte_count));
         trim(destination);
         Some(revision.serialized_bytes)
     }

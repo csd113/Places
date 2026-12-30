@@ -1,6 +1,7 @@
 # How Places fits together
 
-Places is a first-person sandbox engine. Four parts share one Rust crate.
+Places is a first-person sandbox engine. One Rust crate supplies two applications,
+**Places** and **Places Editor**. Four modules share the work.
 
 - the **engine**, which owns the shared scene, assets, simulation and
   [renderer](ENGINE.md#runtime-systems);
@@ -36,8 +37,9 @@ you can check one interaction all the way from the editor to the player.
 1. **Test Map** runs a private snapshot of the current level and script buffers
    inside the editor. **Play Here** changes only the starting pose. Press
    **Esc** to return to editing. Save the mannequin interaction for the player.
-2. **Build Map** saves the project and starts
-   `places-map-compiler build maps/projects/ragdoll-lab --level ragdoll_lab`.
+2. **Build Map** saves the project and runs a compiler job inside the editor.
+   The corresponding terminal invocation is
+   `places-editor compile build maps/projects/ragdoll-lab --level ragdoll_lab`.
    The compiler writes `levels/ragdoll_lab.placesmap` beside the source.
 3. The package contains a manifest, the prepared world and the validated
    `semantics.json` level record. The original JSON is not needed to play.
@@ -70,12 +72,19 @@ test session. The editable document and undo history stay in the editor.
 
 For [builds and exports](EDITOR.md#saving-and-building), the
 [editor footer](../src/editor/ui/build_progress.rs) displays stage-local work
-from compiler events. The [compiler](MAP_COMPILER.md#command-line-contract)
-reports the same completion, reuse or interruption in the terminal and in
-editor events. The [error log](../src/editor/operation_feedback/error_log.rs)
+from a [job context](../src/map_compiler/job.rs). The UI samples progress
+and joins the worker for the terminal result. The [terminal adapter](MAP_COMPILER.md#command-line-contract)
+offers human output, JSON and newline-delimited events. Both report the same
+publication or reuse decision. The [error log](../src/editor/operation_feedback/error_log.rs)
 belongs to the retained failure and stays independent of later build receipts.
 
 ## Dependency direction
+
+[Prop Hunt](EDITOR.md#prop-hunt) uses immutable [mode copies](../src/engine/rules/game_mode.rs)
+and level-owned team starts. The engine checks the [placed model](../src/engine/rules/prop_hunt.rs)
+and the compiler declares [the capability](MAP_COMPILER.md#prop-hunt).
+The [game host](GAME.md#prop-hunt) owns the clock, teams and action decisions.
+It sends a separate view to each connection over the existing LAN session.
 
 For Zombie Horde, the [editor](EDITOR.md#zombie-horde-progression) authors
 door prices, round rules and intermission length. The [compiler](MAP_COMPILER.md#what-a-package-contains)
@@ -86,28 +95,40 @@ boards by entry. The engine waits for the last board to come off and samples
 the window clip from the traversal clock used for collision. The [game](GAME.md#lan-play) projects the same host
 world and individual player state to up to three guest connections.
 
-The crate root exposes the four modules as siblings
-([`src/lib.rs`](../src/lib.rs)):
+The [crate root](../src/lib.rs) exposes four modules. The engine supplies the
+shared contracts. The editor also calls the compiler directly.
 
 ```text
 engine  <-  game
-        <-  editor
-        <-  map_compiler
+        <-  map_compiler  <-  editor
+        <-------------------- editor
 ```
 
-The engine is the shared base. It has no dependency on the editor or the
-compiler's build orchestration. The game, editor and compiler all speak the
-engine's authored scene and package types. The editor also calls shared Map
-Compiler preparation functions for previews and Test Map, and launches the
-compiler executable for publication. The [compiler](MAP_COMPILER.md) can
-prepare and verify the world without a GPU. The engine resolves emitters,
-builds visibility structures and shades the scene during use.
+**Places** runs the game. **Places Editor** runs the workspace and the
+[compiler](MAP_COMPILER.md). Its [entry point](../src/bin/places-editor.rs)
+dispatches `compile` before window, graphics or user-session initialization.
+Both compiler entry points use [typed jobs](../src/map_compiler/job.rs) with
+per-operation progress, cancellation and a CPU budget. The engine owns scene
+and package types, placement, visibility, light sources and real-time shading.
+Compilation and verification work without a GPU.
+
+Both [workspaces](EDITOR.md#basic-and-advanced-authoring) share one [document](../src/editor/document.rs) and
+revision. A raw tree preserves the source and a validated view supplies
+`LevelDef`. The project session keeps each visited level's history,
+selection and savepoint alongside script buffers. The [command history](../src/editor/document/commands.rs) groups compound edits in a single undo step. Edits address an owner and
+a revision. The [workspace](../src/editor/ui/workspace.rs) exposes the same
+visible commands, field values, targets and disabled reasons for pointer,
+keyboard and [native inspection](EDITOR.md#developer-diagnostics). Preview
+jobs and Test Map use private snapshots. **Play export** starts the game with
+isolated state and the selected published level.
 
 The editor keeps [Basic room selection](EDITOR.md#basic-authoring) in the
 workspace. Its [perimeter planner](../src/editor/document/wall_edit/perimeter.rs)
 subtracts shared intervals by elevation and resolves corners against the
 proposed walls before one checked document edit. The engine and compiler
-receive ordinary wall records. [Admission](MAP_COMPILER.md#what-a-build-does)
+receive rectangular walls or a [directed wall](ENGINE.md#directed-walls)
+with two endpoints. The level frame also drives [oriented collision](MAP_COMPILER.md#directed-wall-collision),
+material assignment, mounting, trim, navigation, sight and sound. [Admission](MAP_COMPILER.md#what-a-build-does)
 keeps the section order for height, finish and contact ownership. The level
 selects the roof on the wall's storey before rendering combines compatible
 exposed faces. [Contact clipping](../src/engine/render/common/contact.rs)
@@ -116,7 +137,7 @@ triangle winding against the source face.
 Admission accounts for wall crossings and cuts in floors and ceilings.
 The editor and geometry checker share the level's opening fit query.
 Pointer and [numeric opening placement](EDITOR.md#basic-authoring) use
-the same wall edit and history entry. The [passage form](EDITOR.md#construction-generators-0131)
+the same wall edit and history entry. The [passage form](EDITOR.md#construction-generators)
 uses the same room-local shell profiles as interactive construction.
 The [editor's Safety review](../src/editor/safety.rs) bounds its grid size
 and estimated collision work separately before running the shared checker.
@@ -184,7 +205,19 @@ A complete project export is described by
 index, shared content-addressed records, a member map for each level, and exact
 editable sources. The game can select one member. The compiler can recover the
 sources and [check their exact paths and bytes](MAP_COMPILER.md#project-verification)
-independently of each member's prepared geometry.
+independently of each member's prepared geometry. **Open Map** uses an
+[editor-owned workspace](../src/editor/package_session.rs) for embedded
+sources. **Update** checks the opened index again before replacing that
+archive. **Recover editable project** publishes a new persistent folder.
+Compiled single levels have no recovery payload.
+
+Coupled source writes use a [save journal](../src/editor/document/save/staged.rs)
+with file identities and byte receipts. Compilation starts only after the
+whole save succeeds. The [publisher](../src/map_compiler/publication.rs)
+checks captured sources, installed dependencies and the destination before
+atomic publication. Recovery checks the archive, staged file inventory and
+source bytes. An unrecognized or changed file is retained during cleanup.
+
 On Unix the [Final Build lookup](../src/map_compiler/project_cache/sibling.rs)
 can skip a missing sibling. Reuse requires a verified snapshot.
 
@@ -205,10 +238,10 @@ The [player executable](../src/main.rs) dispatches the developer commands
 Normal play starts in [`game::run`](../src/game/mod.rs). Startup resolves the
 asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
-are installed. The main menu is static and starts without a loaded world.
+are installed. The [menu](GAME.md#starting-up) draws over a poster or silent loop and starts without a loaded world.
 **Build/Edit Levels** [releases the player](GAME.md#starting-up) before starting
 the [native editor](EDITOR.md#what-belongs-to-the-editor) from the same
-[installation](INSTALLATION.md#0150-hosted-downloads). Both use the engine's
+[installation](INSTALLATION.md#0150-hosted-packaging). Both use the engine's
 desktop SDL startup and installed assets.
 [Explore](GAME.md#choosing-and-loading-a-place) shares a fresh package identity
 across sibling cards for one UI submission. The loader independently validates
@@ -364,7 +397,7 @@ extra network field is needed.
 | --- | --- |
 | `src/engine/` | Shared scene, assets, loader, packages, runtime systems and renderer |
 | `src/game/` | Player application, settings, menu, LAN and frame loop |
-| `src/editor/` | Native editor documents, panels, previews and tool processes |
+| `src/editor/` | Native editor documents, panels, previews, compiler jobs and player sessions |
 | `src/map_compiler/` | Offline geometry preparation, publication, source recovery, verification and CLI |
 | `assets/` | Installed asset catalog, models, textures and audio |
 | `maps/projects/` | Canonical editable projects |

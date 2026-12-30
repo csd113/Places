@@ -1,7 +1,7 @@
 //! Navigation reuse follows physical authoring inputs, independently of light
 //! quality, project menus and final archive encoding. No unverified cache data
-//! can enter a package; legacy packages simply take the normal bake path.
-use super::{BuildRequest, navigation::NavBakeReport};
+//! can enter a package. A failed cache check prepares navigation from source.
+use super::{BlobMap, BlobRecord, BuildRequest, navigation::NavBakeReport};
 use crate::engine::level::LevelDef;
 use crate::engine::package::{
     PackageReader,
@@ -21,15 +21,57 @@ struct Cached {
     warnings: Vec<String>,
 }
 
-#[cfg(unix)]
-pub(super) fn fingerprint(level: &LevelDef) -> Result<String, String> {
-    fingerprint_with_collision(level, &CompiledCollision::from_level(level))
+/// The exact bytes bound to the navigation identity go into the world.
+pub(super) struct Prepared {
+    pub bytes: Vec<u8>,
+    pub inputs: Vec<u8>,
+    pub solids: CollisionRecords,
 }
 
-fn fingerprint_with_collision(
-    level: &LevelDef,
-    collision: &CompiledCollision,
-) -> Result<String, String> {
+pub(super) struct CollisionRecords {
+    axis: BlobRecord,
+    directed: Option<BlobRecord>,
+}
+
+impl CollisionRecords {
+    fn encode(level: &LevelDef, collision: &CompiledCollision) -> Result<Self, String> {
+        let (axis, directed) = crate::engine::package::collision::write_records(collision)?;
+        if directed.is_none() != level.wall_segments.is_empty() {
+            return Err("Directed wall collision is incomplete".into());
+        }
+        let record = |bytes: Vec<u8>, role: &str| -> Result<BlobRecord, String> {
+            let sha256 = super::sha256_checked(&bytes)?;
+            Ok(BlobRecord {
+                bytes,
+                sha256,
+                role: role.to_owned(),
+            })
+        };
+        Ok(Self {
+            axis: record(axis, "collision")?,
+            directed: directed
+                .map(|data| record(data, crate::engine::package::manifest::ORIENTED_COLLISION))
+                .transpose()?,
+        })
+    }
+
+    fn hashes(&self) -> (&str, Option<&str>) {
+        (
+            &self.axis.sha256,
+            self.directed.as_ref().map(|r| r.sha256.as_str()),
+        )
+    }
+
+    pub(super) fn publish(self, blobs: &mut BlobMap) -> (String, Option<String>) {
+        let mut insert = |record: BlobRecord| {
+            let name = format!("blobs/{}.{}", record.sha256, record.role);
+            super::insert_record(blobs, name, record.bytes, record.role, record.sha256)
+        };
+        (insert(self.axis), self.directed.map(insert))
+    }
+}
+
+fn fingerprint(level: &LevelDef, records: &CollisionRecords) -> Result<String, String> {
     let mut value = serde_json::to_value(level).map_err(|e| e.to_string())?;
     let fields = value
         .as_object_mut()
@@ -44,6 +86,7 @@ fn fingerprint_with_collision(
             "id" | "defaults"
                 | "rooms"
                 | "walls"
+                | "wall_segments"
                 | "floor_regions"
                 | "water"
                 | "ramps"
@@ -65,14 +108,14 @@ fn fingerprint_with_collision(
                 | "script_sources"
         )
     });
+    let (axis, directed) = records.hashes();
     let bytes = crate::engine::canonical_json::canonical_json_bytes(&(
         "navigation-stage-v1",
         env!("PLACES_COMPILER_CODE_SHA256"),
         super::navigation::DEFAULT_NAV_CELL_M,
         value,
-        crate::engine::package::hash::sha256_hex(
-            &crate::engine::package::collision::write_collision(collision)?,
-        ),
+        axis,
+        directed,
     ))?;
     Ok(crate::engine::package::hash::sha256_hex(&bytes))
 }
@@ -85,7 +128,15 @@ fn read_current<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     manifest: &Manifest,
     fingerprint: &str,
-) -> Result<(Vec<u8>, Cached), String> {
+    solids: &CollisionRecords,
+) -> Result<(Vec<u8>, Cached, NavGrid), String> {
+    let hash = |name: &str| manifest.entry(name).map(|r| r.sha256.as_str());
+    let (axis, directed) = solids.hashes();
+    if hash(&manifest.world.collision) != Some(axis)
+        || manifest.world.oriented_collision.as_deref().and_then(hash) != directed
+    {
+        return Err("Stored collision differs from the navigation inputs".into());
+    }
     let entry = manifest.entry(ENTRY).ok_or(
         "Navigation input identity unavailable (oversized diagnostics are omitted by builds)",
     )?;
@@ -103,7 +154,7 @@ fn read_current<R: std::io::Read + std::io::Seek>(
     )?;
     let grid = navigation::read_navigation(&grid_bytes)?;
     validate_report(&cached.report, &grid)?;
-    Ok((grid_bytes, cached))
+    Ok((grid_bytes, cached, grid))
 }
 
 /// Compares every persisted diagnostic count to the decoded grid. The worker
@@ -155,13 +206,14 @@ pub(super) fn validate_report(report: &NavBakeReport, grid: &NavGrid) -> Result<
 
 /// Requires current typed provenance. A legal omission takes the ordinary
 /// build path, which can recompute the diagnostics and omit the record again.
-#[cfg(unix)]
-pub(super) fn sibling_warnings<R: std::io::Read + std::io::Seek>(
+pub(super) fn cached_warnings<R: std::io::Read + std::io::Seek>(
     reader: &mut crate::engine::package::PackageReader<R>,
     manifest: &crate::engine::package::manifest::Manifest,
     level: &LevelDef,
 ) -> Result<Vec<String>, String> {
-    let (_, cached) = read_current(reader, manifest, &fingerprint(level)?)?;
+    let solids = CollisionRecords::encode(level, &CompiledCollision::from_level(level))?;
+    let (_, cached, _grid) =
+        read_current(reader, manifest, &fingerprint(level, &solids)?, &solids)?;
     Ok(cached.warnings)
 }
 
@@ -169,22 +221,28 @@ pub(super) fn prepare(
     request: &BuildRequest,
     exported: Option<&std::path::Path>,
     level: &LevelDef,
+    hunt: Option<&crate::engine::prop_hunt::Forms>,
     warnings: &mut Vec<String>,
     decisions: &mut Vec<super::CacheDecision>,
-) -> Result<(Vec<u8>, NavBakeReport, Vec<u8>, CompiledCollision), String> {
+) -> Result<Prepared, String> {
     let collision = CompiledCollision::from_level(level);
-    let fingerprint = fingerprint_with_collision(level, &collision)?;
+    let solids = CollisionRecords::encode(level, &collision)?;
+    let fingerprint = fingerprint(level, &solids)?;
     if !request.force {
         for path in std::iter::once(request.out.as_path()).chain(exported) {
             let result = (|| {
                 let mut reader = super::open_package(path)?;
                 crate::engine::package::project::select(&mut reader, Some(&level.id))?;
                 let manifest = super::read_manifest(&mut reader)?;
-                let current = read_current(&mut reader, &manifest, &fingerprint)?;
+                let current = read_current(&mut reader, &manifest, &fingerprint, &solids)?;
                 super::verify_declared_entries(path, &manifest)?;
                 Ok::<_, String>(current)
             })();
-            if let Ok((bytes, cached)) = result {
+            if let Ok((bytes, cached, grid)) = result {
+                if let Some(forms) = hunt {
+                    let mesh = crate::engine::nav::NavMesh::from_record(grid)?;
+                    forms.validate_routes(level, &collision, &mesh)?;
+                }
                 crate::engine::level::zombie_horde::validate_navigation_bytes(
                     level, &collision, &bytes,
                 )?;
@@ -197,7 +255,11 @@ pub(super) fn prepare(
                         "Physical inputs, compiler identity and declared records verified".into(),
                     ],
                 });
-                return Ok((bytes, cached.report, provenance, collision));
+                return Ok(Prepared {
+                    bytes,
+                    inputs: provenance,
+                    solids,
+                });
             }
         }
     }
@@ -207,19 +269,29 @@ pub(super) fn prepare(
         reasons: vec!["Navigation input identity unavailable or changed".into()],
     });
     let mut navigation_warnings = Vec::new();
-    let (bytes, report) = super::bake_navigation_with_collision(
+    let (mesh, report) = super::prepare_navigation(
         level,
         &collision,
         request.workers.min(super::MAX_WORKERS),
         &mut navigation_warnings,
     )?;
-    crate::engine::level::zombie_horde::validate_navigation_bytes(level, &collision, &bytes)?;
+    drop(crate::engine::level::zombie_horde::resolve_routes(
+        level, &collision, &mesh,
+    )?);
+    if let Some(forms) = hunt {
+        forms.validate_routes(level, &collision, &mesh)?;
+    }
+    let bytes = navigation::write_navigation(mesh.grid())?;
     let provenance = serde_json::to_vec(&Cached {
         fingerprint,
-        report: report.clone(),
+        report,
         warnings: navigation_warnings.clone(),
     })
     .map_err(|e| e.to_string())?;
     warnings.extend(navigation_warnings);
-    Ok((bytes, report, provenance, collision))
+    Ok(Prepared {
+        bytes,
+        inputs: provenance,
+        solids,
+    })
 }

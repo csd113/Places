@@ -3,7 +3,7 @@ use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, Paint, button, rect, t
 use crate::editor::{App, test_session::MessageView};
 
 pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> usize {
-    if matches!(vertices, Paint::Draw(_)) {
+    {
         health_overlay(app, vertices);
         if let Some(status) = app.viewport.runtime_flashlight_status() {
             let y = app.viewport.layout().bottom_offset() + 214.0;
@@ -36,9 +36,6 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> 
         },
         true,
     );
-    if matches!(vertices, Paint::HitsOnly) {
-        return 0;
-    }
     text(
         vertices,
         app.runtime_warning()
@@ -48,23 +45,11 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> 
         [0.97, 0.80, 0.48, 1.0],
         132,
     );
-    let dead = app
-        .viewport
-        .runtime_health()
-        .is_some_and(|(health, settings)| settings.enabled && health.is_dead());
+    let dead = app.runtime_dead();
     let cinematic = app.viewport.runtime_cinematic();
-    let footer = if dead {
-        "Health depleted. Press Esc to return to editing."
-    } else if cinematic {
-        "Cinematic playing. Movement paused."
-    } else {
-        app.runtime_status()
-            .filter(|status| !status.is_empty())
-            .unwrap_or("F1 for a hint")
-    };
     text(
         vertices,
-        footer,
+        &app.visible_status(),
         7.0,
         258.0 + app.viewport.layout().bottom_offset(),
         INK,
@@ -247,9 +232,7 @@ fn health_overlay(app: &App, vertices: &mut Paint<'_>) {
         );
         return;
     }
-    let Paint::Draw(buffer) = vertices else {
-        return;
-    };
+    let buffer = &mut *vertices.0;
     let hearts = buffer.len();
     crate::game::ui::append_player_health(buffer, &health, &settings);
     let source = crate::engine::font::health_heart_uv();

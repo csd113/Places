@@ -1,5 +1,6 @@
 //! Native ordered behavior blocks over shared serialized AI tasks and senses.
 mod model;
+mod parameters;
 mod sheet;
 use super::{
     App,
@@ -38,6 +39,10 @@ pub(super) enum Command {
     Location(usize),
     Locations,
     Alerts,
+    Agent,
+    Home,
+    ResetField(usize),
+    Move(bool),
     Runtime,
     RuntimeBack,
     RuntimePage(bool),
@@ -47,10 +52,18 @@ impl App {
         let Action::Behavior(command) = action else {
             return Ok(false);
         };
-        if self.behavior_runtime(command)? {
-            return Ok(true);
+        if matches!(
+            command,
+            Command::Apply
+                | Command::Check
+                | Command::Setup
+                | Command::UseVisual
+                | Command::GenerateCopy
+                | Command::EditSource
+        ) {
+            self.check_behavior_owner(command)?;
         }
-        if self.behavior_open(command)? {
+        if self.behavior_runtime(command)? || self.behavior_open(command)? {
             return Ok(true);
         }
         let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -76,18 +89,20 @@ impl App {
             Command::Fields(forward) => {
                 draft.page_fields(doc, forward);
             }
-            Command::Rows(forward) => {
-                draft.row_page = if forward {
-                    draft
-                        .row_page
-                        .saturating_add(1)
-                        .min(draft.rows().len().saturating_sub(1) / 8)
-                } else {
-                    draft.row_page.saturating_sub(1)
-                }
-            }
+            Command::Rows(forward) => draft.page_rows(forward),
             Command::Response(kind) => draft.response(kind)?,
-            Command::Locations => draft.locations = true,
+            Command::Locations => {
+                draft.locations = true;
+                draft.field_page = 0;
+                draft.choices = None;
+            }
+            Command::Agent => {
+                draft.selected = None;
+                draft.show_selection();
+            }
+            Command::Home => draft.home(doc)?,
+            Command::ResetField(index) => draft.reset_field(index)?,
+            Command::Move(forward) => draft.move_selected(forward)?,
             Command::Location(index) => {
                 draft.location(doc, index)?;
                 draft.locations = false;
@@ -107,35 +122,51 @@ impl App {
                 });
             }
             Command::Apply | Command::UseVisual | Command::Check | Command::GenerateCopy => {
-                if doc.raw() != &draft.expected {
-                    return Err("Scene changed while editing. Copy any pending values, then choose Reload scene; nothing was applied.".into());
-                }
-                if doc.behavior_script(draft.id).is_some() && command == Command::Apply {
-                    return Err("Luau owns this NPC. Choose 'Use visual' explicitly to suspend that module and keep its source, or generate a new script copy.".into());
-                }
-                let _candidate = doc.behavior_candidate(draft.id, &draft.plan)?;
-                if command == Command::Check {
-                    self.status="Behavior valid. Shared runtime enforces LOS, contact, priorities and execution budgets; Play verifies reachability.".into();
-                } else {
-                    if command == Command::GenerateCopy {
-                        if self.compile.is_some() {
-                            return Err("Finish the build before creating a module".into());
-                        }
-                        let path = doc.generate_behavior_script(draft.id, &draft.plan)?;
-                        self.status = format!(
-                            "Created {path}; Luau now owns execution. Previous source files are retained."
-                        );
-                    } else {
-                        doc.apply_behavior(draft.id, &draft.plan)?;
-                        self.status="Visual behavior applied. Any former Luau source is retained and unlinked.".into();
-                    }
-                    draft.expected = doc.raw().clone();
-                    draft.original_plan = draft.plan.clone();
-                    self.changed();
-                }
+                self.commit_behavior(command)?;
             }
         }
         Ok(true)
+    }
+
+    fn commit_behavior(&mut self, command: Command) -> Result<(), String> {
+        let doc = self.document.as_mut().ok_or("Open a project first.")?;
+        let draft = self.behavior.as_mut().ok_or("Open Behaviors first.")?;
+        if doc.behavior_script(draft.id).is_some() && command == Command::Apply {
+            return Err("Luau owns this NPC. Choose Use visual to suspend the module and keep its source, or generate a new script copy.".into());
+        }
+        if command == Command::Check {
+            let _candidate = doc.behavior_candidate(draft.id, &draft.plan)?;
+            self.status =
+                "Behavior is valid. Use Play to check line of sight, contact and reachability."
+                    .into();
+            return Ok(());
+        }
+        if command == Command::GenerateCopy {
+            if self.compile.is_some() {
+                return Err("Finish the build before creating a module.".into());
+            }
+            let path = doc.generate_behavior_script(draft.id, &draft.plan)?;
+            self.status = format!(
+                "Created {path}. Luau now owns execution. Previous source files are retained."
+            );
+        } else {
+            doc.apply_behavior(draft.id, &draft.plan)?;
+            if doc.revision() == draft.expected {
+                self.status = "Behavior is unchanged.".into();
+                return Ok(());
+            }
+            self.status = draft.template.as_ref().map_or_else(
+                || {
+                    "Visual behavior applied. Any former Luau source is retained and unlinked."
+                        .into()
+                },
+                |name| format!("Updated visual behavior for all spawns using {name}."),
+            );
+        }
+        draft.expected = doc.revision();
+        draft.original_plan.clone_from(&draft.plan);
+        self.changed();
+        Ok(())
     }
 
     #[expect(
@@ -184,18 +215,54 @@ impl App {
         Ok(true)
     }
 
+    fn check_behavior_owner(&self, command: Command) -> Result<(), String> {
+        let doc = self.document.as_ref().ok_or("Open a project first.")?;
+        let id = self.selected.ok_or("Select an NPC or spawn point first.")?;
+        let draft = self.behavior.as_ref().ok_or("Open Behaviors first.")?;
+        if !draft.current(doc, id) {
+            return Err("The selection or scene changed. Re-select the original actor or use Reload scene to discard the retained draft.".into());
+        }
+        if !self.editable(id) {
+            return Err("Show and unlock this actor before editing behavior.".into());
+        }
+        if let Some(template) = &draft.template {
+            if matches!(
+                command,
+                Command::UseVisual | Command::GenerateCopy | Command::EditSource
+            ) {
+                return Err("Shared templates use visual behavior. Select a placed NPC to manage a Luau copy.".into());
+            }
+            if let Some((_, point)) =
+                doc.level()
+                    .spawn_points
+                    .iter()
+                    .enumerate()
+                    .find(|(index, point)| {
+                        point.template == *template && !self.editable(ObjectId::SpawnPoint(*index))
+                    })
+            {
+                return Err(format!(
+                    "Template {template} also affects {}. Show and unlock every linked spawn point before editing.",
+                    point.id
+                ));
+            }
+        }
+        if command == Command::Setup && draft.dirty() {
+            return Err("Enable AI initializes a new behavior. Apply this draft or use Reload scene to discard it first.".into());
+        }
+        Ok(())
+    }
+
     fn behavior_open(&mut self, command: Command) -> Result<bool, String> {
         if command == Command::Open {
             let doc = self.document.as_ref().ok_or("Open a project first")?;
             let id = self.selected.ok_or("Select an NPC first")?;
-            if self.behavior.as_ref().is_none_or(|draft| {
-                draft.id != id || draft.root != doc.root() || draft.level != doc.level_id()
-            }) {
-                if self
-                    .behavior
-                    .as_ref()
-                    .is_some_and(|draft| draft.plan != draft.original_plan || draft.edit.is_some())
-                {
+            if self
+                .behavior
+                .as_ref()
+                .is_none_or(|draft| !draft.current(doc, id))
+            {
+                if self.behavior.as_ref().is_some_and(Draft::dirty) {
                     self.popup = Some(Popup::Behavior);
                     return Err("Unapplied behavior retained. Apply it before changing NPC, or choose Reload scene to explicitly discard that draft.".into());
                 }
@@ -209,7 +276,7 @@ impl App {
             let doc = self.document.as_mut().ok_or("Open a project first")?;
             if command == Command::Setup {
                 if doc
-                    .component_object(id)
+                    .capability_object(id)
                     .and_then(|v| v.get("components"))
                     .and_then(Value::as_array)
                     .is_some_and(|values| {
@@ -226,7 +293,9 @@ impl App {
                 doc.set_entity_behavior(id, 1, &self.catalog)?;
             }
             self.behavior = Some(Draft::new(doc, id)?);
-            self.changed();
+            if command == Command::Setup {
+                self.changed();
+            }
             return Ok(true);
         }
         Ok(false)
@@ -245,18 +314,6 @@ impl App {
         let Some(draft) = &mut self.behavior else {
             return false;
         };
-        if draft.runtime.is_some()
-            && matches!(
-                event,
-                Event::KeyDown {
-                    keycode: Some(Keycode::Escape),
-                    ..
-                }
-            )
-        {
-            draft.runtime = None;
-            return true;
-        }
         if draft.edit.is_some() {
             return behavior_text(draft, event, &mut self.status);
         }
@@ -285,7 +342,14 @@ impl App {
                 if let Some((command, start)) = draft.drag.take()
                     && let Some(position) = point(*x, *y)
                 {
-                    let result = drop_block(draft, hits, command, start, position);
+                    let result = drop_block(
+                        draft,
+                        hits,
+                        command,
+                        start,
+                        position,
+                        self.viewport.layout(),
+                    );
                     let consumed = result.as_ref().copied().unwrap_or(true);
                     self.report(result.map(|_| ()));
                     if consumed {
@@ -297,7 +361,10 @@ impl App {
                 keycode: Some(Keycode::Escape),
                 ..
             } => {
-                if draft.drag.take().is_some() || draft.choices.take().is_some() || draft.locations
+                if draft.runtime.take().is_some()
+                    || draft.drag.take().is_some()
+                    || draft.choices.take().is_some()
+                    || draft.locations
                 {
                     draft.locations = false;
                     return true;
@@ -319,7 +386,7 @@ impl App {
                 if let Some(position) = point(*mouse_x, *mouse_y) {
                     let command = if draft.runtime.is_some() {
                         Command::RuntimePage(*y < 0.0)
-                    } else if position[0] < 270.0 {
+                    } else if position[0] < self.viewport.layout().point([270.0, 0.0], true)[0] {
                         Command::Rows(*y < 0.0)
                     } else {
                         Command::Fields(*y < 0.0)
@@ -345,7 +412,9 @@ fn behavior_text(draft: &mut Draft, event: &Event, status: &mut String) -> bool 
     match event {
         Event::TextInput { text, .. } => {
             if let Some((_, value)) = &mut draft.edit
-                && value.len().saturating_add(text.len()) <= 256
+                && value.len().saturating_add(text.len())
+                    <= usize::try_from(crate::engine::level::MAX_LEVEL_JSON_BYTES)
+                        .unwrap_or(usize::MAX)
             {
                 value.push_str(text);
             }
@@ -368,7 +437,7 @@ fn behavior_text(draft: &mut Draft, event: &Event, status: &mut String) -> bool 
             }
         }
         Event::KeyDown {
-            keycode: Some(Keycode::Return | Keycode::Tab),
+            keycode: Some(Keycode::Return | Keycode::KpEnter | Keycode::Tab),
             ..
         } => finish = true,
         Event::KeyDown {
@@ -400,6 +469,7 @@ fn drop_block(
     command: Command,
     start: [f32; 2],
     position: [f32; 2],
+    layout: super::layout::Layout,
 ) -> Result<bool, String> {
     let moved = (position[0] - start[0]).abs() + (position[1] - start[1]).abs() > 4.0;
     if moved {
@@ -410,7 +480,9 @@ fn drop_block(
                 None
             }
         });
-        let result = if (100.0..270.0).contains(&position[0]) {
+        let left = layout.point([100.0, 0.0], true)[0];
+        let right = layout.point([270.0, 0.0], true)[0];
+        let result = if (left..right).contains(&position[0]) {
             match command {
                 Command::Add(kind) => draft.add(kind, target),
                 Command::Row(index) => draft.reorder(index, target),

@@ -57,7 +57,7 @@ def inspect(binaries: list[Path]) -> tuple[Path, dict[Path, str]]:
         selected[binary] = name
     sources = {Path(name).resolve() for name in selected.values()}
     if len(sources) != 1:
-        raise ValueError('player and tools must use the same SDL3 runtime')
+        raise ValueError('player and editor must use the same SDL3 runtime')
     source = sources.pop()
     # The first dylib entry is its install ID, not another dependency.
     external = [name for name in dependencies(source)[1:] if not system_library(name)]
@@ -69,7 +69,7 @@ def inspect(binaries: list[Path]) -> tuple[Path, dict[Path, str]]:
 def bundle(flat: Path, app: Path) -> None:
     if sys.platform != 'darwin':
         raise ValueError('macOS runtime bundling must run on macOS')
-    names = [name for name in ('places', 'places-map-compiler', 'places-editor') if (flat / name).is_file()]
+    names = [name for name in ('places', 'places-editor') if (flat / name).is_file()]
     source, originals = inspect([flat / name for name in names])
     minimum = max((minimum_macos(binary) for binary in [source, *originals]), key=version_key)
     supplied = os.environ.get('PLACES_SDL_LICENSE')

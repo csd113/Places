@@ -1,6 +1,6 @@
 //! Typed form parsing and raw JSON addressing, shared by all capability sections.
 
-use super::{Field, Kind, Target};
+use super::{Capability, Field, Kind, Target};
 use serde_json::{Map, Value};
 
 pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
@@ -34,6 +34,10 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
                         .find(|entry| entry.get("component").and_then(Value::as_str) == Some(kind))
                 })
         }
+        Target::Variant(index) => Capability::Material
+            .record(object)
+            .and_then(|item| item.get("variants"))
+            .and_then(|variants| variants.get(index)),
         Target::State(index) => object
             .get("components")
             .and_then(|entries| entries.get(index)),
@@ -47,6 +51,13 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
             .and_then(|entry| entry.get("when"))
             .and_then(|entries| entries.get(index)),
     };
+    if field.target == Target::Component("fade") && field.key == "proximity" {
+        return Value::Bool(
+            record
+                .and_then(|item| item.get("near_radius"))
+                .is_some_and(Value::is_number),
+        );
+    }
     let value = record
         .and_then(|entry| entry.get(field.key))
         .cloned()
@@ -64,6 +75,9 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
 }
 
 pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
+    if field.optional() && text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
     match field.kind {
         Kind::Text
             if field.target == Target::Map && field.key == "name" && text.trim().is_empty() =>
@@ -80,7 +94,7 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
         }
         Kind::InstanceIds => {
             let ids: Vec<String> = serde_json::from_str(text)
-                .map_err(|_error| "Enter a list of quoted NPC IDs in brackets")?;
+                .map_err(|_error| "Choose NPC instances in the target picker.")?;
             serde_json::to_value(ids).map_err(|error| error.to_string())
         }
         Kind::WholeNumber => text.parse::<u16>().map(Value::from).map_err(|_error| {
@@ -93,15 +107,20 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             .into()
         }),
         Kind::Number => {
+            let shine = field.target == Target::Defaults && field.key.ends_with("_shine");
             let number: f32 = text.parse().map_err(|_error| "Enter a finite number")?;
             if !number.is_finite() {
                 return Err("Enter a finite number".into());
             }
-            if matches!(field.target, Target::ZombieHorde | Target::Light(_)) {
-                return serde_json::from_str(&number.to_string())
-                    .map_err(|_error| "Enter a finite number".into());
+            if shine && !(0.0..=1.0).contains(&number) {
+                return Err("Use a shine from 0 to 1, or leave it empty to inherit.".into());
             }
-            Ok(Value::from(number))
+            // The engine consumes finite f32 values. Keep the editor's decimal
+            // spelling instead of widening a rounded f32 to an f64.
+            text.parse::<serde_json::Number>()
+                .or_else(|_| number.to_string().parse())
+                .map(Value::Number)
+                .map_err(|_error| "Enter a finite number".into())
         }
         Kind::Bool => text
             .parse::<bool>()
@@ -124,17 +143,29 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             Ok(text.into())
         }
         Kind::Vector => {
-            let vector: [f32; 3] =
-                serde_json::from_str(text).map_err(|_error| "Enter three numbers: [x, y, z]")?;
+            let vector: [f32; 3] = serde_json::from_str(text)
+                .map_err(|_error| "Enter three finite numbers separated by commas.")?;
             if vector.iter().any(|value| !value.is_finite()) {
                 return Err("Vector must contain finite numbers".into());
             }
-            serde_json::to_value(vector).map_err(|error| error.to_string())
+            if field.target == Target::Component("nav_obstacle")
+                && vector.iter().any(|axis| *axis <= 0.0)
+            {
+                return Err(
+                    "Set positive width, height and depth or leave blank for model size.".into(),
+                );
+            }
+            serde_json::from_str(text).map_err(|error| error.to_string())
         }
         Kind::State => {
-            let state: crate::engine::entities::components::StateValue = serde_json::from_str(text)
-                .map_err(|_error| "Enter true, false, an integer, a decimal or quoted text")?;
-            serde_json::to_value(state).map_err(|error| error.to_string())
+            let state =
+                serde_json::from_str::<crate::engine::entities::components::StateValue>(text)
+                    .map_err(|_error| "Enter true, false, an integer, a decimal or text")?;
+            if matches!(state, crate::engine::entities::components::StateValue::Float(number) if !number.is_finite())
+            {
+                return Err("Use a finite state value.".into());
+            }
+            serde_json::from_str(text).map_err(|error| error.to_string())
         }
     }
 }
@@ -168,6 +199,9 @@ pub(super) fn record_mut(
                     .iter_mut()
                     .find(|entry| entry.get("component").and_then(Value::as_str) == Some(kind))
             }),
+        Target::Variant(index) => record_mut(object, Target::Component("material"))?
+            .get_mut("variants")
+            .and_then(|variants| variants.get_mut(index)),
         Target::State(index) => object
             .get_mut("components")
             .and_then(|entries| entries.get_mut(index)),

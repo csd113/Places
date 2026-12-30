@@ -1,60 +1,81 @@
 //! Owned, content-addressed disk staging for a complete project export.
-//! Only record identities/sizes stay resident between ordinary map builds.
+//! Only record identities/sizes stay resident between member preparations.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Seek, Write as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::engine::package::{MAX_ENTRIES, MAX_PROJECT_TOTAL_BYTES};
 use crate::engine::package::{PackageReader, archive, hash};
 
 pub(super) struct ProjectSpool {
     root: PathBuf,
+    staging: Rc<archive::OwnedStaging>,
     records: BTreeMap<String, archive::SpoolEntry>,
     total: u64,
 }
 
 impl ProjectSpool {
-    #[cfg(not(unix))]
-    fn new(temporary: &Path) -> Result<Self, String> {
-        let root = temporary.join("records");
-        fs::create_dir(&root).map_err(|error| error.to_string())?;
-        Ok(Self::at_root(root))
-    }
-
-    pub(super) fn new_owned(staging: &archive::OwnedStaging) -> Result<Self, String> {
-        #[cfg(unix)]
-        {
-            staging.create_directories(Path::new("records"))?;
-            Ok(Self::at_root(staging.path()?.join("records")))
-        }
-        #[cfg(not(unix))]
-        {
-            staging.with_path(Self::new)
-        }
-    }
-
-    const fn at_root(root: PathBuf) -> Self {
-        Self {
-            root,
+    pub(super) fn new_owned(staging: Rc<archive::OwnedStaging>) -> Result<Self, String> {
+        staging.create_directories(Path::new("records"))?;
+        Ok(Self {
+            root: staging.path()?.join("records"),
+            staging,
             records: BTreeMap::new(),
             total: 0,
-        }
+        })
     }
 
-    pub(super) fn add_bytes(&mut self, bytes: &[u8]) -> Result<String, String> {
-        let sha256 = hash::sha256_hex(bytes);
+    pub(super) fn add_source(&mut self, bytes: &[u8]) -> Result<String, String> {
+        self.add_bytes(
+            bytes,
+            archive::RecordKind::Binary,
+            hash::sha256_checked(bytes)?,
+        )
+    }
+
+    pub(super) fn add_prepared(&mut self, entry: &archive::PendingEntry) -> Result<String, String> {
+        // Fresh binary records were hashed at insertion. Check again while
+        // streaming the spool to the final ZIP and reading the written archive.
+        let digest = match hash::sha256_from_blob_name(&entry.name) {
+            Some(sha256) => sha256,
+            None => hash::sha256_checked(&entry.bytes)?,
+        };
+        self.add_bytes(
+            &entry.bytes,
+            archive::RecordKind::for_name(&entry.name),
+            digest,
+        )
+    }
+
+    fn add_bytes(
+        &mut self,
+        bytes: &[u8],
+        kind: archive::RecordKind,
+        sha256: String,
+    ) -> Result<String, String> {
         let name = format!("blobs/{sha256}.record");
-        if self.records.contains_key(&name) {
+        if let Some(previous) = self.records.get_mut(&name) {
+            if previous.bytes != u64::try_from(bytes.len()).map_err(|error| error.to_string())? {
+                return Err("Project record identity has conflicting lengths".into());
+            }
+            if kind == archive::RecordKind::Metadata {
+                previous.kind = kind;
+            }
             return Ok(name);
         }
         let mut file = self.incoming()?;
-        file.write_all(bytes).map_err(|error| error.to_string())?;
+        for block in bytes.chunks(64 * 1024) {
+            super::progress::check_cancelled()?;
+            file.write_all(block).map_err(|error| error.to_string())?;
+        }
         drop(file);
         self.finish(
             u64::try_from(bytes.len()).map_err(|error| error.to_string())?,
             sha256,
+            kind,
             None,
         )
     }
@@ -66,24 +87,37 @@ impl ProjectSpool {
         name: &str,
         check: &impl Fn() -> Result<(), String>,
     ) -> Result<String, String> {
+        check()?;
+        if let Some(digest) = hash::sha256_from_blob_name(name) {
+            let physical = format!("blobs/{digest}.record");
+            if let Some(previous) = self.records.get(&physical) {
+                // Reuse is reached only after full member verification. A
+                // shared content-addressed record needs just one owned copy.
+                if previous.bytes != reader.entry_size(name)? {
+                    return Err("Shared project record length changed".into());
+                }
+                return Ok(physical);
+            }
+        }
         let file = self.incoming()?;
         let (bytes, sha256, compressed) = reader.snapshot_compressed_entry(name, file, check)?;
-        self.finish(bytes, sha256, Some(compressed))
+        self.finish(
+            bytes,
+            sha256,
+            archive::RecordKind::for_name(name),
+            Some(compressed),
+        )
     }
 
     fn incoming(&self) -> Result<File, String> {
-        fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .read(true)
-            .open(self.root.join("incoming"))
-            .map_err(|error| error.to_string())
+        self.staging.create_file(&self.root.join("incoming"))
     }
 
     fn finish(
         &mut self,
         bytes: u64,
         sha256: String,
+        kind: archive::RecordKind,
         compressed: Option<archive::CompressedRecord>,
     ) -> Result<String, String> {
         let name = format!("blobs/{sha256}.record");
@@ -92,7 +126,7 @@ impl ProjectSpool {
             if previous.bytes != bytes {
                 return Err("Project record identity has conflicting lengths".into());
             }
-            fs::remove_file(incoming).map_err(|error| error.to_string())?;
+            self.staging.remove_file(&incoming)?;
             return Ok(name);
         }
         let total = self
@@ -105,11 +139,12 @@ impl ProjectSpool {
             return Err("Project exceeds package size/record limits".into());
         }
         let path = self.root.join(format!("{sha256}.record"));
-        fs::rename(incoming, &path).map_err(|error| error.to_string())?;
+        self.staging.finish_record(&incoming, &path)?;
         let _old = self.records.insert(
             name.clone(),
             archive::SpoolEntry {
                 compressed,
+                kind,
                 name: name.clone(),
                 path,
                 bytes,
