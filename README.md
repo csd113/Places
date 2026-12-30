@@ -13,9 +13,8 @@ happens when someone opens a door or flips a switch.
 
 **Download Places 0.14.0** · [Mac (Apple silicon)](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-macOS-arm64.zip) · [Windows x64](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Windows.zip)
 
-Each 0.14.0 ZIP includes the game, level editor and command-line compiler.
 Choose a [published demo](#install-and-play-0140) or
-[build the 0.15.0 development version](#build-0150-from-source).
+[build the 0.15.0 pre-alpha](#build-0150-from-source) to use the integrated editor and compiler.
 
 ## Videos
 
@@ -66,14 +65,11 @@ See the [0.14.0 overview](docs/0.14.0/README.md) and [full changelog](CHANGELOG.
 3. Choose **Explore → Import file** and select the intact `.placesmap`.
    Repeat for the second demo.
 
-The [illustrated beginner’s guide for 0.13.1](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf)
-walks you through building and playing your first three-room space.
-
 ## Build 0.15.0 from source
 
-Pre-release maps require a matching game version. Use the 0.14.0 downloads
-above for the two published demos. To try 0.15.0, create a map in the
-bundled editor or import a map exported for 0.15.0.
+Create a map in Places Editor or import a map exported for 0.15.0.
+The [first-room walkthrough](https://github.com/csd113/Places/wiki/Build-your-first-map)
+uses the editor included in this build.
 
 Desktop builds target macOS arm64 (Metal) and Windows x64 (Vulkan).
 Ordinary play on Windows does not require ray queries. The repository pins

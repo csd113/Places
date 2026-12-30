@@ -1,7 +1,7 @@
 # Map Compiler
 
-**Places Editor** includes the compiler. Use [Build Map](EDITOR.md#saving-and-building)
-for one level or **Project → Export complete project** to share linked levels
+**Places Editor 0.15.0** includes the compiler. Use [Build Map](EDITOR.md#saving-and-building)
+for one level or **Project/Export → Export complete project** to share linked levels
 and retain their editable sources. **Places** imports and plays the resulting
 `.placesmap`. Both applications use the [installed asset library](INSTALLATION.md).
 The two shipped executables are `places` and `places-editor`.
@@ -13,17 +13,18 @@ The [editor entry point](../src/bin/places-editor.rs) dispatches an exact first
 argument of `compile` before editor startup, user state, SDL, audio or graphics.
 Use an explicit path such as `./compile` to open a project with that name.
 
-These examples use an existing release build in the checkout. They build the
-saved [Movement Gym](../maps/projects/movement-gym/places.project.json) member
-beside its source and check that the package still matches.
+For a saved project from [Build your first map](https://github.com/csd113/Places/wiki/Build-your-first-map),
+use the project directory and a new output path in an existing writable
+folder. Replace the two sample paths below. Run these commands from the
+checkout containing the matching build and assets.
 
 ```sh
-./target/release/places-editor compile build maps/projects/movement-gym \
-  --level movement_gym --asset-root "$PWD/assets"
-./target/release/places-editor compile verify maps/projects/movement-gym \
-  --level movement_gym \
-  --package maps/projects/movement-gym/levels/movement_gym.placesmap \
-  --asset-root "$PWD/assets" --require-current
+project="/path/to/reading_room"
+out="/path/to/exports/reading-room-level.placesmap"
+./target/release/places-editor compile build "$project" --level reading_room \
+  --out "$out" --asset-root "$PWD/assets"
+./target/release/places-editor compile verify "$project" --level reading_room \
+  --package "$out" --asset-root "$PWD/assets" --require-current
 ```
 
 ## What a build does
@@ -208,13 +209,11 @@ cuboid for each slice.
 
 The player and editor compute [lighting](ENGINE.md#real-time-lighting)
 at runtime, including shadows, indirect light and reflections. Changing
-lighting quality uses the same prepared world. The package has no lightmaps,
-reflection images or separate lighting variants. The authored
+lighting quality uses the same prepared world. The authored
 `GlobalIlluminatorDef.bake` field controls scene inclusion for
 [directional lighting](../src/engine/lighting/directional.rs) and
 [celestial visuals](../src/engine/level/celestial.rs). It never schedules
-offline work. `requires_full_lighting`, `static_switch` and `hold_in_static`
-are preserved source data with no lighting build step.
+offline work.
 
 ### Installed audio
 
@@ -335,7 +334,7 @@ after outside edits.
 
 Opening a complete export through **Open Map** creates a
 [private working project](../src/editor/package_session.rs). Opening alone
-leaves the archive unchanged. **Save** and **Update opened package** save the
+leaves the archive unchanged. **Save Map** and **Update opened package** save the
 working sources and submit a complete update guarded by the last opened or
 successfully updated index. Single-member rebuilds are disabled in this
 session. If another writer changed the package, resolve the conflict before
@@ -364,20 +363,22 @@ and update rules intact. Newer edits stay in the editor until another build.
 
 ### Complete export and recovery
 
-For the [Signal Lab project](../maps/projects/signal-lab/places.project.json),
-these commands check the saved project, export both levels and verify the
-archive. Choose an existing writable parent for package outputs.
+These commands check a saved project, export all members and verify the
+archive. Replace the sample paths. Choose an existing writable parent for
+the package and a new directory name for source recovery.
 
 ```sh
-./target/release/places-editor compile check-project maps/projects/signal-lab
-./target/release/places-editor compile export-project maps/projects/signal-lab \
-  --out "Signal Lab.placesmap" --asset-root "$PWD/assets"
-./target/release/places-editor compile verify-project maps/projects/signal-lab \
-  --package "Signal Lab.placesmap" --asset-root "$PWD/assets" --require-current
-./target/release/places-editor compile inspect "Signal Lab.placesmap" --json
-./target/release/places-editor compile validate "Signal Lab.placesmap" --json
-./target/release/places-editor compile import-project "Signal Lab.placesmap" \
-  --out "Signal Lab Sources"
+project="/path/to/reading_room"
+out="/path/to/exports/Reading Room.placesmap"
+./target/release/places-editor compile check-project "$project"
+./target/release/places-editor compile export-project "$project" \
+  --out "$out" --asset-root "$PWD/assets"
+./target/release/places-editor compile verify-project "$project" \
+  --package "$out" --asset-root "$PWD/assets" --require-current
+./target/release/places-editor compile inspect "$out" --json
+./target/release/places-editor compile validate "$out" --json
+./target/release/places-editor compile import-project "$out" \
+  --out "/path/to/Reading Room Sources"
 ```
 
 [Distribution](../src/map_compiler/distribution.rs) plans each member once.

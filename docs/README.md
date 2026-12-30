@@ -5,7 +5,7 @@ Places started as a small experiment in making spaces worth walking through. The
 ## Where to start
 
 - **Playing Places?** See the [game controls](../README.md#controls) and [installation and map imports](INSTALLATION.md). Editable projects belong in the editor. The player loads compiled `.placesmap` files.
-- **Building a map?** Follow [the 0.15.0 development workflow](../README.md#make-a-map-and-play-together) and the [editor guide](EDITOR.md) for saving, Test Map, real-time lighting and export. The illustrated guide linked from [0.13.1](0.13.1/README.md) describes that earlier release.
+- **Building a map?** Follow [the 0.15.0 development workflow](../README.md#make-a-map-and-play-together) and the [editor guide](EDITOR.md) for saving, Test Map, real-time lighting and export. See [Build your first map](https://github.com/csd113/Places/wiki/Build-your-first-map) for a room you can explore.
 - **Working with an AI agent?** Give it the [native map-building guide](ai-levelbuild-doc.md) and a description of your map.
 - **Checking an export?** The [map distribution guide](../maps/levels/README.md) shows how to export a complete project and verify it with `places-editor compile`. The [installation guide](INSTALLATION.md#desktop-verification-from-source) covers source and installation checks.
 - **Learning how Places is built?** Start with the [architecture overview](ARCHITECTURE.md), then read the [engine](ENGINE.md), [game](GAME.md), [editor](EDITOR.md) and [Map Compiler](MAP_COMPILER.md) guides.

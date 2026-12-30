@@ -27,36 +27,25 @@ will stay in the world when the renderer switches quality.
 
 ## One walk through the whole system
 
-Try this in a source checkout. In [Ragdoll Lab](../maps/projects/ragdoll-lab/README.md),
-you can check one interaction all the way from the editor to the player.
+Use the [Reading Room walkthrough](https://github.com/csd113/Places/wiki/Build-your-first-map)
+to follow one Places 0.15.0 level through the editor, compiler and game.
 
-```sh
-./target/release/places-editor maps/projects/ragdoll-lab
-```
-
-1. **Test Map** runs a private snapshot of the current level and script buffers
-   inside the editor. **Play Here** changes only the starting pose. Press
-   **Esc** to return to editing. Save the mannequin interaction for the player.
-2. **Build Map** saves the project and runs a compiler job inside the editor.
-   The corresponding terminal invocation is
-   `places-editor compile build maps/projects/ragdoll-lab --level ragdoll_lab`.
-   The compiler writes `levels/ragdoll_lab.placesmap` beside the source.
-3. The package contains a manifest, the prepared world and the validated
-   `semantics.json` level record. The original JSON is not needed to play.
-4. In the player choose **Explore → Import file** and select the package.
-   Open Ragdoll Lab. The equivalent terminal commands are below.
-
-   ```sh
-   PLACES_ASSET_ROOT="$PWD/assets" \
-     ./target/release/places --import \
-     maps/projects/ragdoll-lab/levels/ragdoll_lab.placesmap
-   PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=ragdoll_lab \
-     ./target/release/places
-   ```
-
-5. Walk toward the mannequin straight ahead. When the hand appears, press
-   **E**. The mannequin falls onto the mat. This checks the live shadows,
-   the authored interaction and the transition from animation to physics.
+1. In **Build/Edit Levels → New Map**, name the project `Reading Room` and
+   choose its parent folder. The editor creates the `reading_room` project
+   and entry level. Select the floor, choose **Surface**, select a finish
+   and choose **Apply**. Check the result under **Authored lighting**.
+2. **Test Map** prepares the current level and script buffers in memory.
+   **Play Here** changes only the starting pose. Press **Esc** to return.
+3. **Build Map** saves the project and runs a compiler job inside the editor.
+   It writes `levels/reading_room.placesmap` under the project folder.
+   The package holds a manifest, the prepared world and the validated
+   `semantics.json` record. The player can load it independently.
+4. **Project/Export → Show folder** locates the file. In Places, choose
+   **Explore → Import file**, select it and open **Reading Room**.
+   Check the saved start, surface and light in the running game.
+5. **Export complete project** includes the editable sources and all levels.
+   The [integrated compiler](MAP_COMPILER.md#complete-export-and-recovery)
+   can check the export against the saved project.
 
 The [editor preview worker](../src/editor/viewport/preview.rs) prepares
 visible objects for editing or a scene for lighting preview and Test Map.
@@ -418,8 +407,8 @@ Useful existing references:
 - [Editor controls and workflow, including spawn templates](EDITOR.md#basic-authoring)
 - [Installation and paths](INSTALLATION.md) and [source verification](INSTALLATION.md#desktop-verification-from-source)
 - [Map distribution](../maps/levels/README.md)
-- [0.14.0 release notes](0.14.0/README.md)
+- [Native map-building guide for agents](ai-levelbuild-doc.md)
 
 When a change alters subsystem ownership, a dependency, a public API or a data
 contract, update the matching guide and this index. Keep commands and links
-verified against the current source rather than copying old architecture notes.
+verified against the current source.

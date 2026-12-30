@@ -1,7 +1,6 @@
 # Building a Places map with an agent
 
-This guide is for Places 0.15.0. Give the agent the brief and the path to this
-file. A useful first request is
+Give the agent this file and a brief for Places 0.15.0 pre-alpha.
 
 > Read `docs/ai-levelbuild-doc.md`. In a new 0.15.0 project called Night Library,
 > make a warm reading room and a cooler hall beyond a working door. Let me turn
@@ -16,9 +15,9 @@ file. A useful first request is
    destination, ownership or permission to replace existing work.
 2. Check the current build, applicable repository instructions and
    [asset catalog](../assets/catalog.json). For development checks, use a
-   project authored with this version. Prefer one version-specific project
-   with several levels when that helps. Leave older playtests, private
-   prototypes, open sessions and their locks alone. Skip legacy compatibility.
+   new 0.15.0 project. Group related checks in a single multi-level project
+   when useful. Open an existing map only when the user identifies it for
+   this task. Leave private prototypes, open sessions and their locks alone.
 3. **Author only through the native editor.** Use its controls to create,
    change, validate, save and export. Never write or patch level JSON,
    project manifests, modes or packages, generate maps with code, or use

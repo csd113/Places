@@ -1,6 +1,6 @@
 # Places Editor
 
-Choose **Build/Edit Levels** in Places, then **New Map**. Give the project a
+In Places 0.15.0, choose **Build/Edit Levels**, then **New Map**. Give the project a
 name and choose a parent folder. The starter is a six-metre room with a floor,
 ceiling, four joined walls, a light and a player start. Switch **Neutral
 inspection** to **Authored lighting** to check what the light actually reaches.
@@ -131,16 +131,14 @@ when the starter pistol is enabled.
 
 ## Map presentation locks
 
-**Project > Map settings** contains two independent map locks:
+**Project/Export → Map settings** has two independent map locks.
 
 - **Visual style: map lock** — `unlocked`, `Standard`, `CRT`, `Legacy` or `VHS`.
 - **Texture filtering: map lock** — `unlocked`, `Low`, `Medium` or `High`.
 
-`unlocked` is not a synonym for Standard or High. It leaves each player's saved
-setting in charge. Choosing Standard or High explicitly writes a lock with that
-value. The authored data is `LevelDef.presentation`; it is saved in the level
-JSON and copied into the compiled manifest. Old maps with no `presentation`
-field open and play as unlocked.
+Choose `unlocked` to respect the player’s preference. Choosing a specific
+style or filtering quality locks that setting for the map. The editor saves
+`LevelDef.presentation` in the level and the compiler includes it in the manifest.
 
 The editor does not change the player's `settings.json` when these fields are
 edited or applied. Quick Test resolves the same map policy and player setting as
@@ -448,8 +446,8 @@ Test Map shares the [player's audio rules](GAME.md#listening-in-a-place) for
 room acoustics, ambience, music, footsteps, swimming, pickups, impacts and
 doors. Its preview mix uses Master 0.8, Ambient 0.6 and the player's Music
 preference. A switch that changes a light clicks at its own position. Fixed
-ducts own automatic HVAC and legacy HVAC emitter actions stay silent. Other
-authored sounds keep their source identities, spatial settings and stop
+ducts supply HVAC hum automatically. Authored sound emitters keep their
+source identities, spatial settings and stop
 controls. Returning to editing clears all Test audio. The sound chooser's
 quiet three-second preview remains separate. Use the player to check the
 complete export.
@@ -605,7 +603,7 @@ have their own undo step. Click a wall to select it, then drag its body across
 the floor, or drag its mint Start/End handles to lengthen or shorten it. Dragging
 a body near a floor edge snaps its nearest face to that edge. The opposite
 endpoint remains fixed. Axis handles and Move / exact size remain available for
-precise edits. Existing off-grid placements are not migrated automatically.
+precise edits. Changing the snap step leaves placed walls in position.
 
 **Opening** cuts a passage through a wall. **Door** fits an
 interactive leaf into an existing doorway, or creates the opening and leaf as one
@@ -867,7 +865,7 @@ saved decisions. `Review saved` shows active and stale decisions, with
 `Clear ignore` restoring normal review and correction eligibility. These edits
 support Undo. Other warnings on the same item and other placements remain
 independent. A meaningful placement or affected-geometry edit reactivates the
-warning. Unknown-size legacy props and unsupported geometry deliberately use
+warning. Props with unknown dimensions and unsupported geometry use
 conservative contexts, which may reactivate a decision more broadly.
 
 Every correction gateway, including the shared batch helper, skips ignored
@@ -1070,12 +1068,10 @@ Use `laboratory:cassette` as a ceiling light to get the housing and diffuser.
   level with the four-step stair. Fit 2 m rails along the sides. Cable runs
   use 2 m straight trays, bends, tees and 1 m drops.
 
-Open [Signal Lab](../maps/projects/signal-lab/places.project.json) for a
-working example. Try the glassware, place the weight on the plate, then walk
-through the lit doorway. An NPC dwelling behind the pane enables the timed
-threshold strip. Entering and leaving the beam sets `cleared`. Moving the
-weight away resets the counter and latch. Follow the arrow up the catwalk
-to arrive at `dock` in Receiving. Blue rails there show the carried flag.
+In **Test Map**, put the weight on the plate and walk through the doorway.
+Remove the weight and check that the door closes and the signal returns to
+idle. Keep the plate, doorway and approach visible from the same position
+while adjusting the timing.
 
 ## Luau source workflow
 
@@ -1557,10 +1553,8 @@ When changing a wall, opening or room, keep the whole rectangular cut
 inside the wall and under the roof across its width. The same fit check
 runs while dragging a room edge and when changing the roof. Lower the sill, reduce
 the size or raise the ceiling if the editor reports a missing or partial cut.
-Older projects can still open for correction. An unrelated edit leaves
-existing glass and any physical blocker at their saved dimensions.
 
-The existing light **Mount Surface** command fits the actual niche backing.
+For a selected light, **Mount to surface** fits the niche backing.
 Moving the carrier wall carries that fitted light with its other attachments.
 After changing the niche depth or aperture, explicitly remount/review fittings;
 there is no persistent niche-specific fixture anchor.
@@ -1777,7 +1771,7 @@ Redo normally. Keep these fitted square sheets square when resizing. Floor
 duplicates find clear supported space and become independent manual decals.
 Ceiling artwork requires deliberate placement. For a `ceiling_grid` decal,
 the editor checks the panel centre and the combined tile and decal rotation.
-Safety locates older placements that span a ceiling step. Move, turn or
+**Safety check** locates decals that span a ceiling step. Move, turn or
 resize the decal to keep its four corners within 5 cm of one height before
 Test or export. The source retains the entered position and angle.
 
@@ -1993,12 +1987,12 @@ still require packaged validation.
 ## Player tool inventory
 
 Open **Project/Export > Game Modes > Crowbar**, then enable **Give player crowbar**.
-It is off by default for new and old maps. Set damage in whole HP, reach in
+The crowbar is off by default. Set damage in whole HP, reach in
 metres and swing speed in swings per second (including recovery). Allowed ranges
 are damage 1–65535, reach 0.1–4 m, speed 0.25–5/s. Changes use ordinary undo/redo
 and save/reopen. Granting a tool does not enable the separate health rules.
 
-In **Test**, `1` holsters/redraws the crowbar and one left click starts one swing.
+In **Test Map**, `1` holsters/redraws the crowbar and one left click starts one swing.
 A carried physics prop is safely dropped first on that same click; with the
 tool holstered, left click keeps its normal throw behavior. Holding a button
 does not repeat attacks, and clicks during recovery are not queued. The small
@@ -2010,8 +2004,8 @@ is separate from the HP changes; this step adds no automatic NPC defeat behavior
 ## Game Modes
 
 Open **Tools > Project / export > Game Modes**. This section edits the selected
-map, using its normal undo/redo and Save controls. Opening it never turns on
-health or changes an old map.
+map using the same Undo, Redo and **Save Map** controls. Opening it leaves
+the current rules unchanged.
 
 1. Choose **New mode (walking defaults)** for a fresh rule set, or keep the current
    map's existing settings. New modes start with health off, no crowbar and
@@ -2031,7 +2025,7 @@ health or changes an old map.
    replaces the library version with the same name; existing maps are unaffected.
    Rename first to make another preset. Library saves are separate from map Save
    and map undo history.
-6. **Save** writes the map and its independent mode copy into the project folder.
+6. **Save Map** writes the level and its mode copy into the project folder.
    Test Map or build the map as usual. Presets are never looked up by Play.
 
 Mode copies live in `game_modes/` alongside `levels/`, and complete project

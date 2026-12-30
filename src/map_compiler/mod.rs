@@ -38,10 +38,6 @@ mod project_spool;
 mod publication;
 pub mod source;
 mod storage;
-/// Compatibility path for the shared attachment validator.
-pub mod trim {
-    pub use crate::engine::level::trim::validate_attachments;
-}
 mod verification;
 
 pub use application::run as run_cli;

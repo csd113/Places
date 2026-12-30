@@ -1,16 +1,14 @@
 # Installation and paths
 
-For the [published 0.14.0 prerelease](../README.md#install-and-play-0140),
-use the matching application and demo downloads. The development instructions
-below target **0.15.0-dev**. That branch ships two executables, Places and
-Places Editor, with a shared `assets/` folder. The editor runs the map compiler
-in the application or from a terminal with `places-editor compile`.
+The [0.15.0 pre-alpha build](../README.md#build-0150-from-source) ships
+**Places** and **Places Editor** with shared assets. The editor runs the
+compiler in the application or from a terminal with `places-editor compile`.
 
-An installation can start with zero maps. Open **Explore → Import file**
-to install a matching `.placesmap`. Missing required assets stop startup.
-The 0.15.0 player reads format 3 packages and renders lighting in real time.
-Use the [editor](EDITOR.md#saving-and-building) to re-export older maps from
-their editable projects. The player never compiles a map at startup.
+Start with **Build/Edit Levels → New Map** and follow
+[Build your first map](https://github.com/csd113/Places/wiki/Build-your-first-map).
+You can also choose **Explore → Import file** to install a matching
+`.placesmap`. Places reads format 3 packages and renders lighting in real time.
+An empty installation needs no gameplay maps. Keep all required assets together.
 
 The Windows release `places.exe` uses the GUI subsystem, so opening it from
 Explorer starts the game without a terminal. Explicit game CLI arguments or
@@ -21,41 +19,6 @@ Places Editor retain console entry points. Normal player errors still use the
 bounded diagnostics journal and native error notices described below.
 
 ## Distribution layouts
-
-### 0.13.1 downloads
-
-The downloads are `Places-0.13.1-macOS-arm64.zip`,
-`Places-0.13.1-Windows.zip` (each with game, editor and compiler),
-`Places-0.13.1-Levels.zip`, and the self-contained
-[illustrated beginner’s PDF](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf).
-The Mac archive contains both the application bundle and portable folder, with a bundled live
-menu and shared runtime resources. It requires macOS 27.2 or newer and uses
-ad-hoc signatures; it is not notarized. Gameplay `.placesmap` files belong only
-in the levels ZIP; both app layouts contain an empty `assets/levels/` directory.
-A fresh app opens the live menu, Settings, Credits and Explore's empty-library
-import guidance. The Windows x64 package was built and checked natively on the
-Razer running Windows 10 Home, build 19045; see the acceptance report for the
-exact scope. Linux remains future scope.
-
-### 0.14.0 hosted downloads
-
-For 0.14.0 hosted builds, `Places-0.14.0-macOS-arm64.zip` contains only
-`Places.app`. Choose `Places-0.14.0-macOS-arm64-Portable.zip` instead if you
-want the executable folder. Neither download needs the other. Both include the
-editor, compiler, runtime, and menu. Windows keeps the same portable layout.
-Use the hosted build manifest and its checksums for the archive you downloaded.
-For this historical release, the hosted builds used platform-specific menu exports.
-Keep the assets and executables from the same download together. Older
-applications do not read the new packed asset storage.
-
-For [0.14.0](https://github.com/csd113/Places/releases/tag/v0.14.0), choose
-**Explore → Import file** and select `Places-0.14.0-Demos.zip` or either
-individual demo, Dead Shift or The Long View. The same files work with
-`places --import <package>`. Leave the ZIP and `.placesmap` files intact.
-The individual maps include their editable sources. Use the matching 0.14.0
-tools to recover those projects. Shared textures, models and audio stay with
-the app. See the [0.13.1 acceptance report](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.13.1.md)
-for the checks behind the earlier release.
 
 ### 0.15.0 development packages
 
@@ -215,8 +178,8 @@ does not make the payload compatible if the linked SDL3 needs a newer system.
 
 ## 0.15.0 hosted packaging
 
-These are the target archive names for the development version. Use the
-[published release](../README.md#install-and-play-0140) for available downloads.
+These are the planned archive names. Check [official downloads](https://github.com/csd113/Places/releases)
+for availability.
 
 | Download | Open the game | Open the editor | Compiler help |
 | --- | --- | --- | --- |
@@ -364,32 +327,14 @@ profile. The exporter never changes the source binaries in `target/release`.
 
 ## Quiet Collection
 
-The maintained environment distribution is `environments.placesmap`: Central
-Hub plus eight destinations, with only the hub exposed in Explore. Each
-destination has a return elevator. The former eight standalone environment
-packages are retired; [the retirement inventory](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
-records their exact IDs. It Only Exists in the Beam and The Long Way Home remain
-separate active optional project packages. The Backrooms and the other retired
-projects are preserved in the [project archive](https://github.com/csd113/Places/blob/v0.14.0/maps/archive/projects/README.md).
-
-Import an existing collection package using the matching player and resources:
-
-```sh
-PLACES_ASSET_ROOT="$PWD/assets" ./target/release/places --import /absolute/path/environments.placesmap
-PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=hub ./target/release/places
-```
-
-For an installation export, use the [macOS combined-install command](#macos-launch)
-from the checkout root once the verified collection is in `assets/levels`. This
-validates and copies the packages. Include the
-`environments/janitor_closet/` resources used by Pool; the exporter now carries them alongside
-the other catalog resources. Keep user-imported maps and recovery copies intact;
-the repository retirement does not delete anyone's installed user maps.
+The [distribution inventory](../maps/levels/README.md) describes the
+nine-member environment project. Use **Explore → Import file** with a
+matching complete export. Open the Central Hub to reach the eight
+destinations and use the elevators for return trips.
 
 The asset catalog selects the installed `.glb` models. Each model carries its
 own material images, including WebP images selected by `EXT_texture_webp`.
-The game also reads standalone WebP textures and supports legacy PNG images
-both inside models and in the catalog. Keep the entire installed asset folder
+The game reads WebP and PNG images. Keep the entire installed asset folder
 together. Some images and models share packed data that the game reconstructs
 and checks against the original file hashes. `gameplay.json` is the
 optional shared physical-profile sidecar (included by the exporter). Audio has its own
@@ -432,21 +377,13 @@ identity. Standalone level identities use a separate namespace. A different
 project installed at the same filename cannot inherit or clear its predecessor's
 progress; rebuilding the same project at that filename preserves it.
 
-The exact prior canonical/raw path-only receipt can migrate on first use while
-its original bytes remain intact. One bounded, exclusively created migration-owner
-record at that canonical installation assigns the old receipt to the first
-project that adopts it. It cannot be adopted again by a different project.
-Different filenames or bundled/imported copies are never merged. A corrupt or
-inaccessible scoped receipt cannot fall back to pre-reset legacy data. Its original
-bytes are preserved: ordinary completions stay in the session and cannot overwrite
-unreadable data. Repair the receipt and restart to load it, or confirm the separate
-CLEAR operation to replace it with an empty valid save. A failed clear preserves
-the old file and live progress. Player position and moved physics objects reset
-on a new visit; this is not a general world-state save/load system.
-First-run and relaunch preserve existing saves. A separate confirmed collection
-reset publishes an empty receipt before clearing live favors, invalidates older
-gameplay checkpoints and retains other installations' saves. Save/reset failures
-remain visible; an unsuccessful clear retains remembered progress.
+Different installations keep separate progress. If a receipt is unreadable,
+new completions stay in the session and the player preserves the original
+file. Repair the receipt before restarting or confirm **CLEAR** to reset
+the collection. A successful reset publishes an empty receipt, invalidates
+affected checkpoints and clears live progress. A failed reset preserves the
+file and live progress. Player position and moved props reset on a new visit.
+
 The 0.15.0 menu opens independently of installed gameplay maps. An empty
 **Explore** shows import guidance. **Build/Edit Levels** opens the bundled
 editor. Find **Credits** at the bottom of **Settings**.
@@ -456,8 +393,7 @@ access. Existing files are preserved. A non-directory, inaccessible or unwritabl
 location fails with its path and recovery override. Writable roots and their
 derived directory symlinks cannot point inside the immutable asset tree. Local
 storage is trusted; these checks are not a sandbox against concurrent filesystem
-mutation by another process. There is no automatic move/delete of legacy state
-beside a previous executable; copy wanted maps/settings deliberately.
+mutation by another process.
 
 ## Overrides and precedence
 
@@ -465,8 +401,7 @@ beside a previous executable; copy wanted maps/settings deliberately.
 
 * Assets: explicit compiler `--asset-root` / `PathConfig::resolve_assets(Some(..))`
   > `PLACES_ASSET_ROOT` > executable-relative layout > actual Cargo checkout.
-  The canonical argument is the directory containing `catalog.json`; the legacy
-  package root containing `assets/catalog.json` is also accepted by both tools.
+  Pass the absolute path of the directory containing `catalog.json`.
   An explicit invalid override or an existing broken installation errors instead
   of silently selecting another tree. The launch directory is never searched.
 * A binary actually below the build checkout's `target/` can use that checkout's
@@ -498,9 +433,8 @@ but it cannot replace an installed map. To use the inbox instead, choose **Open
 folder**, copy `.placesmap` files there, then choose **Scan folder**. The inbox
 source remains available. Imports are staged, bounded,
 validated and atomically published to user `levels/`; failed validation leaves
-existing maps intact. The legacy `levels/import/` inbox and direct discovery in
-user `levels/` still work. Raw authoring files are not playable. Open their
-containing project folder in Places Editor and export a compiled map first.
+existing maps intact. To play an editable project, open its folder in Places
+Editor and export a playable map first.
 
 `places --import /absolute/path/map.placesmap` uses the same import path without
 opening a window. It prints the level ID, the installed path, and the outcome
@@ -553,6 +487,6 @@ source editing and save/build/play.
 the most recent build in the player using an isolated profile below the user
 cache. The player defaults to the sibling executable. Override its path with
 `--game` or `PLACES_GAME` when working with separate builds.
-Custom runtime asset importing remains deferred. Historical packages with old
-schemas may need re-exporting from maintained sources. A stale compiler identity
-fails strict currentness checks but does not by itself make a package unplayable.
+Use the installed asset catalog. If `--require-current` reports a changed
+compiler fingerprint, rebuild the package in the editor. The player checks
+the prepared records and required capabilities at load time.
