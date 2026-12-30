@@ -7110,11 +7110,7 @@ impl WgpuRenderer {
                 frame,
                 cull: self.culling,
             };
-            if reflected {
-                pipeline.encode_opaque(&mut pass, inputs)
-            } else {
-                pipeline.encode_main_opaque(&mut pass, inputs)
-            }
+            pipeline.encode_opaque(&mut pass, inputs)
         };
         drop(pass);
         if let (Some(clock), Some(start)) = (timer, checkpoint) {
@@ -7441,7 +7437,7 @@ impl WgpuRenderer {
             sky_pipeline.encode_scene(pass, sky, self.filtering);
             additional_draws = additional_draws.saturating_add(1);
         }
-        let mut totals = pipeline.encode_main_opaque(pass, inputs);
+        let mut totals = pipeline.encode_opaque(pass, inputs);
         if !diagnostic_active {
             self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
         }
@@ -7641,7 +7637,7 @@ impl WgpuRenderer {
                 frame,
                 cull: self.culling,
             };
-            totals = pipeline.encode_main_opaque(&mut pass, inputs);
+            totals = pipeline.encode_opaque(&mut pass, inputs);
             if !diagnostic_active {
                 self.encode_decals(&mut pass, self.decal_pipeline.as_ref(), frame, &mut totals);
             }

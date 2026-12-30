@@ -3576,18 +3576,6 @@ impl WorldPipeline {
         totals
     }
 
-    /// Main camera colour and receiver depth share the same arm selection.
-    /// Captures and shadows keep the ordinary world-only draw list.
-    pub(super) fn encode_main_opaque<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        inputs: WorldEncodeInputs<'a>,
-    ) -> WorldDrawTotals {
-        let mut totals = self.encode_opaque(pass, inputs);
-        totals.absorb(self.encode_view_arms(pass, inputs, false));
-        totals
-    }
-
     /// Opaque/cutout phase, before the one shared refraction snapshot.
     pub fn encode_opaque<'a>(
         &'a self,
@@ -3936,23 +3924,11 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut totals = self.encode_dynamic(pass, inputs, dynamic, false, BatchPass::Opaque, None);
         totals.absorb(self.encode_dynamic(pass, inputs, dynamic, false, BatchPass::Cutout, None));
-        totals.absorb(self.encode_view_arms(pass, inputs, true));
-        totals
-    }
-
-    /// Tool arms use the tool depth buffer. Other arms share world depth so
-    /// nearby objects and walls occlude them at their actual point of contact.
-    fn encode_view_arms<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        inputs: WorldEncodeInputs<'a>,
-        tool: bool,
-    ) -> WorldDrawTotals {
-        let mut totals = WorldDrawTotals::default();
+        // Only the map-granted tool view draws arms, using its private depth.
         let Some(characters) = inputs.characters else {
             return totals;
         };
-        let Some(character) = characters.view_arm_character(tool) else {
+        let Some(character) = characters.view_arm_character() else {
             return totals;
         };
         for wanted in [BatchPass::Opaque, BatchPass::Cutout] {

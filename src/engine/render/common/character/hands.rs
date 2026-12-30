@@ -175,11 +175,17 @@ impl Character {
     pub(in crate::engine::render) fn first_person_arms(&self) -> Option<ArmView> {
         let layer = self.animator.hands.as_deref()?;
         let input = layer.input.as_ref()?;
-        (input.local && !self.runtime_visible && layer.active)
+        // Only a camera tool may draw parts of the hidden local mannequin.
+        // A pickup or release can still have an active wrist transition.
+        (input.local
+            && !self.runtime_visible
+            && input.held.is_none()
+            && input.tool.is_some()
+            && layer.tool.is_some()
+            && layer.active)
             .then_some(ArmView {
                 left: layer.primary.visible,
-                right: layer.support.visible,
-                tool: layer.tool.is_some(),
+                right: layer.support.visible && input.reload.is_some(),
             })
             .filter(|view| view.left || view.right)
     }

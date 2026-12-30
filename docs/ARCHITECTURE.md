@@ -334,6 +334,8 @@ stream deadline. The game shares wave requests, stance and
 [interaction state](GAME.md#lan-play). The [character animator](ENGINE.md#runtime-systems)
 uses the [hold solver’s](../src/engine/physics/hold.rs) target orientation
 and fits visible hands to the displayed item after gameplay resolves sockets.
+First-person carry shows the prop alone. Only the separate
+[weapon view](../src/engine/render/wgpu/tool_view.rs) can draw local arms.
 The [R2 export guide](../assets/entities/mannequin/README.md#hand-animation-source-and-export)
 describes the source, bone mapping and supported actions.
 [Quick Test](EDITOR.md#quick-test) shares the player's hand and

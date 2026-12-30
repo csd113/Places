@@ -83,7 +83,8 @@ and [player targets](../../../src/engine/render/common/character/hands/targets.r
 choose its phase. A pose can hold any sampled phase while the body continues
 moving. The base and black mannequins, all eight player colours, custom
 tints and the fitted man, woman, zombie, robot and scientist skins share
-the same R2 hierarchy. The first-person arms use the character skin.
+the same R2 hierarchy. Only the first-person weapon view uses the
+character skin for local arms.
 The third-person mannequin form uses its own instance of the same rig.
 Other transformation models keep their own skeletons and tool rules.
 
@@ -106,12 +107,12 @@ Other transformation models keep their own skeletons and tool rules.
 | `hc_beckon` | Beckon 0–157 | Beckoning curl and return. |
 
 `hand.R` remains the working socket for authored mannequin tools, the
-player wave and most authored one-hand actions. A first-person player
-normally lifts with the camera-right arm and can reach with the other
-hand while occupied. Contact follows the rendered item and its physical
-size. Distant controls keep their authored use range. Beyond the mannequin’s
-reach (1.03 m at unit scale), the player points toward the target. During
-reload, the opposite hand takes the magazine as the grip
+player wave and most authored one-hand actions. On visible player
+mannequins, one arm can lift while the other reaches for a control.
+First-person carry shows only the prop. Contact follows the rendered item
+and its physical size. Distant controls keep their authored use range.
+Beyond the mannequin’s reach (1.03 m at unit scale), the player points
+toward the target. During reload, the opposite hand takes the magazine as the grip
 turns inward and returns it on the insertion cue. Toggling a flashlight,
 walking over a magazine and stepping on a pressure plate do not involve
 a hand-held prop. Ragdolls retain their physical poses. Models without

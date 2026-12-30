@@ -155,7 +155,10 @@ Switch clicks use the position selected by the original press, so a delayed
 light change still sounds at the correct switch after the player turns away.
 
 [Player gestures](../src/game/player_model/gesture.rs) start at interaction
-dispatch. An accepted pickup follows the held item's visual identity.
+dispatch. In first person a carried prop floats in front of the camera
+without visible hands. The separate weapon view appears only for an
+equipped weapon granted by the map and hides during a carry. On visible
+mannequins, an accepted pickup follows the held item's visual identity.
 Successful drops, passes and throws continue from the last grip. An
 obstructed automatic release uses the same drop feedback. A blocked manual
 release leaves the grip in place. A tool action or a new pickup can take

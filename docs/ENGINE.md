@@ -455,12 +455,12 @@ at a bevelled load from a different angle leaves that choice unchanged.
 The renderer finishes the hand fit at character publication, after those
 contacts are known.
 
-The hidden local mannequin can draw either or both
-[arm ranges](../src/engine/render/wgpu/character_arms.rs) from its existing
-skinned buffers. The ordinary first-person hands use scene depth. A held
-view tool uses the [tool pass](../src/engine/render/wgpu/tool_view.rs).
-When the skin is ready, the pass can upload the weapon on its own.
-Otherwise it uses the installed rigid arm until the skin is available.
+The first-person world pass hides the entire local mannequin. A carried
+prop stays at its physical pose in front of the camera. Only the separate
+[tool pass](../src/engine/render/wgpu/tool_view.rs) can draw the mannequin’s
+[arm ranges](../src/engine/render/wgpu/character_arms.rs) for an equipped
+weapon, including the support hand during reload. It uses private depth
+and the installed rigid arm when the skin is unavailable.
 Visible bodies use the same skin in the world. Player tool parts and
 remote actor tool projections cast shadows but stay out of impact tests
 and gameplay flashlight visibility queries. An attached

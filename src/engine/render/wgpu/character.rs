@@ -1258,12 +1258,10 @@ impl WgpuCharacters {
     }
 
     /// Tool fallback and the draw must agree even on a missing or incompatible skin.
-    pub(super) fn view_arm_character(&self, tool: bool) -> Option<usize> {
+    pub(super) fn view_arm_character(&self) -> Option<usize> {
         let index = self.viewer?;
         let entry = self.characters.get(index)?;
-        let arms = entry
-            .arms
-            .filter(|view| !entry.visible && view.tool == tool)?;
+        let arms = entry.arms.filter(|_| !entry.visible)?;
         self.meshes
             .get(entry.mesh)?
             .submeshes
@@ -1274,7 +1272,7 @@ impl WgpuCharacters {
 
     #[cfg(feature = "visual-diagnostics")]
     pub(super) fn tool_arm_uniform(&self) -> Option<&EnvironmentUniform> {
-        let entry = self.characters.get(self.view_arm_character(true)?)?;
+        let entry = self.characters.get(self.view_arm_character()?)?;
         Some(entry.environment.uploaded_uniform())
     }
 

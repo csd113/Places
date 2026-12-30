@@ -36,12 +36,11 @@ pub(crate) enum PlayerWave {
     Background(std::time::Duration),
 }
 
-/// Bone suffixes to draw when the ordinary local body is hidden.
+/// Arm ranges used only by the first-person weapon pass.
 #[derive(Clone, Copy)]
 pub(crate) struct ArmView {
     pub left: bool,
     pub right: bool,
-    pub tool: bool,
 }
 
 /// Oriented bounds of a solved prop, sampled at its displayed position.

@@ -63,7 +63,7 @@ impl WgpuRenderer {
         let skinned = self
             .world_characters
             .as_ref()
-            .is_some_and(|characters| characters.view_arm_character(true).is_some());
+            .is_some_and(|characters| characters.view_arm_character().is_some());
         let mut view = if let Some(current) = self.tool_view.take_if(|view| {
             view.quality == self.quality
                 && view.pistol_parts.is_some() == pistol
