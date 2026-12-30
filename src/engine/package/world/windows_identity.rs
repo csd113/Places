@@ -8,7 +8,7 @@ use std::os::windows::io::{AsRawHandle as _, RawHandle};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 #[repr(C)]
-pub(crate) struct FileId {
+pub struct FileId {
     volume_serial: u64,
     identifier: [u8; 16],
 }
@@ -31,24 +31,29 @@ unsafe extern "system" {
 }
 
 impl FileId {
-    pub(crate) fn from_file(file: &File) -> io::Result<Self> {
+    pub fn from_file(file: &File) -> io::Result<Self> {
         let mut identity = Self {
             volume_serial: 0,
             identifier: [0; 16],
         };
-        // SAFETY: The File keeps its handle open, and the initialized output
-        // buffer has the layout and size required by the FileIdInfo class.
-        let success = unsafe {
-            GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FILE_ID_INFO_CLASS,
-                (&raw mut identity).cast(),
-                FILE_ID_INFO_SIZE,
-            )
-        };
-        if success == 0_i32 {
-            return Err(io::Error::last_os_error());
-        }
+        query_file_id(file, &mut identity)?;
         Ok(identity)
     }
+}
+
+fn query_file_id(file: &File, identity: &mut FileId) -> io::Result<()> {
+    // SAFETY: The borrowed File keeps its handle open. The exclusive output
+    // buffer has the size and layout of FILE_ID_INFO and accepts any bit pattern.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO_CLASS,
+            std::ptr::from_mut(identity).cast(),
+            FILE_ID_INFO_SIZE,
+        )
+    };
+    if success == 0_i32 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

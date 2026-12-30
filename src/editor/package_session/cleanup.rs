@@ -354,7 +354,7 @@ impl Directory {
         })
     }
 
-    fn create_writer(&self, path: &Path) -> Result<File, String> {
+    fn create_writer(self, path: &Path) -> Result<File, String> {
         #[cfg(unix)]
         {
             use rustix::fs::{Mode, OFlags, openat};
@@ -370,13 +370,14 @@ impl Directory {
         }
         #[cfg(windows)]
         {
-            // The live directory handle denies rename and delete.
-            let _parent = &self.0;
-            File::create_new(path).map_err(|error| error.to_string())
+            // Hold the deny-delete directory handle through the path-based operation.
+            let result = File::create_new(path);
+            drop(self);
+            result.map_err(|error| error.to_string())
         }
     }
 
-    fn remove_child(&self, path: &Path, directory: bool) -> Result<(), String> {
+    fn remove_child(self, path: &Path, directory: bool) -> Result<(), String> {
         #[cfg(unix)]
         {
             use rustix::fs::{AtFlags, unlinkat};
@@ -390,13 +391,13 @@ impl Directory {
         }
         #[cfg(windows)]
         {
-            let _parent = &self.0;
-            if directory {
+            let result = if directory {
                 fs::remove_dir(path)
             } else {
                 fs::remove_file(path)
-            }
-            .map_err(|error| error.to_string())
+            };
+            drop(self);
+            result.map_err(|error| error.to_string())
         }
     }
 }
