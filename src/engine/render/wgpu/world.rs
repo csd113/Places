@@ -39,7 +39,7 @@ use super::texture::{
     TextureUploadRequest,
 };
 use crate::engine::materials::{MaterialTable, ResolvedTexture, TextureOrigin};
-use crate::engine::quality::QualityLevel;
+use crate::engine::quality::TextureQuality;
 use crate::engine::render::RenderCamera;
 use crate::engine::render::common::materials::{
     BatchPass, MaterialRenderState, batch_pass_for, resolve_surface_material,
@@ -1669,7 +1669,7 @@ impl WorldTextures {
         materials: &MaterialRenderState,
         table: &MaterialTable,
         fixture_sheets: &[Arc<GpuTexture>],
-        level: QualityLevel,
+        level: TextureQuality,
     ) -> Self {
         /// Which texture one draw samples during the mapping pass.
         enum DrawTexture {

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::materials::{RawImage, ResolvedTexture, TextureOrigin, decode_image};
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 
 /// Bytes per RGBA8 texel.
 const RGBA_BYTES: u32 = 4;
@@ -133,7 +133,7 @@ pub struct TextureKey {
     /// The quality budget the fit applies to.
     pub class: TextureClass,
     /// The active quality level (the fit's edge budget).
-    pub level: QualityLevel,
+    pub level: TextureQuality,
     /// How the UVs are addressed.
     pub wrap: TextureWrap,
 }
@@ -141,7 +141,11 @@ pub struct TextureKey {
 impl TextureKey {
     /// A key for one resolved texture at one semantic and level, repeating.
     #[must_use]
-    pub fn new(resolved: &ResolvedTexture, semantic: TextureSemantic, level: QualityLevel) -> Self {
+    pub fn new(
+        resolved: &ResolvedTexture,
+        semantic: TextureSemantic,
+        level: TextureQuality,
+    ) -> Self {
         Self {
             logical: resolved.key.clone(),
             semantic,
@@ -426,7 +430,7 @@ pub struct TextureMeta {
     /// The quality class whose budget fitted the image.
     pub class: TextureClass,
     /// The level the image was fitted for.
-    pub level: QualityLevel,
+    pub level: TextureQuality,
     /// Where the texture came from; `Pack` is the level-scoped lifetime.
     pub origin: TextureOrigin,
     /// True for the shared fallback sheet.
@@ -499,7 +503,7 @@ impl GpuTexture {
         upload: &TextureUpload<'_>,
     ) -> Self {
         let prepared = upload.prepared;
-        if upload.key.level == QualityLevel::Ultra {
+        if upload.key.level == TextureQuality::Ultra {
             crate::engine::logging::event(format_args!(
                 "[textures] quality=ultra class={:?} logical={} source={}x{} uploaded={}x{} mips={} resident_bytes={} reason={}",
                 upload.key.class,
@@ -639,40 +643,9 @@ struct PreparedTexture {
     resident_bytes: u64,
 }
 
-pub(super) fn ultra_texture_edge_budget(image: &RawImage, device_max_edge: u32) -> u32 {
-    let budget = crate::engine::resources::gpu_budget() / 4;
-    let mut low = 1_u32;
-    let mut high = image
-        .longest_edge()
-        .min(device_max_edge)
-        .clamp(1, crate::engine::quality::ULTRA_TEXTURE_EDGE);
-    while low < high {
-        let mid = low.saturating_add(high.saturating_sub(low).div_ceil(2));
-        if ultra_chain_bytes(image, mid) <= budget {
-            low = mid;
-        } else {
-            high = mid.saturating_sub(1);
-        }
-    }
-    low
-}
-
-pub(super) fn texture_edge(
-    image: &RawImage,
-    quality: QualityLevel,
-    class: TextureClass,
-    device_max_edge: u32,
-) -> u32 {
-    if quality == QualityLevel::Ultra {
-        ultra_texture_edge_budget(image, device_max_edge)
-    } else {
-        quality.budget(class).min(device_max_edge)
-    }
-}
-
 /// Estimated RGBA8 mip-chain bytes after fitting one image to `edge`.
 #[must_use]
-pub(super) fn ultra_chain_bytes(image: &RawImage, edge: u32) -> u64 {
+pub(super) fn mip_chain_bytes(image: &RawImage, edge: u32) -> u64 {
     let (source_width, source_height) = image
         .downscaled_dimensions(edge)
         .unwrap_or((image.width, image.height));
@@ -695,19 +668,18 @@ pub(super) fn ultra_chain_bytes(image: &RawImage, edge: u32) -> u64 {
 }
 
 impl PreparedTexture {
-    /// Fits `image` for the key's class and level and generates the full CPU
+    /// Fits `image` for the key's texture budget and generates the full CPU
     /// mip chain.
     ///
     /// Pure CPU work with no shared state, so it is safe to run on a worker
     /// thread; the result is byte-identical whether it runs there or serially.
     fn prepare(
         image: &RawImage,
-        level: QualityLevel,
-        class: TextureClass,
+        level: TextureQuality,
         semantic: TextureSemantic,
         device_max_edge: u32,
     ) -> Self {
-        let max_edge = texture_edge(image, level, class, device_max_edge);
+        let max_edge = level.edge().min(device_max_edge);
         let fitted = if semantic == TextureSemantic::BaseColorDisplay {
             image.downscaled_dimensions(max_edge).map_or(
                 std::borrow::Cow::Borrowed(image),
@@ -726,14 +698,8 @@ impl PreparedTexture {
         let height = fitted.height;
         let fit_reason = if width == image.width && height == image.height {
             "source"
-        } else if level == QualityLevel::Ultra {
-            if max_edge == crate::engine::quality::ULTRA_TEXTURE_EDGE {
-                "quality-budget"
-            } else if max_edge < image.longest_edge().min(device_max_edge) {
-                "budget"
-            } else {
-                "device-limit"
-            }
+        } else if max_edge < level.edge() {
+            "device-limit"
         } else {
             "quality-budget"
         };
@@ -889,7 +855,6 @@ fn prepare_textures(
             PreparedTexture::prepare(
                 request.image,
                 request.key.level,
-                request.key.class,
                 request.key.semantic,
                 device_max_edge,
             )
@@ -1011,13 +976,8 @@ impl TextureCache {
     }
 
     fn image_charge(source: &TextureSource, device_edge: u32, cached: bool) -> (u64, u64) {
-        let edge = texture_edge(
-            &source.image,
-            source.key.level,
-            source.key.class,
-            device_edge,
-        );
-        let bytes = ultra_chain_bytes(&source.image, edge);
+        let edge = source.key.level.edge().min(device_edge);
+        let bytes = mip_chain_bytes(&source.image, edge);
         let charge = if cached {
             bytes
         } else {
@@ -1198,7 +1158,7 @@ impl TextureCache {
                     // The fallback sheet is never downscaled, so it is
                     // level-independent; the key only records which level's
                     // metadata describes it.
-                    level: QualityLevel::DEFAULT,
+                    level: TextureQuality::Standard,
                     wrap: TextureWrap::Repeat,
                 },
                 prepared: &PreparedTexture::single(fallback_white_image()),
@@ -1383,7 +1343,7 @@ impl TextureCache {
         queue: &wgpu::Queue,
         resolved: &ResolvedTexture,
         semantic: TextureSemantic,
-        level: QualityLevel,
+        level: TextureQuality,
     ) -> (CacheOutcome, Arc<GpuTexture>) {
         let key = TextureKey::new(resolved, semantic, level);
         self.get_or_upload_key(device, queue, key, resolved.image.as_ref(), resolved.origin)
@@ -1408,7 +1368,7 @@ impl TextureCache {
         image: &RawImage,
         class: TextureClass,
         origin: TextureOrigin,
-        level: QualityLevel,
+        level: TextureQuality,
     ) -> (CacheOutcome, Arc<GpuTexture>) {
         let key = TextureKey {
             logical: logical.to_string(),
@@ -1498,7 +1458,7 @@ impl TextureCache {
         let mut uploaded: Vec<(CacheOutcome, Arc<GpuTexture>)> = Vec::with_capacity(misses.len());
         let batch_size = if misses
             .iter()
-            .any(|request| request.key.level == QualityLevel::Ultra)
+            .any(|request| request.key.level == TextureQuality::Ultra)
         {
             1
         } else {
@@ -1513,7 +1473,6 @@ impl TextureCache {
                     PreparedTexture::prepare(
                         request.image,
                         request.key.level,
-                        request.key.class,
                         request.key.semantic,
                         device_max_edge,
                     )
@@ -1567,13 +1526,8 @@ impl TextureCache {
         if self.install_policy.is_none() {
             return true;
         }
-        let edge = texture_edge(
-            request.image,
-            request.key.level,
-            request.key.class,
-            device_max_edge,
-        );
-        let bytes = ultra_chain_bytes(request.image, edge);
+        let edge = request.key.level.edge().min(device_max_edge);
+        let bytes = mip_chain_bytes(request.image, edge);
         self.check_implicit_use(&request.key, request.origin, bytes, cached, false, 0)
     }
 
@@ -1592,13 +1546,11 @@ impl TextureCache {
         self.retire_prior_revision(&key, origin);
         let entry = self.get(&key, origin).cloned();
         if self.install_policy.is_some() {
-            let edge = texture_edge(
-                image,
-                key.level,
-                key.class,
-                device.limits().max_texture_dimension_2d,
-            );
-            let bytes = ultra_chain_bytes(image, edge);
+            let edge = key
+                .level
+                .edge()
+                .min(device.limits().max_texture_dimension_2d);
+            let bytes = mip_chain_bytes(image, edge);
             if !self.check_implicit_use(
                 &key,
                 origin,
@@ -1616,7 +1568,6 @@ impl TextureCache {
         let prepared = PreparedTexture::prepare(
             image,
             key.level,
-            key.class,
             key.semantic,
             device.limits().max_texture_dimension_2d,
         );
@@ -2050,14 +2001,16 @@ fn create_bind_group(
 
 #[derive(Default)]
 pub(super) struct AuxiliaryTextureBudget {
+    limit: u64,
     pub(super) base: u64,
     pub(super) resident: u64,
     seen: std::collections::HashSet<TextureKey>,
 }
 
 impl AuxiliaryTextureBudget {
-    pub(super) fn new(base: u64) -> Self {
+    pub(super) fn new(limit: u64, base: u64) -> Self {
         Self {
+            limit,
             base,
             ..Self::default()
         }
@@ -2075,7 +2028,7 @@ impl AuxiliaryTextureBudget {
         };
         // The serialized copy window was reserved with the base plan.
         let total = self.base.saturating_add(resident);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.limit;
         if total > limit {
             return Err(format!(
                 "[textures] Cannot fit {} in the map GPU budget: {total} bytes required, {limit} available.",

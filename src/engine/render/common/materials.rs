@@ -214,11 +214,8 @@ impl ResolvedSurfaceMaterial {
 
 /// Resolves one static surface key to its final neutral material state.
 ///
-/// `response_allowed` is the active quality level's response gate
-/// ([`crate::engine::quality::QualityLevel::draws_surface_response`]): with it false
-/// the normal map is gated off and the sheen is zeroed, but the albedo, alpha,
-/// vertex colour and reflection *mode* are untouched — exactly the reference's
-/// Low behaviour. The reflection strength follows the zeroed sheen.
+/// Authored normals and sheen remain active on every quality tier. Individual
+/// material paths may still request a plain response.
 ///
 /// This is the one place the surface-key → material-state rules live: the
 /// renderer consumes the result directly, and the preserved reference

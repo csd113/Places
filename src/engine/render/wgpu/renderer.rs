@@ -56,7 +56,8 @@ use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::LoadedLevel;
 use crate::engine::logging;
 use crate::engine::quality::{
-    AntiAliasing, GraphicsSpec, QualityLevel, ReflectionQuality, TextureClass,
+    AntiAliasing, GraphicsSpec, QualityLevel, ReflectionQuality, RenderScale, TextureClass,
+    TextureQuality,
 };
 use crate::engine::render::RenderCamera;
 use crate::engine::render::common::SurfaceKind;
@@ -313,10 +314,31 @@ const fn capture_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFor
     surface_format
 }
 
+/// Query the selected device without guessing from its model, process RSS
+/// or installed system memory. Other native backends have no portable hint.
+fn working_set_recommendation(adapter: &wgpu::Adapter) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_metal::MTLDevice;
+        // SAFETY: Read one immutable property through the borrowed adapter
+        // guard. No handle escapes and no HAL resource is mutated or destroyed.
+        let metal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
+        Some(metal.raw_device().recommendedMaxWorkingSetSize())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = adapter;
+        None
+    }
+}
+
 /// Five bind groups cover the complete world. A sixth enables instancing.
 /// Check the actual negotiated texture, buffer, sampler and dispatch limits
 /// before requesting a device, including the lower group-count path.
-pub(super) fn world_device_limits(available: &wgpu::Limits) -> Result<wgpu::Limits, String> {
+pub(super) fn world_device_limits(
+    available: &wgpu::Limits,
+    budget: u64,
+) -> Result<wgpu::Limits, String> {
     logging::info(format_args!("[wgpu] adapter limits {available:?}"));
     let requested = if std::env::var("PLACES_BENCH").as_deref() == Ok("1")
         && std::env::var("PLACES_BENCH_MAX_BIND_GROUPS").as_deref() == Ok("5")
@@ -330,15 +352,13 @@ pub(super) fn world_device_limits(available: &wgpu::Limits) -> Result<wgpu::Limi
     let storage = available
         .max_storage_buffer_binding_size
         .min(available.max_buffer_size)
-        .min(
-            (crate::engine::resources::gpu_budget() / 2)
-                .max(wgpu::Limits::default().max_storage_buffer_binding_size),
-        );
+        .min((budget / 2).max(wgpu::Limits::default().max_storage_buffer_binding_size));
     let required = wgpu::Limits {
         max_bind_groups: available.max_bind_groups.clamp(5, requested),
         // Larger shadow pools are optional. Use the adapter's actual layer
         // limit when admitting lighting instead of the portable minimum.
         max_texture_array_layers: available.max_texture_array_layers,
+        max_texture_dimension_2d: available.max_texture_dimension_2d,
         max_buffer_size: storage.max(wgpu::Limits::default().max_buffer_size),
         max_storage_buffer_binding_size: storage,
         max_storage_buffers_per_shader_stage: 10,
@@ -650,8 +670,9 @@ enum Acquired {
 /// immediately; resource changes become applied when preparation commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GraphicsConfig {
-    /// Overall quality: texture budgets and scene target.
-    quality: QualityLevel,
+    /// Only this image budget is part of the staged world identity.
+    textures: TextureQuality,
+    scale: RenderScale,
     /// Lighting response, independent of texture budgets.
     lighting_quality: QualityLevel,
     /// Ordinary world texture filtering (a sampler-handle swap at bind time).
@@ -667,7 +688,8 @@ struct GraphicsConfig {
 impl Default for GraphicsConfig {
     fn default() -> Self {
         Self {
-            quality: QualityLevel::default(),
+            textures: TextureQuality::default(),
+            scale: RenderScale::default(),
             lighting_quality: QualityLevel::default(),
             filtering: TextureFiltering::DEFAULT,
             bloom: true,
@@ -681,7 +703,7 @@ impl GraphicsConfig {
     #[cfg(feature = "visual-diagnostics")]
     fn diagnostic_state(self) -> serde_json::Value {
         serde_json::json!({
-            "quality": self.quality.name(), "lighting": self.lighting_quality.name(),
+            "textures": self.textures.name(), "scale": self.scale.percent(), "lighting": self.lighting_quality.name(),
             "filtering": self.filtering.name(), "bloom": self.bloom,
             "anti_aliasing": self.anti_aliasing,
             "reflections": self.reflections.name(),
@@ -696,7 +718,8 @@ impl GraphicsConfig {
     /// names.
     const fn spec(self) -> GraphicsSpec {
         GraphicsSpec {
-            quality: self.quality,
+            textures: self.textures,
+            scale: self.scale,
             lighting: self.lighting_quality,
             filtering: self.filtering.name(),
             bloom: self.bloom,
@@ -833,7 +856,7 @@ pub struct WgpuRenderer {
     /// The graphics configuration whose resources are resident.
     graphics_applied: GraphicsConfig,
     /// Texture fitting quality for the currently installed level.
-    installed_quality: QualityLevel,
+    installed_quality: TextureQuality,
     /// Keeps the active CPU build available to the loader through its weak identity.
     retained_build: Option<Arc<LevelBuild>>,
     prepared_install: Option<PreparedInstall>,
@@ -928,9 +951,8 @@ pub struct WgpuRenderer {
     reflection_passes: usize,
     /// Whether the CPU frustum test is applied to the world draw ranges.
     culling: bool,
-    /// The active texture and scene-target quality. Lighting response has its
-    /// own selection so Low lighting retains the chosen texture budgets.
-    quality: QualityLevel,
+    /// Image profile for runtime uploads into the resident world.
+    texture_quality: TextureQuality,
     /// Lighting path selected independently of texture and scene budgets.
     lighting_quality: QualityLevel,
     /// The last level upload's counters.
@@ -941,6 +963,7 @@ pub struct WgpuRenderer {
     render_stats: RenderStats,
     /// Persistent asynchronous render-pass timestamp queries/readback slots.
     gpu_timer: GpuTimer,
+    acquire_wait: Option<std::time::Duration>,
     #[cfg(feature = "visual-diagnostics")]
     gpu_resource_trace: Option<GpuResourceTrace>,
     /// The surface must be (re)configured before the next acquisition.
@@ -1030,6 +1053,7 @@ pub struct WgpuRenderer {
     /// rendered, and after a level or size change that invalidated the state.
     last_frame: Option<super::world::WorldFrame>,
     adapter_info: wgpu::AdapterInfo,
+    gpu_budget: crate::engine::resources::GpuBudget,
     /// Keeps the raw SDL handles alive until after the surface and GPU fields.
     /// Headless compilers retain no window. SDL's clone owns the same context.
     window: Option<Window>,
@@ -1172,7 +1196,13 @@ impl WgpuRenderer {
         bootstrap.step("capabilities");
         let alpha_mode = surface::select_alpha_mode(&capabilities);
 
-        let required_limits = world_device_limits(&adapter.limits())?;
+        let gpu_budget =
+            crate::engine::resources::GpuBudget::new(working_set_recommendation(&adapter))?;
+        logging::info(format_args!(
+            "[wgpu] map GPU limit={} bytes, recommended working set={:?}",
+            gpu_budget.limit, gpu_budget.working_set
+        ));
+        let required_limits = world_device_limits(&adapter.limits(), gpu_budget.limit)?;
         let (device, queue) = startup::owner_wait(
             async {
                 adapter
@@ -1215,6 +1245,7 @@ impl WgpuRenderer {
             Some(capabilities),
             adapter,
             adapter_info,
+            gpu_budget,
             device,
             queue,
             format,
@@ -1255,6 +1286,7 @@ impl WgpuRenderer {
         capabilities: Option<wgpu::SurfaceCapabilities>,
         adapter: wgpu::Adapter,
         adapter_info: wgpu::AdapterInfo,
+        gpu_budget: crate::engine::resources::GpuBudget,
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
@@ -1305,6 +1337,7 @@ impl WgpuRenderer {
         let gpu_timer = GpuTimer::new(&adapter, &device, &queue);
         let static_visibility = super::lighting_visibility::StaticVisibility::new(&device);
         let renderer = Self {
+            gpu_budget,
             window: None,
             surface,
             capabilities,
@@ -1352,7 +1385,7 @@ impl WgpuRenderer {
             runtime_item_sheets: Vec::new(),
             graphics_requested: GraphicsConfig::default(),
             graphics_applied: GraphicsConfig::default(),
-            installed_quality: QualityLevel::default(),
+            installed_quality: TextureQuality::default(),
             retained_build: None,
             prepared_install: None,
             upload_complete: None,
@@ -1406,7 +1439,7 @@ impl WgpuRenderer {
             active_probe: 0,
             reflection_passes: 0,
             culling: true,
-            quality: QualityLevel::default(),
+            texture_quality: TextureQuality::default(),
             lighting_quality: QualityLevel::default(),
             level_stats: LevelBuildStats::default(),
             // Visual diagnostic receipts report the last surface submission,
@@ -1414,6 +1447,7 @@ impl WgpuRenderer {
             collect_render_stats: cfg!(feature = "visual-diagnostics") && logging::verbose(),
             render_stats: RenderStats::default(),
             gpu_timer,
+            acquire_wait: None,
             #[cfg(feature = "visual-diagnostics")]
             gpu_resource_trace: GpuResourceTrace::requested(),
             needs_configure: !drawable_size.is_empty(),
@@ -1595,11 +1629,67 @@ impl WgpuRenderer {
         self.drawable_size
     }
 
-    /// Records the drawable size and schedules a surface/depth rebuild.
-    ///
-    /// A zero width or height (a minimized or hidden window) is not an error:
-    /// the surface is left configured but no frame is acquired until the
-    /// drawable is valid again. Returns `true` when the size changed.
+    /// A conservative ceiling for initial settling. A working-set recommendation
+    /// is a pressure signal, never a count of unallocated bytes. Leave room for
+    /// map data and simultaneous lighting generations even before the first load.
+    pub(crate) fn auto_quality_limits(&self, aa: AntiAliasing) -> (QualityLevel, TextureQuality) {
+        const MIB: u64 = 1024 * 1024;
+        let size = self.drawable_size;
+        let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
+        let targets = self.post.as_ref().map_or_else(
+            || {
+                super::postprocess::planned_bytes(
+                    RenderScale::Native,
+                    size,
+                    aa,
+                    super::lighting::receivers::View::main(&self.device),
+                    false,
+                )
+            },
+            |post| post.planned_attachment_bytes(RenderScale::Native, size, aa),
+        );
+        let limits = self.device.limits();
+        let available = self.gpu_budget.limit.saturating_sub(targets);
+        let world = self
+            .resident_world_charge()
+            .saturating_sub(self.receiver_history.bytes());
+        let constrained = available < 768 * MIB || world > available.saturating_sub(available / 8);
+        let hardware = matches!(
+            self.adapter_info.device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        );
+        let full = hardware
+            && self.gpu_budget.working_set.is_some()
+            && self.anisotropy_supported()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+            && limits.max_bind_groups >= 6
+            && limits.max_texture_array_layers >= 512
+            && limits.max_storage_buffer_binding_size >= 256 * MIB;
+        let level = if constrained || size.is_empty() || pixels > 4_194_304 || !hardware {
+            QualityLevel::Low
+        } else if full && pixels <= 2_560_000 && available >= 2048 * MIB {
+            QualityLevel::High
+        } else {
+            QualityLevel::Medium
+        };
+        let textures = if constrained {
+            TextureQuality::LowMemory
+        } else if full && available >= 3072 * MIB {
+            TextureQuality::Ultra
+        } else {
+            TextureQuality::Standard
+        };
+        logging::info(format_args!(
+            "[auto-quality] drawable={}x{} targets={targets} world={world} budget={} working_set={:?} full_path={full} ceiling={level:?} textures_max={textures:?}",
+            size.width, size.height, self.gpu_budget.limit, self.gpu_budget.working_set,
+        ));
+        (level, textures)
+    }
+
+    /// Check both installed and outstanding display generations before accepting a resize.
     pub fn check_drawable_admission(&self, size: DrawableSize) -> Result<(), String> {
         self.check_attachment_admission(size, self.anti_aliasing_requested)
     }
@@ -1628,11 +1718,18 @@ impl WgpuRenderer {
             };
             planned.saturating_add(depth)
         };
-        let pending_quality = self
+        let pending_scale = self
             .prepared_install
             .as_ref()
-            .map_or(self.quality, |pending| pending.graphics.quality);
-        let post_charge = charge_for(self.quality).max(charge_for(pending_quality));
+            .map_or(self.graphics_requested.scale, |pending| {
+                pending.graphics.scale
+            });
+        let post_charge = charge_for(self.graphics_applied.scale)
+            .max(charge_for(pending_scale))
+            .max(
+                post.attachment_bytes()
+                    .saturating_add(self.retained_tool_depth_bytes()),
+            );
         let evictable = self
             .receiver_history
             .bytes()
@@ -1654,7 +1751,7 @@ impl WgpuRenderer {
             .saturating_add(post_charge)
             .saturating_add(self.retained_frozen_bytes())
             .saturating_add(mirror_delta);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         if total > limit {
             return Err(format!(
                 "Display drawable {}x{} refused by the map GPU budget ({total} > {limit} charged bytes)",
@@ -1664,6 +1761,7 @@ impl WgpuRenderer {
         Ok(())
     }
 
+    /// Record a new physical size. Zero-sized windows wait for restoration.
     pub fn set_drawable_size(&mut self, size: DrawableSize) -> bool {
         if self.drawable_size == size {
             return false;
@@ -1764,7 +1862,7 @@ impl WgpuRenderer {
             &self.queue,
             &texture,
             super::texture::TextureSemantic::BaseColorDisplay,
-            self.quality,
+            self.texture_quality,
         );
         Ok(super::effects::WgpuBlood::new(&self.device, loaded))
     }
@@ -2408,7 +2506,7 @@ impl WgpuRenderer {
             self.release_receiver_history();
         }
         let total = self.runtime_geometry_total(&plan);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         if total > limit && plan.destination_bytes() != 0 {
             let retained_draw = replacing.is_some_and(|id| {
                 self.world_dynamic
@@ -2424,12 +2522,13 @@ impl WgpuRenderer {
         }
         let now = self
             .resident_world_charge()
-            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
             .saturating_add(self.pending_world_charge());
         let base = total
             .max(now)
             .saturating_sub(self.textures.runtime_extra_bytes());
-        let sources = Self::model_texture_sources(&asset.model, self.quality, &mut self.textures);
+        let sources =
+            Self::model_texture_sources(&asset.model, self.texture_quality, &mut self.textures);
         if let Err(error) = self.prepare_runtime_sources_with_base(&sources, base) {
             self.refresh_runtime_image_admission();
             logging::warn(error);
@@ -3300,7 +3399,7 @@ impl WgpuRenderer {
             &self.queue,
             &mut self.textures,
             &self.effects,
-            self.quality,
+            self.texture_quality,
         );
         let stats = effects.stats();
         logging::info(format!(
@@ -3378,12 +3477,12 @@ impl WgpuRenderer {
             || (abandoned != 0 && self.upload_complete.is_some());
         let total = self
             .world_charge_with_dynamic(destination, abandoned, retiring_copy)
-            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
             .saturating_add(self.pending_world_charge());
         // New geometry waits for the upload window. Immediate texture
         // uploads still account for all live and retiring buffers below.
         let planned = total.saturating_sub(self.retiring_history_bytes);
-        if planned > crate::engine::resources::gpu_budget() {
+        if planned > self.gpu_budget.limit {
             let required = planned.saturating_sub(self.receiver_history.bytes());
             self.release_receiver_history();
             return required;
@@ -3428,7 +3527,7 @@ impl WgpuRenderer {
                 &self.dynamic, self.world_dynamic.as_ref(), self.device.limits().max_buffer_size,
             ).and_then(|plan| {
                 let total = self.runtime_geometry_total(&plan);
-                let limit = crate::engine::resources::gpu_budget();
+                let limit = self.gpu_budget.limit;
                 if plan.destination_bytes() != 0 && total > limit {
                     Err(format!(
                         "[map-budget-dynamic] runtime geometry refused: destination={} total={total} limit={limit}; retaining admitted geometry",
@@ -3533,12 +3632,10 @@ impl WgpuRenderer {
             let base = self
                 .resident_world_charge()
                 .saturating_sub(self.textures.runtime_extra_bytes())
-                .saturating_add(self.transition_attachment_bytes(self.quality))
+                .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
                 .saturating_add(added);
-            self.textures.set_runtime_extra_limit(
-                crate::engine::resources::gpu_budget().saturating_sub(base),
-                false,
-            );
+            self.textures
+                .set_runtime_extra_limit(self.gpu_budget.limit.saturating_sub(base), false);
         }
         let probe_views: Vec<&wgpu::TextureView> = self
             .reflection_targets
@@ -3568,7 +3665,7 @@ impl WgpuRenderer {
             planar,
             probe_fallback: &self.probe_fallback_view,
             planar_fallback: &self.planar_fallback_view,
-            level: self.quality,
+            level: self.texture_quality,
         };
         let partial = reuse_draws && !geometry.matches(&self.dynamic);
         let (admitted, buffers) = geometry.finish();
@@ -3694,7 +3791,8 @@ impl WgpuRenderer {
             .model
             .filter(|path| !path.is_empty());
         let asset = self.prop_assets.resolve(path.as_deref().unwrap_or(model))?;
-        let sources = Self::model_texture_sources(&asset.model, self.quality, &mut self.textures);
+        let sources =
+            Self::model_texture_sources(&asset.model, self.texture_quality, &mut self.textures);
         self.prepare_runtime_sources(&sources)?;
         let Some(level) = self.installed_level.as_ref() else {
             return Err("no level is installed; a runtime character has no placement".to_string());
@@ -3737,7 +3835,7 @@ impl WgpuRenderer {
                 source,
                 super::texture::TextureSemantic::BaseColorDisplay,
                 TextureClass::Prop,
-                self.quality,
+                self.texture_quality,
                 &mut self.textures,
             );
             self.prepare_runtime_sources(&[fitted])?;
@@ -4097,7 +4195,7 @@ impl WgpuRenderer {
             planar,
             probe_fallback: &self.probe_fallback_view,
             planar_fallback: &self.planar_fallback_view,
-            level: self.quality,
+            level: self.texture_quality,
         };
         self.world_characters = Some(WgpuCharacters::upload(
             &mut ctx,
@@ -4126,9 +4224,20 @@ impl WgpuRenderer {
 
     /// Whether GPU preparation is in progress for the next world.
     #[must_use]
-    pub const fn graphics_transition_status(&self) -> GraphicsTransition {
+    pub fn graphics_transition_status(&self) -> GraphicsTransition {
         if self.prepared_install.is_some() {
             GraphicsTransition::Preparing("level resources")
+        } else if self.post_retiring
+            || self.post.as_ref().is_some_and(|post| {
+                (self.world.is_some() && post.scene_size().is_none())
+                    || post.needs_retirement(
+                        self.graphics_applied.scale,
+                        self.drawable_size,
+                        self.anti_aliasing_requested,
+                    )
+            })
+        {
+            GraphicsTransition::Preparing("render targets")
         } else if let Some(live) = &self.live
             && live.preparing()
         {
@@ -4180,23 +4289,22 @@ impl WgpuRenderer {
     /// live quality gate follows them. The engine's own request (the player's
     /// selection) is untouched and is re-scheduled from there.
     ///
-    /// Filtering and bloom are zero-resource frame gates the game loop applies
-    /// directly from the settings, so they keep their live values rather than
-    /// being reverted here.
+    /// Keep the live sampler (including any map lock) and independent effects.
     pub fn abort_resource_request(&mut self) {
         self.cancel_prepared_install();
+        self.cancel_lighting_change();
         self.graphics_requested = self.graphics_applied;
         self.graphics_requested.filtering = self.filtering;
         self.graphics_requested.bloom = self.bloom_requested;
         self.graphics_requested.anti_aliasing = self.anti_aliasing_requested;
-        self.quality = self.graphics_applied.quality;
+        self.texture_quality = self.graphics_applied.textures;
         self.lighting_quality = self.graphics_applied.lighting_quality;
         #[cfg(feature = "visual-diagnostics")]
         self.trace_gpu_resources("install-aborted");
     }
 
     /// Identifies the resident level and its resource configuration.
-    pub fn installed_identity(&self) -> (Option<&str>, QualityLevel, QualityLevel) {
+    pub fn installed_identity(&self) -> (Option<&str>, TextureQuality, QualityLevel) {
         (
             self.level_id.as_deref(),
             self.installed_quality,
@@ -4208,22 +4316,31 @@ impl WgpuRenderer {
     /// replaced without touching content, player state or actor ownership.
     pub fn apply_frame_graphics(&mut self) -> Result<bool, String> {
         if self.prepared_install.is_some()
-            || self.graphics_applied.quality != self.graphics_requested.quality
+            || self.graphics_applied.textures != self.graphics_requested.textures
         {
             return Ok(false);
         }
-        if self.graphics_applied.lighting_quality != self.graphics_requested.lighting_quality
-            || self.graphics_applied.reflections != self.graphics_requested.reflections
-        {
+        let resize = self.graphics_applied.scale != self.graphics_requested.scale;
+        let relight = self.graphics_applied.lighting_quality
+            != self.graphics_requested.lighting_quality
+            || self.graphics_applied.reflections != self.graphics_requested.reflections;
+        if resize {
+            if self.drawable_size.is_empty() {
+                return Ok(false);
+            }
+            self.check_attachment_admission(self.drawable_size, self.anti_aliasing_requested)?;
+        }
+        if resize || relight {
             self.release_receiver_history();
             if self.retiring_history_bytes != 0 && !self.upload_window_available()? {
                 return Ok(false);
             }
-            if !self.replace_light_targets()? {
+            if relight && !self.replace_light_targets()? {
                 return Ok(false);
             }
             self.lighting_quality = self.graphics_requested.lighting_quality;
         }
+        self.apply_filtering(self.graphics_requested.filtering);
         self.graphics_applied = self.graphics_requested;
         Ok(true)
     }
@@ -4257,20 +4374,20 @@ impl WgpuRenderer {
             build,
             assets,
             upload.geometry_bytes(),
-            self.graphics_requested.quality,
+            self.graphics_requested.textures,
             self.device.limits().max_texture_dimension_2d,
             setup,
         );
         plan.geometry = plan.geometry.saturating_add(decal_bytes);
         self.release_receiver_history();
-        let attachments = self.transition_attachment_bytes(self.graphics_requested.quality);
+        let attachments = self.transition_attachment_bytes(self.graphics_requested.scale);
         let next = plan.peak(attachments);
         // Prepared uploads cannot enter the transfer window until the
         // retirement fence completes. This checks the subsequent peak.
         let old = self
             .resident_world_charge()
             .saturating_sub(self.retiring_history_bytes);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         let total = old.saturating_add(next);
         let cached = self.textures.retained_texel_bytes();
         if total.saturating_add(cached) > limit {
@@ -4319,30 +4436,26 @@ impl WgpuRenderer {
         build: &LevelBuild,
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
-        quality: QualityLevel,
+        quality: TextureQuality,
         device_max_edge: u32,
         setup: scene_lighting::Setup,
     ) -> MapGpuPlan {
         use super::texture::{TextureKey, TextureSemantic, TextureWrap};
         use crate::engine::materials::{RawImage, TextureOrigin};
         let geometry = Self::map_gpu_geometry(build, world_bytes);
-        let charge = |image: &RawImage, class| {
-            let edge = super::texture::texture_edge(image, quality, class, device_max_edge);
-            super::texture::ultra_chain_bytes(image, edge)
-        };
+        let edge = quality.edge().min(device_max_edge);
         let table = &loaded.materials;
         let semantic_counts = surface_texture_uses(table, build);
         // Cache identity includes both the full GPU key and the pack lifetime.
         let mut images = super::texture::PlannedImages::new();
-        let mut add = |key: TextureKey, origin, image: &RawImage| {
-            let class = key.class;
-            match images.entry((key, origin == TextureOrigin::Pack)) {
-                std::collections::hash_map::Entry::Occupied(_) => 0,
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    let bytes = charge(image, class);
-                    let _new = slot.insert(bytes);
-                    bytes
-                }
+        let mut add = |key: TextureKey, origin, image: &RawImage| match images
+            .entry((key, origin == TextureOrigin::Pack))
+        {
+            std::collections::hash_map::Entry::Occupied(_) => 0,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let bytes = super::texture::mip_chain_bytes(image, edge);
+                let _new = slot.insert(bytes);
+                bytes
             }
         };
         let mut surfaces = 0_u64;
@@ -4399,7 +4512,7 @@ impl WgpuRenderer {
         loaded: &LoadedLevel,
         build: &LevelBuild,
         assets: &crate::engine::props::PropAssets,
-        quality: QualityLevel,
+        quality: TextureQuality,
         add: &mut impl FnMut(
             super::texture::TextureKey,
             crate::engine::materials::TextureOrigin,
@@ -4492,7 +4605,7 @@ impl WgpuRenderer {
         self.cancel_runtime_dynamic();
         let mut textures = self.textures.clone();
         textures.finish_install_plan();
-        if self.graphics_requested.quality == self.installed_quality {
+        if self.graphics_requested.textures == self.installed_quality {
             textures.begin_level();
         } else {
             textures.release_profile_textures();
@@ -4516,6 +4629,7 @@ impl WgpuRenderer {
             world_upload: None,
             texture_cursor: 0,
             auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget::new(
+                self.gpu_budget.limit,
                 self.resident_world_charge()
                     .saturating_add(super::texture::PREPARED_COPY_BYTES),
             ),
@@ -4533,7 +4647,7 @@ impl WgpuRenderer {
                 loaded.catalog.assets(),
                 crate::engine::assets::resolve_asset_root().as_deref(),
                 &loaded.level,
-                self.graphics_requested.quality,
+                self.graphics_requested.textures,
             ),
             sky_cursor: 0,
             uploaded_sky: None,
@@ -4563,8 +4677,7 @@ impl WgpuRenderer {
         transport: Arc<TransportScene>,
         rays: crate::engine::lighting::transport::tracing::Mesh,
     ) {
-        let quality = self.graphics_requested.quality;
-        let attachments = self.transition_attachment_bytes(quality);
+        let attachments = self.transition_attachment_bytes(self.graphics_requested.scale);
         let resident = self
             .resident_world_charge()
             .saturating_sub(self.retiring_history_bytes);
@@ -4886,7 +4999,7 @@ impl WgpuRenderer {
                             draws: world.draws(),
                             materials: &pending.materials,
                             table: &pending.loaded.materials,
-                            level: pending.graphics.quality,
+                            level: pending.graphics.textures,
                             animations: &animations.materials,
                             fixture_animations: &animations.fixtures,
                             routing: &setup.routing,
@@ -4895,7 +5008,7 @@ impl WgpuRenderer {
                 }
                 pending.props = Some(PropUpload::new(
                     pending.characters.claimed_models(),
-                    pending.graphics.quality,
+                    pending.graphics.textures,
                     &pending.build.batches,
                 ));
                 pending.phase = UploadPhase::Auxiliary;
@@ -4910,7 +5023,7 @@ impl WgpuRenderer {
                     &self.queue,
                     &mut pending.textures,
                     &pending.loaded.level,
-                    pending.graphics.quality,
+                    pending.graphics.textures,
                     pending.prepared_caustics.take(),
                 ));
                 pending.phase = UploadPhase::Decals;
@@ -5036,7 +5149,7 @@ impl WgpuRenderer {
             return;
         }
         let table = &pending.loaded.materials;
-        let batch: usize = if pending.graphics.quality == QualityLevel::Ultra {
+        let batch: usize = if pending.graphics.textures == TextureQuality::Ultra {
             1
         } else {
             4
@@ -5067,7 +5180,7 @@ impl WgpuRenderer {
                             key: super::texture::TextureKey::new(
                                 texture,
                                 semantic,
-                                pending.graphics.quality,
+                                pending.graphics.textures,
                             ),
                             image: Arc::clone(&texture.image),
                             origin: texture.origin,
@@ -5119,7 +5232,7 @@ impl WgpuRenderer {
                 logical: sheet.key.clone(),
                 semantic: super::texture::TextureSemantic::BaseColorDisplay,
                 class: TextureClass::FixtureFace,
-                level: pending.graphics.quality,
+                level: pending.graphics.textures,
                 wrap: super::texture::TextureWrap::Clamp,
             };
             if pending.textures.upload_is_cached(&key, sheet.origin) {
@@ -5149,7 +5262,7 @@ impl WgpuRenderer {
             &self.queue,
             &mut pending.textures,
             &pending.loaded,
-            pending.graphics.quality,
+            pending.graphics.textures,
         );
         if let Some(world) = &pending.world {
             pending.world_textures = Some(WorldTextures::resolve(
@@ -5160,7 +5273,7 @@ impl WgpuRenderer {
                 &pending.materials,
                 &pending.loaded.materials,
                 &pending.fixture_sheets,
-                pending.graphics.quality,
+                pending.graphics.textures,
             ));
         }
         pending.phase = UploadPhase::Materials;
@@ -5301,8 +5414,8 @@ impl WgpuRenderer {
         let total = self
             .resident_world_charge()
             .saturating_add(pending.incoming_peak)
-            .saturating_add(self.transition_attachment_bytes(pending.graphics.quality));
-        let limit = crate::engine::resources::gpu_budget();
+            .saturating_add(self.transition_attachment_bytes(pending.graphics.scale));
+        let limit = self.gpu_budget.limit;
         logging::info(format!(
             "[map-budget-dynamic] live={} retiring={} destination={destination} allowance={DYNAMIC_RESERVE} additional={excess} transfer_window={} total={total} limit={limit}",
             self.world_dynamic
@@ -5421,8 +5534,9 @@ impl WgpuRenderer {
         self.textures = pending.textures;
         self.textures.begin_runtime();
         let graphics = pending.graphics;
-        self.installed_quality = graphics.quality;
-        self.quality = graphics.quality;
+        self.apply_filtering(graphics.filtering);
+        self.installed_quality = graphics.textures;
+        self.texture_quality = graphics.textures;
         self.lighting_quality = graphics.lighting_quality;
         let uploaded = UploadedLevel {
             sky: pending.uploaded_sky,
@@ -5630,7 +5744,7 @@ impl WgpuRenderer {
         mark("dynamic");
         self.upload_effects();
         mark("effects");
-        self.installed_quality = self.quality;
+        self.installed_quality = self.texture_quality;
         build
     }
 
@@ -5669,7 +5783,7 @@ impl WgpuRenderer {
                 catalog: self.prop_catalog.assets(),
                 asset_root: asset_root.as_deref(),
             },
-            self.quality,
+            self.texture_quality,
         );
         logging::info(format!(
             "[wgpu] decals: {} draw(s), {} chunk(s), {} sheet(s) ({} external, {} diagnostic)",
@@ -5684,7 +5798,7 @@ impl WgpuRenderer {
 
     /// Shared atmosphere and spectral sources for world and moving receivers.
     fn level_environment(&self) -> EnvironmentUniform {
-        let fog_regions = self.fog.uploaded_region_count(self.quality);
+        let fog_regions = self.fog.uploaded_region_count(self.lighting_quality);
         let mut result = EnvironmentUniform::new(self.fog.global)
             .with_fog_regions(&self.fog.regions, fog_regions);
         result.storm = self
@@ -5732,7 +5846,7 @@ impl WgpuRenderer {
         queue: &wgpu::Queue,
         textures: &mut TextureCache,
         loaded: &LoadedLevel,
-        quality: QualityLevel,
+        quality: TextureQuality,
     ) -> Vec<Arc<super::texture::GpuTexture>> {
         let mut slots = vec![textures.fallback(); loaded.level.ceiling_lights.len()];
         for sheet in &loaded.light_sheets {
@@ -5840,7 +5954,7 @@ impl WgpuRenderer {
         logging::info(format!(
             "[wgpu] materials: {} resolved ({} response, {} reflection-eligible), \
              {} normal maps ({} uploaded, {} cache hits), \
-             {} opaque / {} cutout / {} translucent of {} draws ({} response, {} level)",
+             {} opaque / {} cutout / {} translucent of {} draws (enabled response, {} textures)",
             material_stats.materials,
             material_stats.response_materials,
             material_stats.reflection_eligible,
@@ -5851,12 +5965,7 @@ impl WgpuRenderer {
             material_stats.cutout_draws,
             material_stats.translucent_draws,
             world_stats.draws,
-            if self.lighting_quality.draws_surface_response() {
-                "enabled"
-            } else {
-                "disabled"
-            },
-            self.quality.name(),
+            self.texture_quality.name(),
         ));
     }
 
@@ -5887,15 +5996,20 @@ impl WgpuRenderer {
         !self.visual_diagnostic.is_final()
     }
 
-    /// Texture budgets are independent of all lighting and reflection budgets.
-    pub const fn set_quality(&mut self, quality: QualityLevel) {
-        self.graphics_requested.quality = quality;
+    /// Size changes reuse the installed world when the image budget matches.
+    pub const fn set_image_budgets(&mut self, textures: TextureQuality, scale: RenderScale) {
+        self.graphics_requested.textures = textures;
+        self.graphics_requested.scale = scale;
+        if self.world.is_none() && self.post.is_none() {
+            // Size the first generation correctly, including before map staging.
+            self.graphics_applied.scale = scale;
+        }
     }
 
     /// Selects lighting response without changing texture or scene budgets.
     pub fn set_lighting_quality(&mut self, quality: QualityLevel) {
         if self.graphics_requested.lighting_quality != quality
-            || self.graphics_requested.quality != self.graphics_applied.quality
+            || self.graphics_requested.textures != self.graphics_applied.textures
         {
             self.cancel_lighting_change();
         }
@@ -5910,8 +6024,21 @@ impl WgpuRenderer {
     /// unknown value keeps the default (High). A real change logs the active
     /// preset once and is otherwise zero-work — the recorded value is applied
     /// at bind time.
+    pub fn request_texture_filtering(&mut self, mode: &str) {
+        self.graphics_requested.filtering = TextureFiltering::parse(mode);
+    }
+
+    pub const fn anisotropy_supported(&self) -> bool {
+        self.textures.anisotropy_supported()
+    }
+
     pub fn set_texture_filtering(&mut self, mode: &str) {
-        let filtering = TextureFiltering::parse(mode);
+        self.request_texture_filtering(mode);
+        self.apply_filtering(self.graphics_requested.filtering);
+        self.graphics_applied.filtering = self.filtering;
+    }
+
+    fn apply_filtering(&mut self, filtering: TextureFiltering) {
         if filtering == self.filtering {
             return;
         }
@@ -5923,11 +6050,15 @@ impl WgpuRenderer {
             live.invalidate_depth();
         }
         self.filtering = filtering;
-        self.graphics_requested.filtering = filtering;
         logging::info(format!(
-            "[wgpu] texture filtering: {} active (trilinear + {}x anisotropy requested)",
+            "[wgpu] texture filtering: {} active (trilinear, {}x requested, {}x effective)",
             filtering.name(),
-            filtering.anisotropy()
+            filtering.anisotropy(),
+            if self.anisotropy_supported() {
+                filtering.anisotropy()
+            } else {
+                1
+            }
         ));
     }
 
@@ -6023,6 +6154,18 @@ impl WgpuRenderer {
         self.render_stats
     }
 
+    pub(crate) const fn frame_id(&self) -> u64 {
+        self.gpu_timer.frame_id()
+    }
+
+    pub(crate) const fn acquire_wait(&self) -> Option<std::time::Duration> {
+        self.acquire_wait
+    }
+
+    pub(crate) const fn display_paced(&self) -> bool {
+        !matches!(self.config.present_mode, wgpu::PresentMode::Immediate)
+    }
+
     /// Latest completed GPU render-pass sample; asynchronous readback lag is
     /// described by its unique id and measured renderer frame id.
     #[must_use]
@@ -6091,7 +6234,7 @@ impl WgpuRenderer {
                 .saturating_add(post.attachment_bytes())
                 .saturating_add(self.retained_tool_depth_bytes())
                 .saturating_add(extra)
-                <= crate::engine::resources::gpu_budget()
+                <= self.gpu_budget.limit
             {
                 self.frozen_transition = post.freeze(&self.device, &self.queue);
             } else {
@@ -6144,6 +6287,7 @@ impl WgpuRenderer {
         inspection: bool,
     ) {
         self.backdrop = None;
+        self.acquire_wait = None;
         if self.frozen_transition.is_some() {
             self.render_transition_frame();
             return;
@@ -6213,7 +6357,7 @@ impl WgpuRenderer {
         // A merged plane's bounds alone can include gaps between separate pools.
         let pools = (self.reflections.planar_wanted()
             && self.reflections.planar_pool_enabled()
-            && self.water_optics_enabled())
+            && Self::water_optics_enabled())
         .then_some(&self.reflections.routing);
         // A staged installation can keep the previous target through a
         // resize. Project both the scissor and the depth mask in its pixels.
@@ -6444,7 +6588,7 @@ impl WgpuRenderer {
                 [frame.eye.x, frame.eye.y, frame.eye.z],
                 frame.view_projection,
                 &frame.frustum,
-                self.quality,
+                self.lighting_quality,
             );
         }
         self.blood.update(
@@ -6487,9 +6631,13 @@ impl WgpuRenderer {
         // A frame whose present was skipped (`PLACES_BENCH_NOSWAP`) must not
         // hold the swapchain: discard it before acquiring the next one.
         self.pending_frame = None;
-        let trace_prepared = trace_started.map(|_| std::time::Instant::now());
+        let timed = trace_started.is_some() || self.gpu_timer.requested();
+        let trace_prepared = timed.then(std::time::Instant::now);
         let acquired = self.acquire_frame();
-        let trace_acquired = trace_started.map(|_| std::time::Instant::now());
+        let trace_acquired = timed.then(std::time::Instant::now);
+        self.acquire_wait = trace_prepared
+            .zip(trace_acquired)
+            .map(|(begin, end)| end.saturating_duration_since(begin));
         match acquired {
             Acquired::Frame(texture) => {
                 let mut encoder = self.view_encoder("places-wgpu-frame", &frame);
@@ -6617,13 +6765,12 @@ impl WgpuRenderer {
         })
     }
 
-    fn water_optics_enabled(&self) -> bool {
+    fn water_optics_enabled() -> bool {
         static WATER_OPTICS: OnceLock<bool> = OnceLock::new();
-        let optics = *WATER_OPTICS.get_or_init(|| {
+        *WATER_OPTICS.get_or_init(|| {
             !(std::env::var("PLACES_BENCH").as_deref() == Ok("1")
                 && std::env::var("PLACES_BENCH_WATER_OPTICS").as_deref() == Ok("off"))
-        });
-        self.quality != QualityLevel::Low && optics
+        })
     }
 
     fn prepare_refraction_frame(
@@ -6633,7 +6780,7 @@ impl WgpuRenderer {
         visible_water: Option<crate::engine::spatial::Aabb>,
     ) {
         use super::refraction;
-        let water_allowed = self.water_optics_enabled();
+        let water_allowed = Self::water_optics_enabled();
         let water_bounds = visible_water.filter(|_| water_allowed);
         let glass_bounds = refraction::visible_glass(&self.glass_surfaces, frame);
         let visible = water_bounds.is_some() || glass_bounds.is_some();
@@ -6709,11 +6856,12 @@ impl WgpuRenderer {
             || self.publishing_world
             || self.retiring_history_bytes != 0
             || self.runtime_dynamic_dirty
+            || self.graphics_requested.scale != self.graphics_applied.scale
             || self.graphics_requested.lighting_quality != self.graphics_applied.lighting_quality
             || self.graphics_requested.reflections != self.graphics_applied.reflections
             || !post.is_ready()
             || post.needs_retirement(
-                self.quality,
+                self.graphics_applied.scale,
                 self.drawable_size,
                 self.anti_aliasing_requested,
             )
@@ -6730,9 +6878,9 @@ impl WgpuRenderer {
             .and_then(|_| self.reflection_targets.planar());
         let used = self
             .resident_world_charge()
-            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
             .saturating_add(self.textures.retained_texel_bytes());
-        let spare = crate::engine::resources::gpu_budget().saturating_sub(used);
+        let spare = self.gpu_budget.limit.saturating_sub(used);
         let previous = self.receiver_history.bytes();
         self.receiver_history.reserve(
             &self.device,
@@ -6874,7 +7022,7 @@ impl WgpuRenderer {
             .resident_world_charge()
             .saturating_add(self.live_frame_bytes())
             .saturating_add(bytes.saturating_sub(PLANAR_RESERVE));
-        if total > crate::engine::resources::gpu_budget() {
+        if total > self.gpu_budget.limit {
             if self.retiring_history_bytes != 0 {
                 return false;
             }
@@ -6905,12 +7053,12 @@ impl WgpuRenderer {
         })
     }
 
-    fn planned_tool_depth_bytes(&self, level: QualityLevel) -> u64 {
+    fn planned_tool_depth_bytes(&self, scale: RenderScale) -> u64 {
         if !self.tool_visible() {
             return 0;
         }
         let size = crate::engine::render::common::framebuffer::scene_target_size(
-            level,
+            scale,
             self.drawable_size,
         );
         super::postprocess::target_bytes(size, super::surface::DEPTH_FORMAT)
@@ -6920,9 +7068,9 @@ impl WgpuRenderer {
         let base = self
             .resident_world_charge()
             .saturating_sub(self.textures.runtime_extra_bytes())
-            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
             .saturating_add(self.pending_world_charge());
-        let room = crate::engine::resources::gpu_budget().saturating_sub(base);
+        let room = self.gpu_budget.limit.saturating_sub(base);
         self.textures.set_runtime_extra_limit(
             room,
             self.publishing_world || self.prepared_install.is_some(),
@@ -6944,7 +7092,7 @@ impl WgpuRenderer {
         base: u64,
     ) -> Result<(), String> {
         self.textures.set_runtime_extra_limit(
-            crate::engine::resources::gpu_budget().saturating_sub(base),
+            self.gpu_budget.limit.saturating_sub(base),
             self.publishing_world,
         );
         self.upload_runtime_sources(sources)
@@ -6968,7 +7116,7 @@ impl WgpuRenderer {
         Ok(())
     }
 
-    fn transition_attachment_bytes(&self, incoming: QualityLevel) -> u64 {
+    fn transition_attachment_bytes(&self, incoming: RenderScale) -> u64 {
         self.post
             .as_ref()
             .map_or(0, |post| {
@@ -6984,7 +7132,7 @@ impl WgpuRenderer {
                     .saturating_add(self.planned_tool_depth_bytes(level))
                 };
                 resident
-                    .max(projected(self.quality))
+                    .max(projected(self.graphics_applied.scale))
                     .max(projected(incoming))
             })
             .saturating_add(self.retained_frozen_bytes())
@@ -7037,17 +7185,17 @@ impl WgpuRenderer {
         };
         let replacement = post
             .planned_attachment_bytes(
-                self.quality,
+                self.graphics_applied.scale,
                 self.drawable_size,
                 self.anti_aliasing_requested,
             )
-            .saturating_add(self.planned_tool_depth_bytes(self.quality));
+            .saturating_add(self.planned_tool_depth_bytes(self.graphics_applied.scale));
         let resident = self
             .resident_world_charge()
             .saturating_add(self.retained_frozen_bytes());
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         let replacing = post.needs_retirement(
-            self.quality,
+            self.graphics_applied.scale,
             self.drawable_size,
             self.anti_aliasing_requested,
         );
@@ -7133,7 +7281,7 @@ impl WgpuRenderer {
         let stats = post.ensure(
             &self.device,
             &self.queue,
-            self.quality,
+            self.graphics_applied.scale,
             self.drawable_size,
             self.anti_aliasing_requested,
         );
@@ -9290,7 +9438,7 @@ impl WgpuRenderer {
                 "retiring_world": self.retiring_world_bytes,
                 "pending": self.pending_world_charge(),
                 "frame": self.live_frame_bytes(),
-                "budget": crate::engine::resources::gpu_budget(),
+                "budget": self.gpu_budget.limit,
                 "lighting_including_staging": self.light_bytes(),
                 "posed_bytes": self.static_visibility.posed.device_bytes(),
                 "rigid_bytes": self.live.as_ref().map_or(0, |live| live.probes.body_bytes()),
@@ -9456,7 +9604,7 @@ impl WgpuRenderer {
                 &self.device,
                 &self.queue,
                 &mut pending.textures,
-                pending.graphics.quality,
+                pending.graphics.textures,
                 &mut pending.auxiliary_texture_budget,
             ) {
                 Ok(true) => {}
@@ -9555,7 +9703,7 @@ impl WgpuRenderer {
         image: &Arc<crate::engine::materials::RawImage>,
         semantic: super::texture::TextureSemantic,
         class: TextureClass,
-        quality: QualityLevel,
+        quality: TextureQuality,
         cache: &mut TextureCache,
     ) -> super::texture::TextureSource {
         use super::texture::{TextureKey, TextureSource, TextureWrap};
@@ -9574,7 +9722,7 @@ impl WgpuRenderer {
 
     fn model_texture_sources(
         model: &crate::engine::gltf::PropModel,
-        quality: QualityLevel,
+        quality: TextureQuality,
         cache: &mut TextureCache,
     ) -> Vec<super::texture::TextureSource> {
         let parts: Vec<_> = model
@@ -9601,7 +9749,7 @@ impl WgpuRenderer {
         pending: &mut PreparedInstall,
         sources: &mut Vec<super::texture::TextureSource>,
     ) {
-        let quality = pending.graphics.quality;
+        let quality = pending.graphics.textures;
         let catalog = &pending.loaded.catalog;
         let mut model_paths: Vec<String> = pending
             .loaded
@@ -9652,7 +9800,7 @@ impl WgpuRenderer {
         sources: &mut Vec<super::texture::TextureSource>,
     ) {
         use super::texture::TextureSemantic;
-        let quality = pending.graphics.quality;
+        let quality = pending.graphics.textures;
         // A graphics rebuild inherits runtime actors when the world commits.
         // Plan their sheets now, before publication freezes texture growth.
         let runtime = if self.retains_playback(pending) {
@@ -9684,7 +9832,7 @@ impl WgpuRenderer {
         pending: &mut PreparedInstall,
     ) -> std::collections::VecDeque<super::texture::TextureSource> {
         use super::texture::{TextureKey, TextureSemantic, TextureSource};
-        let quality = pending.graphics.quality;
+        let quality = pending.graphics.textures;
         let mut sources = Vec::new();
         self.append_character_sources(pending, &mut sources);
         for def in &pending.loaded.level.doors {
@@ -9843,13 +9991,12 @@ impl WgpuRenderer {
                 break;
             };
             if pending.auxiliary_images.contains(&source.key) {
-                let edge = super::texture::texture_edge(
-                    &source.image,
-                    source.key.level,
-                    source.key.class,
-                    self.device.limits().max_texture_dimension_2d,
-                );
-                let bytes = super::texture::ultra_chain_bytes(&source.image, edge);
+                let edge = source
+                    .key
+                    .level
+                    .edge()
+                    .min(self.device.limits().max_texture_dimension_2d);
+                let bytes = super::texture::mip_chain_bytes(&source.image, edge);
                 if let Err(error) = pending.auxiliary_texture_budget.charge(&source.key, bytes) {
                     pending.upload_error = Some(error);
                     return;
@@ -9878,7 +10025,7 @@ impl WgpuRenderer {
             }
             return;
         }
-        let max_batch = if overlap || pending.graphics.quality == QualityLevel::Ultra {
+        let max_batch = if overlap || pending.graphics.textures == TextureQuality::Ultra {
             1
         } else {
             2

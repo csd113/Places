@@ -1117,6 +1117,7 @@ dependencies = [
  "kira",
  "libc",
  "mlua",
+ "objc2-metal",
  "png",
  "pollster",
  "rapier3d",

@@ -18,7 +18,7 @@ use super::world::WorldFrame;
 use crate::engine::lighting::attached_lights::DynamicLight;
 use crate::engine::lighting::clusters::Grid;
 use crate::engine::lighting::flashlight::Flashlight;
-use crate::engine::lighting::indirect::{Change, Field};
+use crate::engine::lighting::indirect::{Change, Field, Profile};
 use crate::engine::lighting::shadows::ShadowCache;
 use crate::engine::lighting::sources::Sources;
 use crate::engine::render::common::character::CharacterScene;
@@ -66,7 +66,7 @@ impl Bindings {
         depth: &wgpu::Texture,
         light_bytes: u64,
         cluster_bytes: u64,
-        size: [u32; 2],
+        volume: probes::Volume,
     ) -> Self {
         let buffer = |label, bytes| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -80,13 +80,27 @@ impl Bindings {
             lights: buffer("lighting-sources", light_bytes),
             clusters: buffer("lighting-clusters", cluster_bytes),
             depth: shadows::depth_array(depth),
-            volume: probes::Volume::new(device, size),
+            volume,
         }
     }
 
     pub fn empty(device: &wgpu::Device) -> Self {
-        Self::new(device, &shadows::depth(device, 1, 1), MIN_BYTES, 4, [1, 1])
+        Self::new(
+            device,
+            &shadows::depth(device, 1, 1),
+            MIN_BYTES,
+            4,
+            probes::Volume::new(device, [1, 1]),
+        )
     }
+}
+
+/// Only a change within the same installed scene can share the live field.
+/// Shadow prefill never writes the probe volume before publication.
+#[derive(Default)]
+pub struct Reuse {
+    depth: Option<wgpu::Texture>,
+    volume: Option<probes::Volume>,
 }
 
 /// All GPU allocations can fail while the active sources still belong to
@@ -98,6 +112,7 @@ pub struct Staged {
     cache: ShadowCache,
     probes: Box<probes::Probes>,
     plan: Plan,
+    shared_volume_bytes: u64,
 }
 
 impl Staged {
@@ -108,18 +123,26 @@ impl Staged {
         plan: Plan,
         level: &crate::engine::level::LevelDef,
         geometry: wgpu::Buffer,
-        recycled: Option<wgpu::Texture>,
+        reuse: Reuse,
     ) -> Self {
         let budget = plan.shadows;
-        let depth =
-            recycled.unwrap_or_else(|| shadows::depth(device, budget.edge, budget.layers()));
+        let depth = reuse
+            .depth
+            .unwrap_or_else(|| shadows::depth(device, budget.edge, budget.layers()));
         let field = Field::new(plan.quality, plan.coverage, level);
+        let shared_volume_bytes = if reuse.volume.is_some() {
+            plan.volume_bytes
+        } else {
+            0
+        };
         let bindings = Bindings::new(
             device,
             &depth,
             plan.light_bytes,
             plan.grid.bytes,
-            field.profile.texture_size(),
+            reuse
+                .volume
+                .unwrap_or_else(|| probes::Volume::new(device, field.profile.texture_size())),
         );
         // Keep the level's probe and motion state off the renderer's stack.
         let probes = Box::new(probes::Probes::new(
@@ -160,6 +183,7 @@ impl Staged {
             cache: ShadowCache::new(budget),
             probes,
             plan,
+            shared_volume_bytes,
         }
     }
 
@@ -225,10 +249,15 @@ impl Lighting {
         )
     }
 
-    pub fn reusable_depth(&self, plan: Plan) -> Option<(wgpu::Texture, u64)> {
-        self.spares
-            .lookup(plan.shadows)
-            .map(|depth| (depth, plan.shadows.depth_bytes()))
+    pub fn reusable_targets(&self, plan: Plan) -> (Reuse, u64) {
+        let depth = self.spares.lookup(plan.shadows);
+        let mut shared = depth.as_ref().map_or(0, |_| plan.shadows.depth_bytes());
+        let profile = Profile::new(plan.quality, plan.coverage);
+        let volume = self.probes.field.profile.same_grid(profile).then(|| {
+            shared = shared.saturating_add(plan.volume_bytes);
+            self.bindings.volume.clone()
+        });
+        (Reuse { depth, volume }, shared)
     }
 
     pub fn idle_bytes(&self) -> u64 {
@@ -272,6 +301,7 @@ impl Lighting {
                 .plan
                 .targets
                 .saturating_add(work.staged.plan.staging)
+                .saturating_sub(work.staged.shared_volume_bytes)
         })
     }
 
@@ -304,12 +334,13 @@ impl Lighting {
         } else {
             0
         };
+        let shared = staged.shared_volume_bytes;
         let mut next = staged.publish(std::mem::take(&mut self.sources));
         next.casters = std::mem::take(&mut self.casters);
-        next.probes.inherit_geometry(&mut self.probes);
+        next.probes.inherit_live(&mut self.probes, shared != 0);
         next.spares = std::mem::take(&mut self.spares);
         *self = next;
-        retained
+        retained.saturating_add(shared)
     }
 
     #[cfg(feature = "visual-diagnostics")]

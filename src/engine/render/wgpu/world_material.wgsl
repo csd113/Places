@@ -15,7 +15,7 @@ fn unit_direction_or_zero(direction: vec3<f32>) -> vec3<f32> {
 }
 
 fn direct_optics() -> vec4<f32> {
-    let enabled = probe_view.sky.w != 0.0 && (material.flags & MATERIAL_FLAG_RESPONSE_ENABLED) != 0u;
+    let enabled = (material.flags & MATERIAL_FLAG_RESPONSE_ENABLED) != 0u;
     // Authored sheen is a colour/strength control, not reflectivity at
     // normal incidence. A medium sheen (~0.35) gives about 4% reflectance.
     let finish = smoothstep(0.0, 0.2, 1.0 - material.roughness);
@@ -54,7 +54,7 @@ fn surface_normals(in: VsOut, front_facing: bool, selected_water: u32) -> Surfac
         }
     }
     let receiver_normal = normal;
-    let normal_on = probe_view.sky.w != 0.0 && (material.flags & MATERIAL_FLAG_RESPONSE_ENABLED) != 0u
+    let normal_on = (material.flags & MATERIAL_FLAG_RESPONSE_ENABLED) != 0u
         && (material.flags & MATERIAL_FLAG_NORMAL_ENABLED) != 0u;
     if (normal_on) {
         let sampled = textureSample(normal_texture, normal_sampler, in.uv).xyz * 2.0 - 1.0;

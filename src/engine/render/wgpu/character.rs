@@ -39,7 +39,7 @@ use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::lighting::character_cavity::CharacterCavity;
 use crate::engine::materials::TextureOrigin;
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::render::common::character::{
     Character, CharacterAnimator, CharacterScene, SkinNormalCache, character_vertex,
 };
@@ -416,7 +416,7 @@ pub struct CharacterUploadContext<'a> {
     pub planar: &'a wgpu::TextureView,
     pub probe_fallback: &'a wgpu::TextureView,
     pub planar_fallback: &'a wgpu::TextureView,
-    pub level: QualityLevel,
+    pub level: TextureQuality,
     pub real_self_shadows: bool,
 }
 

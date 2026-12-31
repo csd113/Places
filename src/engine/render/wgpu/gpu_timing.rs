@@ -224,6 +224,14 @@ impl GpuTimer {
         }
     }
 
+    pub(super) const fn frame_id(&self) -> u64 {
+        self.frame
+    }
+
+    pub(super) const fn requested(&self) -> bool {
+        self.requested
+    }
+
     #[must_use]
     pub const fn status(&self) -> GpuTiming {
         self.status

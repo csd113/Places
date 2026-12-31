@@ -2,7 +2,7 @@
 use super::super as gpu;
 use super::WgpuRenderer;
 use crate::engine::{
-    quality::QualityLevel,
+    quality::TextureQuality,
     render::common::dynamic::{DynamicId, DynamicScene},
     rules::pistol,
     tools::{CROWBAR_MODEL, TOOL_ARM_MODEL, ToolViewKind, ToolViewPose},
@@ -18,7 +18,7 @@ pub(super) struct ToolView {
     main: DynamicId,
     pistol_parts: Option<[DynamicId; 2]>,
     gpu: WgpuDynamic,
-    quality: QualityLevel,
+    quality: TextureQuality,
     tint: [u32; 3],
     visible: bool,
 }
@@ -65,7 +65,7 @@ impl WgpuRenderer {
             .as_ref()
             .is_some_and(|characters| characters.view_arm_character().is_some());
         let mut view = if let Some(current) = self.tool_view.take_if(|view| {
-            view.quality == self.quality
+            view.quality == self.texture_quality
                 && view.pistol_parts.is_some() == pistol
                 && (skinned || view.arm.is_some())
         }) {
@@ -163,10 +163,10 @@ impl WgpuRenderer {
         let added = self.dynamic_growth_charge(destination);
         let base = self
             .resident_world_charge()
-            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
             .saturating_add(added)
             .saturating_add(transfer);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         if base > limit || destination > transfer {
             return Err(format!(
                 "First-person tool geometry cannot fit the GPU copy window ({destination} bytes, projected total {base}, limit {limit})"
@@ -208,7 +208,7 @@ impl WgpuRenderer {
             main,
             pistol_parts,
             gpu,
-            quality: self.quality,
+            quality: self.texture_quality,
             tint: tint.map(f32::to_bits),
             visible: false,
         }))
@@ -240,7 +240,7 @@ impl WgpuRenderer {
                 planar: &self.planar_fallback_view,
                 probe_fallback: &self.probe_fallback_view,
                 planar_fallback: &self.planar_fallback_view,
-                level: self.quality,
+                level: self.texture_quality,
             },
             scene,
             previous,

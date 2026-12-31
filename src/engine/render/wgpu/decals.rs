@@ -29,7 +29,7 @@ use super::world::{
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
 use crate::engine::materials::{BuiltinImage, RawImage};
-use crate::engine::quality::{QualityLevel, TextureClass, fit_image};
+use crate::engine::quality::TextureQuality;
 use crate::engine::render::common::decals::{
     DECAL_EXTERNAL_BASE, decal_blend_sheets, decal_external_sheet_ids, decal_sheet_is_blend,
 };
@@ -773,7 +773,7 @@ impl WgpuDecals {
         sheet_layout: &wgpu::BindGroupLayout,
         textures: &TextureCache,
         inputs: DecalUploadInputs<'_>,
-        level: QualityLevel,
+        level: TextureQuality,
     ) -> Self {
         let (packer, mut draws) = pack_decal_ranges(inputs.mesh);
         // A decal sheet whose catalog entry authors `alpha_mode: "blend"` is a
@@ -1026,7 +1026,7 @@ struct UploadedSheets {
 /// The whole lookup mirrors the reference's `load_decal_sheets`: the same
 /// [`decal_external_sheet_ids`] order, the same `resolve_decal_sheet` catalog
 /// decode, the same diagnostic fallback and warning for a broken sheet, and the
-/// same `TextureClass::DecalSheet` fit before upload. Decoded images are cached
+/// same image edge ceiling before upload. Decoded images are cached
 /// for the duration of one upload through the neutral decode cache.
 fn upload_sheets(
     device: &wgpu::Device,
@@ -1034,7 +1034,7 @@ fn upload_sheets(
     sheet_layout: &wgpu::BindGroupLayout,
     textures: &TextureCache,
     inputs: DecalUploadInputs<'_>,
-    level: QualityLevel,
+    level: TextureQuality,
 ) -> UploadedSheets {
     let mut sheets: Vec<DecalSheet> = Vec::new();
     let atlas = BuiltinImage::DecalAtlas.decode();
@@ -1236,31 +1236,19 @@ fn write_mip(queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32, image: &R
     );
 }
 
-/// Fits colour from the original artwork, preserving High's native pixels.
+/// Fit colour once from the original artwork, preserving smaller images.
 fn fit_sheet(
     source: &RawImage,
-    level: QualityLevel,
+    level: TextureQuality,
     device_max: u32,
 ) -> std::borrow::Cow<'_, RawImage> {
-    if level == QualityLevel::Ultra {
-        let edge = super::texture::ultra_texture_edge_budget(source, device_max);
-        return source.downscaled_dimensions(edge).map_or(
-            std::borrow::Cow::Borrowed(source),
-            |(width, height)| {
-                std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
-                    source, width, height,
-                ))
-            },
-        );
-    }
-    let fit = fit_image(source, level, TextureClass::DecalSheet);
-    if fit.width == source.width && fit.height == source.height {
-        fit
-    } else {
-        std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
-            source, fit.width, fit.height,
-        ))
-    }
+    source
+        .downscaled_dimensions(level.edge().min(device_max))
+        .map_or(std::borrow::Cow::Borrowed(source), |(width, height)| {
+            std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
+                source, width, height,
+            ))
+        })
 }
 
 /// Box-filters colour in linear light, retaining odd edges and alpha coverage.

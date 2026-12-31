@@ -16,7 +16,9 @@ use super::{RenderCamera, SurfaceKind, Vertex};
 use crate::engine::level::LevelDef;
 use crate::engine::loader::{LoadedLevel, RawImage};
 use crate::engine::props::PropAssetStats;
-use crate::engine::quality::{AntiAliasing, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{
+    AntiAliasing, QualityLevel, ReflectionQuality, RenderScale, TextureQuality,
+};
 use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 
 /// CPU-only packed world plan. Construction creates no GPU resources; worker
@@ -239,13 +241,7 @@ impl Renderer {
     }
 
     /// Identity and effective preparation quality of the resident world.
-    pub fn installed_identity(
-        &self,
-    ) -> (
-        Option<&str>,
-        crate::engine::quality::QualityLevel,
-        crate::engine::quality::QualityLevel,
-    ) {
+    pub fn installed_identity(&self) -> (Option<&str>, TextureQuality, QualityLevel) {
         self.renderer.installed_identity()
     }
 
@@ -386,9 +382,20 @@ impl Renderer {
         self.renderer.set_visual_style(style, time);
     }
 
-    /// Record the texture and scene quality for staged upload.
+    /// Use the image and scale defaults for a preset (including editor previews).
     pub const fn set_quality(&mut self, quality: QualityLevel) {
-        self.renderer.set_quality(quality);
+        let preset = quality.preset();
+        self.set_image_budgets(preset.textures, preset.scale);
+    }
+
+    pub const fn set_image_budgets(&mut self, textures: TextureQuality, scale: RenderScale) {
+        self.renderer.set_image_budgets(textures, scale);
+    }
+
+    /// Whether the shared trilinear samplers can honour their anisotropic request.
+    #[must_use]
+    pub const fn anisotropy_supported(&self) -> bool {
+        self.renderer.anisotropy_supported()
     }
 
     /// Selects the lighting path independently of texture quality. The
@@ -438,7 +445,7 @@ impl Renderer {
     ///
     /// GPU resources are prepared while the previous world keeps rendering.
     #[must_use]
-    pub const fn graphics_transition_status(&self) -> GraphicsTransition {
+    pub fn graphics_transition_status(&self) -> GraphicsTransition {
         self.renderer.graphics_transition_status()
     }
 
@@ -450,9 +457,14 @@ impl Renderer {
         self.renderer.release_profile_textures();
     }
 
-    /// Select world texture filtering independently of reflection samplers.
+    /// Switch the live sampler immediately for map locks and editor previews.
     pub fn set_texture_filtering(&mut self, mode: &str) {
         self.renderer.set_texture_filtering(mode);
+    }
+
+    /// A player preset commits the sampler together with its other budgets.
+    pub(crate) fn request_texture_filtering(&mut self, mode: &str) {
+        self.renderer.request_texture_filtering(mode);
     }
 
     pub(crate) fn globe_sample(&self) -> (u32, Option<[f32; 3]>) {
@@ -1365,6 +1377,22 @@ impl Renderer {
     #[must_use]
     pub const fn gpu_timing(&self) -> GpuTiming {
         self.renderer.gpu_timing()
+    }
+
+    pub(crate) fn auto_quality_limits(&self, aa: AntiAliasing) -> (QualityLevel, TextureQuality) {
+        self.renderer.auto_quality_limits(aa)
+    }
+
+    pub(crate) const fn frame_id(&self) -> u64 {
+        self.renderer.frame_id()
+    }
+
+    pub(crate) const fn acquire_wait(&self) -> Option<std::time::Duration> {
+        self.renderer.acquire_wait()
+    }
+
+    pub(crate) const fn display_paced(&self) -> bool {
+        self.renderer.display_paced()
     }
 
     pub(crate) const fn set_gpu_timing_requested(&mut self, requested: bool) {

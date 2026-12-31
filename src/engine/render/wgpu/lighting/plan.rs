@@ -17,6 +17,7 @@ pub struct Plan {
     pub(super) shadows: Budget,
     pub(super) light_bytes: u64,
     pub(super) masks: u64,
+    pub(super) volume_bytes: u64,
     pub(super) header: Header,
     pub(super) capacity: usize,
     pub(super) fixed_locals: u32,
@@ -121,9 +122,7 @@ impl Plan {
             return Err("Lighting textures, dispatch or uniforms exceed the device limits".into());
         }
         let depth = shadows.depth_bytes();
-        let probes = pixels(pool)
-            .saturating_add(pixels(probes::SCRATCH))
-            .saturating_mul(8);
+        let volume_bytes = pixels(pool).saturating_mul(8).saturating_add(jobs);
         // Uniform for the cluster view plus all persistent tables and scratch.
         let targets = [
             64,
@@ -132,9 +131,9 @@ impl Plan {
             light_bytes,
             grid.bytes,
             masks,
-            probes,
+            volume_bytes,
+            pixels(probes::SCRATCH).saturating_mul(8),
             probes::INTERSECTION_BYTES,
-            jobs,
         ]
         .into_iter()
         .fold(0_u64, u64::saturating_add);
@@ -158,6 +157,7 @@ impl Plan {
             shadows,
             light_bytes,
             masks,
+            volume_bytes,
             header,
             capacity,
             fixed_locals: u32::try_from(local).map_err(|e| e.to_string())?,

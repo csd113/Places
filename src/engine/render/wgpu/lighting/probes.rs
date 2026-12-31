@@ -7,7 +7,9 @@ use bytemuck::{Pod, Zeroable};
 use super::super::compute::{group, pipeline};
 use super::super::{gpu_timing::GpuTimer, posed_visibility::PosedVisibility, world::WorldFrame};
 use super::Bindings;
-use crate::engine::lighting::indirect::{Change, Field, INITIAL_PASSES, MAX_UPDATES, RAYS};
+use crate::engine::lighting::indirect::{
+    Change, Field, FineFilter, INITIAL_PASSES, MAX_UPDATES, RAYS,
+};
 use crate::engine::lighting::transport::tracing::bodies::{Branch, Tree};
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 
@@ -60,7 +62,8 @@ struct View {
     pose_sweep: [[f32; 4]; 2],
     dirty_faces: [[u32; 4]; 4],
     spacing: [f32; 4],
-    sky: [f32; 4],
+    sky: [f32; 3],
+    fine_filter: u32,
     region: [f32; 4],
     counts: [u32; 4],
     controls: [u32; 4],
@@ -421,7 +424,6 @@ pub struct Probes {
     masks: wgpu::Buffer,
     visible_hits: wgpu::Buffer,
     region: Option<[f32; 4]>,
-    surface_response: f32,
     assign: bool,
     assignment: Pass,
     trace: wgpu::ComputePipeline,
@@ -555,7 +557,6 @@ impl Probes {
             masks,
             visible_hits,
             region: None,
-            surface_response: f32::from(plan.quality.draws_surface_response()),
             assign: true,
             fixed_locals,
             clustered: clustered_count(fixed_locals, plan.header.counts[0]),
@@ -579,7 +580,16 @@ impl Probes {
         }
     }
 
-    pub(super) const fn inherit_geometry(&mut self, previous: &mut Self) {
+    pub(super) const fn inherit_live(&mut self, previous: &mut Self, shared_volume: bool) {
+        if shared_volume {
+            // Transfer the latest slot owners, age and dirty state at commit.
+            // Only the live grid wrote this history during shadow prefill.
+            // Intersection pages and receiver caches start cold on new depth.
+            let profile = self.field.profile;
+            std::mem::swap(&mut self.field, &mut previous.field);
+            self.field.profile = profile;
+            self.generations.exhausted = previous.generations.exhausted;
+        }
         std::mem::swap(&mut self.tree, &mut previous.tree);
         std::mem::swap(&mut self.instances, &mut previous.instances);
         std::mem::swap(&mut self.rigid, &mut previous.rigid);
@@ -852,9 +862,12 @@ impl Probes {
             pose_sweep: self.generations.pose_bounds(),
             dirty_faces: self.generations.dirty_faces,
             spacing: self.field.profile.spacing,
-            sky: glam::Vec3::from_array(self.field.sky)
-                .extend(self.surface_response)
-                .to_array(),
+            sky: self.field.sky,
+            fine_filter: match self.field.profile.filter {
+                FineFilter::Trilinear => 0,
+                FineFilter::Tetrahedral => 1,
+                FineFilter::Balanced => 2,
+            },
             region,
             counts: [
                 count(self.tree.branches.len())?,

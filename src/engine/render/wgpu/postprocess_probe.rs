@@ -3,7 +3,7 @@
 //! additional adapter, map preparation, ordinary tests or frame work.
 
 use super::{
-    DrawableSize, POST_PRESENT_FRAGMENT_ENTRY, POST_SHADER_SRC, PostProcess, QualityLevel,
+    DrawableSize, POST_PRESENT_FRAGMENT_ENTRY, POST_SHADER_SRC, PostProcess, RenderScale,
     build_pass_pipeline, create_target_texture, encode_fullscreen, surface_present_fragment_entry,
 };
 use crate::engine::logging;
@@ -85,7 +85,7 @@ fn measure(
     let _targets_created = post.ensure(
         device,
         queue,
-        QualityLevel::High,
+        RenderScale::Native,
         size,
         crate::engine::quality::AntiAliasing::Off,
     );

@@ -12,7 +12,7 @@ use super::material::{EmissionRecord, GpuMaterial};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::materials::{MaterialEmission, TextureOrigin};
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
 use crate::engine::render::common::materials::BatchPass;
 use crate::engine::spatial::Aabb;
@@ -522,7 +522,7 @@ pub struct DynamicUploadContext<'a> {
     pub planar: &'a wgpu::TextureView,
     pub probe_fallback: &'a wgpu::TextureView,
     pub planar_fallback: &'a wgpu::TextureView,
-    pub level: QualityLevel,
+    pub level: TextureQuality,
 }
 
 impl WgpuDynamic {

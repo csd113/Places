@@ -170,28 +170,40 @@ impl Recesses {
     }
 }
 
+/// Visibility and interpolation must visit the same fine-grid corners.
+#[derive(Clone, Copy, Debug)]
+pub enum FineFilter {
+    Tetrahedral,
+    Balanced,
+    Trilinear,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
     pub dimensions: [UVec3; 2],
     /// Near horizontal and vertical spacing, followed by the outer spacing.
     pub spacing: [f32; 4],
+    pub filter: FineFilter,
     updates: usize,
     burst: usize,
 }
 
 impl Profile {
     pub fn new(quality: QualityLevel, coverage: Coverage) -> Self {
-        let (side, height, step, updates, burst, scale) = match quality {
-            QualityLevel::Low => (12, 5, 1.85, 24, 96, 1),
-            QualityLevel::Medium => (14, 6, 1.60, 40, 144, 2),
-            QualityLevel::High => (18, 6, 1.35, 72, 224, 3),
-            QualityLevel::Ultra => (22, 8, 1.05, 128, 352, 3),
+        // Keep local support dense even on Simple. Missing near sites cost
+        // much more than they save when each pixel must search distant bands.
+        let (side, height, step, updates, burst, filter) = match quality {
+            QualityLevel::Low => (18, 6, 1.35, 18, 96, FineFilter::Tetrahedral),
+            QualityLevel::Medium => (18, 6, 1.35, 36, 144, FineFilter::Balanced),
+            QualityLevel::High => (18, 6, 1.35, 72, 224, FineFilter::Trilinear),
+            QualityLevel::Ultra => (22, 8, 1.05, 128, 352, FineFilter::Trilinear),
         };
         let minimum = UVec3::new(side, height, side);
         let bounds = coverage.bounds();
         let mut profile = Self {
             dimensions: [minimum; 2],
             spacing: [step, 1.125, step * 3.0, 1.85],
+            filter,
             updates,
             burst,
         };
@@ -217,9 +229,16 @@ impl Profile {
                 );
                 UVec3::new(x, y, z)
             };
-            profile.dimensions = [fit(0, scale), fit(1, scale.min(2))];
+            profile.dimensions = [fit(0, 3), fit(1, 2)];
         }
         profile
+    }
+
+    /// A live field keeps its toroidal owners only when both lattices match
+    /// exactly. Interpolation and update budgets do not move the sites.
+    pub(crate) fn same_grid(self, other: Self) -> bool {
+        self.dimensions == other.dimensions
+            && self.spacing.map(f32::to_bits) == other.spacing.map(f32::to_bits)
     }
 
     pub fn cells(self) -> [u32; 2] {

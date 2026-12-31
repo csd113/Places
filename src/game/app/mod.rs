@@ -3,6 +3,7 @@
 mod actions;
 mod audio_runtime;
 mod authoring_trace;
+mod auto_quality;
 pub mod carry_runtime;
 mod checkpoints;
 mod console_input;
@@ -471,7 +472,7 @@ fn create_renderer(
         .map_err(|e| format!("Failed to initialize the renderer: {e}"))?;
     perf::startup_mark("renderer device");
     // Admit the first world with the player's independent graphics budgets.
-    renderer.set_quality(settings.quality_level());
+    renderer.set_image_budgets(settings.textures(), settings.scene_scale());
     renderer.set_lighting_quality(settings.lighting_quality());
     renderer.set_reflection_quality(settings.reflection_quality());
     // Bloom and Texture Filtering are independent player preferences too (with
@@ -809,7 +810,6 @@ struct FrameLoop<'a> {
     video: Option<video::Recording>,
     ui_cache: &'a mut UiGeometryCache,
     ui_scratch: &'a mut Vec<Vertex>,
-    applied_filtering: &'a mut String,
     capture_path: &'a mut Option<PathBuf>,
     capture_at_frame: u64,
     /// `PLACES_CAPTURE_TIME`'s ready-world simulation second, when set; it
@@ -871,6 +871,7 @@ struct FrameLoop<'a> {
     /// transition); this only keeps the state-driven reconciliation from
     /// retrying the same request every frame. An explicit selection clears it.
     failed_graphics: Option<quality::GraphicsSpec>,
+    auto_quality: auto_quality::State,
     /// The exact "Applying ..." hint currently owned by
     /// [`Self::refresh_graphics_status_hint`], so it is cleared only when it is
     /// still the message on screen.
@@ -898,6 +899,7 @@ struct FrameLoop<'a> {
 impl FrameLoop<'_> {
     /// Open the menu without preparing a world unless a map was requested.
     fn start(&mut self, editor_error: Option<String>) {
+        self.sync_auto_quality(true);
         if let Some(error) = editor_error {
             self.game.set_app_state(AppState::MainMenu);
             self.ui_state.set_status(error, true);
@@ -1060,7 +1062,7 @@ impl FrameLoop<'_> {
             "physics": {"held": self.items.world.held()},
             "quality": self.settings.quality_level().name(),
             "lighting": self.settings.lighting_quality().name(),
-            "renderer_quality": renderer_quality.name(),
+            "renderer_textures": renderer_quality.name(), "renderer_scale": self.renderer.graphics_applied().scale.percent(),
             "renderer_lighting": renderer_lighting.name(),
             "gpu_timing": format!("{:?}", self.renderer.gpu_timing()),
             "window_focused": self.window_focused,
@@ -1118,11 +1120,8 @@ impl FrameLoop<'_> {
         // Apply whatever the player changed in Settings before this frame
         // simulates or draws, then refresh what the windowing backend actually
         // did (a window change, a monitor move, a HiDPI backing-scale change).
-        // A scripted benchmark quality cycle goes through the same path, so a
-        // `Full -> Low -> Full` run exercises the renderer's real rebuild; a
-        // scripted window action goes through the real SDL window, so resize
-        // and minimize events reach the same drawable path a manual resize
-        // does.
+        // Scripted changes follow the same transactions as player input,
+        // including SDL window events and staged texture replacement.
         if self.bench.enabled()
             && self.load_intent.is_none()
             && self.current_level.is_some()
@@ -1150,6 +1149,7 @@ impl FrameLoop<'_> {
         {
             self.apply_window_action(action);
         }
+        self.sync_auto_quality(false);
         self.apply_pending_settings();
         self.poll_local_multiplayer();
         self.advance_loading();
@@ -2197,7 +2197,7 @@ impl FrameLoop<'_> {
 
     fn requested_graphics(&self) -> quality::GraphicsSpec {
         let mut spec = self.settings.graphics_spec();
-        // Filtering switches the live sampler immediately. Keep the current
+        // Keep the current
         // world's lock until install_live_level commits the destination.
         spec.filtering = self.effective_presentation().texture_filtering;
         spec
@@ -2220,10 +2220,7 @@ impl FrameLoop<'_> {
 
     /// Applies exactly the loaded map's policy without changing saved settings.
     ///
-    /// Called after a world commits and after leaving one. Filtering is a
-    /// zero-resource frame gate; recording it in `applied_filtering` keeps the
-    /// per-frame check from re-applying it, and the graphics request follows
-    /// the effective value so reconciliation does not reload the world.
+    /// The destination lock is installed at the same boundary as the live world.
     fn apply_map_presentation(&mut self, locks: level::PresentationLocks) {
         let effective = game::presentation::resolve(self.settings, locks);
         logging::info(format!(
@@ -2246,9 +2243,6 @@ impl FrameLoop<'_> {
             .set_visual_style(effective.visual_style.shader_value(), self.ready_seconds);
         self.renderer
             .set_texture_filtering(effective.texture_filtering);
-        effective
-            .texture_filtering
-            .clone_into(self.applied_filtering);
     }
 
     /// Reconciles the requested graphics configuration against the renderer.
@@ -2320,7 +2314,8 @@ impl FrameLoop<'_> {
     /// Publishes the selected configuration after a failed request may have
     /// restored the renderer's request to its previous resident configuration.
     fn request_renderer_graphics(&mut self) {
-        self.renderer.set_quality(self.settings.quality_level());
+        self.renderer
+            .set_image_budgets(self.settings.textures(), self.settings.scene_scale());
         self.renderer
             .set_lighting_quality(self.settings.lighting_quality());
         self.renderer
@@ -2331,7 +2326,7 @@ impl FrameLoop<'_> {
             .set_bloom_enabled(self.settings.bloom_enabled());
         let _accepted = self.admit_settings_anti_aliasing();
         self.renderer
-            .set_texture_filtering(self.requested_graphics().filtering);
+            .request_texture_filtering(self.requested_graphics().filtering);
     }
 
     fn schedule_requested_graphics(&mut self) {
@@ -2348,6 +2343,11 @@ impl FrameLoop<'_> {
                 }
             };
         if applied {
+            logging::info(format_args!(
+                "[settings] applied {:?} ready={}",
+                self.renderer.graphics_applied(),
+                self.ready_frames
+            ));
             self.trace.record(
                 "settings_applied",
                 self.load_generation,
@@ -2364,9 +2364,11 @@ impl FrameLoop<'_> {
             );
             return;
         }
-        if self.load_intent.is_none() && !self.renderer.graphics_transition_status().is_idle() {
-            // A dense replacement atlas is filling while the current one
-            // remains visible. Reconcile again after the next drawn frame.
+        if self.load_intent.is_none()
+            && self.renderer.graphics_applied().textures == self.requested_graphics().textures
+        {
+            // A frame-only change can yield on a fence or shadow prefill.
+            // Never promote that wait into a world upload.
             return;
         }
         let source = self.load_source.clone().or_else(|| {
@@ -2444,6 +2446,9 @@ impl FrameLoop<'_> {
     /// quality preset, exactly as a menu change to that row would not.
     fn apply_bench_graphics_change(&mut self, change: bench::GraphicsChange) {
         match change {
+            bench::GraphicsChange::Scale(scale) => self.settings.set_render_scale(scale),
+            bench::GraphicsChange::Textures(textures) => self.settings.set_textures(textures),
+            bench::GraphicsChange::Auto(enabled) => self.settings.set_auto_quality(enabled),
             bench::GraphicsChange::Filtering(name) => {
                 if self.ui_state.map_presentation.texture_filtering.is_none() {
                     let _ = self.settings.set_texture_filtering(name);
@@ -2727,6 +2732,20 @@ impl FrameLoop<'_> {
         }
     }
 
+    fn graphics_state(&self) -> display::GraphicsState {
+        if self.current_level.is_none() {
+            display::GraphicsState::Ready
+        } else if self.failed_graphics == Some(self.requested_graphics()) {
+            display::GraphicsState::Rejected
+        } else if self.renderer.graphics_applied() != self.requested_graphics()
+            || !self.renderer.graphics_transition_status().is_idle()
+        {
+            display::GraphicsState::Applying
+        } else {
+            display::GraphicsState::Ready
+        }
+    }
+
     /// Refreshes the actual window/display state the Display screen reports.
     ///
     /// The backend is the source of truth: a fullscreen request the platform
@@ -2794,6 +2813,8 @@ impl FrameLoop<'_> {
         }
         self.display_status.mode = mode;
         self.display_status.present_mode = Some(self.renderer.presentation_mode());
+        self.display_status.anisotropy_supported = self.renderer.anisotropy_supported();
+        self.display_status.graphics = self.graphics_state();
         self.display_status.window_size = window_size;
         self.display_status.active_mode = self.window.display_mode().and_then(display_mode_info);
 
@@ -4701,7 +4722,7 @@ impl FrameLoop<'_> {
         if self
             .renderer
             .staged_graphics()
-            .is_some_and(|staged| staged.quality != self.requested_graphics().quality)
+            .is_some_and(|staged| staged.textures != self.requested_graphics().textures)
         {
             return false;
         }
@@ -5086,7 +5107,7 @@ impl FrameLoop<'_> {
             self.failed_graphics = Some(spec);
             crate::engine::logging::warn(format!(
                 "graphics change to {} did not apply: {error}",
-                spec.quality.label()
+                spec.textures.label()
             ));
         }
         self.renderer.abort_graphics_request();
@@ -5101,7 +5122,7 @@ impl FrameLoop<'_> {
             self.ui_state.set_status(
                 format!(
                     "Could not apply {}: {error}",
-                    self.settings.graphics_spec().quality.label()
+                    self.settings.textures().label()
                 ),
                 true,
             );
@@ -5287,7 +5308,7 @@ impl FrameLoop<'_> {
             "lighting": self.settings.lighting_quality().name(),
             "use_low_quality_lighting": self.settings.use_low_quality_lighting,
             "reflections": self.settings.reflection_quality().name(),
-            "renderer_quality": renderer_quality.name(), "renderer_lighting": renderer_lighting.name(),
+            "renderer_textures": renderer_quality.name(), "renderer_scale": self.renderer.graphics_applied().scale.percent(), "renderer_lighting": renderer_lighting.name(),
             "bloom": self.settings.bloom_enabled(), "window_focused": self.window_focused,
             "console_last": self.console.latest_message(), "console_scroll": self.console.scroll_offset(),
             "console_open": self.console.is_open(), "console_enabled": self.settings.developer_console, "noclip": self.game.noclip_enabled(),
@@ -6428,11 +6449,37 @@ impl FrameLoop<'_> {
         )
     }
 
-    const fn sync_gpu_timing(&mut self, overlay_visible: bool) {
+    fn sync_gpu_timing(&mut self, overlay_visible: bool) {
+        let settling = self.auto_quality.sampling() && self.auto_gameplay();
         self.renderer.set_gpu_timing_requested(
-            overlay_visible || self.bench.enabled() || self.trace.is_recording(),
+            overlay_visible || self.bench.enabled() || self.trace.is_recording() || settling,
         );
         self.perf_overlay.set_gpu_timing(self.renderer.gpu_timing());
+    }
+
+    fn trace_presentation(&mut self, ready: bool, presented: bool) {
+        self.trace.record(
+            if presented {
+                "present"
+            } else {
+                "surface_not_presented"
+            },
+            self.load_generation,
+            if ready {
+                "ready"
+            } else if self.menu_background.is_some() {
+                "menu"
+            } else {
+                "loading"
+            },
+        );
+        if presented && !self.presentation.has_presented {
+            self.presentation.has_presented = true;
+            perf::startup_mark("first presented");
+            // A summarized phase table when PLACES_VERBOSE is on; a release
+            // launch with no developer switches prints nothing.
+            perf::startup_report();
+        }
     }
 
     fn render_and_present(&mut self, frame_begin: Instant, frame_update_done: Instant) {
@@ -6446,12 +6493,15 @@ impl FrameLoop<'_> {
         // rather than submitting a zero-sized frame, and keep timing fresh so
         // restoring does not jump.
         if drawable.is_empty() {
+            self.auto_quality.interrupt();
             self.game.reset_timing();
             std::thread::sleep(std::time::Duration::from_millis(16));
             return;
         }
 
-        let _drawable_size_changed = self.renderer.set_drawable_size(drawable);
+        if self.renderer.set_drawable_size(drawable) {
+            self.auto_quality.interrupt();
+        }
 
         // Render scene
         let frame_camera = self.frame_camera();
@@ -6477,15 +6527,6 @@ impl FrameLoop<'_> {
         if self.game.frame_count() == 1 && !skip_render {
             perf::startup_mark("first scene attempted");
         }
-        // Apply a changed texture filtering setting to existing textures
-        // without re-uploading their pixel data. A loaded map's lock is part of
-        // the effective value, never written back to the player's settings.
-        let effective_filtering = self.effective_presentation().texture_filtering;
-        if effective_filtering != self.applied_filtering.as_str() {
-            self.renderer.set_texture_filtering(effective_filtering);
-            effective_filtering.clone_into(self.applied_filtering);
-        }
-
         // Menu/settings UI geometry is cached and only rebuilt when its inputs
         // change. Floating interaction labels and the aimed-at prompt are
         // appended to the same submission.
@@ -6515,28 +6556,15 @@ impl FrameLoop<'_> {
         let presented = self.present_frame(frame_begin);
         let frame_swap_done = Instant::now();
         self.notify_presented(ready, presented);
-        self.trace.record(
-            if presented {
-                "present"
-            } else {
-                "surface_not_presented"
-            },
-            self.load_generation,
-            if ready {
-                "ready"
-            } else if self.menu_background.is_some() {
-                "menu"
-            } else {
-                "loading"
-            },
-        );
-        if presented && !self.presentation.has_presented {
-            self.presentation.has_presented = true;
-            perf::startup_mark("first presented");
-            // A summarized phase table when PLACES_VERBOSE is on; a release
-            // launch with no developer switches prints nothing.
-            perf::startup_report();
+        if self.auto_quality.sampling() {
+            self.observe_auto_frame(
+                frame_begin,
+                frame_ui_done,
+                frame_swap_done,
+                ready && presented,
+            );
         }
+        self.trace_presentation(ready, presented);
 
         if self.bench.enabled() && ready {
             self.bench.set_gpu_timing(self.renderer.gpu_timing());
@@ -6548,6 +6576,14 @@ impl FrameLoop<'_> {
                 frame_swap_done,
                 self.renderer.render_stats(),
             );
+            if self.ready_frames == 1 || self.bench.is_complete() {
+                logging::info(format_args!(
+                    "[bench] ready={} renderer_frame={} applied={:?}",
+                    self.ready_frames,
+                    self.renderer.frame_id(),
+                    self.renderer.graphics_applied()
+                ));
+            }
             if self.bench.is_complete()
                 && self.actions.as_ref().is_none_or(actions::Actions::complete)
                 && self.items.captures.is_empty()
@@ -6566,7 +6602,7 @@ impl FrameLoop<'_> {
 /// process is really running with, not what the saved file says.
 fn log_effective_settings(settings: &Settings) {
     logging::event(format!(
-        "[settings] quality {} (saved {}){} | lighting {}{} | bloom {} | reflections {}{} | vsync {} | filtering {} | window {} {}",
+        "[settings] quality {} (saved {}){} | auto {} | scale {} | textures {} | lighting {}{} | bloom {} | reflections {}{} | vsync {} | filtering {} | window {} {}",
         settings.quality_level().name(),
         settings.quality,
         if settings.quality_overridden() {
@@ -6574,6 +6610,9 @@ fn log_effective_settings(settings: &Settings) {
         } else {
             ""
         },
+        on_off(settings.auto_quality),
+        settings.scene_scale().label(),
+        settings.textures().label(),
         settings.lighting_quality().name(),
         if settings.lighting_quality_overridden() {
             " [startup override]"
@@ -6907,7 +6946,6 @@ fn run_player(
     let mut perf_overlay = PerfOverlay::new();
     let mut ui_cache = UiGeometryCache::new();
     let mut ui_scratch: Vec<Vertex> = Vec::new();
-    let mut applied_filtering = settings.texture_filtering.clone();
 
     let audio = audio_runtime::Audio::new(started.ready.audio, &sdl_context);
     timing.step("audio");
@@ -6942,7 +6980,6 @@ fn run_player(
         video: video::Recording::from_env(),
         ui_cache: &mut ui_cache,
         ui_scratch: &mut ui_scratch,
-        applied_filtering: &mut applied_filtering,
         capture_path: &mut capture_path_from_env(),
         capture_at_frame: capture_frame_from_env(),
         capture_at_seconds: capture_time_from_env(),
@@ -6979,6 +7016,7 @@ fn run_player(
         trace,
         actions: started.actions,
         failed_graphics: None,
+        auto_quality: auto_quality::State::Off,
         graphics_hint: None,
         nav_debug_dir: std::env::var_os("PLACES_NAV_DEBUG").map(PathBuf::from),
         nav_debug_age: 0,

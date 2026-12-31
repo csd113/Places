@@ -10,7 +10,7 @@ use wgpu::util::DeviceExt;
 
 use super::texture::{GpuTexture, TextureCache, TextureKey, TextureSemantic, TextureWrap};
 use crate::engine::level::{CausticsDef, LevelDef, WaterVolume, WaterVolumes};
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::spatial::Aabb;
 
 #[repr(C)]
@@ -245,7 +245,7 @@ impl Caustics {
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         level: &LevelDef,
-        quality: QualityLevel,
+        quality: TextureQuality,
         prepared: Option<PreparedCaustics>,
     ) -> Self {
         let mut result = Self::empty(device, cache);

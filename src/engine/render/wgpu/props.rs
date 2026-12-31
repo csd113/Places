@@ -12,7 +12,7 @@ use super::material::{EmissionRecord, GpuMaterial};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::materials::TextureOrigin;
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::render::common::materials::BatchPass;
 use crate::engine::render::common::props::PropMeshBatch;
 use crate::engine::spatial::Aabb;
@@ -187,7 +187,7 @@ pub struct PropUpload {
     identities: Vec<PropMaterialIdentity>,
     skip_models: Vec<String>,
     image_keys: std::collections::HashMap<(String, usize), ImageIdentity>,
-    level: QualityLevel,
+    level: TextureQuality,
     shared_plans: std::collections::HashMap<
         *const crate::engine::props::LoadedPropAsset,
         super::prop_instances::Plan,
@@ -237,7 +237,7 @@ fn prop_draw_geometry(batch: &PropMeshBatch, first: u32, count: u32) -> Option<(
 impl PropUpload {
     pub(crate) fn new(
         skip_models: &[String],
-        level: QualityLevel,
+        level: TextureQuality,
         batches: &[PropMeshBatch],
     ) -> Self {
         let mut shared_plans = std::collections::HashMap::<_, super::prop_instances::Plan>::new();

@@ -32,7 +32,7 @@
 //! environment: `PLACES_BENCH_QUALITY_CYCLE` selects the overall quality
 //! preset (which cascades the Advanced settings), `PLACES_BENCH_GRAPHICS_CYCLE`
 //! changes one Advanced graphics value directly
-//! (`filtering=`, `lighting=`, `reflections=`, `bloom=`), and
+//! (including `scale=`, `textures=`, `lighting=`, `reflections=` or `auto=`), and
 //! `PLACES_BENCH_WINDOW_CYCLE` performs real resize/minimize/restore calls.
 //! Every entry goes through the same `Settings` setter or window call a player
 //! action does, so a benchmark run measures the production path.
@@ -41,7 +41,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::engine::quality::{QualityLevel, ReflectionQuality};
+use crate::engine::quality::{QualityLevel, ReflectionQuality, RenderScale, TextureQuality};
 use crate::engine::render::{GpuTiming, RenderStats};
 
 pub mod lighting_sequence;
@@ -69,7 +69,10 @@ const QUALITY_CYCLE_ENV: &str = "PLACES_BENCH_QUALITY_CYCLE";
 /// Settings and values:
 /// * `filtering=low|medium|high`
 /// * `lighting=low|medium|high|ultra`
-/// * `reflections=off|medium|full`
+/// * `reflections=off|simple|medium|full`
+/// * `scale=75%|85%|100%`
+/// * `textures=low_memory|standard|ultra`
+/// * `auto=on|off`
 /// * `bloom=on|off` (`1`/`0`/`true`/`false` are accepted too)
 /// * `low-lighting=on|off` (independent of texture quality/filtering)
 ///
@@ -289,7 +292,10 @@ pub enum GraphicsChange {
     Filtering(&'static str),
     /// `lighting=<low|medium|high|ultra>`.
     Lighting(QualityLevel),
-    /// `reflections=<off|medium|full>`.
+    Scale(RenderScale),
+    Textures(TextureQuality),
+    Auto(bool),
+    /// `reflections=<off|simple|medium|full>`.
     Reflections(ReflectionQuality),
     /// `bloom=<on|off>`.
     Bloom(bool),
@@ -301,8 +307,8 @@ pub enum GraphicsChange {
 
 /// Parses one `PLACES_BENCH_GRAPHICS_CYCLE` entry, `[<setting>=<value>]`.
 ///
-/// Accepts `filtering=`, `lighting=`, `reflections=` and `bloom=` with the
-/// documented values, case-insensitively. Anything else (an unknown name
+/// Accepts the documented settings and values, case-insensitively.
+/// Anything else (an unknown name
 /// included) is `None` and is ignored by the runner, like every other
 /// malformed benchmark value.
 #[must_use]
@@ -314,6 +320,9 @@ pub fn parse_graphics_change(value: &str) -> Option<GraphicsChange> {
             .find(|name| name.eq_ignore_ascii_case(setting_value.trim()))
             .copied()
             .map(GraphicsChange::Filtering),
+        "scale" => RenderScale::parse(setting_value).map(GraphicsChange::Scale),
+        "textures" => TextureQuality::parse(setting_value).map(GraphicsChange::Textures),
+        "auto" => parse_on_off(setting_value).map(GraphicsChange::Auto),
         "lighting" => QualityLevel::parse(setting_value).map(GraphicsChange::Lighting),
         "reflections" => ReflectionQuality::parse(setting_value).map(GraphicsChange::Reflections),
         "bloom" => parse_on_off(setting_value).map(GraphicsChange::Bloom),
@@ -719,21 +728,24 @@ impl Bench {
         self.config.switches.contains(BenchSwitches::SKIP_RENDER)
     }
 
-    /// Explicit real-time cadence campaign; never changes simulation delta.
-    /// Throughput comparisons must leave `PLACES_BENCH_PACE_HZ` unset.
-    pub fn pace_frame(&self, began: Instant) {
+    pub(crate) fn pace_interval(&self) -> Option<Duration> {
         static PACE: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
         if !self.enabled() {
-            return;
+            return None;
         }
-        let configured = PACE.get_or_init(|| {
+        *PACE.get_or_init(|| {
             std::env::var("PLACES_BENCH_PACE_HZ")
                 .ok()
                 .and_then(|value| value.parse::<u32>().ok())
                 .filter(|hz| matches!(hz, 30 | 60 | 120))
                 .map(|hz| Duration::from_secs_f64(1.0_f64 / f64::from(hz)))
-        });
-        if let Some(duration) = configured {
+        })
+    }
+
+    /// Explicit real-time cadence campaign; never changes simulation delta.
+    /// Throughput comparisons must leave `PLACES_BENCH_PACE_HZ` unset.
+    pub fn pace_frame(&self, began: Instant) {
+        if let Some(duration) = self.pace_interval() {
             std::thread_local! {
                 static NEXT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
             }
@@ -741,9 +753,9 @@ impl Bench {
             let scheduled = NEXT.with(|next| {
                 let target = next
                     .get()
-                    .filter(|prior| now.saturating_duration_since(*prior) <= *duration)
-                    .or_else(|| began.checked_add(*duration));
-                next.set(target.and_then(|instant| instant.checked_add(*duration)));
+                    .filter(|prior| now.saturating_duration_since(*prior) <= duration)
+                    .or_else(|| began.checked_add(duration));
+                next.set(target.and_then(|instant| instant.checked_add(duration)));
                 target
             });
             let Some(deadline) = scheduled else {

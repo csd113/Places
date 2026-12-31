@@ -42,6 +42,8 @@ pub const REFLECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Fl
 pub const PROBE_FACE_SIZE_FULL: u32 = 64;
 /// Cube face edge, in texels, at Reflections Medium.
 pub const PROBE_FACE_SIZE_MEDIUM: u32 = 48;
+/// Small live cube for short-range, non-planar reflections.
+pub const PROBE_FACE_SIZE_SIMPLE: u32 = 32;
 
 /// The probe face edge a Reflections setting requests, or `None` for
 /// [`ReflectionQuality::Off`] (which has no probe cubemaps at all).
@@ -53,6 +55,7 @@ pub const PROBE_FACE_SIZE_MEDIUM: u32 = 48;
 pub const fn probe_face_size(quality: ReflectionQuality) -> Option<u32> {
     match quality {
         ReflectionQuality::Off => None,
+        ReflectionQuality::Simple => Some(PROBE_FACE_SIZE_SIMPLE),
         ReflectionQuality::Medium => Some(PROBE_FACE_SIZE_MEDIUM),
         ReflectionQuality::Full => Some(PROBE_FACE_SIZE_FULL),
     }

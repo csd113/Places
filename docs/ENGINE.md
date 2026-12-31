@@ -176,10 +176,10 @@ results in model order and the renderer retains ownership of GPU uploads.
 Movable props use the same batches before rigid bounds are resolved. Body
 insertion and validation still follow authored order.
 
-When graphics settings rebuild a live world, the renderer prepares the
-textures for its current players and other runtime characters at the new
-quality too. If a character joins, leaves or changes its texture after
-texture planning and before the switch, the current world stays active.
+When the texture ceiling changes, the renderer stages images for the
+current players and other runtime characters at the new size too. If a
+character joins, leaves or changes its texture after texture planning and
+before the switch, the current world stays active.
 The [uploaded characters](../src/engine/render/wgpu/character.rs) track
 the runtime revision of their own scene. Each new visit can start at the
 same revision as an earlier visit. Spawning, replacing or removing an actor
@@ -281,7 +281,7 @@ The wall and ceiling share a 2048 × 2048 ceramic sheet with two rectangular
 panels per two-metre repeat. The floor colour and OpenGL normal share a
 one-metre repeat and the same 2048 × 2048 crop. These sheets, the diffuser
 and the decals use lossless WebP. The [quality presets](../src/engine/quality.rs)
-cap surface edges at 256, 384, 1024 and 2048 pixels from Low through Ultra.
+cap surface edges at 1024 pixels through High and 2048 pixels on Ultra.
 The floor uses the catalog normal strength and sheen.
 
 The cassette housing keeps its opal diffuser in material slot 2. The
@@ -767,6 +767,15 @@ moves with the camera. Sampling fades at its moving edge before slots
 wrap. The two grids share a texture, with world-cell tags guarding each
 read.
 
+Simple and Balanced keep Full's grid coverage and 1.35 m near pitch.
+The [fine sampler](../src/engine/lighting/probe_sampling.wgsl) uses the same
+weights for visibility requests and radiance in compute and fragment paths.
+Simple interpolates a tetrahedron inside each cell, with up to four contributing
+corners. Balanced smoothly drops very small trilinear weights. Full and Maximum
+keep trilinear interpolation. Missing support can still invoke the outer grid
+and a wider search through verified paths. The more expensive modes also
+refresh more probes per frame.
+
 The field finds recesses using the [structural floor patches](../src/engine/level/runtime_collision/physics.rs)
 that remain after overlapping surfaces are clipped. Below a room's
 nominal floor, a site must lie above the rendered floor of that room at
@@ -1058,18 +1067,24 @@ array to the installed sources and reserved slots. Available device layers
 can raise the full-set ceiling up to the compact capacity of the base
 budget. The renderer charges the actual depth and probe textures.
 
-| Lighting | Full edge in pixels | Full sets, base / maximum | Steady full-face equivalents per frame | Probe updates per frame, steady / ordinary burst |
-| --- | ---: | ---: | ---: | ---: |
-| Low | 256 | 12 / 36 | 18 | 24 / 96 |
-| Medium | 384 | 16 / 48 | 24 | 40 / 144 |
-| High | 512 | 24 / 72 | 36 | 72 / 224 |
-| Ultra | 768 | 32 / 96 | 48 | 128 / 352 |
+| Lighting (saved tier) | Full edge in pixels | Full sets, base / maximum | Steady full-face equivalents per frame | Steady / burst probes | Penumbra taps beyond centre |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Simple (`low`) | 256 | 12 / 36 | 18 | 18 / 96 | 4 |
+| Balanced (`medium`) | 384 | 16 / 48 | 24 | 36 / 144 | 8 |
+| Full (`high`) | 512 | 24 / 72 | 36 | 72 / 224 | 12 |
+| Maximum (`ultra`) | 768 | 32 / 96 | 48 | 128 / 352 | 16 |
 
 [Quality changes](../src/engine/render/wgpu/scene_lighting.rs) stage buffers,
 targets and shadow depth against device and memory limits. The displayed
 world remains active until publication. The scene shares its geometry
-between lighting presets. Texture replacement preserves same-world switches
-and water overrides. Explicit reloads use the incoming scene.
+between lighting presets. When both grids keep the same dimensions and
+spacing, the [live switch](../src/engine/render/wgpu/lighting/mod.rs)
+also shares the probe volume. Only the old field updates it during shadow
+prefill. Publication transfers the latest cell ownership, ages and pending
+changes with that volume. Receiver and ray intersection caches start fresh
+against the replacement depth. Different grids and new worlds initialize
+their own volumes. Texture replacement preserves same-world switches and
+water overrides. Explicit reloads use the incoming scene.
 
 In a `visual-diagnostics` build, select a view with
 `PLACES_VISUAL_DIAGNOSTIC`. Useful [views](../src/engine/render/wgpu/diagnostics.rs)
@@ -1086,6 +1101,17 @@ normal aligned to ten tiles per repeat. `core:pool_tile_deck_01` uses
 uses `pool:tex_tile_wall_normal_01` at 0.15 over 2 m. The plain wall and
 wet deck keep their own finishes. Grout relief follows the base artwork,
 with the same specular and shine parameters across each sheet.
+
+[Screen rays](../src/engine/lighting/screen.rs), [cube allocation](../src/engine/render/wgpu/reflections.rs)
+and [refresh](../src/engine/lighting/reflections/refresh.rs) follow the independent
+reflection setting. Off omits reflection work. Simple uses 5 steps over 3 m,
+32-pixel cube faces and no planar pass. Medium uses 10 steps over 6 m and
+48-pixel faces, with a planar pass for eligible mirrors. Full uses 18 steps
+over 12 m and 64-pixel faces. In steady state these modes refresh one cube
+face every third, second or first frame respectively. Missing or invalidated
+cubes advance immediately. Filter taps grow with mip level from bases of
+2, 4 and 8. Water refraction and authored normals remain available at every
+scene scale.
 
 With Full reflections and water optics enabled, the renderer can spend its
 single half-resolution planar capture on a visible pool below the camera.
@@ -1180,8 +1206,9 @@ Verbose configuration lines report that mode and the requested frame latency.
 The latency hint does not measure the actual number of queued frames.
 
 Native GPU pass timing records on demand for the performance overlay, explicit
-native traces, and benchmarks. Closing the last consumer stops issuing queries
-and resolving new samples. Already submitted work can retire asynchronously.
+native traces, benchmarks and the game's [Auto settling period](GAME.md#auto-quality).
+Closing the last consumer stops issuing queries and resolving new samples.
+Already submitted work can retire asynchronously.
 The [timer](../src/engine/render/wgpu/gpu_timing.rs) has space for 64 pass
 pairs per frame. It can bracket consecutive compute batches with one pair.
 Reported GPU time measures the union of included spans.
@@ -1192,12 +1219,42 @@ resolve even without HUD draws. Captures and transitions can still use
 the stored image. The final copy preserves the surface colour conversion.
 The renderer creates a surface view only when a pass draws to it.
 
-The [map GPU budget](../src/engine/runtime/resources.rs) covers the displayed
-world and staged uploads together. Every platform defaults to 4 GiB. This
-admission limit reserves no memory up front and leaves hardware limits in
-effect. `PLACES_MAP_GPU_MIB` overrides the default
-within 128–8192 MiB. A refused graphics change keeps the current world and
-its applied quality active.
+### Graphics budgets and residency
+
+The [preset table](../src/engine/quality.rs) supplies independent scale, texture,
+sampler, lighting and reflection choices. `GraphicsSpec` compares the effective
+request with the installed world, staged upload and last refusal. Only a
+texture change needs a world upload. `Renderer::apply_frame_graphics` handles
+the other changes. Lighting can wait for shadow prefill. The player commits
+filtering with the rest of a selection, while a map lock or editor preview can
+switch the live sampler immediately.
+
+[Scene sizing](../src/engine/render/common/framebuffer.rs) rounds each physical
+drawable dimension at 75%, 85% or 100%. The HUD and presentation stay native.
+The CRT grid retains its 480-pixel reference width. A scale change releases
+receiver history and retires size-dependent targets behind a queue fence.
+The post chain charges the larger of the resident and replacement generations
+when they can reuse the same allocation window.
+
+[Texture uploads](../src/engine/render/wgpu/texture.rs) fit loose and embedded
+images to the smaller of the selected longest edge and the device limit.
+Source dimensions are never enlarged. The 512-pixel low-memory option is
+independent of the 1024- and 2048-pixel presets. Colour and linear data retain
+separate cache keys, mip filtering and class-specific wrap modes. Requested
+4×, 8× and 16× anisotropy falls back to trilinear sampling at 1× on adapters
+without anisotropic filtering.
+
+The [resource limits](../src/engine/runtime/resources.rs) cover the displayed
+world, incoming data, staging, auxiliary textures, attachments and retiring
+resources. The renderer uses half the selected Metal device's recommended
+working set by default. This is a pressure threshold on shared memory. No
+free VRAM estimate comes from process usage or system RAM. Without a device
+recommendation the default is 2 GiB. `PLACES_MAP_GPU_MIB` sets a positive
+whole-MiB limit, subject to a ceiling of three quarters of a known working
+set and the negotiated device limits. `PLACES_LOAD_MEMORY_MIB` separately
+controls the CPU loading budget (4096 MiB by default). An invalid explicit
+limit fails closed. A refused graphics change retains the current world.
+An explicit selection can retry a held request.
 
 Texture preparation uses the shared CPU pool within each memory-bounded batch.
 After prefetch, [fixture resolution](../src/engine/materials/fixture_sheets.rs)

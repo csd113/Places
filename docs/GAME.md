@@ -225,23 +225,44 @@ impacts use Prop Sound. A rendered ripple alone makes no contact sound.
 
 ## Map locks and player settings
 
-First launch uses High. Saved quality choices persist. Ultra fits loose and
-embedded asset textures to a longest edge of 2048 pixels within GPU limits.
-High keeps 1024 for ordinary surfaces and props, 512 for emission masks and
-2048 for skies. Both presets keep smaller images at source size when they
-fit, so their upload dimensions can match.
+A fresh install starts on High with Auto off. In **Settings → Graphics**,
+use the arrows on **Graphics Quality** to choose a [preset](../src/engine/quality.rs).
+Press Enter on that row to restore the selected preset after a customization.
+Each selection applies all five unlocked choices together. Bloom, anti-aliasing,
+field of view, character self-shadows, visual style and VSync keep their own values.
 
-**Graphics → Lighting** independently selects Low, Medium, High (default)
-or Ultra. It changes live shadow, indirect lighting and ambient detail
-budgets on the installed world. Every tier uses the same package. Changing
-texture quality can still re-upload the scene. A failed allocation leaves the
-previous settings active. Reflections and character self-shadowing have
-separate controls.
+| Preset | Scale per axis | Scene at 1920 × 1080 | Texture edge | Filter | Lighting | Reflections |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Low | 75% | 1440 × 810 | 1024 px | 4× | Simple | Simple |
+| Medium | 85% | 1632 × 918 | 1024 px | 8× | Balanced | Medium |
+| High | 100% | 1920 × 1080 | 1024 px | 16× | Full | Full |
+| Ultra | 100% | 1920 × 1080 | 2048 px | 16× | Maximum | Full |
 
-The game saves `lighting` in `settings.json`. It accepts the old `lightmaps`
-key on read, mapping Off and Static to Low and Full to High.
-`PLACES_LIGHTING_QUALITY=medium` overrides the startup choice. The scripted
-Low override takes precedence until cleared or the player chooses a tier.
+**Lighting** changes live illumination. Expand **Advanced** to adjust scene
+scale, texture resolution, filtering and reflections independently. The
+512-pixel low-memory option and Reflections Off are manual choices. Full
+reflections work at any scale. Authored normals stay enabled on every tier.
+The HUD stays at native resolution. The menu identifies custom settings,
+pending or rejected changes and the effective 1× fallback when the adapter
+cannot provide anisotropy. A texture resolution change stages a fresh upload.
+Other choices use the [installed scene](ENGINE.md#graphics-budgets-and-residency).
+A failed request leaves the displayed world available. Select it again to retry.
+
+[`settings.json`](../src/game/settings.rs) stores the base `quality` and
+independent `render_scale` (`75%`, `85%`, `100%`), `texture_quality`
+(`low_memory`, `standard`, `ultra`), `texture_filtering` (`low`, `medium`,
+`high`), `lighting` (`low`, `medium`, `high`, `ultra`) and `reflections`
+(`off`, `simple`, `medium`, `full`). Missing choices derive from the saved
+preset. The `auto` default for absent advanced values does not turn on
+`auto_quality`. The old `lightmaps` key still accepts Off and Static as Low
+and Full as High.
+
+`PLACES_QUALITY=low|medium|high|ultra` temporarily selects a whole bundle.
+`PLACES_LIGHTING_QUALITY=medium` and `PLACES_NO_REFLECTIONS=simple` illustrate
+more specific overrides. `PLACES_NO_REFLECTIONS=1` disables reflections.
+The scripted Low lighting switch takes precedence until cleared or replaced
+by a player selection. Saving another preference leaves temporary overrides
+out of the file.
 
 A map may lock **visual style** and **texture filtering** independently. The
 authored values live on the level as `presentation` and travel in the compiled
@@ -252,7 +273,7 @@ The game resolves every player through one function:
 [`game::presentation::resolve`](../src/game/presentation.rs). It returns the
 map's value when locked, otherwise that player's saved value. Applying a lock
 never writes `settings.json`. The Settings screen shows a controlled row as
-`VHS (map)` or `High (map)`, disables that one row, and leaves quality, lighting,
+`VHS (map)` or `16x (map)`, disables that one row, and leaves quality, lighting,
 anti-aliasing, resolution, bloom and other independent options adjustable.
 If a map controls filtering, you can change texture quality without changing
 your saved filter. On an unlocked map, changing quality still selects its
@@ -271,6 +292,40 @@ editor labels it **Map settings > Visual style: map lock** and **Texture
 filtering: map lock**. The value is presentation-only; it does not change
 resolution, screen mode, graphics quality, lighting, anti-aliasing or
 performance preferences.
+
+### Auto quality
+
+**Auto Quality (60 FPS)** is local and optional. The
+[game loop](../src/game/app/auto_quality.rs) rechecks the saved choice
+against the physical drawable, adapter features, device limits, target costs
+and any reliable working-set recommendation. It takes a conservative starting
+point when memory information is missing. Temporary quality overrides suspend
+tuning. VSync and frame limits stay under player control.
+
+After 120 warm-up frames, the game compares actual frame intervals with
+distinct asynchronous GPU samples. It measures drawable acquisition and
+presentation separately from the upper bound on CPU work. Loading, menus,
+focus loss, pauses, resize and resource transitions interrupt sampling.
+Two consecutive 90-frame windows of GPU pressure can lower lighting and
+reflections together before reducing scale. The uncapped threshold of
+15.5 ms leaves headroom below 16.67 ms. With display pacing, the threshold
+rises above 18 ms. An explicit frame limiter or unsupported timing holds the
+starting choice. A single upward trial requires four stronger windows without
+display pacing or a prior reduction. Each change starts a 180-frame cooldown
+and fresh sample history. Tuning ends after twelve windows without a change
+or sustained pressure at the lowest settings. It cannot guarantee 60 FPS
+on every system or in every view.
+
+The game saves the switch and the settled, applied choices. A temporary trial
+never replaces saved choices during an unrelated save. Disabling Auto or
+editing a preset, scale, textures, filtering, lighting or reflections cancels
+pending tuning. GPU time alone never reduces texture resolution.
+
+For native diagnostics, `PLACES_BENCH=1` enables the
+[scripted controls](../src/game/bench.rs). For example,
+`PLACES_BENCH_QUALITY_CYCLE=30:low,180:high` selects bundles.
+`PLACES_BENCH_GRAPHICS_CYCLE=30:scale=85%,60:textures=standard,90:reflections=simple,120:auto=on`
+exercises each setter independently. These cycles use ready-world frames.
 
 ## Prop Hunt
 

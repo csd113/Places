@@ -1,6 +1,6 @@
 //! Runtime texture, illumination and reflection budgets.
 
-/// The texture classes a quality level budgets separately.
+/// Texture classes retain distinct sampling and cache identities.
 ///
 /// They are separate because their authored sizes and their sampling duties
 /// differ: a tiling surface sheet covers metres of wall, a fitted fixture face
@@ -21,54 +21,126 @@ pub enum TextureClass {
     ///
     /// The sky is an equirectangular 2:1 sheet sampled by view direction: it
     /// repeats horizontally (the sphere's `u` seam) and clamps at the poles, so
-    /// it is the one class whose two axes have different budgets and wrap.
+    /// its horizontal and vertical wrap modes differ.
     Sky,
 }
 
-/// High-quality edge budget: surfaces and fitted sheets at 1024.
-const HIGH_SHEET_EDGE: u32 = 1_024;
-/// High-quality edge budget: preserve reviewed detailed print sheets as well
-/// as the ordinary 256-square prop atlases, without upsampling either.
-const HIGH_PROP_EDGE: u32 = 1_024;
-/// Medium-quality edge budget: native 256-square prop atlases retain three
-/// quarters of their edge, between High's native artwork and Low's 128.
-const MEDIUM_PROP_EDGE: u32 = 192;
-/// High-quality edge budget: emissive masks at 512.
-const HIGH_MASK_EDGE: u32 = 512;
-/// High-quality edge budget: 2048x1024 panoramas.
-const HIGH_SKY_EDGE: u32 = 2_048;
-/// Medium-quality edge budget: 768x384 panoramas.
-const MEDIUM_SKY_EDGE: u32 = 768;
-/// Low-quality edge budget: sky sheets at 512 (512x256).
-const LOW_SKY_EDGE: u32 = 512;
-/// Medium-quality edge budget: sheets at 384, deliberately below the former
-/// 512 budget without collapsing a 512-square native image to Low's 256.
-const MEDIUM_SHEET_EDGE: u32 = 384;
-/// Medium-quality edge budget: emissive masks at 192.
-const MEDIUM_MASK_EDGE: u32 = 192;
-/// Low-quality edge budget: sheets at 256.
-const LOW_SHEET_EDGE: u32 = 256;
-/// Low-quality edge budget: native props halved once, 256 -> 128.
-const LOW_PROP_EDGE: u32 = 128;
-/// Low-quality edge budget: emissive masks at 128.
-const LOW_MASK_EDGE: u32 = 128;
-
-/// Player quality for textures and live illumination.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum QualityLevel {
-    /// Smallest texture and lighting budgets.
-    Low,
-    /// Intermediate texture and lighting budgets.
-    Medium,
-    /// The intended normal Places presentation: native textures, unchanged.
+/// Resident image budget. The class still determines colour, data and wrapping semantics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextureQuality {
+    LowMemory,
     #[default]
-    High,
-    /// Up to 2048 pixels for every texture class, subject to device admission.
+    Standard,
     Ultra,
 }
 
-pub(crate) const ULTRA_TEXTURE_EDGE: u32 = 2_048;
+impl TextureQuality {
+    pub const ALL: [Self; 3] = [Self::LowMemory, Self::Standard, Self::Ultra];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::LowMemory => "low_memory",
+            Self::Standard => "standard",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LowMemory => "512 px (low memory)",
+            Self::Standard => "1024 px",
+            Self::Ultra => "2048 px",
+        }
+    }
+
+    #[must_use]
+    pub const fn edge(self) -> u32 {
+        match self {
+            Self::LowMemory => 512,
+            Self::Standard => 1024,
+            Self::Ultra => 2048,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tier| tier.name().eq_ignore_ascii_case(name.trim()))
+    }
+}
+
+/// Linear resolution of the 3D scene relative to the physical drawable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub enum RenderScale {
+    #[serde(rename = "75%")]
+    Percent75,
+    #[serde(rename = "85%")]
+    Percent85,
+    #[default]
+    #[serde(rename = "100%")]
+    Native,
+}
+
+impl RenderScale {
+    pub const ALL: [Self; 3] = [Self::Percent75, Self::Percent85, Self::Native];
+
+    #[must_use]
+    pub const fn percent(self) -> u32 {
+        match self {
+            Self::Percent75 => 75,
+            Self::Percent85 => 85,
+            Self::Native => 100,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Percent75 => "75%",
+            Self::Percent85 => "85%",
+            Self::Native => "100%",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "75" | "75%" => Some(Self::Percent75),
+            "85" | "85%" => Some(Self::Percent85),
+            "100" | "100%" => Some(Self::Native),
+            _ => None,
+        }
+    }
+}
+
+/// The five linked choices in a player preset. Display effects remain independent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub scale: RenderScale,
+    pub textures: TextureQuality,
+    pub filtering: &'static str,
+    pub lighting: QualityLevel,
+    pub reflections: ReflectionQuality,
+}
+
+/// Overall presets and the four independent live lighting budgets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityLevel {
+    /// Simple lighting.
+    Low,
+    /// Balanced lighting.
+    Medium,
+    /// Full lighting and the fresh-install preset.
+    #[default]
+    High,
+    /// Maximum lighting.
+    Ultra,
+}
 
 impl QualityLevel {
     /// Every level, in player-facing order.
@@ -113,45 +185,52 @@ impl QualityLevel {
             .find(|level| level.name().eq_ignore_ascii_case(trimmed))
     }
 
-    /// Largest edge length, in texels, an image of `class` may reach the GPU
-    /// with under this level.
-    ///
-    /// The returned value is a *runtime* budget: the source image may legally be
-    /// larger (up to [`crate::engine::assets::MAX_TEXTURE_DIMENSION`]) and is downscaled
-    /// once, at load time, to fit.
     #[must_use]
-    pub const fn budget(self, class: TextureClass) -> u32 {
-        match class {
-            TextureClass::Surface | TextureClass::FixtureFace | TextureClass::DecalSheet => {
-                self.texture_edge(LOW_SHEET_EDGE, MEDIUM_SHEET_EDGE, HIGH_SHEET_EDGE)
-            }
-            TextureClass::Prop => {
-                self.texture_edge(LOW_PROP_EDGE, MEDIUM_PROP_EDGE, HIGH_PROP_EDGE)
-            }
-            TextureClass::EmissionMask => {
-                self.texture_edge(LOW_MASK_EDGE, MEDIUM_MASK_EDGE, HIGH_MASK_EDGE)
-            }
-            TextureClass::Sky => self.texture_edge(LOW_SKY_EDGE, MEDIUM_SKY_EDGE, HIGH_SKY_EDGE),
-        }
-    }
-
-    const fn texture_edge(self, low: u32, medium: u32, high: u32) -> u32 {
+    pub const fn lighting_label(self) -> &'static str {
         match self {
-            Self::Low => low,
-            Self::Medium => medium,
-            Self::High => high,
-            Self::Ultra => ULTRA_TEXTURE_EDGE,
+            Self::Low => "Simple",
+            Self::Medium => "Balanced",
+            Self::High => "Full",
+            Self::Ultra => "Maximum",
         }
     }
 
-    /// True when this level draws the optional surface response.
-    ///
-    /// The response is the normal-map perturbation and the view-dependent sheen
-    /// a material may author ([`crate::engine::materials::response`]). Low leaves it
-    /// out. Medium, High and Ultra draw it.
+    /// One definition for fresh defaults, saved preferences, overrides and live selection.
     #[must_use]
-    pub const fn draws_surface_response(self) -> bool {
-        !matches!(self, Self::Low)
+    pub const fn preset(self) -> Preset {
+        let (scale, textures, filtering, reflections) = match self {
+            Self::Low => (
+                RenderScale::Percent75,
+                TextureQuality::Standard,
+                "low",
+                ReflectionQuality::Simple,
+            ),
+            Self::Medium => (
+                RenderScale::Percent85,
+                TextureQuality::Standard,
+                "medium",
+                ReflectionQuality::Medium,
+            ),
+            Self::High => (
+                RenderScale::Native,
+                TextureQuality::Standard,
+                "high",
+                ReflectionQuality::Full,
+            ),
+            Self::Ultra => (
+                RenderScale::Native,
+                TextureQuality::Ultra,
+                "high",
+                ReflectionQuality::Full,
+            ),
+        };
+        Preset {
+            scale,
+            textures,
+            filtering,
+            lighting: self,
+            reflections,
+        }
     }
 }
 
@@ -159,10 +238,12 @@ impl QualityLevel {
 /// exist and at what probe resolution.
 ///
 /// Independent of texture and lighting quality.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReflectionQuality {
     /// No dynamic reflection work: no probes, no planar mirror.
     Off,
+    /// Compact cubemaps and short screen rays without planar captures.
+    Simple,
     /// The intermediate probe resolution with the planar mirror enabled.
     Medium,
     /// The full probe resolution with the planar mirror enabled.
@@ -172,7 +253,7 @@ pub enum ReflectionQuality {
 
 impl ReflectionQuality {
     /// Every level, in selector order.
-    pub const ALL: [Self; 3] = [Self::Off, Self::Medium, Self::Full];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Simple, Self::Medium, Self::Full];
 
     /// The default a fresh install runs with.
     pub const DEFAULT: Self = Self::Full;
@@ -182,6 +263,7 @@ impl ReflectionQuality {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Simple => "simple",
             Self::Medium => "medium",
             Self::Full => "full",
         }
@@ -192,6 +274,7 @@ impl ReflectionQuality {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
+            Self::Simple => "Simple",
             Self::Medium => "Medium",
             Self::Full => "Full",
         }
@@ -222,11 +305,7 @@ impl ReflectionQuality {
     /// The preset default for an overall quality level.
     #[must_use]
     pub const fn default_for(quality: QualityLevel) -> Self {
-        match quality {
-            QualityLevel::Low => Self::Off,
-            QualityLevel::Medium => Self::Medium,
-            QualityLevel::High | QualityLevel::Ultra => Self::Full,
-        }
+        quality.preset().reflections
     }
 }
 
@@ -297,16 +376,17 @@ impl<'de> serde::Deserialize<'de> for AntiAliasing {
 /// the renderer never have to import each other's internals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphicsSpec {
-    /// The overall quality level: texture budgets and scene target.
-    pub quality: QualityLevel,
-    /// The lighting path, including optional material response. May be Low
-    /// while texture quality remains Medium or High.
+    /// Only a change to this field requires new image residency.
+    pub textures: TextureQuality,
+    /// Scene and scene-dependent attachments. Presentation remains native.
+    pub scale: RenderScale,
+    /// Direct, indirect and shadow budgets.
     pub lighting: QualityLevel,
     /// The canonical Texture Filtering preset name.
     pub filtering: &'static str,
     /// Whether the emissive/bloom chain runs.
     pub bloom: bool,
-    /// Whether the scene receives FXAA before the visual style and UI.
+    /// Scene anti-aliasing before visual style and UI composition.
     pub anti_aliasing: AntiAliasing,
     /// Whether probe cubemaps and the planar mirror exist.
     pub reflections: ReflectionQuality,
@@ -315,12 +395,13 @@ pub struct GraphicsSpec {
 impl GraphicsSpec {
     /// The fresh-install configuration.
     pub const DEFAULT: Self = Self {
-        quality: QualityLevel::DEFAULT,
-        lighting: QualityLevel::DEFAULT,
-        filtering: "high",
+        textures: QualityLevel::DEFAULT.preset().textures,
+        scale: QualityLevel::DEFAULT.preset().scale,
+        lighting: QualityLevel::DEFAULT.preset().lighting,
+        filtering: QualityLevel::DEFAULT.preset().filtering,
         bloom: true,
         anti_aliasing: AntiAliasing::Off,
-        reflections: ReflectionQuality::DEFAULT,
+        reflections: QualityLevel::DEFAULT.preset().reflections,
     };
 }
 
@@ -359,7 +440,7 @@ pub enum GraphicsAction {
 /// while any preparation is outstanding.
 ///
 /// A staged upload with the requested texture budget can finish. Lighting,
-/// reflections, filtering, AA and bloom do not require a new world. Reconcile
+/// reflections, scene scale, filtering, AA and bloom can apply in place. Reconcile
 /// these after the upload commits, including a change back to resident values.
 #[must_use]
 pub fn graphics_action(
@@ -369,8 +450,13 @@ pub fn graphics_action(
     failed: Option<GraphicsSpec>,
     in_flight: bool,
 ) -> GraphicsAction {
-    if staged.is_some_and(|upload| upload.quality == requested.quality) {
+    if staged.is_some_and(|upload| upload.textures == requested.textures) {
         return GraphicsAction::AwaitCommit;
+    }
+    if in_flight && requested.textures == applied.textures {
+        // A graphics rebuild is obsolete even when the new frame controls differ.
+        // The caller alone can cancel a graphics install, never a map change.
+        return GraphicsAction::CancelStale;
     }
     if requested == applied {
         return if staged.is_some() {
@@ -388,16 +474,4 @@ pub fn graphics_action(
         return GraphicsAction::Held;
     }
     GraphicsAction::Schedule
-}
-
-/// Applies only the preset's edge cap; device and GPU budget checks belong to upload.
-#[must_use]
-pub fn fit_image(
-    image: &crate::engine::materials::RawImage,
-    level: QualityLevel,
-    class: TextureClass,
-) -> std::borrow::Cow<'_, crate::engine::materials::RawImage> {
-    image
-        .downscaled_to(level.budget(class))
-        .map_or(std::borrow::Cow::Borrowed(image), std::borrow::Cow::Owned)
 }

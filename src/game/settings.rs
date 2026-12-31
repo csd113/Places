@@ -34,7 +34,10 @@ use std::path::{Path, PathBuf};
 use crate::engine::game_mode::PLAYER_WALK_SPEED_MPS;
 use crate::engine::input::canonical_key_name;
 use crate::engine::level::PresentationLocks;
-use crate::engine::quality::{AntiAliasing, GraphicsSpec, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{
+    AntiAliasing, GraphicsSpec, Preset, QualityLevel, ReflectionQuality, RenderScale,
+    TextureQuality,
+};
 
 pub const DEFAULT_SETTINGS_PATH: &str = "settings.json";
 
@@ -468,9 +471,12 @@ impl KeyBindings {
 /// `None` means "not overridden": the saved value is in force. `Some` is the
 /// value the process runs with regardless of what `settings.json` says, until
 /// the player changes that setting in the menu.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct StartupOverrides {
     pub quality: Option<QualityLevel>,
+    pub scale: Option<RenderScale>,
+    pub textures: Option<TextureQuality>,
+    pub filtering: Option<&'static str>,
     pub bloom: Option<bool>,
     pub reflections: Option<ReflectionQuality>,
     pub lighting: Option<QualityLevel>,
@@ -480,8 +486,8 @@ pub struct StartupOverrides {
 /// What a settings change asks the running systems to do.
 ///
 /// The settings screen only mutates [`Settings`]; `main` consumes this record
-/// and performs the minimum work each subsystem needs. A flag is set only by a
-/// real value change, so re-selecting the current value is inert.
+/// and performs the minimum work each subsystem needs. Selecting a preset
+/// explicitly also retries a rejected or cancelled request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -587,14 +593,19 @@ pub struct Settings {
     /// falls back to the default (High) rather than invalidating the file.
     #[serde(default = "default_advanced_quality")]
     pub texture_filtering: String,
-    /// Runtime quality level: `"low"`, `"medium"` or `"high"` (the intended
-    /// presentation). All three use the same assets; a lower level downscales
-    /// textures and the scene target independently of the lighting path.
-    ///
-    /// An active [`Self::set_quality`] selects the matching Texture Filtering
-    /// default while preserving Lighting and Reflections preferences.
+    /// Last selected bundle. Advanced edits retain the base for re-selection.
     #[serde(default = "default_quality")]
     pub quality: String,
+    /// Automatic tuning is independent of the missing-key sentinel.
+    #[serde(default)]
+    pub auto_quality: bool,
+    /// An uncommitted choice must never leak into an unrelated settings save.
+    #[serde(skip)]
+    pub(crate) auto_candidate: Option<(QualityLevel, Preset)>,
+    #[serde(default, deserialize_with = "deserialize_scale")]
+    pub render_scale: Option<RenderScale>,
+    #[serde(default, deserialize_with = "deserialize_textures")]
+    pub texture_quality: Option<TextureQuality>,
     /// Draw the bloom stage, independent of the quality level. Default on.
     ///
     /// Bloom is a user preference, not a level: `High + Bloom Off` and
@@ -612,10 +623,10 @@ pub struct Settings {
     /// Presentation-only dynamic blood marks and droplets. Disabling clears them.
     #[serde(default = "default_bloom")]
     pub blood: bool,
-    /// Reflections quality: `"off"`, `"medium"` or `"full"`.
+    /// Reflections quality: Off, Simple, Medium or Full.
     ///
     /// Independent of texture and lighting quality. A missing
-    /// key derives the legacy preset from saved texture quality.
+    /// key derives its default from the saved preset.
     /// `PLACES_NO_REFLECTIONS` overrides it for one process.
     #[serde(
         default = "default_advanced_quality",
@@ -628,7 +639,7 @@ pub struct Settings {
         alias = "lightmaps",
         deserialize_with = "deserialize_lighting"
     )]
-    pub lighting: QualityLevel,
+    pub lighting: Option<QualityLevel>,
     /// Legacy saved/scripted Low override. The visible selector clears it.
     #[serde(default)]
     pub use_low_quality_lighting: bool,
@@ -798,14 +809,18 @@ impl Default for Settings {
             music_volume: default_music_volume(),
             muted: false,
             vsync: default_vsync(),
-            texture_filtering: "high".to_string(),
+            auto_quality: false,
+            auto_candidate: None,
+            render_scale: Some(GraphicsSpec::DEFAULT.scale),
+            texture_quality: Some(GraphicsSpec::DEFAULT.textures),
+            texture_filtering: GraphicsSpec::DEFAULT.filtering.to_string(),
             quality: default_quality(),
             bloom: default_bloom(),
             anti_aliasing: AntiAliasing::Off,
             visual_style: VisualStyle::Standard,
             blood: true,
-            reflections: ReflectionQuality::DEFAULT.name().to_string(),
-            lighting: QualityLevel::DEFAULT,
+            reflections: GraphicsSpec::DEFAULT.reflections.name().to_string(),
+            lighting: Some(GraphicsSpec::DEFAULT.lighting),
             use_low_quality_lighting: false,
             real_character_self_shadows: false,
             window_mode: default_window_mode(),
@@ -884,15 +899,6 @@ pub fn texture_filtering_step(current: &str, direction: i32) -> &'static str {
     all.get(next).copied().unwrap_or(current_name)
 }
 
-/// The Texture Filtering preset an overall quality level selects.
-const fn texture_filtering_for(quality: QualityLevel) -> &'static str {
-    match quality {
-        QualityLevel::Low => "low",
-        QualityLevel::Medium => "medium",
-        QualityLevel::High | QualityLevel::Ultra => "high",
-    }
-}
-
 /// Resolves a persisted Texture Filtering value against the saved quality.
 ///
 /// A missing key (the `auto` sentinel) derives its preset from the saved
@@ -900,23 +906,43 @@ const fn texture_filtering_for(quality: QualityLevel) -> &'static str {
 /// [`texture_filtering_name`].
 fn resolve_texture_filtering(value: &str, quality: QualityLevel) -> &'static str {
     if value.trim().eq_ignore_ascii_case(AUTO_QUALITY) {
-        texture_filtering_for(quality)
+        quality.preset().filtering
     } else {
         texture_filtering_name(value)
     }
 }
 
-/// Preserve the former Static preference as the least expensive live
-/// preset. Full and unknown values use the default. New saves write lighting.
+fn deserialize_scale<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RenderScale>, D::Error> {
+    Ok(RenderScale::parse(&deserialize_advanced_quality(
+        deserializer,
+    )?))
+}
+
+fn deserialize_textures<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TextureQuality>, D::Error> {
+    Ok(TextureQuality::parse(&deserialize_advanced_quality(
+        deserializer,
+    )?))
+}
+
+/// Preserve the former Static preference as the least expensive live preset.
 fn deserialize_lighting<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<QualityLevel, D::Error> {
+) -> Result<Option<QualityLevel>, D::Error> {
     let value = deserialize_advanced_quality(deserializer)?;
     let name = value.trim();
-    if name.eq_ignore_ascii_case("static") || name.eq_ignore_ascii_case("off") {
-        return Ok(QualityLevel::Low);
-    }
-    Ok(QualityLevel::parse(name).unwrap_or_default())
+    Ok(
+        if name.eq_ignore_ascii_case("static") || name.eq_ignore_ascii_case("off") {
+            Some(QualityLevel::Low)
+        } else if name.eq_ignore_ascii_case("full") {
+            Some(QualityLevel::High)
+        } else {
+            QualityLevel::parse(name)
+        },
+    )
 }
 
 /// Resolves a persisted Reflections value against the saved quality.
@@ -980,6 +1006,13 @@ fn cycle_index(index: usize, direction: i32, count: usize) -> usize {
     }
 }
 
+fn step_choice<T: Copy + Eq>(all: &[T], current: T, direction: i32) -> T {
+    let index = all.iter().position(|&value| value == current).unwrap_or(0);
+    all.get(cycle_index(index, direction, all.len()))
+        .copied()
+        .unwrap_or(current)
+}
+
 impl Settings {
     /// Validates and clamps settings values to safe operational ranges.
     pub fn sanitize(&mut self) {
@@ -1012,6 +1045,10 @@ impl Settings {
         // tier the player did not ask for.
         let quality = QualityLevel::parse(&self.quality).unwrap_or_default();
         self.quality = quality.name().to_string();
+        let preset = quality.preset();
+        self.render_scale = self.render_scale.or(Some(preset.scale));
+        self.texture_quality = self.texture_quality.or(Some(preset.textures));
+        self.lighting = self.lighting.or(Some(preset.lighting));
         // The advanced settings derive from the saved quality when their key
         // was absent from the file (`auto`); an explicit value is never
         // overwritten here. Only an active `set_quality` cascades.
@@ -1040,19 +1077,26 @@ impl Settings {
     /// Precedence: an override beats the saved file, and an explicit change in
     /// Settings beats both (see the module documentation).
     pub fn apply_startup_overrides(&mut self, vsync: Option<bool>) {
+        let quality = std::env::var(QUALITY_OVERRIDE_ENV)
+            .ok()
+            .and_then(|name| QualityLevel::parse(&name));
+        let preset = quality.map(QualityLevel::preset);
         self.overrides = StartupOverrides {
-            quality: std::env::var(QUALITY_OVERRIDE_ENV)
-                .ok()
-                .and_then(|value| QualityLevel::parse(&value)),
+            quality,
+            scale: preset.map(|p| p.scale),
+            textures: preset.map(|p| p.textures),
+            filtering: preset.map(|p| p.filtering),
             bloom: env_disable_override(NO_BLOOM_OVERRIDE_ENV),
             reflections: env_quality_override(
                 NO_REFLECTIONS_OVERRIDE_ENV,
                 ReflectionQuality::Off,
                 ReflectionQuality::parse,
-            ),
+            )
+            .or_else(|| preset.map(|p| p.reflections)),
             lighting: std::env::var(LIGHTING_OVERRIDE_ENV)
                 .ok()
-                .and_then(|value| QualityLevel::parse(&value)),
+                .and_then(|value| QualityLevel::parse(&value))
+                .or(quality),
             vsync,
         };
     }
@@ -1066,18 +1110,82 @@ impl Settings {
     pub fn quality_level(&self) -> QualityLevel {
         self.overrides
             .quality
-            .unwrap_or_else(|| QualityLevel::parse(&self.quality).unwrap_or_default())
+            .or_else(|| self.auto_candidate.map(|(level, _)| level))
+            .unwrap_or_else(|| self.saved_quality())
+    }
+
+    #[must_use]
+    pub fn scene_scale(&self) -> RenderScale {
+        self.overrides
+            .scale
+            .or_else(|| self.auto_candidate.map(|(_, p)| p.scale))
+            .or(self.render_scale)
+            .unwrap_or_else(|| self.saved_quality().preset().scale)
+    }
+
+    #[must_use]
+    pub fn textures(&self) -> TextureQuality {
+        self.overrides
+            .textures
+            .or_else(|| self.auto_candidate.map(|(_, p)| p.textures))
+            .or(self.texture_quality)
+            .unwrap_or_else(|| self.saved_quality().preset().textures)
     }
 
     /// The lighting path in force, independent of texture quality.
     #[must_use]
-    pub const fn lighting_quality(&self) -> QualityLevel {
+    pub fn lighting_quality(&self) -> QualityLevel {
         if self.use_low_quality_lighting {
-            QualityLevel::Low
-        } else if let Some(level) = self.overrides.lighting {
-            level
-        } else {
-            self.lighting
+            return QualityLevel::Low;
+        }
+        self.overrides
+            .lighting
+            .or_else(|| self.auto_candidate.map(|(_, p)| p.lighting))
+            .or(self.lighting)
+            .unwrap_or_else(|| self.saved_quality().preset().lighting)
+    }
+
+    /// A temporary quality override wins for this launch. Never learn it as a
+    /// permanent preference, even if another settings page saves meanwhile.
+    pub(crate) const fn auto_suspended(&self) -> bool {
+        self.use_low_quality_lighting
+            || self.overrides.quality.is_some()
+            || self.overrides.filtering.is_some()
+            || self.overrides.reflections.is_some()
+            || self.overrides.lighting.is_some()
+    }
+
+    pub const fn set_auto_quality(&mut self, enabled: bool) {
+        self.auto_quality = enabled;
+        if enabled {
+            self.use_low_quality_lighting = false;
+        }
+        if self.auto_candidate.take().is_some() {
+            self.pending.graphics = true;
+        }
+    }
+
+    pub const fn set_render_scale(&mut self, scale: RenderScale) {
+        self.set_auto_quality(false);
+        self.overrides.scale = None;
+        self.render_scale = Some(scale);
+        self.pending.graphics = true;
+    }
+
+    pub const fn set_textures(&mut self, textures: TextureQuality) {
+        self.set_auto_quality(false);
+        self.overrides.textures = None;
+        self.texture_quality = Some(textures);
+        self.pending.graphics = true;
+    }
+
+    pub(crate) fn selected_preset(&self) -> Preset {
+        Preset {
+            scale: self.scene_scale(),
+            textures: self.textures(),
+            filtering: self.texture_filtering_preset(),
+            lighting: self.lighting_quality(),
+            reflections: self.reflection_quality(),
         }
     }
 
@@ -1094,6 +1202,7 @@ impl Settings {
     /// Selects the persistent Low lighting override and requests a live
     /// graphics transition. Saved advanced preferences are never rewritten.
     pub const fn set_use_low_quality_lighting(&mut self, enabled: bool) -> bool {
+        self.set_auto_quality(false);
         let changed = self.use_low_quality_lighting != enabled;
         self.use_low_quality_lighting = enabled;
         if changed {
@@ -1102,43 +1211,63 @@ impl Settings {
         changed
     }
 
-    /// Selects the quality level and persists it as the saved value.
-    ///
-    /// Clears any startup override for this option: an explicit change in
-    /// Settings outranks a launch switch.
-    ///
-    /// A change selects matching Texture Filtering and records one graphics
-    /// apply. Lighting, Reflections and their startup overrides stay selected.
+    /// Apply the full preset, even when restoring a customized tier.
     pub fn set_quality(&mut self, level: QualityLevel) -> bool {
         self.set_quality_for_map(level, PresentationLocks::default())
     }
 
-    /// A map can lock the filter while leaving quality adjustable. Keep the
-    /// player's previous filtering preference for when that lock is released.
     pub(crate) fn set_quality_for_map(
         &mut self,
         level: QualityLevel,
         locks: PresentationLocks,
     ) -> bool {
-        let changed = self.quality_level() != level;
+        let before = self.selected_preset();
+        let changed = self.quality_level() != level || self.auto_quality;
+        self.set_auto_quality(false);
         self.overrides.quality = None;
-        self.quality = level.name().to_string();
-        if changed {
-            if locks.texture_filtering.is_none() {
-                self.texture_filtering = texture_filtering_for(level).to_string();
-            }
-            self.pending.graphics = true;
+        self.overrides.textures = None;
+        self.overrides.scale = None;
+        self.overrides.lighting = None;
+        self.overrides.reflections = None;
+        if locks.texture_filtering.is_none() {
+            self.overrides.filtering = None;
         }
-        changed
+        self.use_low_quality_lighting = false;
+        self.store_selection(level, level.preset(), locks);
+        self.pending.graphics = true;
+        changed || before != self.selected_preset()
+    }
+
+    pub(crate) fn store_selection(
+        &mut self,
+        level: QualityLevel,
+        preset: Preset,
+        locks: PresentationLocks,
+    ) {
+        level.name().clone_into(&mut self.quality);
+        self.render_scale = Some(preset.scale);
+        self.texture_quality = Some(preset.textures);
+        self.lighting = Some(preset.lighting);
+        preset.reflections.name().clone_into(&mut self.reflections);
+        if locks.texture_filtering.is_none() {
+            preset.filtering.clone_into(&mut self.texture_filtering);
+        }
+    }
+
+    #[must_use]
+    pub fn scale_step(current: RenderScale, direction: i32) -> RenderScale {
+        step_choice(&RenderScale::ALL, current, direction)
+    }
+
+    #[must_use]
+    pub fn texture_step(current: TextureQuality, direction: i32) -> TextureQuality {
+        step_choice(&TextureQuality::ALL, current, direction)
     }
 
     /// The quality level a left/right input selects next.
     #[must_use]
     pub fn quality_step(current: QualityLevel, direction: i32) -> QualityLevel {
-        let all = QualityLevel::ALL;
-        let index = all.iter().position(|level| *level == current).unwrap_or(0);
-        let next = cycle_index(index, direction, all.len());
-        all.get(next).copied().unwrap_or(current)
+        step_choice(&QualityLevel::ALL, current, direction)
     }
 
     /// Whether the quality level is pinned by a startup override.
@@ -1197,16 +1326,23 @@ impl Settings {
     /// quality level through [`texture_filtering_name`].
     #[must_use]
     pub fn texture_filtering_preset(&self) -> &'static str {
-        resolve_texture_filtering(&self.texture_filtering, self.saved_quality())
+        self.overrides
+            .filtering
+            .or_else(|| self.auto_candidate.map(|(_, p)| p.filtering))
+            .unwrap_or_else(|| {
+                resolve_texture_filtering(&self.texture_filtering, self.saved_quality())
+            })
     }
 
     /// Selects the Texture Filtering preset, canonicalising the stored value.
     ///
     /// A real change records one graphics apply; the caller persists the
-    /// choice. There is no startup override for this option.
+    /// choice. A manual edit supersedes a temporary preset.
     pub fn set_texture_filtering(&mut self, filtering: &str) -> bool {
         let next = texture_filtering_name(filtering);
         let changed = self.texture_filtering_preset() != next;
+        self.set_auto_quality(false);
+        self.overrides.filtering = None;
         self.texture_filtering = next.to_string();
         if changed {
             self.pending.graphics = true;
@@ -1218,13 +1354,16 @@ impl Settings {
     ///
     /// The saved value, with the `PLACES_NO_REFLECTIONS` startup override
     /// applied for this process; a missing or unknown value resolves against
-    /// the saved texture quality.
+    /// the saved preset.
     #[must_use]
     pub fn reflection_quality(&self) -> ReflectionQuality {
         if let Some(overridden) = self.overrides.reflections {
             return overridden;
         }
-        resolve_reflection_quality(&self.reflections, self.saved_quality())
+        self.auto_candidate.map_or_else(
+            || resolve_reflection_quality(&self.reflections, self.saved_quality()),
+            |(_, p)| p.reflections,
+        )
     }
 
     /// Whether reflections may be drawn.
@@ -1242,6 +1381,7 @@ impl Settings {
     /// apply.
     pub fn set_reflection_quality(&mut self, quality: ReflectionQuality) -> bool {
         let previous = self.reflection_quality();
+        self.set_auto_quality(false);
         self.overrides.reflections = None;
         self.reflections = quality.name().to_string();
         let changed = previous != self.reflection_quality();
@@ -1257,10 +1397,7 @@ impl Settings {
         current: ReflectionQuality,
         direction: i32,
     ) -> ReflectionQuality {
-        let all = ReflectionQuality::ALL;
-        let index = all.iter().position(|level| *level == current).unwrap_or(0);
-        let next = cycle_index(index, direction, all.len());
-        all.get(next).copied().unwrap_or(current)
+        step_choice(&ReflectionQuality::ALL, current, direction)
     }
 
     /// Whether Reflections is pinned by a startup override.
@@ -1272,9 +1409,10 @@ impl Settings {
     /// A player selection replaces startup and legacy preference overrides.
     pub fn set_lighting_quality(&mut self, quality: QualityLevel) -> bool {
         let previous = self.lighting_quality();
+        self.set_auto_quality(false);
         self.overrides.lighting = None;
         self.use_low_quality_lighting = false;
-        self.lighting = quality;
+        self.lighting = Some(quality);
         let changed = previous != quality;
         self.pending.graphics |= changed;
         changed
@@ -1507,7 +1645,8 @@ impl Settings {
     #[must_use]
     pub fn graphics_spec(&self) -> GraphicsSpec {
         GraphicsSpec {
-            quality: self.quality_level(),
+            textures: self.textures(),
+            scale: self.scene_scale(),
             lighting: self.lighting_quality(),
             filtering: self.texture_filtering_preset(),
             bloom: self.bloom_enabled(),

@@ -80,6 +80,15 @@ impl DisplayModeInfo {
     }
 }
 
+/// State of the requested bundle while the resident world can still differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GraphicsState {
+    #[default]
+    Ready,
+    Applying,
+    Rejected,
+}
+
 /// A snapshot of the display configuration the window is actually running on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DisplayStatus {
@@ -88,6 +97,8 @@ pub struct DisplayStatus {
     pub mode: WindowMode,
     /// Surface mode selected by the renderer, once the window is running.
     pub present_mode: Option<&'static str>,
+    pub graphics: GraphicsState,
+    pub anisotropy_supported: bool,
     /// Actual logical window size.
     pub window_size: (u32, u32),
     /// Actual drawable size in physical pixels.
@@ -110,6 +121,8 @@ impl Default for DisplayStatus {
         Self {
             mode: WindowMode::default(),
             present_mode: None,
+            graphics: GraphicsState::Ready,
+            anisotropy_supported: true,
             window_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             drawable_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             usable_bounds: (0, 0),

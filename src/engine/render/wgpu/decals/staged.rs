@@ -1,6 +1,6 @@
 //! Worker-packed decal geometry, bounded uploads and one-sheet CPU preparation.
 use super::{
-    DecalChunk, DecalGpuStats, DecalSheet, QualityLevel, TextureCache, WORLD_VERTEX_STRIDE,
+    DecalChunk, DecalGpuStats, DecalSheet, TextureCache, TextureQuality, WORLD_VERTEX_STRIDE,
     WgpuDecals, WorldVertex, decal_blend_sheets, decal_sheet_is_blend, pack_decal_ranges,
 };
 use std::sync::Arc;
@@ -89,7 +89,7 @@ impl DecalUpload {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
-        quality: QualityLevel,
+        quality: TextureQuality,
         budget: &mut super::super::texture::AuxiliaryTextureBudget,
     ) -> Result<bool, String> {
         self.wrote = false;
@@ -192,7 +192,7 @@ impl DecalUpload {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
-        quality: QualityLevel,
+        quality: TextureQuality,
         budget: &mut super::super::texture::AuxiliaryTextureBudget,
     ) -> Result<bool, String> {
         if self.value.sheets.len() > self.sheet_ids.len() {

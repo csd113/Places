@@ -85,7 +85,6 @@ impl TextureJob {
                 let pixels = PreparedTexture::prepare(
                     &source.image,
                     source.key.level,
-                    source.key.class,
                     source.key.semantic,
                     device_max_edge,
                 );
@@ -107,7 +106,7 @@ impl TextureJob {
         catalog: Arc<crate::engine::loader::PropCatalog>,
         root: Option<std::path::PathBuf>,
         id: Option<String>,
-        level: crate::engine::quality::QualityLevel,
+        level: crate::engine::quality::TextureQuality,
         device_max_edge: u32,
     ) -> Result<Option<Self>, String> {
         Self::start_with(move |flag| {
@@ -147,8 +146,7 @@ impl TextureJob {
                 level,
                 wrap: super::TextureWrap::Repeat,
             };
-            let pixels =
-                PreparedTexture::prepare(&image, level, key.class, key.semantic, device_max_edge);
+            let pixels = PreparedTexture::prepare(&image, level, key.semantic, device_max_edge);
             vec![PreparedImage {
                 key,
                 origin: TextureOrigin::Catalog,
@@ -178,7 +176,6 @@ impl TextureJob {
             let pixels = PreparedTexture::prepare(
                 &image,
                 source.key.level,
-                source.key.class,
                 source.key.semantic,
                 device_max_edge,
             );

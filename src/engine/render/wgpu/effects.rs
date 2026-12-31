@@ -28,7 +28,7 @@ use std::sync::Arc;
 use super::surface::DEPTH_FORMAT;
 use super::texture::{CacheOutcome, GpuTexture, TextureCache, TextureFiltering, TextureSemantic};
 use super::world::{CAMERA_UNIFORM_SIZE, CameraUniform, camera_uniform_changed};
-use crate::engine::quality::QualityLevel;
+use crate::engine::quality::{QualityLevel, TextureQuality};
 use crate::engine::render::common::effects::{
     EffectScene, EffectVertex, INDICES_PER_PARTICLE, MAX_EFFECT_INDICES_PER_LEVEL,
     MAX_EFFECT_VERTICES_PER_LEVEL, VERTS_PER_PARTICLE,
@@ -322,7 +322,7 @@ impl WgpuEffects {
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         scene: &EffectScene,
-        level: QualityLevel,
+        level: TextureQuality,
     ) -> Self {
         let mut stats = EffectGpuStats {
             emitters: scene

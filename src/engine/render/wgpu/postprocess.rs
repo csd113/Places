@@ -31,7 +31,7 @@ use super::gpu_timing::GpuTimer;
 use super::lighting::receivers;
 use super::surface::{DEPTH_FORMAT, surface_format_is_srgb};
 use crate::engine::logging;
-use crate::engine::quality::{AntiAliasing, QualityLevel};
+use crate::engine::quality::{AntiAliasing, QualityLevel, RenderScale};
 use crate::engine::render::common::framebuffer::scene_target_size;
 use crate::engine::render::common::postprocess::{PostSettings, bloom_target_size};
 use crate::engine::render::common::view::{DrawableSize, dimension_f32};
@@ -274,10 +274,10 @@ pub(super) fn resolve_path(settings: PostSettings, bloom_enabled: bool) -> Resol
 /// therefore always the drawable.
 #[must_use]
 fn target_sizes(
-    level: QualityLevel,
+    scale: RenderScale,
     drawable: DrawableSize,
 ) -> (DrawableSize, DrawableSize, DrawableSize) {
-    let scene = scene_target_size(level, drawable);
+    let scene = scene_target_size(scale, drawable);
     (scene, bloom_target_size(scene), drawable)
 }
 
@@ -285,6 +285,30 @@ pub(super) fn target_bytes(size: DrawableSize, format: wgpu::TextureFormat) -> u
     u64::from(size.width)
         .saturating_mul(u64::from(size.height))
         .saturating_mul(u64::from(format.block_copy_size(None).unwrap_or(4)))
+}
+
+/// Same estimate before the startup pipelines exist and for a live resize.
+pub(super) fn planned_bytes(
+    scale: RenderScale,
+    drawable: DrawableSize,
+    aa: AntiAliasing,
+    receiver_view: receivers::View,
+    retained_smaa: bool,
+) -> u64 {
+    let (scene, bloom, presented) = target_sizes(scale, drawable);
+    attachment_payload(
+        scene,
+        bloom,
+        presented,
+        aa.enabled(),
+        aa == AntiAliasing::Smaa,
+        receiver_view,
+    )
+    .saturating_add(if retained_smaa || aa == AntiAliasing::Smaa {
+        smaa::lookup_bytes()
+    } else {
+        0
+    })
 }
 
 fn attachment_payload(
@@ -706,9 +730,9 @@ impl PostProcess {
         settings: PostSettings,
         drawable: DrawableSize,
     ) {
-        // Match Low's rounded grid using the drawable, regardless of scene quality.
+        // The CRT grid stays tied to the presentation reference width.
         let crt = if settings.visual_style > 0.5 && settings.visual_style < 1.5 {
-            scene_target_size(QualityLevel::Low, drawable)
+            crate::engine::render::common::framebuffer::crt_grid(drawable)
         } else {
             DrawableSize::new(0, 0)
         };
@@ -743,11 +767,11 @@ impl PostProcess {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        level: QualityLevel,
+        scale: RenderScale,
         drawable: DrawableSize,
         anti_aliasing: AntiAliasing,
     ) -> PostTargetStats {
-        let (scene, bloom, presented) = target_sizes(level, drawable);
+        let (scene, bloom, presented) = target_sizes(scale, drawable);
         if scene.is_empty() || presented.is_empty() {
             self.targets = None;
             return PostTargetStats {
@@ -1139,24 +1163,11 @@ impl PostProcess {
     /// The next post generation, including lookup textures that stay resident.
     pub fn planned_attachment_bytes(
         &self,
-        level: QualityLevel,
+        scale: RenderScale,
         drawable: DrawableSize,
         aa: AntiAliasing,
     ) -> u64 {
-        let (scene, bloom, presented) = target_sizes(level, drawable);
-        attachment_payload(
-            scene,
-            bloom,
-            presented,
-            aa.enabled(),
-            aa == AntiAliasing::Smaa,
-            self.receiver_view,
-        )
-        .saturating_add(if self.smaa.is_some() || aa == AntiAliasing::Smaa {
-            smaa::lookup_bytes()
-        } else {
-            0
-        })
+        planned_bytes(scale, drawable, aa, self.receiver_view, self.smaa.is_some())
     }
 
     pub(super) fn aa_active(&self) -> bool {
@@ -1167,11 +1178,11 @@ impl PostProcess {
 
     pub fn needs_retirement(
         &self,
-        level: QualityLevel,
+        scale: RenderScale,
         drawable: DrawableSize,
         aa: AntiAliasing,
     ) -> bool {
-        let (scene, _, presented) = target_sizes(level, drawable);
+        let (scene, _, presented) = target_sizes(scale, drawable);
         self.targets.as_ref().is_some_and(|targets| {
             self.anti_aliasing != aa
                 || targets.scene_size != scene

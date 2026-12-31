@@ -85,6 +85,8 @@ rustix = { version = "1.1.6", features = ["fs"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Import the device trait already used by wgpu-hal for its working-set recommendation.
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["metal", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -31,7 +31,7 @@ use super::texture::{
     CacheOutcome, GpuTexture, SamplerPolicy, TextureCache, TextureFiltering, TextureSemantic,
 };
 use crate::engine::materials::MaterialTable;
-use crate::engine::quality::QualityLevel;
+use crate::engine::quality::TextureQuality;
 use crate::engine::render::common::materials::{
     BatchPass, MaterialRenderState, ResolvedSurfaceMaterial, resolve_surface_material,
 };
@@ -594,7 +594,7 @@ pub struct WorldMaterialInputs<'a> {
     /// The level's resolved material table.
     pub table: &'a MaterialTable,
     /// The active texture quality level.
-    pub level: QualityLevel,
+    pub level: TextureQuality,
     /// Per-material emission animations, indexed by material index.
     pub animations: &'a [Option<crate::engine::render::common::animation::EmissionAnimation>],
     /// Fixture-face animations in their separate sheet-slot namespace.
@@ -1192,7 +1192,7 @@ pub fn upload_uv_mask(
     cache: &mut TextureCache,
     _logical: &str,
     image: &Arc<crate::engine::materials::RawImage>,
-    level: QualityLevel,
+    level: TextureQuality,
 ) -> Arc<GpuTexture> {
     let key = super::texture::TextureKey {
         logical: cache.model_image_key(image),

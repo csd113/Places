@@ -6,8 +6,8 @@ use crate::engine::level::PresentationLocks;
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{
-    DisplayModeInfo, DisplayStatus, monitor_label, resolution_label, step_display_mode,
-    step_resolution,
+    DisplayModeInfo, DisplayStatus, GraphicsState, monitor_label, resolution_label,
+    step_display_mode, step_resolution,
 };
 use crate::game::multiplayer::{
     DownloadRetention, LanLifecycle, LocalGame, PackageOffer, PlayerName,
@@ -69,10 +69,7 @@ impl SettingsPage {
 
     /// Number of selectable rows on this page.
     ///
-    /// The Graphics page's Advanced group changes the count: collapsed it is
-    /// one row (`Advanced`), expanded it includes Texture Filtering and
-    /// Reflections and character self shadows. Lighting remains visible when collapsed. [`settings_rows`]
-    /// generates exactly this many rows.
+    /// Advanced adds scene scale, textures, filtering, reflections and character shadows.
     #[must_use]
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {
@@ -81,9 +78,9 @@ impl SettingsPage {
             Self::Display | Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
-                    13
+                    16
                 } else {
-                    10
+                    11
                 }
             }
             Self::Controls => KeyBindings::ACTIONS.len().saturating_add(7),
@@ -134,6 +131,9 @@ pub enum SettingsRowKind {
 pub enum SettingsValue {
     PlayerColour,
     GraphicsQuality,
+    AutoQuality,
+    RenderScale,
+    Textures,
     VisualStyle,
     Bloom,
     AntiAliasing,
@@ -534,6 +534,13 @@ fn ui_signature(
     settings.reflection_quality().hash(&mut hasher);
     settings.lighting_quality().hash(&mut hasher);
     settings.quality_level().hash(&mut hasher);
+    settings.auto_quality.hash(&mut hasher);
+    settings.auto_candidate.is_some().hash(&mut hasher);
+    settings.scene_scale().hash(&mut hasher);
+    settings.textures().hash(&mut hasher);
+    settings.overrides.hash(&mut hasher);
+    display.graphics.hash(&mut hasher);
+    display.anisotropy_supported.hash(&mut hasher);
     settings.use_low_quality_lighting.hash(&mut hasher);
     settings.real_character_self_shadows.hash(&mut hasher);
     settings.window_mode().hash(&mut hasher);
@@ -925,17 +932,32 @@ const fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
 
-/// Player-facing label of a Texture Filtering value.
-///
-/// The three names are the whole vocabulary: no filtering, sampler or
-/// anisotropy term can ever reach the screen. An unknown value shows
-/// its canonical equivalent (High by default).
+/// Name the requested sampler degree. Unsupported devices show the actual clamp too.
 fn filtering_label(mode: &str) -> &'static str {
     match crate::game::settings::texture_filtering_name(mode) {
-        "low" => "Low",
-        "medium" => "Medium",
-        _ => "High",
+        "low" => "4x",
+        "medium" => "8x",
+        _ => "16x",
     }
+}
+
+fn preset_label(settings: &Settings, display: &DisplayStatus, locks: PresentationLocks) -> String {
+    let base = settings.quality_level();
+    let mut selected = settings.selected_preset();
+    if locks.texture_filtering.is_some() {
+        selected.filtering = base.preset().filtering;
+    }
+    let mut label = if selected == base.preset() {
+        base.label().to_owned()
+    } else {
+        format!("Custom ({})", base.label())
+    };
+    match display.graphics {
+        GraphicsState::Ready => {}
+        GraphicsState::Applying => label.push_str(" (applying)"),
+        GraphicsState::Rejected => label.push_str(" (not applied)"),
+    }
+    selector_with_override(&label, settings.quality_overridden())
 }
 
 /// The selector values a row wraps around, rendered as `< value >`.
@@ -1087,11 +1109,20 @@ fn graphics_rows(
     push_row(
         &mut rows,
         "Graphics Quality",
-        selector_with_override(
-            settings.quality_level().label(),
-            settings.quality_overridden(),
-        ),
+        preset_label(settings, display, presentation),
         SettingsRowKind::Value(SettingsValue::GraphicsQuality),
+    );
+    push_row(
+        &mut rows,
+        "Auto Quality (60 FPS)",
+        selector(if settings.auto_quality && settings.auto_suspended() {
+            "On (overridden)"
+        } else if settings.auto_candidate.is_some() {
+            "On (tuning)"
+        } else {
+            on_off(settings.auto_quality)
+        }),
+        SettingsRowKind::Value(SettingsValue::AutoQuality),
     );
     push_row(
         &mut rows,
@@ -1137,13 +1168,13 @@ fn graphics_rows(
         SettingsRowKind::Advanced,
     );
     if advanced_expanded {
-        advanced_graphics_rows(&mut rows, settings, effective);
+        advanced_graphics_rows(&mut rows, settings, effective, display);
     }
     push_row(
         &mut rows,
         "Lighting",
         selector_with_override(
-            settings.lighting_quality().label(),
+            settings.lighting_quality().lighting_label(),
             settings.lighting_quality_overridden(),
         ),
         SettingsRowKind::Value(SettingsValue::Lighting),
@@ -1157,20 +1188,46 @@ fn advanced_graphics_rows(
     rows: &mut Vec<SettingsRow>,
     settings: &Settings,
     effective: crate::game::presentation::EffectivePresentation,
+    display: &DisplayStatus,
 ) {
+    push_row(
+        rows,
+        "Render Scale",
+        selector_with_override(
+            settings.scene_scale().label(),
+            settings.overrides.scale.is_some(),
+        ),
+        SettingsRowKind::Value(SettingsValue::RenderScale),
+    );
+    push_row(
+        rows,
+        "Texture Resolution",
+        selector_with_override(
+            settings.textures().label(),
+            settings.overrides.textures.is_some(),
+        ),
+        SettingsRowKind::Value(SettingsValue::Textures),
+    );
     push_row(
         rows,
         "Real character self shadows (WARNING major performance hit)",
         selector(on_off(settings.real_character_self_shadows)),
         SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows),
     );
+    let requested = filtering_label(effective.texture_filtering);
+    let filtering = if display.anisotropy_supported {
+        requested.to_owned()
+    } else {
+        format!("{requested} (using 1x)")
+    };
     push_row(
         rows,
         "Texture Filtering",
-        selector_with_map_lock(
-            filtering_label(effective.texture_filtering),
-            effective.texture_filtering_locked,
-        ),
+        if effective.texture_filtering_locked {
+            selector_with_map_lock(&filtering, true)
+        } else {
+            selector_with_override(&filtering, settings.overrides.filtering.is_some())
+        },
         SettingsRowKind::Value(SettingsValue::Filtering),
     );
     push_row(
@@ -1361,7 +1418,13 @@ pub fn activate_settings_item(
             if map_controls_setting(ui_state, *value) {
                 return SettingsAction::None;
             }
-            let step = if direction == 0 { 1 } else { direction };
+            // Activating the preset row restores its bundle. Other selectors
+            // keep their usual Enter-to-advance behavior.
+            let step = if direction == 0 && *value != SettingsValue::GraphicsQuality {
+                1
+            } else {
+                direction
+            };
             adjust_value(*value, ui_state, settings, display, step);
             SettingsAction::Save
         }
@@ -1392,6 +1455,25 @@ fn adjust_self_shadows(ui_state: &mut UiState, settings: &mut Settings) {
     );
 }
 
+fn adjust_preset(ui_state: &mut UiState, settings: &mut Settings, direction: i32) {
+    let current = settings.quality_level();
+    let next = if direction == 0_i32 {
+        current
+    } else {
+        Settings::quality_step(current, direction)
+    };
+    let _changed = settings.set_quality_for_map(next, ui_state.map_presentation);
+    ui_state.set_status(format!("{} preset selected", next.label()), false);
+}
+
+fn toggle_auto_quality(ui_state: &mut UiState, settings: &mut Settings) {
+    settings.set_auto_quality(!settings.auto_quality);
+    ui_state.set_status(
+        format!("Auto quality {}", on_off(settings.auto_quality)),
+        false,
+    );
+}
+
 /// Applies one left/right or Enter step to an adjustable option.
 fn adjust_value(
     value: SettingsValue,
@@ -1401,16 +1483,17 @@ fn adjust_value(
     direction: i32,
 ) {
     match value {
-        SettingsValue::GraphicsQuality => {
-            let next = Settings::quality_step(settings.quality_level(), direction);
-            // A re-selection of the value already stored is not a value
-            // change, but it is still an explicit request: it must repair a
-            // renderer that holds a different configuration after a failed or
-            // cancelled transition, so record the apply either way.
-            if !settings.set_quality_for_map(next, ui_state.map_presentation) {
-                settings.request_graphics_reapply();
-            }
-            ui_state.set_status(format!("Graphics quality: {}", next.label()), false);
+        SettingsValue::GraphicsQuality => adjust_preset(ui_state, settings, direction),
+        SettingsValue::AutoQuality => toggle_auto_quality(ui_state, settings),
+        SettingsValue::RenderScale => {
+            let scale = Settings::scale_step(settings.scene_scale(), direction);
+            settings.set_render_scale(scale);
+            ui_state.set_status(format!("Render scale {}", scale.label()), false);
+        }
+        SettingsValue::Textures => {
+            let textures = Settings::texture_step(settings.textures(), direction);
+            settings.set_textures(textures);
+            ui_state.set_status(format!("Texture resolution {}", textures.label()), false);
         }
         SettingsValue::AntiAliasing => {
             let next = settings.step_anti_aliasing(direction >= 0_i32);
@@ -1510,6 +1593,9 @@ fn map_controls_setting(ui_state: &mut UiState, value: SettingsValue) -> bool {
         ),
         SettingsValue::PlayerColour
         | SettingsValue::GraphicsQuality
+        | SettingsValue::AutoQuality
+        | SettingsValue::RenderScale
+        | SettingsValue::Textures
         | SettingsValue::AntiAliasing
         | SettingsValue::Fov
         | SettingsValue::Blood
@@ -1555,7 +1641,7 @@ fn adjust_blood(ui_state: &mut UiState, settings: &mut Settings) {
 fn adjust_lighting(ui_state: &mut UiState, settings: &mut Settings, direction: i32) {
     let next = Settings::quality_step(settings.lighting_quality(), direction);
     if settings.set_lighting_quality(next) {
-        ui_state.set_status(format!("Lighting: {}", next.label()), false);
+        ui_state.set_status(format!("Lighting: {}", next.lighting_label()), false);
     }
 }
 

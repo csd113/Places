@@ -1099,7 +1099,7 @@ fn description(
                     "Select a binding, then press a key. Esc cancels."
                 }
                 Some(SettingsRowKind::Advanced) => {
-                    "Character self shadows, texture filtering and reflections."
+                    "Render scale, textures, filtering, reflections and character shadows."
                 }
                 Some(SettingsRowKind::Value(value)) => match value {
                     SettingsValue::VisualStyle if ui.map_presentation.visual_style.is_some() => {
@@ -1109,7 +1109,16 @@ fn description(
                         "Standard, CRT, Legacy or VHS. Applies immediately; quality stays independent."
                     }
                     SettingsValue::GraphicsQuality => {
-                        "Texture detail. Lighting preferences stay independent."
+                        "Use arrows to change presets. Select to restore this preset and turn Auto off."
+                    }
+                    SettingsValue::AutoQuality => {
+                        "Tune for 60 FPS during play. Manual quality edits turn Auto off."
+                    }
+                    SettingsValue::RenderScale => {
+                        "Resolution of the 3D scene. Menus stay at full resolution."
+                    }
+                    SettingsValue::Textures => {
+                        "Maximum texture edge. Use 512 px to reduce memory use."
                     }
                     SettingsValue::AntiAliasing => {
                         "Smooth 3D edges before the visual style and UI are drawn."

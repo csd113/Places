@@ -22,8 +22,8 @@ The [Beach guide](ENGINE.md#beach-assets) covers coastal surfaces and rigs.
 The [Frutiger Aero guide](ENGINE.md#frutiger-aero-assets) covers the panel
 grid, fitted artwork and paired door placements.
 Level loading shares the runtime CPU workers across independent image decodes.
-Graphics changes also prepare textures for players and other characters that
-will stay in the world when the renderer switches quality.
+A texture ceiling change also prepares images for players and other characters
+that stay in the world. Scene scale can change without a texture upload.
 
 ## One walk through the whole system
 
@@ -236,7 +236,7 @@ desktop SDL startup and installed assets.
 across sibling cards for one UI submission. The loader independently validates
 the selected member for play and assembles a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
-checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and
+checks the [map GPU budget](ENGINE.md#graphics-budgets-and-residency) for the incoming and
 displayed worlds together, including during live graphics changes. The game
 stages the admitted world across frames. Installing a new level resets the
 player and entities. A graphics-only change preserves their state.
@@ -266,8 +266,13 @@ against every member's saved markers and latches before export.
 The game checks [named arrivals](GAME.md#named-arrivals) before installing a
 member of a [complete project](MAP_COMPILER.md#project-builds-and-exports).
 The compiler and package reader use `event-logic-v1` for these new semantics.
-The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
-mode from the renderer to show a VSync fallback.
+The [Graphics menu](GAME.md#map-locks-and-player-settings) resolves a shared
+[preset](../src/engine/quality.rs), player edits and map locks into a graphics
+request. The [renderer](ENGINE.md#graphics-budgets-and-residency) owns resource
+admission, staging, live changes and sampler fallback. The game reads its
+actual presentation mode to show VSync fallback. Optional [Auto quality](GAME.md#auto-quality)
+uses those same transactions. The [frame loop](../src/game/app/auto_quality.rs)
+owns gameplay timing, temporary choices and the decision to save a stable result.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 The [game](GAME.md#the-play-loop) separates overlapping interaction

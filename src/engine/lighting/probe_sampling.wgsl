@@ -22,9 +22,34 @@ fn outside_sites(p: vec3<f32>, n: vec3<f32>) -> bool {
     return all(behind | (n==vec3<f32>(0.0)));
 }
 
+const TETRAHEDRAL = 1u;
+const BALANCED = 2u;
+
 fn fine_support(local_only: bool) -> f32 {
     // The fine interpolation reaches full energy at weight 0.014.
-    return select(0.06,0.014,local_only);
+    let threshold = select(0.06,0.03,probe_view.fine_filter==BALANCED);
+    return select(threshold,0.014,local_only || probe_view.fine_filter==TETRAHEDRAL);
+}
+
+// Partition a unit cell along its body diagonal. The barycentric weight
+// of a corner is the interval between the largest unset and smallest set
+// coordinate. Only four corners have positive weight and the shared face
+// is continuous across adjacent tetrahedra. Keep *all* visibility checks
+// for each contributor, including the fallback outside the compute pass.
+fn fine_weight(blend: vec3<f32>, side: vec3<i32>) -> f32 {
+    let upper = side==vec3<i32>(1);
+    if probe_view.fine_filter==TETRAHEDRAL {
+        let a = select(blend,vec3<f32>(0.0),upper);
+        let b = select(vec3<f32>(1.0),blend,upper);
+        return max(0.0,min(b.x,min(b.y,b.z))-max(a.x,max(a.y,a.z)));
+    }
+    let corner = select(1.0-blend,blend,upper);
+    let weight = corner.x*corner.y*corner.z;
+    if probe_view.fine_filter==BALANCED {
+        // Fade out negligible taps before fetching their visibility planes.
+        return weight*smoothstep(0.005,0.015,weight);
+    }
+    return weight;
 }
 
 fn receiver_code(point: vec3<f32>, cell: vec3<i32>) -> u32 {
@@ -64,9 +89,8 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
         let dist = origin+vec3<f32>(side)*step;
         let facing = dot(dist,normal);
         if any(cell<start) || any(cell>=end) || facing<=0.0 {continue;}
-        let corner = select(1.0-blend,blend,side==vec3<i32>(1));
         let cosine = facing*inverseSqrt(max(dot(dist,dist),0.0144));
-        let weight = (corner.x*corner.y*corner.z) * (saturate(0.45+0.55*cosine)*smoothstep(0.0,0.2,cosine));
+        let weight = fine_weight(blend,side) * (saturate(0.45+0.55*cosine)*smoothstep(0.0,0.2,cosine));
         if weight<0.00001 {continue;}
         let slot = select(first,next,side==vec3<i32>(1));
         let tile = probe_tile_at(size,slot,0);
@@ -111,8 +135,7 @@ fn near_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, mask
         let i=firstTrailingBit(bits);
         bits &= bits-1u;
         let side = vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
-        let corner = select(1.0-blend,blend,side==vec3<i32>(1));
-        let factor = corner.x*corner.y*corner.z;
+        let factor = fine_weight(blend,side);
         let offset = base_delta+vec3<f32>(side)*step;
         let facing = dot(offset,geometric);
         let cosine = facing*inverseSqrt(max(dot(offset,offset),0.0144));
@@ -210,7 +233,8 @@ fn probe_corner(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, outer
         part = fract(guide);
     } else if any(cell < low) || any(cell >= limit) { return value; }
     let corner = select(1.0-part,part,side==vec3<i32>(1));
-    let factor = corner.x * corner.y * corner.z * select(coverage,1.0,i>=40u && i<48u);
+    var factor = corner.x * corner.y * corner.z * select(coverage,1.0,i>=40u && i<48u);
+    if !outer {factor = fine_weight(part,side);}
     let facing = dot(offset,geometric);
     if facing <= 0.0 || factor < 0.00001 { return value; }
     let cosine = facing*inverseSqrt(max(dot(offset,offset),0.0144));

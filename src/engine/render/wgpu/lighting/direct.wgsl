@@ -106,6 +106,10 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
     if count>=12u {
         taps += filter_cross(sample,uv,vec2<f32>(0.55,0.65)*radius,limit,atlas_edge);
     }
+    if count>=16u {
+        // Complete the fourfold pattern in the gaps between the inner and outer rings.
+        taps += filter_cross(sample,uv,vec2<f32>(0.25,0.57)*radius,limit,atlas_edge);
+    }
     return mix(contact,vec2<f32>(taps,contact.y)/f32(count+1u),smoothstep(0.35,1.0,radius));
 }
 

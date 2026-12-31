@@ -19,6 +19,7 @@ impl Budget {
         };
         let (steps, distance) = match reflections {
             ReflectionQuality::Off => (0, 0),
+            ReflectionQuality::Simple => (5, 3),
             ReflectionQuality::Medium => (10, 6),
             ReflectionQuality::Full => (18, 12),
         };

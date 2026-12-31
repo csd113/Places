@@ -3,7 +3,7 @@
 
 use wgpu::util::DeviceExt;
 
-use super::super::lighting::{Lighting, Plan, Staged};
+use super::super::lighting::{Lighting, Plan, Reuse, Staged};
 use super::super::lighting_visibility::StaticVisibility;
 use super::super::reflections::{ReflectionTargets, capture_bytes};
 use super::{GraphicsConfig, LevelBuild, LoadedLevel, PreparedInstall, WgpuRenderer};
@@ -121,7 +121,7 @@ impl WgpuRenderer {
             setup.plan,
             &pending.loaded.level,
             geometry,
-            None,
+            Reuse::default(),
         );
         let mut lighting = staged.publish(setup.sources);
         let visibility = self.stage_bodies(pending, &mut lighting)?;
@@ -147,10 +147,10 @@ impl WgpuRenderer {
     ) -> Result<StaticVisibility, String> {
         let total = self
             .resident_world_charge()
-            .saturating_add(self.transition_attachment_bytes(pending.graphics.quality))
+            .saturating_add(self.transition_attachment_bytes(pending.graphics.scale))
             .saturating_add(pending.incoming_peak)
             .saturating_add(pending.auxiliary_texture_budget.resident);
-        let limit = crate::engine::resources::gpu_budget();
+        let limit = self.gpu_budget.limit;
         if total > limit {
             return Err(format!(
                 "Live lighting transition requires {total} bytes, budget {limit}"
@@ -208,7 +208,7 @@ impl WgpuRenderer {
             .saturating_sub(body_excess(current))
             .saturating_add(self.pending_world_charge())
             .saturating_add(self.live_frame_bytes());
-        let budget = crate::engine::resources::gpu_budget();
+        let budget = self.gpu_budget.limit;
         budget
             .saturating_sub(base)
             .saturating_add(BODY_RESERVE)
@@ -298,8 +298,7 @@ impl WgpuRenderer {
         let reflections = old.reflections != request.reflections;
         let points = &self.reflections.routing.probe_points;
         let cost = |profile: Plan| profile.targets.saturating_add(profile.staging);
-        let recycled = plan.and_then(|profile| live.reusable_depth(profile));
-        let shared = recycled.as_ref().map_or(0, |(_, bytes)| *bytes);
+        let (reuse, shared) = plan.map_or_default(|profile| live.reusable_targets(profile));
         let incoming = plan
             .map_or(0, cost)
             .saturating_sub(shared)
@@ -310,8 +309,8 @@ impl WgpuRenderer {
             });
         let displayed = self
             .resident_world_charge()
-            .saturating_add(self.transition_attachment_bytes(self.quality));
-        let budget = crate::engine::resources::gpu_budget();
+            .saturating_add(self.transition_attachment_bytes(request.scale));
+        let budget = self.gpu_budget.limit;
         crate::engine::resources::admit_gpu(displayed, incoming, budget)
             .map_err(|error| format!("Cannot change lighting. {error}"))?;
         let mut retiring = if plan.is_some() || primed {
@@ -334,7 +333,7 @@ impl WgpuRenderer {
                         profile,
                         level,
                         live.probes.scene.clone(),
-                        recycled.map(|(texture, _)| texture),
+                        reuse,
                     )
                 });
                 let targets =

@@ -67,20 +67,46 @@ pub const fn admit_gpu(
 }
 
 pub fn cpu_budget() -> u64 {
-    configured("PLACES_LOAD_MEMORY_MIB", 4096)
+    configured_bytes("PLACES_LOAD_MEMORY_MIB")
+        .unwrap_or_else(|error| {
+            crate::engine::logging::warn_once("cpu-budget", error);
+            Some(0)
+        })
+        .unwrap_or(4096 * MIB)
 }
 
-pub fn gpu_budget() -> u64 {
-    configured("PLACES_MAP_GPU_MIB", 4096)
+/// A device working-set recommendation is a pressure threshold, never free
+/// VRAM. Leave half for other clients and resources outside map accounting.
+/// Without a reliable estimate use a conservative allowance. Explicit limits
+/// can lower it even below 128 MiB and are never rounded up.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuBudget {
+    pub limit: u64,
+    pub working_set: Option<u64>,
 }
 
-fn configured(name: &str, fallback: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(fallback)
-        .clamp(128, 8192)
-        .saturating_mul(MIB)
+impl GpuBudget {
+    pub fn new(recommendation: Option<u64>) -> Result<Self, String> {
+        let working_set = recommendation.filter(|bytes| *bytes != 0);
+        let default = working_set.map_or(2048 * MIB, |bytes| bytes / 2);
+        let requested = configured_bytes("PLACES_MAP_GPU_MIB")?.unwrap_or(default);
+        let limit = working_set.map_or(requested, |bytes| {
+            requested.min(bytes.saturating_sub(bytes / 4))
+        });
+        Ok(Self { limit, working_set })
+    }
+}
+
+fn configured_bytes(name: &str) -> Result<Option<u64>, String> {
+    let Some(raw) = std::env::var_os(name) else {
+        return Ok(None);
+    };
+    raw.to_str()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .and_then(|mib| mib.checked_mul(MIB))
+        .filter(|bytes| *bytes != 0)
+        .map(Some)
+        .ok_or_else(|| format!("{name} must be a positive whole number of MiB that fits in bytes"))
 }
 
 /// One worker request and its explicitly inherited decoder tasks share reservations.

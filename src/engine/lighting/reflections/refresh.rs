@@ -8,6 +8,7 @@ pub fn taps(quality: ReflectionQuality, mip: u32) -> u32 {
     let base = match quality {
         ReflectionQuality::Full => 8_u32,
         ReflectionQuality::Medium => 4,
+        ReflectionQuality::Simple => 2,
         ReflectionQuality::Off => 0,
     };
     base.saturating_mul(mip.saturating_add(1)).min(64)
@@ -41,7 +42,7 @@ pub struct Schedule {
     anchors: [Anchor; MAX_REFLECTION_PROBES],
     active: usize,
     side: usize,
-    skip: bool,
+    delay: u8,
     interrupted: bool,
 }
 
@@ -56,7 +57,7 @@ impl Schedule {
             self.side = 0;
             self.interrupted = true;
         }
-        self.skip = false;
+        self.delay = 0;
     }
 
     pub fn anchors(
@@ -91,10 +92,20 @@ impl Schedule {
             }
         }
         let urgent = resident.iter().any(|a| a.stale || a.confidence == 0.0);
-        if std::mem::take(&mut self.skip) && !urgent {
+        if !urgent && self.delay > 0 {
+            self.delay = self.delay.saturating_sub(1);
             return None;
         }
-        self.skip = !urgent && quality == ReflectionQuality::Medium;
+        // Missing or invalidated cubes always advance immediately.
+        self.delay = if urgent {
+            0
+        } else {
+            match quality {
+                ReflectionQuality::Simple => 2,
+                ReflectionQuality::Medium => 1,
+                ReflectionQuality::Full | ReflectionQuality::Off => 0,
+            }
+        };
         if self.side == 0 {
             self.active = resident
                 .iter()

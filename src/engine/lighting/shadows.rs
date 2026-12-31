@@ -99,7 +99,8 @@ impl Budget {
         match quality {
             QualityLevel::Low => 4,
             QualityLevel::Medium => 8,
-            QualityLevel::High | QualityLevel::Ultra => 12,
+            QualityLevel::High => 12,
+            QualityLevel::Ultra => 16,
         }
     }
 

@@ -4,7 +4,7 @@ use super::{CelestialUniform, WgpuSky};
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::{GlobalIlluminatorKind, LevelDef};
 use crate::engine::materials::RawImage;
-use crate::engine::quality::{QualityLevel, TextureClass};
+use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::render::wgpu::texture::{
     TextureCache, TextureKey, TextureSemantic, TextureWrap,
 };
@@ -31,7 +31,7 @@ impl SkySource {
         catalog: &AssetCatalog,
         root: &Path,
         id: &str,
-        quality: QualityLevel,
+        quality: TextureQuality,
         kind: ImageKind,
     ) -> Option<Self> {
         let Some(path) = catalog.texture_path(id) else {
@@ -103,7 +103,7 @@ impl SkyPlan {
         catalog: &AssetCatalog,
         asset_root: Option<&Path>,
         level: &LevelDef,
-        quality: QualityLevel,
+        quality: TextureQuality,
     ) -> Option<Self> {
         let id = level.sky_background_texture()?;
         let Some(root) = asset_root else {
