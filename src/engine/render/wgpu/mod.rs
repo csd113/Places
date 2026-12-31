@@ -31,6 +31,7 @@ mod gpu_timing;
 mod lighting;
 mod lighting_visibility;
 pub mod material;
+mod pool_visibility;
 mod posed_ambient;
 mod posed_topology;
 mod posed_visibility;

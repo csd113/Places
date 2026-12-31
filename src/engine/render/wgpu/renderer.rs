@@ -31,6 +31,7 @@ use super::environment::{EnvironmentBindings, fallback_planar, fallback_probe};
 use super::gpu_timing::{self, GpuTimer};
 use super::lighting::receiver_history;
 use super::material::{WorldMaterialInputs, WorldMaterials, material_bind_group_layout};
+use super::pool_visibility;
 use super::postprocess::{EMISSIVE_FORMAT, PRESENTED_FORMAT, PostProcess, SCENE_FORMAT};
 use super::props::{PropUpload, WgpuProps};
 use super::readback::{poll_upload, read_back_rgba};
@@ -6510,13 +6511,20 @@ impl WgpuRenderer {
             }
         }
         if let Some(job) = face
-            && !self.encode_reflection(&frame, ReflectionView::Cube(job))
+            && !self.encode_reflection(&frame, ReflectionView::Cube(job), None)
         {
             self.mark_fatal("Could not render local reflection view".into());
             return;
         }
-        let captured = plane_index
-            .is_some_and(|index| self.encode_reflection(&frame, ReflectionView::Plane(index)));
+        let pool = plane_index
+            .filter(|_| workspace.is_none() && !inspection)
+            .and_then(|index| self.prepare_pool_mask(&frame, index));
+        if self.fatal.is_some() {
+            return;
+        }
+        let captured = plane_index.is_some_and(|index| {
+            self.encode_reflection(&frame, ReflectionView::Plane(index), pool.as_ref())
+        });
         // The main pass samples the frame's real reflection sources (the
         // capture suppressed them for its own submission).
         let probes_resident = !self.reflection_targets.probes().is_empty();
@@ -6650,6 +6658,7 @@ impl WgpuRenderer {
                     &frame,
                     Some(&self.gpu_timer),
                     workspace,
+                    pool.as_ref(),
                 );
                 let commands = encoder.finish();
                 let trace_encoded = trace_started.map(|_| std::time::Instant::now());
@@ -7411,29 +7420,96 @@ impl WgpuRenderer {
         }
     }
 
-    /// The opaque receiver pass and colour pass draw the same geometry
-    /// with `LessEqual`. Keep the first pass's depth to reject hidden
-    /// shading. A missing prepass still needs a fresh clear.
-    fn encode_receiver_visibility(
+    // Move only the eye's geometry pass ahead of a pool capture. Lighting
+    // still runs after the reflection, with the main camera's clusters.
+    fn prepare_pool_mask(
+        &mut self,
+        frame: &super::world::WorldFrame,
+        index: usize,
+    ) -> Option<pool_visibility::Mask> {
+        let post = self.post.as_ref()?;
+        if self.lighting_programs.get()?.pool_visibility.is_none()
+            || self.prepared_install.is_some()
+            || self.post_retiring
+            || !post.is_ready()
+            || post.needs_retirement(
+                self.graphics_applied.scale,
+                self.drawable_size,
+                self.anti_aliasing_requested,
+            )
+        {
+            return None;
+        }
+        let scene = post.scene_size()?;
+        let target = self.reflection_targets.planar()?;
+        if post.paths()?.size != scene || target.paths.as_ref()?.size != target.size {
+            return None;
+        }
+        let region = pool_visibility::Region::new(
+            frame,
+            self.reflections.routing.planes.get(index)?,
+            scene,
+            target,
+        )?;
+        self.receiver_pipeline.as_mut()?.upload_camera(
+            &self.queue,
+            super::world::CameraUniform::new(frame.view_projection, frame.eye),
+        );
+        let mut encoder = self.geometry_encoder("pool-eye-depth", frame);
+        let depth = self.post.as_ref()?.scene_depth_view()?;
+        let _draws = self.draw_receivers(
+            &mut encoder,
+            depth,
+            frame,
+            Some(&self.gpu_timer),
+            PathLayer::Opaque,
+            None,
+        )?;
+        let scratch = self
+            .reflection_targets
+            .planar()?
+            .paths
+            .as_ref()?
+            .capture_scratch()?;
+        let mask = self
+            .lighting_programs
+            .get()?
+            .pool_visibility
+            .as_ref()?
+            .collect(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &pool_visibility::Inputs {
+                    region,
+                    depth,
+                    scratch,
+                },
+                &self.gpu_timer,
+            )?;
+        if self.queue.submit([encoder.finish()]).is_none() {
+            self.mark_fatal("GPU pool visibility submission failed".into());
+            return None;
+        }
+        Some(mask)
+    }
+
+    fn draw_receivers(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         layer: PathLayer<'_>,
-    ) -> wgpu::LoadOp<f32> {
-        let scene = match layer {
+        pool: Option<&pool_visibility::Mask>,
+    ) -> Option<usize> {
+        let inputs = match layer {
             PathLayer::Plane(index, _) => self.capture_inputs(frame, Some(index)),
             PathLayer::Cube(_) => self.capture_inputs(frame, None),
             PathLayer::Opaque | PathLayer::Blend(_) => self.scene_inputs(frame),
-        };
-        let (Some((paths, pipeline)), Some(programs), Some(inputs)) = (
-            self.receiver_pass(layer),
-            self.lighting_programs.get(),
-            scene,
-        ) else {
-            return wgpu::LoadOp::Clear(1.0);
-        };
+        }?;
+        let (paths, pipeline) = self.receiver_pass(layer)?;
+        let programs = self.lighting_programs.get()?;
         let blend = layer.blend().is_some();
         let depth_load = if let PathLayer::Plane(index, None) = layer
             && self
@@ -7442,7 +7518,7 @@ impl WgpuRenderer {
                 .planes
                 .get(index)
                 .is_some_and(|p| p.pool)
-            && let Some(strips) = self.water_interactions.pool.strips()
+            && (pool.is_some() || self.water_interactions.pool.strips().is_some())
         {
             let mut mask = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("planar-water-coverage"),
@@ -7456,9 +7532,18 @@ impl WgpuRenderer {
                 }),
                 ..Default::default()
             });
-            mask.set_pipeline(&programs.tile_clear);
-            for ([x, y], size) in strips {
-                mask.set_scissor_rect(x, y, size.width, size.height);
+            if let Some((visibility, coverage)) = programs.pool_visibility.as_ref().zip(pool) {
+                visibility.bind(&mut mask, coverage);
+            } else {
+                mask.set_pipeline(&programs.tile_clear);
+            }
+            if let Some(strips) = self.water_interactions.pool.strips() {
+                for ([x, y], size) in strips {
+                    mask.set_scissor_rect(x, y, size.width, size.height);
+                    mask.draw(0..3, 0..1);
+                }
+            } else {
+                self.capture_scissor(&mut mask, inputs.capture_plane, frame);
                 mask.draw(0..3, 0..1);
             }
             wgpu::LoadOp::Load
@@ -7494,23 +7579,49 @@ impl WgpuRenderer {
         if let (Some(clock), Some(start)) = (timer, checkpoint) {
             clock.record_pass_draws(start, submitted.draw_calls);
         }
-        if !blend || submitted.draw_calls != 0 {
-            paths.encode(
-                &self.device,
-                encoder,
-                programs,
-                &super::lighting::receivers::Inputs {
-                    scene: &self.static_visibility,
-                    history: &self.receiver_history,
-                    moving: self
-                        .live
-                        .as_ref()
-                        .is_some_and(|live| live.probes.moving_view()),
-                    layer: layer.lighting(self.post.as_ref()),
-                },
-                timer,
-            );
+        Some(submitted.draw_calls)
+    }
+
+    /// Opaque colour uses the same invariant geometry with `LessEqual`.
+    /// Reuse the eye prepass only in the frame that produced this mask.
+    fn encode_receiver_visibility(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+        frame: &super::world::WorldFrame,
+        timer: Option<&GpuTimer>,
+        layer: PathLayer<'_>,
+        pool: Option<&pool_visibility::Mask>,
+    ) -> wgpu::LoadOp<f32> {
+        let (Some((paths, _)), Some(programs)) =
+            (self.receiver_pass(layer), self.lighting_programs.get())
+        else {
+            return wgpu::LoadOp::Clear(1.0);
+        };
+        let prepared = matches!(layer, PathLayer::Opaque) && pool.is_some();
+        if !prepared {
+            let Some(count) = self.draw_receivers(encoder, depth, frame, timer, layer, pool) else {
+                return wgpu::LoadOp::Clear(1.0);
+            };
+            if count == 0 && layer.blend().is_some() {
+                return wgpu::LoadOp::Load;
+            }
         }
+        paths.encode(
+            &self.device,
+            encoder,
+            programs,
+            &super::lighting::receivers::Inputs {
+                scene: &self.static_visibility,
+                history: &self.receiver_history,
+                moving: self
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.probes.moving_view()),
+                layer: layer.lighting(self.post.as_ref()),
+            },
+            timer,
+        );
         wgpu::LoadOp::Load
     }
 
@@ -7521,11 +7632,18 @@ impl WgpuRenderer {
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         workspace: Option<[f32; 4]>,
+        pool: Option<&pool_visibility::Mask>,
     ) -> Option<WorldDrawTotals> {
         let (scene_view, details) = post.opaque_views(self.environment.is_some())?;
         let depth_view = post.scene_depth_view()?;
-        let depth_load =
-            self.encode_receiver_visibility(encoder, depth_view, frame, timer, PathLayer::Opaque);
+        let depth_load = self.encode_receiver_visibility(
+            encoder,
+            depth_view,
+            frame,
+            timer,
+            PathLayer::Opaque,
+            pool,
+        );
         // Before installation this pass only clears the target. Metal's
         // vertex/fragment stage boundaries do not exist for that pass.
         let scene_timer = timer.filter(|_| {
@@ -7610,6 +7728,7 @@ impl WgpuRenderer {
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         workspace: Option<[f32; 4]>,
+        pool: Option<&pool_visibility::Mask>,
     ) -> (WorldDrawTotals, Option<super::postprocess::ResolvePath>) {
         let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) else {
             return (
@@ -7618,7 +7737,8 @@ impl WgpuRenderer {
             );
         };
         let settings = self.presentation_settings();
-        let Some(mut totals) = self.encode_opaque_scene(encoder, post, frame, timer, workspace)
+        let Some(mut totals) =
+            self.encode_opaque_scene(encoder, post, frame, timer, workspace, pool)
         else {
             return (WorldDrawTotals::default(), None);
         };
@@ -7714,12 +7834,13 @@ impl WgpuRenderer {
                 .or(self.receiver_pipeline.as_ref())
                 .zip(self.scene_inputs(frame))
                 .map(|(pipeline, inputs)| pipeline.prepare_transparency(inputs));
-            // A stationary water sheet can populate real shadow and
-            // visibility history. During motion or without a cache, the
-            // water-only draw goes directly to the forward pass.
-            let water_history = self.water_active && self.receiver_history.eye().is_some();
+            // A moving pool can also share geometric visibility with
+            // the water shader. Wave normals and optics stay per fragment.
+            let prepare_water = self.water_active
+                && (self.receiver_history.eye().is_some()
+                    || super::lighting::receivers::metal_tuning(&self.device));
             if let Some(order) = &prepared
-                && (order.has_non_water() || (water_history && !order.is_empty()))
+                && (order.has_non_water() || (prepare_water && !order.is_empty()))
             {
                 let _ = self.encode_receiver_visibility(
                     encoder,
@@ -7727,6 +7848,7 @@ impl WgpuRenderer {
                     frame,
                     timer,
                     PathLayer::Blend(order),
+                    None,
                 );
             }
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
@@ -8396,7 +8518,7 @@ impl WgpuRenderer {
         }
     }
 
-    fn view_encoder(
+    fn geometry_encoder(
         &mut self,
         label: &'static str,
         frame: &super::world::WorldFrame,
@@ -8408,6 +8530,15 @@ impl WgpuRenderer {
         if let Some(characters) = self.world_characters.as_mut() {
             characters.encode_blend_poses(&mut encoder);
         }
+        encoder
+    }
+
+    fn view_encoder(
+        &mut self,
+        label: &'static str,
+        frame: &super::world::WorldFrame,
+    ) -> wgpu::CommandEncoder {
+        let mut encoder = self.geometry_encoder(label, frame);
         if let Some(live) = &mut self.live {
             live.clusters.encode(
                 &mut encoder,
@@ -8479,11 +8610,28 @@ impl WgpuRenderer {
         }))
     }
 
+    fn reflection_receivers(
+        &self,
+        view: ReflectionView,
+    ) -> Option<(&wgpu::TextureView, PathLayer<'static>)> {
+        match view {
+            ReflectionView::Cube(job) => self
+                .reflection_targets
+                .face_views(job)
+                .map(|(_, depth)| (depth, PathLayer::Cube(None))),
+            ReflectionView::Plane(index) => self
+                .reflection_targets
+                .planar()
+                .map(|p| (p.depth_view(), PathLayer::Plane(index, None))),
+        }
+    }
+
     /// Submit before another view reuses the camera, clusters or character indices.
     fn encode_reflection(
         &mut self,
         frame: &super::world::WorldFrame,
         view: ReflectionView,
+        pool: Option<&pool_visibility::Mask>,
     ) -> bool {
         let Some(capture_frame) = self.prepare_capture(frame, view) else {
             return false;
@@ -8496,17 +8644,7 @@ impl WgpuRenderer {
         ) else {
             return false;
         };
-        let receivers = match view {
-            ReflectionView::Cube(job) => self
-                .reflection_targets
-                .face_views(job)
-                .map(|(_, depth)| (depth, PathLayer::Cube(None))),
-            ReflectionView::Plane(index) => self
-                .reflection_targets
-                .planar()
-                .map(|p| (p.depth_view(), PathLayer::Plane(index, None))),
-        };
-        let Some((depth, layer)) = receivers else {
+        let Some((depth, layer)) = self.reflection_receivers(view) else {
             return false;
         };
         let depth_load = self.encode_receiver_visibility(
@@ -8515,6 +8653,7 @@ impl WgpuRenderer {
             &capture_frame,
             Some(&self.gpu_timer),
             layer,
+            pool,
         );
         let mut checkpoint = self.gpu_timer.pass_checkpoint();
         let pass_draws;
@@ -8557,6 +8696,7 @@ impl WgpuRenderer {
                         ReflectionView::Plane(index) => PathLayer::Plane(index, Some(&order)),
                         ReflectionView::Cube(_) => PathLayer::Cube(Some(&order)),
                     },
+                    None,
                 );
                 checkpoint = self.gpu_timer.pass_checkpoint();
                 let Some(next) = self.reflection_pass(&mut encoder, view, wgpu::LoadOp::Load, true)
@@ -9103,7 +9243,7 @@ impl WgpuRenderer {
         }
         let timer = timing.then_some(&self.gpu_timer);
         let (capture_totals, resolve) =
-            self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None);
+            self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None, None);
         if let (Some(path), Some(post)) = (resolve, &self.post) {
             drop(post.resolve_begin(&mut encoder, path, timer));
         }

@@ -743,7 +743,11 @@ of an opaque pixel.
 
 For a stationary view, the [shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
 can use spare GPU memory after the scene targets fit. It fills interleaved
-rows over sixteen frames. Each record holds an exact position, a cardinal
+rows over sixteen frames. Shadow and diffuse histories use the smaller
+of the device's negotiated storage binding and buffer limits, subject to
+the remaining scene budget. The required receiver queue still fits the
+portable plan. A missing history leaves the corresponding live lookup
+available. Each record holds an exact position, a cardinal
 normal and two masks for the first 64 installed lights. The
 [classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 shares the live filter. It can rule out a lamp or certify full visibility.
@@ -857,11 +861,10 @@ depth from that prepass in the game and reflection captures. Both passes
 use invariant projected positions, matching cutout gradients and the
 same less-than-or-equal depth test, so hidden surfaces can skip shading.
 The colour pass clears depth if the prepass is absent or the editor
-scissors the workspace. The renderer prepares frustum and occlusion
-results once for each view. Translucent passes only read opaque depth.
-Water alone bypasses the main transparent receiver pass during motion
-and without shadow history. A stationary view with that storage can
-prepare water visibility and shadow masks even when no glass is present.
+scissors the workspace. Translucent passes only read opaque depth.
+On Apple silicon with Metal tuning, the main transparent receiver pass
+also prepares water-only draws during motion. Other configurations use
+the forward water path for those draws until shadow history is available.
 In that pass, a mixed pass or a reflection capture, water and reflected
 panes can reuse the fine-grid visibility mask at an exact matching position and
 geometric normal. The colour pass samples the live field with the full
@@ -1145,6 +1148,16 @@ horizontal bands and unions the projected ranges in each band. If this
 saves coverage, the depth prepass opens only those strips. The same
 depth guards reflected colour and transparency. An uncertain projection
 falls back to conservative bounds.
+On Apple silicon with Metal tuning, the renderer can draw the main
+opaque receivers before the pool capture. The [pool visibility pass](../src/engine/render/wgpu/pool_visibility.wgsl)
+tests their depth against the horizontal water plane. Each 8 × 8 block
+that could contain visible water opens its projected mirror pixels,
+including the maximum ripple displacement and two extra texels for
+filtering and rounding. This mask intersects the existing strips. It
+borrows the capture's work queue until the reflected receivers need it.
+The main view reuses its depth and positions for that frame only.
+Near the waterline, during target replacement or without suitable
+receiver buffers, the projected footprint remains sufficient.
 The water shader perturbs the projected image with the
 existing wave and interaction normals. Refraction still reads the direct
 view's opaque colour and depth.

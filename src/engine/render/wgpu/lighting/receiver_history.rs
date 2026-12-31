@@ -79,9 +79,10 @@ impl History {
         water: bool,
     ) {
         let limits = device.limits();
+        // These optional bindings can use the limits negotiated for this
+        // device. The mandatory attachment plan has already been admitted.
         let limit = limits
             .max_storage_buffer_binding_size
-            .min(wgpu::Limits::default().max_storage_buffer_binding_size)
             .min(limits.max_buffer_size);
         for (slot, view, layers) in [(&mut self.eye, eye, 2), (&mut self.mirror, mirror, 1)] {
             let Some(paths) = view else { continue };

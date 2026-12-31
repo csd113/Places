@@ -318,6 +318,11 @@ absent probe sites using a current mask for the cell. With spare
 memory on Apple silicon, the eye and planar capture can each reuse their
 own previous indirect result when the sampling footprint is unchanged.
 Water can retain fine-grid visibility while shading the current waves.
+On Apple silicon the [pool capture](ENGINE.md#pool-reflections) can use
+the current eye's opaque depth to limit reflected shading. The
+[visibility pass](../src/engine/render/wgpu/pool_visibility.rs) borrows
+the mirror queue before lighting starts. Optional shadow and diffuse
+histories use negotiated device limits and spare scene memory.
 Each view shares visibility decisions and depth between passes with
 matching coverage. The main eye shares its
 [transparent draw order](ENGINE.md#prepared-world-installation) across receiver,

@@ -174,8 +174,7 @@ pub(super) fn diffuse_history(
     let limits = device.limits();
     let limit = limits
         .max_storage_buffer_binding_size
-        .min(limits.max_buffer_size)
-        .min(wgpu::Limits::default().max_storage_buffer_binding_size);
+        .min(limits.max_buffer_size);
     let available = spare.min(limit);
     let with_water = bytes.saturating_add(pixels.saturating_mul(24));
     let main = if water && with_water <= available {
@@ -483,6 +482,12 @@ impl Receivers {
             ),
             slots: plan.slots,
         })
+    }
+
+    // Captures have no persistent pixel history in this queue. Its header
+    // is cleared and the live job range overwritten after the depth pass.
+    pub(in crate::engine::render::wgpu) fn capture_scratch(&self) -> Option<&wgpu::Buffer> {
+        self.motion.is_none().then_some(&self.jobs)
     }
 
     pub fn update(&self, queue: &wgpu::Queue, movement: &Motion) {

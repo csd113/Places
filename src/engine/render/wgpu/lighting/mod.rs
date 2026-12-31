@@ -28,6 +28,7 @@ use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 /// native program and its inferred layout, without recompiling WGSL.
 pub struct Programs {
     pub(super) tile_clear: wgpu::RenderPipeline,
+    pub(super) pool_visibility: Option<super::pool_visibility::Programs>,
     clusters: wgpu::ComputePipeline,
     probes: probes::Programs,
     pub(super) receivers: receivers::Programs,
@@ -38,6 +39,8 @@ impl Programs {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             tile_clear: shadows::tile_clear(device),
+            pool_visibility: receivers::metal_tuning(device)
+                .then(|| super::pool_visibility::Programs::new(device)),
             clusters: super::compute::pipeline(
                 device,
                 "lighting-clusters",
