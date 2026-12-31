@@ -315,21 +315,20 @@ const fn capture_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFor
 }
 
 /// Query the selected device without guessing from its model, process RSS
-/// or installed system memory. Other native backends have no portable hint.
+/// or installed system memory.
+#[cfg(target_os = "macos")]
 fn working_set_recommendation(adapter: &wgpu::Adapter) -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_metal::MTLDevice;
-        // SAFETY: Read one immutable property through the borrowed adapter
-        // guard. No handle escapes and no HAL resource is mutated or destroyed.
-        let metal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
-        Some(metal.raw_device().recommendedMaxWorkingSetSize())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = adapter;
-        None
-    }
+    use objc2_metal::MTLDevice;
+    // SAFETY: Read one immutable property through the borrowed adapter
+    // guard. No handle escapes and no HAL resource is mutated or destroyed.
+    let metal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
+    Some(metal.raw_device().recommendedMaxWorkingSetSize())
+}
+
+/// Other native backends have no portable working-set hint.
+#[cfg(not(target_os = "macos"))]
+const fn working_set_recommendation(_: &wgpu::Adapter) -> Option<u64> {
+    None
 }
 
 /// Five bind groups cover the complete world. A sixth enables instancing.
