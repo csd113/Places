@@ -7,15 +7,16 @@ pub struct Budget {
     pub ambient: u32,
     pub steps: u32,
     pub distance: u32,
+    pub minimum_response: f32,
 }
 
 impl Budget {
     pub const fn new(quality: QualityLevel, reflections: ReflectionQuality) -> Self {
-        let ambient = match quality {
-            QualityLevel::Low => 3,
-            QualityLevel::Medium => 4,
-            QualityLevel::High => 6,
-            QualityLevel::Ultra => 16,
+        let (ambient, minimum_response) = match quality {
+            QualityLevel::Low => (3, 0.012),
+            QualityLevel::Medium => (4, 0.009),
+            QualityLevel::High => (6, 0.006),
+            QualityLevel::Ultra => (16, 0.0),
         };
         let (steps, distance) = match reflections {
             ReflectionQuality::Off => (0, 0),
@@ -28,6 +29,7 @@ impl Budget {
             ambient,
             steps,
             distance,
+            minimum_response,
         }
     }
 }

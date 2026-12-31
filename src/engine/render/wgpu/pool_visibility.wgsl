@@ -11,7 +11,6 @@ struct Region {
 @group(0) @binding(3) var<storage, read> coverage: array<u32>;
 
 const EDGE = 8u;
-var<workgroup> open: atomic<u32>;
 
 fn blocks() -> vec2<u32> {
     return (region.scene + EDGE - 1u) / EDGE;
@@ -21,22 +20,27 @@ fn pitch() -> u32 {
     return (blocks().x + 31u) / 32u;
 }
 
-@compute @workgroup_size(EDGE, EDGE)
-fn collect(@builtin(global_invocation_id) id: vec3<u32>,
-           @builtin(local_invocation_index) lane: u32,
-           @builtin(workgroup_id) group: vec3<u32>) {
-    if all(id.xy < region.scene) {
-        let z = textureLoad(opaque, vec2<i32>(id.xy), 0);
-        let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(region.scene);
-        let xy = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-        // A clear pixel, a hit below the surface or an uncertain depth
-        // must stay open. The eye is on the positive side of the plane.
-        if z >= 1.0 || !(dot(region.plane, vec4<f32>(xy, z, 1.0)) > 0.000002) {
-            atomicStore(&open, 1u);
+// A single open sample suffices. Most tiles over the pool return on the
+// first depth read. Occluded tiles still test every pixel, including the
+// partial blocks on the right and bottom edges.
+fn water_visible(origin: vec2<u32>) -> bool {
+    let end = min(origin + EDGE,region.scene);
+    for (var y = origin.y; y < end.y; y++) {
+        for (var x = origin.x; x < end.x; x++) {
+            let z = textureLoad(opaque,vec2<i32>(i32(x),i32(y)),0);
+            let uv = (vec2<f32>(f32(x),f32(y)) + 0.5) / vec2<f32>(region.scene);
+            let xy = uv * vec2<f32>(2.0,-2.0) + vec2<f32>(-1.0,1.0);
+            if z >= 1.0 || !(dot(region.plane,vec4<f32>(xy,z,1.0)) > 0.000002) {
+                return true;
+            }
         }
     }
-    workgroupBarrier();
-    if lane != 0u || atomicLoad(&open) == 0u { return; }
+    return false;
+}
+
+@compute @workgroup_size(8,8)
+fn collect(@builtin(global_invocation_id) group: vec3<u32>) {
+    if any(group.xy>=blocks()) || !water_visible(group.xy*EDGE) {return;}
 
     // Match the UV clamp in world_reflection_capture, plus two mirror
     // texels for filtering and projection rounding. Round out in blocks.

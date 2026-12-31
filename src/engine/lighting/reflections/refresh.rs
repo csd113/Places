@@ -16,7 +16,7 @@ pub struct PoolCapture {
 }
 
 impl PoolCapture {
-    pub fn reusable_for(self, next: Self) -> bool {
+    pub fn reusable_for(self, next: Self, height: f32) -> bool {
         if self.plane != next.plane || self.lamps != next.lamps || self.quality != next.quality {
             return false;
         }
@@ -27,7 +27,9 @@ impl PoolCapture {
         let (still, moving, distance, turn) = match self.quality {
             QualityLevel::Low => return false,
             QualityLevel::Medium => (8, 3, 0.115_f32, 0.025_f32),
-            QualityLevel::High => (4, 2, 0.065, 0.014),
+            // The stored projection handles rotation. Bound translation more
+            // tightly near the water, where reflected parallax changes fastest.
+            QualityLevel::High => (4, 3, (height * 0.06).min(0.095), 0.020),
             QualityLevel::Ultra => (2, 1, 0.0, 0.0),
         };
         if self.projection == next.projection && self.eye == next.eye {

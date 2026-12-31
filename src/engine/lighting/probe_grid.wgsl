@@ -148,6 +148,13 @@ fn probe_oct(direction: vec3<f32>) -> vec2<f32> {
     let folded = (1.0 - abs(unit.yx))*oct_sign(unit);
     return select(unit,folded,direction.z<0.0)*0.5+0.5;
 }
+// The receiver prepass reserves zero for the exact geometric normal.
+fn material_axis(code: u32) -> vec3<f32> {
+    let d = vec2<f32>(f32(code&65535u),f32(code>>16u))*(2.0/65535.0)-1.0;
+    let z = 1.0-abs(d.x)-abs(d.y);
+    let xy = select(d,(1.0-abs(d.yx))*oct_sign(d),z<0.0);
+    return normalize(vec3<f32>(xy,z));
+}
 fn receiver_to_probe(offset: vec3<f32>) -> vec3<f32> {
     // Shorten the actual segment. Offsetting along the normal can put
     // its endpoint behind the adjoining face of a concave corner.

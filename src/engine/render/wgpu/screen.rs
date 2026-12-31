@@ -30,6 +30,7 @@ pub struct View {
     eye_scale: [f32; 4],
     anchors: [[f32; 4]; 2],
     budget: [u32; 4],
+    reflection_fade: [f32; 4],
 }
 
 impl View {
@@ -50,6 +51,12 @@ impl View {
             eye_scale: frame.eye.extend(scale).to_array(),
             anchors,
             budget: [budget.ambient, budget.steps, diagnostic, budget.distance],
+            reflection_fade: [
+                budget.minimum_response,
+                2.0 * budget.minimum_response,
+                0.0,
+                0.0,
+            ],
         }
     }
 }

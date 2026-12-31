@@ -17,10 +17,12 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
 
 // Only certify solid footprints. Each pixel still uses its own cluster,
 // so a light missing from the anchor's list gets evaluated in the fragment.
-fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32) -> vec2<u32> {
+fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32) -> vec4<u32> {
     var remaining = bits;
     var dark = 0u;
     var clear = 0u;
+    var medium = 0xffffffffu;
+    var wide = 0xffffffffu;
     while remaining!=0u {
         let lane = firstTrailingBit(remaining);
         remaining &= remaining-1u;
@@ -33,7 +35,7 @@ fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32)
         let delta = light.position_range.xyz-p;
         // A block can be wholly behind the receiver plane or outside
         // the lamp's conservative radius. Keep the boundary per pixel.
-        let reach = light.position_range.w+light.radiance_extent.w+SHADOW_REUSE_RADIUS+0.001;
+        let reach = light.position_range.w+light.radiance_extent.w+SHADOW_RADII.z+0.001;
         let distance2 = select(dot(delta,delta),dot(delta.xz,delta.xz),kind==1u);
         if dot(n,delta) < -0.0002 || distance2>reach*reach {
             dark |= bit;
@@ -48,17 +50,22 @@ fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32)
         let changed = updated_faces(probe_view,i);
         if (changed&select(1u<<sample.face,63u,moving))!=0u {continue;}
         if sample.linear_z<SHADOW_NEAR || any(abs(sample.uv-0.5)>=vec2<f32>(0.5)) {continue;}
-        // A compact face or a near contact may cover less than the
-        // maximum reuse distance. Leave it on live filtering.
-        let span = blocker_search(f32(light.flags.y))*sample.pitch*sample.linear_z;
-        if moving && min(span,0.6*light.radiance_extent.w)<SHADOW_REUSE_RADIUS+0.005 {continue;}
-        let footprint = shadow_filter(light,sample,f32(live_lights.counts.z),moving);
+        // A single filter supplies all three masks. Retain the original
+        // contact margin even for the closest receivers.
+        if moving {
+            let span = blocker_search(f32(light.flags.y))*sample.pitch*sample.linear_z;
+            let radius = min(span,0.6*light.radiance_extent.w)-0.005;
+            if radius<SHADOW_RADII.x {continue;}
+            if radius<SHADOW_RADII.y {medium &= ~bit;}
+            if radius<SHADOW_RADII.z {wide &= ~bit;}
+        }
+        let footprint = shadow_filter(light,sample,f32(live_lights.counts.z),moving,1.0);
         if footprint.y==0.0 {
             if footprint.x==1.0 {clear|=bit;}
             if footprint.x==0.0 {dark|=bit;}
         }
     }
-    return vec2<u32>(dark,clear);
+    return vec4<u32>(dark,clear,medium,wide);
 }
 
 // A still view fills interleaved scanlines gradually. During movement
@@ -77,7 +84,7 @@ fn classify_shadows(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = bitcast<vec3<f32>>(textureLoad(directions,vec2<i32>(at),0).xyz);
     let blend = (receiver.w&BLEND_RECEIVER)!=0u || receiver.w==0x00800000u;
     let index = shadow_index(at,size,blend,moving);
-    if index>=arrayLength(&saved_shadows) {return;}
+    if index>=arrayLength(&saved_shadows) || (moving && size.x<6u) {return;}
     let key = shadow_key(n,probe_view.lamp_version);
     if key==0u {
         if moving {saved_shadows[index] = ShadowRecord();}
@@ -85,12 +92,20 @@ fn classify_shadows(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let p = bitcast<vec3<f32>>(receiver.xyz);
     var mask: ShadowMask;
+    var medium: vec2<u32>;
+    var wide: vec2<u32>;
     let grid = live_lights.grid;
     let offset = cluster_base(projection*vec4<f32>(p,1.0),grid);
     for (var word=0u; word<min(2u,grid.w); word++) {
         let flags = classify_word(p,n,moving,word*32u,cluster_bits[offset+word]);
         mask.dark[word] = flags.x;
         mask.clear[word] = flags.y;
+        medium[word] = flags.z;
+        wide[word] = flags.w;
     }
     saved_shadows[index] = ShadowRecord(receiver.xyz,key,mask);
+    if moving {
+        saved_shadows[index+1u] = ShadowRecord(receiver.xyz,key,ShadowMask(mask.dark&medium,mask.clear&medium));
+        saved_shadows[index+2u] = ShadowRecord(receiver.xyz,key,ShadowMask(mask.dark&wide,mask.clear&wide));
+    }
 }

@@ -29,6 +29,16 @@ const TRILINEAR = 0u;
 const TETRAHEDRAL = 1u;
 const BALANCED = 2u;
 
+// Local receivers already use the nearest neighbourhood on both grids.
+// Select the same four fine corners for visibility, refinement and forward
+// sampling. Structural receivers retain the wider balanced interpolation.
+var<private> local_receiver: bool;
+
+fn tetrahedral() -> bool {
+    return probe_view.fine_filter==TETRAHEDRAL
+        || (probe_view.fine_filter==BALANCED && local_receiver);
+}
+
 // Full trilinear lighting evaluates even the diffuse lobe at the wave
 // normal. Other tiers precompute that low-frequency term on the surface.
 fn water_visibility_only(flags: u32) -> bool {
@@ -40,7 +50,7 @@ fn water_visibility_only(flags: u32) -> bool {
 // weight on the shared face, so either ordering gives the same answer.
 fn fine_taps(candidates: u32, blend: vec3<f32>) -> u32 {
     let bits = candidates & 255u;
-    if probe_view.fine_filter!=TETRAHEDRAL {return bits;}
+    if !tetrahedral() {return bits;}
     let largest = max(blend.x,max(blend.y,blend.z));
     let smallest = min(blend.x,min(blend.y,blend.z));
     let first = select(select(4u,2u,blend.y==largest),1u,blend.x==largest);
@@ -61,7 +71,7 @@ fn fine_support(local_only: bool) -> f32 {
 // for each contributor, including the fallback outside the compute pass.
 fn fine_weight(blend: vec3<f32>, side: vec3<i32>) -> f32 {
     let upper = side==vec3<i32>(1);
-    if probe_view.fine_filter==TETRAHEDRAL {
+    if tetrahedral() {
         let a = select(blend,vec3<f32>(0.0),upper);
         let b = select(vec3<f32>(1.0),blend,upper);
         return max(0.0,min(b.x,min(b.y,b.z))-max(a.x,max(a.y,a.z)));
@@ -436,6 +446,7 @@ fn outer_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, loc
 }
 
 fn masked_indirect(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, mask: u32, local_only: bool) -> Indirect {
+    local_receiver = local_only;
     var empty: Indirect;
     if probe_view.size_frame.x==0u || probe_view.controls.x==1u || outside_sites(point,geometric) {return empty;}
     let inner = probe_coverage(point,false);

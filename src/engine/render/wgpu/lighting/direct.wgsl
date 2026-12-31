@@ -92,7 +92,7 @@ fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>)
     let sample = local_shadow(light,position,geometric,live_lights.counts.z);
     if sample.linear_z < SHADOW_NEAR { return vec2<f32>(1.0,0.0); }
     if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) { return vec2<f32>(-1.0,0.0); }
-    return shadow_filter(light,sample,atlas_edge,false);
+    return shadow_filter(light,sample,atlas_edge,false,1.0);
 }
 
 fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge: f32,
@@ -114,14 +114,15 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
     return mix(contact,vec2<f32>(taps,contact.y)/f32(count+1u),smoothstep(0.35,1.0,radius));
 }
 
-fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, incident: vec3<f32>) -> f32 {
+fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>,
+               incident: vec3<f32>, detail: f32) -> f32 {
     if local_atlas {
         // Architecture has no body exclusion. With all six guarded faces
         // present, keep the full penumbra but treat a completely covered
         // centre as opaque instead of retracing the contact through the BVH.
         let sample = local_shadow(light,position,geometric,live_lights.counts.z);
         if sample.linear_z<SHADOW_NEAR {return 1.0;}
-        let filtered = shadow_filter(light,sample,f32(live_lights.counts.z),false);
+        let filtered = shadow_filter(light,sample,f32(live_lights.counts.z),false,detail);
         return max(0.0,filtered.x-filtered.y);
     }
     if light.flags.w == 2u { return 1.0; }
@@ -164,7 +165,14 @@ fn add_light(result: ptr<function,Direct>, clear: bool, light: LiveLight,
     let nl = saturate(dot(normal, incoming));
     if nl <= 0.0 || (!local_atlas && dot(geometric, incoming) <= 0.0) { return; }
     var visibility = 1.0;
-    if !clear {visibility = live_shadow(light,position,geometric,incoming);}
+    if !clear {
+        var detail = 1.0;
+        if local_atlas && optics.w>=0.45 && light.axis_u.w==0.0 && (water==0u || light.focus.w==0.0) {
+            let energy = light.radiance_extent.rgb*(attenuation*nl);
+            detail = smoothstep(0.009,0.025,max(energy.r,max(energy.g,energy.b)));
+        }
+        visibility = live_shadow(light,position,geometric,incoming,detail);
+    }
     // Occluded lamps still count towards the visibility diagnostic.
     (*result).visibility += vec2<f32>(visibility,1.0)*(attenuation*nl);
     if visibility==0.0 {return;}
@@ -207,7 +215,9 @@ fn add_light(result: ptr<function,Direct>, clear: bool, light: LiveLight,
         let masking = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
         let f0 = clamp(optics.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
         let f90 = min(f0 * 50.0, max(f0, vec3<f32>(1.0 - optics.w)));
-        let fresnel = mix(f0, f90, pow(1.0 - vh, 5.0));
+        let grazing = 1.0 - vh;
+        let square = grazing * grazing;
+        let fresnel = mix(f0, f90, square * square * grazing);
         diffuse *= 1.0 - fresnel;
         (*result).specular += irradiance * fresnel * (distribution * masking);
     }

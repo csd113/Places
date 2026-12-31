@@ -838,6 +838,7 @@ impl Probes {
         bindings: &Bindings,
         frame: &WorldFrame,
         posed: &PosedVisibility,
+        capture_due: bool,
     ) -> Result<bool, String> {
         self.bind_trace(device, bindings, posed);
         let previous_support = self.field.support;
@@ -845,7 +846,7 @@ impl Probes {
         let initialized = self.field.initialized();
         self.seed = None;
         if initialized || self.mode == 1 {
-            self.field.schedule(frame.eye, &frame.frustum);
+            self.field.schedule(frame.eye, &frame.frustum, capture_due);
         } else {
             self.field.prime(frame.eye, &frame.frustum);
         }

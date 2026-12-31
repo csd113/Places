@@ -5,8 +5,9 @@ use super::world::WorldFrame;
 use crate::engine::lighting::reflections::ReflectionPlane;
 use crate::engine::render::DrawableSize;
 
-// Match the workgroup and the bit layout in pool_visibility.wgsl.
+// Match the depth footprint and dispatch in pool_visibility.wgsl.
 const EDGE: u32 = 8;
+const GROUP: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -145,7 +146,8 @@ impl Programs {
         let bytes = u64::from(x.div_ceil(32))
             .checked_mul(u64::from(y))?
             .checked_mul(4)?;
-        if bytes > scratch.size() || x.max(y) > device.limits().max_compute_workgroups_per_dimension
+        if bytes > scratch.size()
+            || x.max(y).div_ceil(GROUP) > device.limits().max_compute_workgroups_per_dimension
         {
             return None;
         }
@@ -166,7 +168,7 @@ impl Programs {
         });
         pass.set_pipeline(&self.collect);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(x, y, 1);
+        pass.dispatch_workgroups(x.div_ceil(GROUP), y.div_ceil(GROUP), 1);
         drop(pass);
         Some(Mask(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pool-depth-coverage"),

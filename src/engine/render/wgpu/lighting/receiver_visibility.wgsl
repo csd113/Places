@@ -138,6 +138,7 @@ fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
     let at = vec2<i32>(id);
     var sample = textureLoad(receivers,at,0);
     dense_paths = (sample.w & DENSE_PATHS)!=0u;
+    local_receiver = (sample.w & LOCAL_PROBES)!=0u;
     let area = dims.x*dims.y;
     let capacity = arrayLength(&jobs.pixels);
     let size = probe_view.size_frame.xyz;
@@ -253,5 +254,5 @@ fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
         publish_visibility(at,sample.xyz,n,visible);
         return;
     }
-    resolve_support(at,p,n,axes.w,visible,missed,eligible,(sample.w & LOCAL_PROBES)!=0u,record);
+    resolve_support(at,p,n,axes.w,visible,missed,eligible,local_receiver,record);
 }

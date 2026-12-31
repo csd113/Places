@@ -743,7 +743,10 @@ renderer remove that centre contribution directly. This applies to
 opaque architecture in the main view and reflection captures, and to
 translucent architecture in the main view. These shaders reject lights
 behind either the geometric or material normal before calculating aperture
-falloff. They require receiver storage and no per-body exclusions. Other emitters,
+falloff. Weak lamps on rough finishes can use a smaller penumbra.
+Those receivers keep all four contact depths. Ultraviolet lamps and
+lights focusing through water retain the full search. These shaders
+require receiver storage and no per-body exclusions. Other emitters,
 dirty faces and models retain the live check. Ambient contact occlusion
 modulates only the indirect share of an opaque pixel.
 
@@ -765,12 +768,19 @@ temporal reuse. The main eye keeps separate records for opaque and
 translucent receivers. Only opaque receivers use this history in a
 planar capture.
 
-When the camera moves, the main local-light pass can use the same storage
-to classify one point per 4 × 4 block in the current frame. A fragment
-can use that point's masks only on the same cardinal plane, within 5 cm
-of the point and 0.2 mm of the plane. Small shadow footprints, moving
-shadow faces and mixed depths keep per-fragment filtering. Each fragment
-still evaluates its current material and shading normal.
+During camera motion the main view can classify one point per 4 × 4
+block in the current frame. One blocker search per eligible lamp
+supplies masks for radii of 1.8, 5 and 10.5 cm.
+The lamp's search footprint and luminous extent must cover the chosen
+radius with a 5 mm margin. A fragment uses the smallest radius that
+contains it and must lie within 0.2 mm of the same cardinal plane.
+Small shadow footprints, moving shadow faces and mixed depths keep
+per-fragment filtering. Opaque colour shaders with a matching receiver
+pass read its exact geometric normal and packed material normal at full
+resolution. The selected water sheet can read its authored normal from
+its own receiver pass before adding the current wave and ripple slopes.
+Other translucent layers evaluate their own normals.
+
 The [direct shader](../src/engine/render/wgpu/lighting/direct.wgsl)
 adds contributions in light order to a single total per fragment.
 It runs the wider penumbra filter where required, even when the
@@ -789,7 +799,9 @@ Simple and Balanced keep Full's grid coverage and 1.35 m near pitch.
 The [fine sampler](../src/engine/lighting/probe_sampling.wgsl) uses the same
 weights for visibility requests and radiance in compute and fragment paths.
 Simple interpolates a tetrahedron inside each cell, with up to four contributing
-corners. Balanced and Full smoothly drop very small trilinear weights.
+corners. Balanced and Full use that same filter on local receivers,
+including small props, water and reflection captures. Primary structural
+surfaces on these tiers smoothly drop very small trilinear weights.
 Maximum keeps the full interpolation and uses a finer 1.05 m near pitch.
 Missing support can still invoke the outer grid and a wider search through
 verified paths.
@@ -871,9 +883,12 @@ order.
 The [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs)
 record the actual surface position and normals before shading. The
 [opaque colour pass](../src/engine/render/wgpu/renderer.rs) loads the
-depth from that prepass in the game and reflection captures. Both passes
-use invariant projected positions, matching cutout gradients and the
-same less-than-or-equal depth test, so hidden surfaces can skip shading.
+depth from that prepass in the game and reflection captures. The passes
+use invariant projected positions and matching cutout gradients.
+In reflections the receiver pass clips geometry to the plane. The
+matching opaque shader accepts only that depth and leaves it unchanged.
+Cutouts and forward layers still test the plane directly. Other colour
+passes use a less-than-or-equal depth test.
 The colour pass clears depth if the prepass is absent or the editor
 scissors the workspace. Translucent passes only read opaque depth.
 On Apple silicon with Metal tuning, the main transparent receiver pass
@@ -1086,7 +1101,9 @@ sample and the resulting radiance at texture precision. A site can skip
 tracing only after all eight phases are unchanged with stable inputs,
 validity and neighbour lighting. A changed lobe, motion, light update or
 field scroll wakes dependent work. Once all candidates are doing background
-maintenance, the scheduler spaces out complete passes. A new footprint,
+maintenance, the scheduler spaces out complete passes. A scheduled
+background pass that coincides with a planar capture can move to the
+following frame, even if another capture is due then. A new footprint,
 unresolved refinement or changed site bypasses the delay.
 
 When local motion exceeds a steady batch, the scheduler spreads work
@@ -1148,6 +1165,11 @@ follow the independent reflection setting. Off omits reflection work.
 Simple uses up to 5 steps over 3 m, 32-pixel cube faces and no planar pass.
 Medium uses 10 steps over 6 m and 48-pixel faces. Full uses 12 steps over
 12 m and 64-pixel faces. Maximum lighting raises Full to 18 steps.
+For each opaque pixel, the [screen pass](../src/engine/lighting/screen.wgsl)
+estimates how much a screen hit can contribute from the strongest
+reflection channel and the finish's roughness. Below 1.2% on Low, 0.9%
+on Medium or 0.6% on High, only the filtered cube contributes. Screen
+hits fade in up to twice that value. Maximum keeps the full search.
 The first crossing reuses its measured depth gap. A wider bracket can
 request one extra split. Cube filter taps grow with mip level from bases
 of 2, 4 and 8 for Simple, Medium and Full.
@@ -1183,9 +1205,12 @@ axis, High one half and Ultra three quarters. Medium reflections cap the
 pool tier at Medium. Ordinary mirrors request half resolution and take
 priority. The single shared target fits the largest eligible request.
 The renderer refreshes a stationary pool every 8, 4 or 2 frames respectively.
-During a slow walk these intervals shrink to 3, 2 or 1. The saved view
-belongs to the last successful capture. Large camera changes, crossing
-the waterline, a changed plane, relevant motion and lighting changes
+During a slow walk, Medium and High reuse a capture for up to two
+subsequent frames. High limits the displacement to 9.5 cm or 6% of the
+lower of the two camera heights above the water, whichever is smaller.
+Ultra refreshes on each moving frame. The saved view belongs to the last
+successful capture. Large camera changes, crossing the waterline,
+a changed plane, relevant motion and lighting changes
 request a fresh capture. Reuse skips both the visibility mask and reflected
 scene. The original projection addresses the stored image. Uncovered
 texels fall back to the environment using coverage in the capture's alpha.
@@ -1222,12 +1247,14 @@ depth guards reflected colour and transparency. An uncertain projection
 falls back to conservative bounds.
 On Apple silicon with Metal tuning, the renderer can draw the main
 opaque receivers before the pool capture. The [pool visibility pass](../src/engine/render/wgpu/pool_visibility.wgsl)
-tests their depth against the horizontal water plane. Each 8 × 8 block
-that could contain visible water opens its projected mirror pixels,
+tests their depth against the horizontal water plane. One invocation
+checks each 8 × 8 block until the first potentially visible sample.
+Each block that could contain visible water opens its projected mirror pixels,
 including the maximum ripple displacement and two extra texels for
 filtering and rounding. This mask intersects the existing strips. It
 borrows the capture's work queue until the reflected receivers need it.
-The main view reuses its depth and positions for that frame only.
+The renderer submits the eye prepass and mask together with the capture,
+in that order. The main view reuses its depth and positions for that frame only.
 Near the waterline, during target replacement or without suitable
 receiver buffers, the projected footprint remains sufficient.
 The water shader perturbs the projected reflection with the wave and
@@ -1285,6 +1312,14 @@ The renderer selects a supported present mode when VSync changes and configures
 the surface once with the latest physical drawable size before acquisition.
 Verbose configuration lines report that mode and the requested frame latency.
 The latency hint does not measure the actual number of queued frames.
+When the post-processing targets are ready, the renderer submits scene
+shading before it asks the surface for the next image. Only the final
+presentation needs that image. Direct rendering acquires it up front.
+For Immediate presentation with a one-frame latency request, the renderer
+presents the current image before polling for completion of the previous
+image's submission. This keeps the GPU busy while bounding CPU run-ahead
+even when the surface offers another drawable early. The wait is part of
+the reported swap time. Other modes use a nonblocking poll.
 
 Native GPU pass timing records on demand for the performance overlay, explicit
 native traces, benchmarks and the game's [Auto settling period](GAME.md#auto-quality).

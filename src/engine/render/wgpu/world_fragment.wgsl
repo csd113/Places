@@ -27,8 +27,11 @@ fn lookup_shadows(pixel: vec2<f32>, p: vec3<f32>, n: vec3<f32>) -> ShadowMask {
         if prior.epoch_axis==key {
             if spatial {
                 let d = bitcast<vec3<f32>>(prior.point)-p;
-                if abs(dot(d,n))<=0.0002 && dot(d,d)<=SHADOW_REUSE_RADIUS*SHADOW_REUSE_RADIUS {
-                    return prior.mask;
+                let distance2 = dot(d,d);
+                if size.x>=6u && abs(dot(d,n))<=0.0002 && distance2<=SHADOW_RADII.z*SHADOW_RADII.z {
+                    if distance2<=SHADOW_RADII.x*SHADOW_RADII.x {return prior.mask;}
+                    let band = select(2u,1u,distance2<=SHADOW_RADII.y*SHADOW_RADII.y);
+                    return saved_shadows[index+band].mask;
                 }
             } else if all(prior.point==bitcast<vec3<u32>>(p)) {return prior.mask;}
         }
@@ -57,6 +60,32 @@ fn pack_direction(normals: SurfaceNormals) -> vec4<u32> {
 fn editor_ceiling_hidden(in: VsOut) -> bool {
     return editor_ceiling_gate && (material.flags & 8u) != 0u && (in.world_normal.y >= 0.0 ||
         dot(in.world_normal, camera.position - in.world_position) <= 0.0);
+}
+
+// Opaque colour and the selected water sheet own their receiver sample.
+// Recover the authored normal without a second anisotropic texture read.
+// Glass and intersecting layers still need their own full tangent frame.
+fn shading_normals(in: VsOut, front: bool) -> SurfaceNormals {
+    if resolved_indirect {
+        let axes = textureLoad(path_directions,vec2<i32>(in.clip.xy),0);
+        let n = bitcast<vec3<f32>>(axes.xyz);
+        var m = n;
+        if axes.w!=0u {m = material_axis(axes.w);}
+        return SurfaceNormals(m,n,n);
+    }
+    return surface_normals(in,front);
+}
+
+// Wave and ripple slopes belong to the current fragment, never to the
+// shared diffuse answer or its unperturbed receiver normal.
+fn surface_finish(in: VsOut, front: bool, water: u32, normal: vec3<f32>) -> vec3<f32> {
+    if water_blend_pass && water>0u {
+        let node = caustics.nodes[water-1u];
+        let slope = water_wave_slope(in.world_position.xz,node.motion,caustics.seconds)
+            + water_local_slope(in.world_position,node.links.z);
+        return normalize(normal+vec3<f32>(-slope.x,0.0,-slope.y)*select(-1.0,1.0,front));
+    }
+    return normal;
 }
 
 fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
@@ -90,11 +119,12 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     if (cutout && alpha < material.alpha_cutoff) {
         discard;
     }
-    let normals = surface_normals(in, front_facing, selected_water);
-    // Only reflection captures have a clipping plane. Keep the main
-    // opaque receiver free of discard so hidden fragments can be culled.
-    if reflection_capture && dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 { discard; }
-    let normal = normals.material;
+    let normals = shading_normals(in, front_facing);
+    // Resolved opaque captures match the clipped receiver depth exactly.
+    // Forward layers still need the plane test at their own fragment depth.
+    if reflection_capture && (!resolved_indirect || water_blend_pass)
+        && dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 { discard; }
+    let normal = surface_finish(in,front_facing,selected_water,normals.material);
     let view = unit_direction_or_zero(camera.position - in.world_position);
     // The author can inspect pigment and relief in an unpowered room.
     // Keep cutout, alpha and cutaway coverage, with no indirect or SSR input.
@@ -216,7 +246,7 @@ struct ProbeOutput {
     @location(1) direction: vec4<u32>,
 };
 fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> ProbeOutput {
-    let normals = surface_normals(in,front_facing,0u);
+    let normals = surface_normals(in,front_facing);
     let direction = pack_direction(normals);
     // Match shade's explicit gradients for the same cutout coverage.
     let color = textureSampleGrad(base_texture,base_sampler,in.uv,dpdx(in.uv),dpdy(in.uv));

@@ -414,6 +414,7 @@ pub struct Field {
     slots: Vec<Site>,
     candidates: Vec<Candidate>,
     burst: u8,
+    maintenance_due: bool,
     complete: usize,
     switched: usize,
 }
@@ -439,6 +440,7 @@ impl Field {
             candidates: Vec::new(),
             jobs: Vec::with_capacity(MAX_UPDATES),
             burst: 3,
+            maintenance_due: false,
             complete: 0,
             switched: 0,
         }
@@ -724,8 +726,9 @@ impl Field {
 
     /// Decreasing urgency with range never overrules unbounded update age.
     /// Even probes behind the camera participate in off-screen bounce.
-    pub fn schedule(&mut self, eye: Vec3, frustum: &Frustum) {
+    pub fn schedule(&mut self, eye: Vec3, frustum: &Frustum, capture_due: bool) {
         self.frame = self.frame.wrapping_add(1);
+        let previous = self.lower;
         self.scroll(eye);
         self.candidates.clear();
         self.jobs.clear();
@@ -830,15 +833,23 @@ impl Field {
                 motion_age,
             });
         }
-        // Leave entire passes idle between rotations of settled sites.
-        // Unseen changes and new coverage still wake the field immediately.
-        if self.burst == 0
-            && maintenance
-            && !self.frame.is_multiple_of(self.profile.maintenance_period)
-        {
-            return;
+        if self.ready_to_update(maintenance, capture_due && previous == self.lower) {
+            self.schedule_candidates(foreground, switched, moving, overdue);
         }
-        self.schedule_candidates(foreground, switched, moving, overdue);
+    }
+
+    // A periodic sweep can collide with every other planar capture.
+    // Defer only settled work, and never defer it twice in a row.
+    fn ready_to_update(&mut self, maintenance: bool, yield_to_capture: bool) -> bool {
+        let deferred = std::mem::take(&mut self.maintenance_due);
+        if self.burst != 0 || !maintenance || deferred {
+            return true;
+        }
+        if !self.frame.is_multiple_of(self.profile.maintenance_period) {
+            return false;
+        }
+        self.maintenance_due = yield_to_capture && !self.candidates.is_empty();
+        !self.maintenance_due
     }
 
     fn schedule_candidates(

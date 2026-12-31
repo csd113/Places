@@ -11,7 +11,8 @@ fn blocker_search(edge: f32) -> f32 {
 
 // Return the centre result directly. The caller supplies the wider
 // filter for the few footprints that still span a penumbra.
-fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32, spatial: bool) -> vec2<f32> {
+fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32,
+                 spatial: bool, detail: f32) -> vec2<f32> {
     let edge = f32(light.flags.y);
     let lo = vec2<f32>(0.5);
     let hi = vec2<f32>(edge - 0.5);
@@ -25,7 +26,9 @@ fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32, spat
     var separation = max(max(center.x,center.y),max(center.z,center.w));
     let covered = all(center>vec4<f32>(0.0));
     var blocked = covered;
-    if footprint>=0.5 {
+    // Skip the outer depths when even the widest penumbra would resolve
+    // to the same four smoothed contact samples.
+    if footprint>=0.5 && search*detail>=0.35 {
         let low = floor(clamp(uv-footprint,lo,hi));
         let high = floor(clamp(uv+footprint,lo,hi));
         let a = vec2<i32>(sample.tile+low);
@@ -54,7 +57,7 @@ fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32, spat
     // Difference of inverse depths gives the penumbra in texels directly.
     let far = light.direction_far.w;
     let penumbra = extent*separation*(far-SHADOW_NEAR)/(far*SHADOW_NEAR);
-    let radius = min(search,0.42*penumbra);
+    let radius = min(search,0.42*penumbra)*detail;
     if radius<0.35 {return contact;}
     return penumbra_filter(sample,uv,edge,atlas_edge,contact,radius);
 }

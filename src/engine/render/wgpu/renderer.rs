@@ -182,21 +182,24 @@ fn render_trace_start(seconds: f32) -> Option<std::time::Instant> {
 }
 
 /// Bounded slow-frame evidence; opt-in runs are never authoritative timings.
-fn render_trace_finish(stamps: [Option<std::time::Instant>; 6]) {
+fn render_trace_finish(
+    stamps: [Option<std::time::Instant>; 6],
+    acquire: Option<std::time::Duration>,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static REPORTS: AtomicUsize = AtomicUsize::new(0);
     let [
         Some(start),
         Some(polled),
         Some(prepared),
-        Some(acquired),
+        Some(encoding),
         Some(encoded),
         Some(submitted),
     ] = stamps
     else {
         return;
     };
-    let total = submitted.saturating_duration_since(start).as_secs_f64() * 1_000.0_f64;
+    let total = start.elapsed().as_secs_f64() * 1_000.0_f64;
     if (total >= 4.0_f64 || REPORTS.load(Ordering::Relaxed) < 3)
         && REPORTS.fetch_add(1, Ordering::Relaxed) < 96
     {
@@ -207,8 +210,8 @@ fn render_trace_finish(stamps: [Option<std::time::Instant>; 6]) {
             "[render-cpu] total_ms={total:.6} poll_setup_ms={:.6} prepare_ms={:.6} acquire_ms={:.6} encode_ms={:.6} submit_ms={:.6}",
             ms(polled, start),
             ms(prepared, polled),
-            ms(acquired, prepared),
-            ms(encoded, acquired),
+            acquire.unwrap_or_default().as_secs_f64() * 1_000.0_f64,
+            ms(encoded, encoding),
             ms(submitted, encoded),
         ));
     }
@@ -759,6 +762,7 @@ fn emission_time(seconds: f32) -> f32 {
 struct PendingFrame {
     surface: wgpu::SurfaceTexture,
     resolve: Option<super::postprocess::ResolvePath>,
+    submitted: Option<wgpu::SubmissionIndex>,
 }
 
 /// The wgpu implementation of the renderer facade.
@@ -785,6 +789,7 @@ pub struct WgpuRenderer {
     /// Rust drops fields in declaration order, so this releases the frame first
     /// on an unclean shutdown (`PLACES_BENCH_NOSWAP`, a mid-frame fatal error).
     pending_frame: Option<PendingFrame>,
+    previous_present: Option<wgpu::SubmissionIndex>,
     surface: Option<wgpu::Surface<'static>>,
     capabilities: Option<wgpu::SurfaceCapabilities>,
     config: wgpu::SurfaceConfiguration,
@@ -1454,6 +1459,7 @@ impl WgpuRenderer {
             needs_configure: !drawable_size.is_empty(),
             vsync: true,
             pending_frame: None,
+            previous_present: None,
             surface_lost: false,
             fatal: None,
             device_lost,
@@ -6455,7 +6461,7 @@ impl WgpuRenderer {
         let available = self
             .body_capacity()
             .saturating_sub(self.static_visibility.posed.device_bytes());
-        let probe_work = if let Some(live) = self.live.as_mut() {
+        if let Some(live) = self.live.as_mut() {
             if let Err(error) = live.probes.update_geometry(
                 &self.device,
                 &self.queue,
@@ -6469,53 +6475,14 @@ impl WgpuRenderer {
             live.probes.reflections = self.reflection_targets.anchors();
             #[cfg(feature = "visual-diagnostics")]
             live.probes.select(self.visual_diagnostic);
-            match live.probes.prepare(
-                &self.device,
-                &self.queue,
-                &live.bindings,
-                &frame,
-                &self.static_visibility.posed,
-            ) {
-                Ok(work) => work,
-                Err(error) => {
-                    self.mark_fatal(error);
-                    return;
-                }
-            }
-        } else {
-            false
-        };
-        if let Some(live) = &self.live
-            && self.static_visibility.bind_geometry(&live.probes)
-        {
-            self.visibility_replaced();
         }
-        self.bind_lighting_visibility();
-        self.update_receiver_motion();
-        self.prepare_receiver_history(&frame);
         let beam_work = self.flashlight.is_some_and(|light| light.intensity > 0.0)
             && self
                 .flashlight_shadow
                 .as_ref()
                 .is_some_and(|shadow| !shadow.valid);
-        if shadow_work || probe_work || beam_work {
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("places-flashlight-visibility-submit"),
-                });
-            if shadow_work {
-                self.encode_shadows(&mut encoder, &frame);
-            }
-            if beam_work {
-                self.encode_flashlight_shadow(&mut encoder);
-            }
-            if probe_work && let Some(live) = &self.live {
-                live.probes
-                    .encode(&mut encoder, &self.gpu_timer, &live.bindings.volume);
-            }
-            let _submission = self.queue.submit([encoder.finish()]);
-        }
+        // Geometry and light changes are available now. Let routine probe
+        // maintenance yield to the same capture decision used for drawing.
         let pool_view = plane_index
             .filter(|&i| Some(i) == visible_pool && workspace.is_none() && !inspection)
             .zip(pool_quality)
@@ -6534,6 +6501,50 @@ impl WgpuRenderer {
             .filter(|_| !shadow_work && !beam_work)
             .and_then(|next| self.reusable_pool(&frame, next));
         let refresh = plane_index.filter(|_| retained.is_none());
+        let probe_work = if let Some(live) = self.live.as_mut() {
+            match live.probes.prepare(
+                &self.device,
+                &self.queue,
+                &live.bindings,
+                &frame,
+                &self.static_visibility.posed,
+                refresh.is_some(),
+            ) {
+                Ok(work) => work,
+                Err(error) => {
+                    self.mark_fatal(error);
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        if let Some(live) = &self.live
+            && self.static_visibility.bind_geometry(&live.probes)
+        {
+            self.visibility_replaced();
+        }
+        self.bind_lighting_visibility();
+        self.update_receiver_motion();
+        self.prepare_receiver_history(&frame);
+        if shadow_work || probe_work || beam_work {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("places-flashlight-visibility-submit"),
+                });
+            if shadow_work {
+                self.encode_shadows(&mut encoder, &frame);
+            }
+            if beam_work {
+                self.encode_flashlight_shadow(&mut encoder);
+            }
+            if probe_work && let Some(live) = &self.live {
+                live.probes
+                    .encode(&mut encoder, &self.gpu_timer, &live.bindings.volume);
+            }
+            let _submission = self.queue.submit([encoder.finish()]);
+        }
         let face = self.prepare_cube_face(
             &frame,
             refresh.is_some() || probe_work || shadow_work || beam_work,
@@ -6564,15 +6575,18 @@ impl WgpuRenderer {
             self.mark_fatal("Could not render local reflection view".into());
             return;
         }
-        let pool = pool_view
+        let (coverage, eye_commands) = pool_view
             .filter(|_| refresh.is_some())
-            .and_then(|view| self.prepare_pool_mask(&frame, view.plane));
-        if self.fatal.is_some() {
-            return;
-        }
+            .and_then(|view| self.prepare_pool_mask(&frame, view.plane))
+            .unzip();
         let captured = refresh.filter(|&index| {
-            self.encode_reflection(&frame, ReflectionView::Plane(index), pool.as_ref())
+            self.encode_reflection(
+                &frame,
+                ReflectionView::Plane(index),
+                coverage.as_ref().zip(eye_commands),
+            )
         });
+        let pool = coverage.filter(|_| captured.is_some());
         // Keep sampling in the camera space which actually wrote the image.
         // Reuse never advances its age. Mirrors, a failed capture or leaving
         // the water behind invalidate any previous pool image.
@@ -6693,52 +6707,70 @@ impl WgpuRenderer {
         // A frame whose present was skipped (`PLACES_BENCH_NOSWAP`) must not
         // hold the swapchain: discard it before acquiring the next one.
         self.pending_frame = None;
-        let timed = trace_started.is_some() || self.gpu_timer.requested();
-        let trace_prepared = timed.then(std::time::Instant::now);
+        // Offscreen shading does not need a drawable. Submit it before
+        // waiting on the compositor so an unavailable image cannot leave
+        // the GPU idle between a reflection refresh and the main view.
+        let measure_acquire = trace_started.is_some() || self.gpu_timer.requested();
+        let trace_prepared = trace_started.map(|_| std::time::Instant::now());
+        let early = if offscreen {
+            None
+        } else {
+            let Some(texture) = self.acquire_scene(measure_acquire) else {
+                return;
+            };
+            Some(texture)
+        };
+        let trace_encoding = trace_started.map(|_| std::time::Instant::now());
+        let mut encoder = self.view_encoder("places-wgpu-frame", &frame);
+        let timer = Some(&self.gpu_timer);
+        let (totals, resolve) = if let Some(post) = &self.post {
+            self.encode_post_into(&mut encoder, post, &frame, timer, workspace, pool.as_ref())
+        } else if let Some(texture) = &early {
+            let view = texture
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (self.encode_direct(&mut encoder, &view, &frame, timer), None)
+        } else {
+            return;
+        };
+        let commands = encoder.finish();
+        let trace_encoded = trace_started.map(|_| std::time::Instant::now());
+        let submitted = self.queue.submit([commands]);
+        let trace_submitted = trace_started.map(|_| std::time::Instant::now());
+        if submitted.is_some() {
+            self.finish_receiver_motion();
+        }
+        let Some(surface) = early.or_else(|| self.acquire_scene(measure_acquire)) else {
+            return;
+        };
+        render_trace_finish(
+            [
+                trace_started,
+                trace_polled,
+                trace_prepared,
+                trace_encoding,
+                trace_encoded,
+                trace_submitted,
+            ],
+            self.acquire_wait,
+        );
+        self.pending_frame = Some(PendingFrame {
+            surface,
+            resolve,
+            submitted,
+        });
+        if self.collect_render_stats {
+            self.record_render_stats(totals, &frame);
+        }
+    }
+
+    fn acquire_scene(&mut self, timed: bool) -> Option<wgpu::SurfaceTexture> {
+        let begin = timed.then(std::time::Instant::now);
         let acquired = self.acquire_frame();
-        let trace_acquired = timed.then(std::time::Instant::now);
-        self.acquire_wait = trace_prepared
-            .zip(trace_acquired)
-            .map(|(begin, end)| end.saturating_duration_since(begin));
+        self.acquire_wait = begin.map(|start| start.elapsed());
         match acquired {
-            Acquired::Frame(texture) => {
-                let mut encoder = self.view_encoder("places-wgpu-frame", &frame);
-                let (totals, resolve) = self.encode_frame_into(
-                    &mut encoder,
-                    || {
-                        texture
-                            .texture
-                            .create_view(&wgpu::TextureViewDescriptor::default())
-                    },
-                    &frame,
-                    Some(&self.gpu_timer),
-                    workspace,
-                    pool.as_ref(),
-                );
-                let commands = encoder.finish();
-                let trace_encoded = trace_started.map(|_| std::time::Instant::now());
-                let submitted = self.queue.submit([commands]).is_some();
-                let trace_submitted = trace_started.map(|_| std::time::Instant::now());
-                if submitted {
-                    self.finish_receiver_motion();
-                }
-                render_trace_finish([
-                    trace_started,
-                    trace_polled,
-                    trace_prepared,
-                    trace_acquired,
-                    trace_encoded,
-                    trace_submitted,
-                ]);
-                self.pending_frame = Some(PendingFrame {
-                    surface: texture,
-                    resolve,
-                });
-                if self.collect_render_stats {
-                    self.record_render_stats(totals, &frame);
-                }
-            }
-            Acquired::Skip => {}
+            Acquired::Frame(texture) => Some(texture),
+            Acquired::Skip => None,
         }
     }
 
@@ -7102,10 +7134,10 @@ impl WgpuRenderer {
     ) -> Option<PoolCapture> {
         let last = self.reflection_targets.planar()?.pool?;
         let plane = self.reflections.routing.planes.get(next.plane)?;
-        if !last.reusable_for(next)
-            || plane.distance(next.eye.to_array()) < 0.1
-            || plane.distance(last.eye.to_array()) < 0.1
-        {
+        let height = plane
+            .distance(next.eye.to_array())
+            .min(plane.distance(last.eye.to_array()));
+        if height < 0.1 || !last.reusable_for(next, height) {
             return None;
         }
         let live = self.live.as_ref()?;
@@ -7542,7 +7574,7 @@ impl WgpuRenderer {
         &mut self,
         frame: &super::world::WorldFrame,
         index: usize,
-    ) -> Option<pool_visibility::Mask> {
+    ) -> Option<(pool_visibility::Mask, wgpu::CommandBuffer)> {
         let post = self.post.as_ref()?;
         if self.lighting_programs.get()?.pool_visibility.is_none()
             || self.prepared_install.is_some()
@@ -7571,7 +7603,13 @@ impl WgpuRenderer {
             &self.queue,
             super::world::CameraUniform::new(frame.view_projection, frame.eye),
         );
-        let mut encoder = self.geometry_encoder("pool-eye-depth", frame);
+        // The opaque prepass needs no transparent character pose copies.
+        self.prepare_visibility(frame);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pool-eye-depth"),
+            });
         let depth = self.post.as_ref()?.scene_depth_view()?;
         let _draws = self.draw_receivers(
             &mut encoder,
@@ -7603,11 +7641,7 @@ impl WgpuRenderer {
                 },
                 &self.gpu_timer,
             )?;
-        if self.queue.submit([encoder.finish()]).is_none() {
-            self.mark_fatal("GPU pool visibility submission failed".into());
-            return None;
-        }
-        Some(mask)
+        Some((mask, encoder.finish()))
     }
 
     fn draw_receivers(
@@ -7833,25 +7867,15 @@ impl WgpuRenderer {
 
     /// Encode the scene, overlays and any bloom. Return the last display
     /// operation for the caller to combine with the HUD or run for capture.
-    ///
-    /// Falls back to a direct-to-target scene pass when the post chain is not
-    /// ready (an empty drawable or a first frame before `ensure`), which is the
-    /// same image without tone, grade or bloom.
-    fn encode_frame_into(
+    fn encode_post_into(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        direct_target: impl FnOnce() -> wgpu::TextureView,
+        post: &PostProcess,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         workspace: Option<[f32; 4]>,
         pool: Option<&pool_visibility::Mask>,
     ) -> (WorldDrawTotals, Option<super::postprocess::ResolvePath>) {
-        let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) else {
-            return (
-                self.encode_direct(encoder, &direct_target(), frame, timer),
-                None,
-            );
-        };
         let settings = self.presentation_settings();
         let Some(mut totals) =
             self.encode_opaque_scene(encoder, post, frame, timer, workspace, pool)
@@ -8475,7 +8499,7 @@ impl WgpuRenderer {
             );
         }
         post.encode_present_to(&mut encoder, &surface, Some(&self.gpu_timer));
-        let _submission = self.queue.submit([encoder.finish()]);
+        frame.submitted = self.queue.submit([encoder.finish()]);
         self.gpu_timer.finish_frame_submitted(&self.queue);
     }
 
@@ -8496,6 +8520,7 @@ impl WgpuRenderer {
         self.pending_frame = Some(PendingFrame {
             surface: frame,
             resolve: None,
+            submitted: None,
         });
         if let (Some(post), Some(frozen)) = (&self.post, &self.frozen_transition) {
             let mut encoder = self
@@ -8604,7 +8629,8 @@ impl WgpuRenderer {
         let paths = match view {
             ReflectionView::Cube(_) => self.reflection_targets.paths.as_ref(),
             ReflectionView::Plane(_) => self.reflection_targets.planar()?.paths.as_ref(),
-        };
+        }
+        .filter(|_| self.lighting_programs.get().is_some());
         let pipeline = self.capture_pipeline.as_mut()?;
         pipeline.local_atlas = self
             .live
@@ -8763,8 +8789,9 @@ impl WgpuRenderer {
         &mut self,
         frame: &super::world::WorldFrame,
         view: ReflectionView,
-        pool: Option<&pool_visibility::Mask>,
+        prepared: Option<(&pool_visibility::Mask, wgpu::CommandBuffer)>,
     ) -> bool {
+        let (pool, eye) = prepared.unzip();
         let Some(capture_frame) = self.prepare_capture(frame, view) else {
             return false;
         };
@@ -8854,7 +8881,13 @@ impl WgpuRenderer {
         } else {
             self.reflection_passes = self.reflection_passes.saturating_add(1);
         }
-        if self.queue.submit([encoder.finish()]).is_none() {
+        // The two cameras have distinct receiver uniforms. The mask must
+        // precede its capture, but does not need its own queue submission.
+        if self
+            .queue
+            .submit(eye.into_iter().chain([encoder.finish()]))
+            .is_none()
+        {
             self.mark_fatal("GPU reflection submission failed".into());
             return false;
         }
@@ -8954,7 +8987,14 @@ impl WgpuRenderer {
             let trace_started = render_trace_start(self.animation_seconds);
             self.queue.present(frame.surface);
             let trace_presented = trace_started.map(|_| std::time::Instant::now());
-            self.poll_device();
+            // With one frame of latency, retire the previous submission
+            // after starting this one. Drawable availability alone can let
+            // the CPU queue several frames, then stall on a later acquire.
+            let previous = std::mem::replace(&mut self.previous_present, frame.submitted);
+            self.poll_submitted(previous.filter(|_| {
+                self.config.desired_maximum_frame_latency == 1
+                    && self.config.present_mode == wgpu::PresentMode::Immediate
+            }));
             present_trace_finish(trace_started, trace_presented);
             return true;
         }
@@ -9375,7 +9415,11 @@ impl WgpuRenderer {
         }
         let timer = timing.then_some(&self.gpu_timer);
         let (capture_totals, resolve) =
-            self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None, None);
+            if let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) {
+                self.encode_post_into(&mut encoder, post, frame, timer, None, None)
+            } else {
+                (self.encode_direct(&mut encoder, view, frame, timer), None)
+            };
         if let (Some(path), Some(post)) = (resolve, &self.post) {
             drop(post.resolve_begin(&mut encoder, path, timer));
         }
@@ -9627,7 +9671,21 @@ impl WgpuRenderer {
 
     /// Drains callback work so device-loss and validation reports are seen.
     fn poll_device(&mut self) {
-        if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
+        self.poll_submitted(None);
+    }
+
+    fn poll_submitted(&mut self, previous: Option<wgpu::SubmissionIndex>) {
+        let mode = previous.map_or(wgpu::PollType::Poll, |index| wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(std::time::Duration::from_millis(100)),
+        });
+        // A slow first submission may still be compiling pipelines. Let
+        // normal polling collect the callbacks if it exceeds the wait.
+        let result = match self.device.poll(mode) {
+            Err(wgpu::PollError::Timeout) => self.device.poll(wgpu::PollType::Poll),
+            result => result,
+        };
+        if let Err(error) = result {
             logging::warn_once("wgpu-poll", format!("[wgpu] device poll failed: {error}"));
         }
         if !self.check_device_lost() {

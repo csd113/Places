@@ -9,14 +9,6 @@
 @group(0) @binding(13) var irradiance: texture_2d<f32>;
 @group(0) @binding(14) var probe_sampler: sampler;
 
-// Octahedral material normal, or zero to reuse the exact geometric normal.
-fn material_axis(code: u32) -> vec3<f32> {
-    let d = vec2<f32>(f32(code&65535u),f32(code>>16u))*(2.0/65535.0)-1.0;
-    let z = 1.0-abs(d.x)-abs(d.y);
-    let xy = select(d,(1.0-abs(d.yx))*oct_sign(d),z<0.0);
-    return normalize(vec3<f32>(xy,z));
-}
-
 override transient_view: bool = false;
 
 // Optional main-eye storage. Per-cell invalidation masks precede the

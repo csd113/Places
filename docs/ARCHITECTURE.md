@@ -275,7 +275,10 @@ uses those same transactions. The [frame loop](../src/game/app/auto_quality.rs)
 owns gameplay timing, temporary choices and the decision to save a stable result.
 Auto adjusts lighting one tier at a time under the renderer's memory ceiling.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
-and keeps the scene and HUD on the same output path.
+and keeps the scene and HUD on the same output path. It can submit
+offscreen shading before acquiring a drawable. In Immediate mode with
+one frame of latency, it retires the previous GPU submission after
+presenting the current frame.
 The [game](GAME.md#the-play-loop) separates overlapping interaction
 names in the HUD after testing visibility in the world.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
@@ -303,7 +306,8 @@ rigid and posed motion. It sums installed lights in source order and
 can reuse the sum up to the first changing contribution.
 [Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Characters and
-small props use the nearest probe neighbourhood on each grid. Structural
+small props use the nearest probe neighbourhood on each grid. Below
+Maximum, those local receivers use up to four fine-grid probes. Structural
 surfaces can seek additional support through openings. The
 [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
 static triangle searches and track the [rigid tree slots](../src/engine/lighting/transport/tracing/bodies.rs)
@@ -319,20 +323,24 @@ absent probe sites using a current mask for the cell. With spare
 memory on Apple silicon, the eye and planar capture can each reuse their
 own previous indirect result when the sampling footprint is unchanged.
 Compatible coplanar pixels can share the current diffuse result below
-Maximum. Water can resolve diffuse light before shading the current waves.
+Maximum. [Screen rays](../src/engine/lighting/screen.rs) can give way to
+the filtered cube for weak specular responses. Water can resolve diffuse
+light before shading the current waves.
 On Apple silicon the [pool capture](ENGINE.md#pool-reflections) can use
-the current eye's opaque depth to limit reflected shading. The
+the current eye's opaque depth to limit reflected shading. The probe
+scheduler can move a routine sweep one frame to avoid a capture. The
 [visibility pass](../src/engine/render/wgpu/pool_visibility.rs) borrows
 the mirror queue before lighting starts. Optional shadow and diffuse
 histories use negotiated device limits and spare scene memory.
 Each view shares visibility decisions and depth between passes with
-matching coverage. The main eye prepares the
+matching coverage. Reflected opaque geometry can use the clipped depth
+from the [receiver pass](ENGINE.md#real-time-lighting). The main eye prepares the
 [transparent draw order](ENGINE.md#prepared-world-installation) once.
 The receiver pass can prioritize one horizontal water sheet while
 colour and emission retain the sorted order. On Apple silicon, Metal can use
 a larger main-view index, smaller workgroups for the first pass and a
 specialized [opaque shader](../src/engine/render/wgpu/world_fragment.wgsl)
-when the receiver answers are available.
+that reads the receiver pass's material normals and diffuse answers.
 
 Shared geometry code matches [clipped grid edges](../src/engine/render/common/contact.rs),
 splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)

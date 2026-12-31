@@ -32,7 +32,7 @@ struct SurfaceNormals {
 // Prepare the normal frame once. Material shading orients the visible side
 // and applies the normal map; caustic receiver selection keeps the original
 // geometric orientation and its independent front-facing gate.
-fn surface_normals(in: VsOut, front_facing: bool, selected_water: u32) -> SurfaceNormals {
+fn surface_normals(in: VsOut, front_facing: bool) -> SurfaceNormals {
     // Models may omit authored normals. Derive their diffuse normal from
     // actual posed world geometry, oriented toward the visible side.
     // Derivatives remain outside conditional control flow. Scale each vector
@@ -67,19 +67,5 @@ fn surface_normals(in: VsOut, front_facing: bool, selected_water: u32) -> Surfac
         let bitangent = cross(normal, tangent) * in.handedness;
         normal = normalize(tangent * scaled.x + bitangent * scaled.y + normal * scaled.z);
     }
-    var out: SurfaceNormals;
-    if (water_blend_pass && in.water_surface > 0.5) {
-        let selected = selected_water;
-        if (selected > 0u) {
-            let motion = caustics.nodes[selected - 1u].motion;
-            let slope = water_wave_slope(in.world_position.xz, motion, caustics.seconds)
-                + water_local_slope(in.world_position, caustics.nodes[selected - 1u].links.z);
-            let facing = select(-1.0, 1.0, front_facing);
-            normal = normalize(normal + vec3<f32>(-slope.x, 0.0, -slope.y) * facing);
-        }
-    }
-    out.material = normal;
-    out.receiver = receiver_normal;
-    out.geometric = geometric;
-    return out;
+    return SurfaceNormals(normal,receiver_normal,geometric);
 }

@@ -7,6 +7,7 @@ struct View {
     anchors: array<vec4<f32>, 2>,
     // Access taps, specular steps, diagnostic, distance in metres.
     budget: vec4<u32>,
+    reflection_fade: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -78,9 +79,17 @@ fn gap(ray: vec4<f32>, pixel: vec2<i32>) -> f32 {
 }
 
 fn screen_hit(point: vec3<f32>, n: vec3<f32>, reflected: vec3<f32>,
-              roughness: f32, size: vec2<f32>) -> vec4<f32> {
+              roughness: f32, size: vec2<f32>, response: vec3<f32>) -> vec4<f32> {
     let steps = view.budget.y;
     if steps == 0u || roughness >= 0.74 { return vec4(0.0); }
+    // Bound the screen hit's eventual share before marching. Rough, weak
+    // finishes retain the same filtered local reflection throughout the fade.
+    var gloss = 1.0 - smoothstep(0.3, 0.74, roughness);
+    if view.reflection_fade.x>0.0 {
+        let strength = max(response.r,max(response.g,response.b))*gloss;
+        gloss *= smoothstep(view.reflection_fade.x,view.reflection_fade.y,strength);
+        if gloss<=0.0 {return vec4(0.0);}
+    }
     let start = view.clip_from_world * vec4(point + n * 0.018, 1.0);
     let delta = view.clip_from_world * vec4(reflected * f32(view.budget.w), 0.0);
     var last = 0.0;
@@ -121,7 +130,7 @@ fn screen_hit(point: vec3<f32>, n: vec3<f32>, reflected: vec3<f32>,
         let edge = min(uv, 1.0 - uv);
         let confidence = smoothstep(0.0, 0.085, min(edge.x, edge.y))
             * (1.0 - smoothstep(0.67, 1.0, hi)) * smoothstep(0.02, 0.25, facing)
-            * (1.0 - smoothstep(0.3, 0.74, roughness)) * (1.0 - smoothstep(0.04, 0.085, thickness));
+            * gloss * (1.0 - smoothstep(0.04, 0.085, thickness));
         if confidence<=0.0 {break;}
         let blur = min(6.0, roughness * roughness * view.eye_scale.w * hi * f32(view.budget.w) / hit.w);
         let d = vec2(blur) / size;
@@ -159,7 +168,7 @@ fn compose(@builtin(position) coord: vec4<f32>) -> @location(0) vec4<f32> {
     if any(terms.rgb > vec3(0.0)) {
         let reflected = reflect(normalize(point - view.eye_scale.xyz), n);
         let cube = local_radiance(point, reflected, terms.w, view.anchors[0], view.anchors[1]);
-        let hit = screen_hit(point, n, reflected, terms.w, size);
+        let hit = screen_hit(point, n, reflected, terms.w, size, terms.rgb * terms.rgb);
         confidence = hit.a;
         specular = terms.rgb * terms.rgb * mix(cube, hit.rgb, confidence);
     }

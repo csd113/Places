@@ -2106,6 +2106,12 @@ enum WorldShaderKind {
     LocalBlend,
 }
 
+impl WorldShaderKind {
+    const fn resolved(self) -> bool {
+        matches!(self, Self::LocalAtlas | Self::ResolvedModel)
+    }
+}
+
 /// One world pipeline variant's distinguishing state.
 ///
 /// The six material passes share the shader module, vertex layout, depth
@@ -2308,10 +2314,7 @@ fn world_fragment_constants(
         variant.shader_kind,
         WorldShaderKind::LocalAtlas | WorldShaderKind::LocalBlend
     );
-    let resolved = matches!(
-        variant.shader_kind,
-        WorldShaderKind::LocalAtlas | WorldShaderKind::ResolvedModel
-    );
+    let resolved = variant.shader_kind.resolved();
     // Opaque, cutout and shadow programs have no scene-read optics.
     let blend = variant.blend.is_some() && format != DEPTH_FORMAT;
     [
@@ -2470,7 +2473,7 @@ fn build_world_pipeline(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: Some(world_depth_state(shadow, variant)),
+        depth_stencil: Some(world_depth_state(shadow, capture, variant)),
         multisample: wgpu::MultisampleState::default(),
         fragment: fragment_entry.map(|entry| wgpu::FragmentState {
             module: shader,
@@ -2486,12 +2489,22 @@ fn build_world_pipeline(
     })
 }
 
-const fn world_depth_state(shadow: bool, variant: WorldPipelineVariant) -> wgpu::DepthStencilState {
+const fn world_depth_state(
+    shadow: bool,
+    capture: bool,
+    variant: WorldPipelineVariant,
+) -> wgpu::DepthStencilState {
+    // The receiver pass already clipped the reflected view. With invariant
+    // positions, equal depth selects its surviving surface before shading.
+    let clipped = capture && variant.depth_write && variant.shader_kind.resolved();
     wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
-        depth_write_enabled: Some(shadow || variant.depth_write),
-        // The reference's `glDepthFunc(GL_LEQUAL)`.
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        depth_write_enabled: Some(shadow || (variant.depth_write && !clipped)),
+        depth_compare: Some(if clipped {
+            wgpu::CompareFunction::Equal
+        } else {
+            wgpu::CompareFunction::LessEqual
+        }),
         stencil: wgpu::StencilState::default(),
         bias: if shadow {
             wgpu::DepthBiasState {

@@ -440,6 +440,7 @@ impl WgpuRenderer {
         self.pending_frame = Some(super::PendingFrame {
             surface: frame,
             resolve: None,
+            submitted: None,
         });
     }
 
