@@ -71,13 +71,12 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
             return;
         }
     }
-    // A newly visible model can cover many pixels but only a few
-    // coarse path tiles. Spread their requests over a 4 by 2 footprint
-    // before the shared refresh. Only the list is shared. Refinement
-    // still tests every contributing segment at the actual pixel.
+    // Preserve all eight requests across a 4 by 2 footprint of leaders.
+    // This warms the lists without accepting any coarse segment early.
     if local_only && probe_coverage(p,true)>0.0 {
         let step = probe_step(probe_view,true);
-        let corner = vec3<i32>(at.x&1,(at.x>>1u)&1,at.y&1);
+        let block = select(at,at/2,share_receivers());
+        let corner = vec3<i32>(block.x&1,(block.x>>1u)&1,block.y&1);
         let base = vec3<i32>(floor((p+n*step*0.28)/step-PROBE_CENTER));
         let cell = base+corner;
         if dot(probe_position(probe_view,cell,true)-p,n)>0.0 {
@@ -98,14 +97,44 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
     jobs.pixels[slot] = vec2<u32>(address,visible | (missed<<8u) | (remember<<16u));
 }
 
+fn share_receivers() -> bool {
+    return probe_view.fine_filter!=TRILINEAR && probe_view.controls.x==0u;
+}
+
+// Only share diffuse lighting on a single nearby plane. Silhouettes,
+// creases and normal-map detail get their own searches.
+fn can_share(at: vec2<i32>, sample: vec4<u32>, axes: vec4<u32>, p: vec3<f32>, n: vec3<f32>) -> bool {
+    let anchor = at & vec2<i32>(-2);
+    let first = textureLoad(receivers,anchor,0);
+    if first.w!=sample.w {return false;}
+    let other = bitcast<vec3<f32>>(first.xyz);
+    let d = other-p;
+    if dot(d,d)>0.03*0.03 || abs(dot(d,n))>0.0002 {return false;}
+    let axis = textureLoad(directions,anchor,0);
+    if any(axes.xyz!=axis.xyz) {return false;}
+    if axis.w==axes.w {return true;}
+    let m = select(material_axis(axes.w),n,axes.w==0u);
+    let b = select(material_axis(axis.w),n,axis.w==0u);
+    return dot(m,b)>0.999;
+}
+
 override receiver_edge: u32 = 16u;
 @compute @workgroup_size(receiver_edge,receiver_edge)
-fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy>=textureDimensions(receivers)) {return;}
-    let at = vec2<i32>(id.xy);
+fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
+    let dims = textureDimensions(receivers);
+    if any(thread.xy>=dims) {return;}
+    let share = share_receivers();
+    var id = thread.xy;
+    if share {
+        // Keep leaders together so early returns skip whole waves.
+        // Pack the even pixels first on each axis, including odd extents.
+        let even = (dims+1u)/2u;
+        let odd = select(vec2<u32>(0u),vec2<u32>(1u),id>=even);
+        id = 2u*(id-odd*even)+odd;
+    }
+    let at = vec2<i32>(id);
     var sample = textureLoad(receivers,at,0);
     dense_paths = (sample.w & DENSE_PATHS)!=0u;
-    let dims = textureDimensions(receivers);
     let area = dims.x*dims.y;
     let capacity = arrayLength(&jobs.pixels);
     let size = probe_view.size_frame.xyz;
@@ -123,7 +152,12 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let n = bitcast<vec3<f32>>(axes.xyz);
     let p = bitcast<vec3<f32>>(sample.xyz);
-    if (sample.w & FORWARD_PATHS)!=0u {
+    if share && any((id&vec2<u32>(1u))!=vec2<u32>(0u)) && can_share(at,sample,axes,p,n) {
+        if history {jobs.pixels[index+1u] = vec2<u32>(0u);}
+        textureStore(answers,at,vec4<f32>(0.0,0.0,0.0,SHARED_RECEIVER));
+        return;
+    }
+    if water_visibility_only(sample.w) {
         let offset = water_record(at,n);
         if offset!=0u {
             let frame = diffuse_history[offset+2u].x;
@@ -212,7 +246,7 @@ fn visibility(@builtin(global_invocation_id) id: vec3<u32>) {
         jobs.pixels[index] = sample.xy;
         jobs.pixels[index+1u] = vec2<u32>(sample.z,(code<<16u) | (solved<<8u) | (visible & solved));
     }
-    if (sample.w & FORWARD_PATHS)!=0u && missed==0u {
+    if water_visibility_only(sample.w) && missed==0u {
         publish_visibility(at,sample.xyz,n,visible);
         return;
     }

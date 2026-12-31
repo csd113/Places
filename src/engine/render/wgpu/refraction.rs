@@ -1,4 +1,4 @@
-//! On-demand opaque scene snapshots for transmissive world surfaces.
+//! On-demand glass snapshots and projected surface footprints.
 use glam::{Mat4, UVec2, Vec2, Vec3};
 
 use crate::engine::materials::MaterialTable;
@@ -48,8 +48,6 @@ impl GlassOptics {
         bend + spread
     }
 }
-// Water's three-pixel clamp uses the same filter and rounding margin.
-const WATER_PADDING: f32 = 5.0;
 pub type CopyRegion = ([u32; 2], DrawableSize);
 
 /// Conservative source box plus the actual installed triangle when available.
@@ -300,24 +298,16 @@ pub fn glass_scene_scale(scene: DrawableSize, drawable: DrawableSize) -> Vec2 {
         .min(Vec2::ONE)
 }
 
-/// Project each visible consumer with its own sample margin, then copy once.
+/// Include frost beyond maximum displacement, a texel for bilinear
+/// filtering and another for raster/projection rounding.
 pub fn scene_copy_region(
     matrix: Mat4,
     size: DrawableSize,
-    water: Option<Aabb>,
-    glass: Option<(GlassBounds, Vec2)>,
-) -> Option<CopyRegion> {
-    let water_region = water.map(|bounds| projected_region(matrix, size, bounds, WATER_PADDING));
-    let glass_region = glass.map(|(visible, scale)| {
-        // Include the frost taps beyond maximum displacement, one texel for
-        // bilinear filtering, and one for raster/projection rounding.
-        let padding = visible.sample_radius.mul_add(scale.max_element(), 2.0);
-        projected_region(matrix, size, visible.bounds, padding)
-    });
-    match (water_region, glass_region) {
-        (Some(wet), Some(pane)) => Some(union_regions(wet, pane)),
-        _ => water_region.or(glass_region),
-    }
+    visible: GlassBounds,
+    scale: Vec2,
+) -> CopyRegion {
+    let padding = visible.sample_radius.mul_add(scale.max_element(), 2.0);
+    projected_region(matrix, size, visible.bounds, padding)
 }
 
 pub fn glass_surfaces<'a>(

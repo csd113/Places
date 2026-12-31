@@ -91,7 +91,8 @@ fn screen_hit(point: vec3<f32>, n: vec3<f32>, reflected: vec3<f32>,
         if ray.w <= 0.05 || ray.z <= 0.0 || ray.z >= ray.w { break; }
         let pixel = projected(ray) * size;
         if !on_screen(pixel, size) { break; }
-        if gap(ray, vec2<i32>(pixel)) < 0.0 {
+        var thickness = gap(ray, vec2<i32>(pixel));
+        if thickness < 0.0 {
             last = t;
             continue;
         }
@@ -99,22 +100,29 @@ fn screen_hit(point: vec3<f32>, n: vec3<f32>, reflected: vec3<f32>,
         // missing information: keep the local cube instead of a streak.
         var lo = last;
         var hi = t;
-        for (var i = 0; i < 4; i++) {
+        // Keep the last bracket within the thickness tolerance even
+        // when a long ray takes wider steps at the far end.
+        let splits = select(4,5,(hi-lo)*abs(delta.w)>16.0*0.085);
+        for (var i = 0; i < splits; i++) {
             let mid = 0.5 * (lo + hi);
             let probe = start + mid * delta;
-            if gap(probe, vec2<i32>(projected(probe) * size)) < 0.0 { lo = mid; }
-            else { hi = mid; }
+            let separation = gap(probe, vec2<i32>(projected(probe) * size));
+            if separation < 0.0 { lo = mid; }
+            else {
+                hi = mid;
+                thickness = separation;
+            }
         }
         let hit = start + hi * delta;
         let uv = projected(hit);
         let at = vec2<i32>(uv * size);
-        let thickness = gap(hit, at);
         if thickness > 0.085 || hi * f32(view.budget.w) < 0.035 { break; }
         let facing = dot(-reflected, receiver_normal(textureLoad(receivers, at, 0).x));
         let edge = min(uv, 1.0 - uv);
         let confidence = smoothstep(0.0, 0.085, min(edge.x, edge.y))
             * (1.0 - smoothstep(0.67, 1.0, hi)) * smoothstep(0.02, 0.25, facing)
             * (1.0 - smoothstep(0.3, 0.74, roughness)) * (1.0 - smoothstep(0.04, 0.085, thickness));
+        if confidence<=0.0 {break;}
         let blur = min(6.0, roughness * roughness * view.eye_scale.w * hi * f32(view.budget.w) / hit.w);
         let d = vec2(blur) / size;
         var color = textureSampleLevel(opaque, reflection_sampler, uv, 0.0).rgb;

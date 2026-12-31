@@ -10,6 +10,7 @@ use super::Bindings;
 use crate::engine::lighting::indirect::{
     Change, Field, FineFilter, INITIAL_PASSES, MAX_UPDATES, RAYS,
 };
+use crate::engine::lighting::sources::LiveLight;
 use crate::engine::lighting::transport::tracing::bodies::{Branch, Tree};
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 
@@ -209,8 +210,25 @@ pub(in crate::engine::render::wgpu) struct Motion {
 }
 
 impl Motion {
-    pub(super) const fn is_empty(&self) -> bool {
+    pub(in crate::engine::render::wgpu) const fn is_empty(&self) -> bool {
         self.header[0] == 0
+    }
+
+    /// Check each old and new extent independently. Overflow or unknown
+    /// motion cannot certify that any view is unchanged.
+    pub(in crate::engine::render::wgpu) fn affects(
+        &self,
+        mut visible: impl FnMut(&Aabb) -> bool,
+    ) -> bool {
+        let count = usize::try_from(self.header[0]).unwrap_or(usize::MAX);
+        self.regions.get(..count).is_none_or(|regions| {
+            regions.iter().any(|&[low, high]| {
+                visible(&Aabb {
+                    min: glam::Vec4::from_array(low).truncate().to_array(),
+                    max: glam::Vec4::from_array(high).truncate().to_array(),
+                })
+            })
+        })
     }
 
     // The refit callback includes both old and new leaf bounds. An empty
@@ -236,7 +254,7 @@ impl Motion {
         bytes.get(..len).unwrap_or(bytes)
     }
 
-    fn invalidate(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
+    pub(in crate::engine::render::wgpu) fn invalidate(&mut self, bounds: Option<Aabb>) {
         let index = self.header[0];
         if let Some(b) = bounds
             && !b.is_empty()
@@ -407,6 +425,9 @@ const fn clustered_count(fixed: u32, locals: u32) -> u32 {
 
 pub struct Probes {
     motion: Motion,
+    // Captures also depend on emitters, posed actors and shadow updates.
+    // Keep their bounds separate from the rigid ray index on the GPU.
+    pub(in crate::engine::render::wgpu) reflection_changes: Motion,
     generations: Generations,
 
     fixed_locals: u32,
@@ -538,6 +559,10 @@ impl Probes {
                 // Unknown body history and a new immutable world or
                 // sampling grid. A target can outlive either replacement.
                 header: [u32::MAX, 1, 0, 0],
+                ..Motion::zeroed()
+            },
+            reflection_changes: Motion {
+                header: [u32::MAX, 0, 0, 0],
                 ..Motion::zeroed()
             },
             reflections: [[0.0; 4]; 2],
@@ -674,9 +699,9 @@ impl Probes {
                 self.trace_group = None;
             }
             if retinted {
-                self.field.changed(Change::Radiance(
-                    dynamic.albedo_region_since(self.albedo_revision),
-                ));
+                let region = dynamic.albedo_region_since(self.albedo_revision);
+                self.reflection_changes.invalidate(region);
+                self.field.changed(Change::Radiance(region));
                 self.albedo_revision = dynamic.albedo_revision();
             }
             self.revision = Some(dynamic.revision());
@@ -699,8 +724,19 @@ impl Probes {
 
     pub(super) fn geometry_changed(&mut self, bounds: Option<crate::engine::spatial::Aabb>) {
         self.motion.invalidate(bounds);
+        self.reflection_changes.invalidate(bounds);
         self.generations.reset_geometry();
         self.field.changed(Change::Geometry(bounds));
+    }
+
+    pub(super) fn light_changed(&mut self, light: &LiveLight) {
+        self.reflection_changes
+            .invalidate(light.reflection_bounds());
+        self.field.light_changed(light);
+    }
+
+    pub(in crate::engine::render::wgpu) fn clear_reflection_changes(&mut self) {
+        self.reflection_changes = Motion::zeroed();
     }
 
     pub(in crate::engine::render::wgpu) const fn moving_view(&self) -> bool {

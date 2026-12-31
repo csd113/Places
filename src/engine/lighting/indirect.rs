@@ -186,17 +186,18 @@ pub struct Profile {
     pub filter: FineFilter,
     updates: usize,
     burst: usize,
+    maintenance_period: u32,
 }
 
 impl Profile {
     pub fn new(quality: QualityLevel, coverage: Coverage) -> Self {
         // Keep local support dense even on Simple. Missing near sites cost
         // much more than they save when each pixel must search distant bands.
-        let (side, height, step, updates, burst, filter) = match quality {
-            QualityLevel::Low => (18, 6, 1.35, 18, 96, FineFilter::Tetrahedral),
-            QualityLevel::Medium => (18, 6, 1.35, 36, 144, FineFilter::Balanced),
-            QualityLevel::High => (18, 6, 1.35, 72, 224, FineFilter::Trilinear),
-            QualityLevel::Ultra => (22, 8, 1.05, 128, 352, FineFilter::Trilinear),
+        let (side, height, step, updates, burst, maintenance_period, filter) = match quality {
+            QualityLevel::Low => (18, 6, 1.35, 18, 96, 6, FineFilter::Tetrahedral),
+            QualityLevel::Medium => (18, 6, 1.35, 36, 144, 5, FineFilter::Balanced),
+            QualityLevel::High => (18, 6, 1.35, 72, 224, 4, FineFilter::Balanced),
+            QualityLevel::Ultra => (22, 8, 1.05, 128, 352, 2, FineFilter::Trilinear),
         };
         let minimum = UVec3::new(side, height, side);
         let bounds = coverage.bounds();
@@ -206,6 +207,7 @@ impl Profile {
             filter,
             updates,
             burst,
+            maintenance_period,
         };
         if !bounds.is_empty() {
             // Preserve the spacing and minimum extent in every axis. Spend
@@ -731,6 +733,7 @@ impl Field {
         self.switched = 0;
         self.active = 0;
         let mut foreground = 0_usize;
+        let mut maintenance = true;
         let mut moving = 0_usize;
         let mut overdue = 0_usize;
         let mut switched = 0_usize;
@@ -780,6 +783,7 @@ impl Field {
             if seen && (changed || refining) {
                 foreground = foreground.saturating_add(1);
             }
+            maintenance &= !changed && !refining;
             let wait = f32::from(u16::try_from(age).unwrap_or(u16::MAX));
             let interest = if seen {
                 1.0
@@ -826,6 +830,24 @@ impl Field {
                 motion_age,
             });
         }
+        // Leave entire passes idle between rotations of settled sites.
+        // Unseen changes and new coverage still wake the field immediately.
+        if self.burst == 0
+            && maintenance
+            && !self.frame.is_multiple_of(self.profile.maintenance_period)
+        {
+            return;
+        }
+        self.schedule_candidates(foreground, switched, moving, overdue);
+    }
+
+    fn schedule_candidates(
+        &mut self,
+        foreground: usize,
+        switched: usize,
+        moving: usize,
+        overdue: usize,
+    ) {
         let count = if self.burst != 0 || foreground > self.profile.updates {
             // Keep the visible part of a switched light together. Use
             // only slots already admitted in the fixed dispatch buffer.

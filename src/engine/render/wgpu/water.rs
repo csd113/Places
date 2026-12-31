@@ -1,5 +1,5 @@
-//! Bounded water presentation. Opaque colour is copied; depth is shared read-only;
-//! local impulses change normals only, leaving collision and mean height intact.
+//! Bounded water presentation. Local impulses change normals only,
+//! leaving collision and mean height intact.
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -156,14 +156,14 @@ impl Interactions {
         !self.surfaces.is_empty()
     }
 
-    /// Clip each installed triangle once. All visible water contributes to
-    /// refraction. Only a member of an eligible draw may request a capture.
+    /// Every visible sheet receives water lighting and ripples. Only a
+    /// member of an eligible draw may request a planar capture.
     pub(super) fn visible_water(
         &mut self,
         frame: &super::world::WorldFrame,
         routing: Option<&ReflectionRouting>,
         capture_size: DrawableSize,
-    ) -> (Option<Aabb>, Option<usize>) {
+    ) -> (bool, Option<usize>) {
         let mut nearest = NearestPlane::default();
         self.visible_bounds = None;
         self.pool = PoolFootprint::default();
@@ -189,7 +189,7 @@ impl Interactions {
                     .include(matrix, capture_size, bounds, clipped.as_ref());
             }
         }
-        (self.visible_bounds, nearest.index())
+        (self.visible_bounds.is_some(), nearest.index())
     }
 
     pub(super) fn capture_region(
@@ -337,7 +337,12 @@ impl Interactions {
 
     pub fn uniform(&self, matrix: Mat4, seconds: f32, water: bool, glass_scale: Vec2) -> Uniform {
         let mut result = Uniform {
-            inverse: matrix.inverse().to_cols_array_2d(),
+            inverse: if glass_scale == Vec2::ZERO {
+                Mat4::IDENTITY
+            } else {
+                matrix.inverse()
+            }
+            .to_cols_array_2d(),
             controls: [
                 glass_scale.x,
                 f32::from(u8::from(water)),

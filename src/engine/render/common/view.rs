@@ -259,9 +259,5 @@ pub use crate::engine::lighting::reflections::MAX_REFLECTION_PROBES;
 /// enough to keep off the Low profile's critical path entirely.
 pub const BLOOM_SCALE_DIVISOR: u32 = 4;
 
-/// Divisor from the scene target's size to the planar reflection target's.
-///
-/// A planar reflection is a real second view of the level, so it is drawn once
-/// per active plane per frame and at half resolution; the blur a rough surface
-/// reads hides the difference, and the profile can switch it off completely.
+/// Default linear divisor for ordinary mirrors and High pool reflections.
 pub const PLANAR_REFLECTION_SCALE_DIVISOR: u32 = 2;

@@ -1030,6 +1030,7 @@ impl WgpuDynamic {
         queue: &wgpu::Queue,
         scene: &DynamicScene,
         environment: &EnvironmentUniform,
+        mut reflected: impl FnMut(Aabb),
     ) {
         for (slot, object) in self.objects.iter_mut().enumerate() {
             let Some(live) = scene
@@ -1041,12 +1042,28 @@ impl WgpuDynamic {
                 // A staged replacement can leave an old draw in the table
                 // until the copy fence completes. Never apply a different
                 // object's pose to it, or draw a despawned object.
+                if object.visible && !object.occludes {
+                    reflected(object.world_bounds);
+                }
                 object.visible = false;
                 continue;
             };
+            // Shadow casters already report both extents through visibility.
+            // A decorative object can change a reflection without a shadow.
+            let changed = !object.occludes
+                && (object.visible != (live.visible() && !object.diagnostic_hidden)
+                    || (object.visible
+                        && object.environment.uploaded_uniform().model
+                            != live.transform().to_cols_array_2d()));
+            if changed && object.visible {
+                reflected(object.world_bounds);
+            }
             let Some(model_environment) = object.sync_pose(live, environment) else {
                 continue;
             };
+            if changed {
+                reflected(object.world_bounds);
+            }
             let _update_stats = object.environment.update(queue, &model_environment);
         }
         self.sync_instance_groups(queue);

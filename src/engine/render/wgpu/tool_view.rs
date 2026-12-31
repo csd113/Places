@@ -108,7 +108,7 @@ impl WgpuRenderer {
             let _magazine = view.scene.set_pose(magazine, down, rotation);
         }
         view.gpu
-            .sync_geometry(&self.queue, &view.scene, &self.level_environment());
+            .sync_geometry(&self.queue, &view.scene, &self.level_environment(), |_| {});
         view.visible = true;
         self.tool_view = Some(view);
         Ok(())

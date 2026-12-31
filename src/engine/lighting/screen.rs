@@ -12,16 +12,17 @@ pub struct Budget {
 impl Budget {
     pub const fn new(quality: QualityLevel, reflections: ReflectionQuality) -> Self {
         let ambient = match quality {
-            QualityLevel::Low => 4,
-            QualityLevel::Medium => 6,
-            QualityLevel::High => 10,
+            QualityLevel::Low => 3,
+            QualityLevel::Medium => 4,
+            QualityLevel::High => 6,
             QualityLevel::Ultra => 16,
         };
         let (steps, distance) = match reflections {
             ReflectionQuality::Off => (0, 0),
             ReflectionQuality::Simple => (5, 3),
             ReflectionQuality::Medium => (10, 6),
-            ReflectionQuality::Full => (18, 12),
+            ReflectionQuality::Full if matches!(quality, QualityLevel::Ultra) => (18, 12),
+            ReflectionQuality::Full => (12, 12),
         };
         Self {
             ambient,

@@ -1,6 +1,7 @@
 @group(4) @binding(10) var<storage, read> live_lights: Lights;
 @group(4) @binding(11) var<storage, read> cluster_bits: array<u32>;
 @group(4) @binding(12) var shadow_maps: texture_depth_2d_array;
+override local_atlas: bool = false;
 
 struct Direct {
     diffuse: vec3<f32>,
@@ -114,6 +115,15 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
 }
 
 fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, incident: vec3<f32>) -> f32 {
+    if local_atlas {
+        // Architecture has no body exclusion. With all six guarded faces
+        // present, keep the full penumbra but treat a completely covered
+        // centre as opaque instead of retracing the contact through the BVH.
+        let sample = local_shadow(light,position,geometric,live_lights.counts.z);
+        if sample.linear_z<SHADOW_NEAR {return 1.0;}
+        let filtered = shadow_filter(light,sample,f32(live_lights.counts.z));
+        return max(0.0,filtered.x-filtered.y);
+    }
     if light.flags.w == 2u { return 1.0; }
     let kind = light.flags.z & 255u;
     if kind == 5u { return flashlight_visibility(position, geometric, incident); }

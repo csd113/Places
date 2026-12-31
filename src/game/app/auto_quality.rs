@@ -212,14 +212,11 @@ impl Trial {
 fn reduce(mut p: Preset) -> Option<Preset> {
     let previous = p;
     p.lighting = match p.lighting {
-        QualityLevel::High | QualityLevel::Ultra => QualityLevel::Medium,
+        QualityLevel::Ultra => QualityLevel::High,
+        QualityLevel::High => QualityLevel::Medium,
         QualityLevel::Medium | QualityLevel::Low => QualityLevel::Low,
     };
-    p.reflections = match p.reflections {
-        ReflectionQuality::Full => ReflectionQuality::Medium,
-        ReflectionQuality::Medium => ReflectionQuality::Simple,
-        ReflectionQuality::Simple | ReflectionQuality::Off => p.reflections,
-    };
+    p.reflections = p.reflections.min(p.lighting.preset().reflections);
     if p == previous {
         p.scale = match p.scale {
             RenderScale::Native => RenderScale::Percent85,
@@ -238,10 +235,14 @@ fn increase(mut p: Preset, ceiling: QualityLevel) -> Option<Preset> {
             RenderScale::Percent85 | RenderScale::Native => RenderScale::Native,
         };
     } else {
-        p.lighting = match (p.lighting, ceiling) {
-            (QualityLevel::Low, QualityLevel::Medium | QualityLevel::High) => QualityLevel::Medium,
-            (QualityLevel::Medium, QualityLevel::High) => QualityLevel::High,
-            _ => return None,
+        if p.lighting >= ceiling {
+            return None;
+        }
+        p.lighting = match p.lighting {
+            QualityLevel::Low => QualityLevel::Medium,
+            QualityLevel::Medium => QualityLevel::High,
+            QualityLevel::High => QualityLevel::Ultra,
+            QualityLevel::Ultra => return None,
         };
         if p.reflections != ReflectionQuality::Off {
             p.reflections = p.reflections.max(p.lighting.preset().reflections);
@@ -278,8 +279,14 @@ impl FrameLoop<'_> {
         let (base, mut selection) = if validated {
             (self.settings.quality_level(), saved)
         } else {
-            (ceiling, max)
+            // A fresh trial must demonstrate sustained GPU headroom before
+            // requesting the denser grid and wave-normal diffuse lighting.
+            let initial = ceiling.min(QualityLevel::High);
+            (initial, initial.preset())
         };
+        if saved.reflections == ReflectionQuality::Off {
+            selection.reflections = ReflectionQuality::Off;
+        }
         selection.textures = saved.textures.min(texture_limit);
         logging::info(format_args!(
             "[auto-quality] start base={base:?} revalidated={validated} {selection:?}"

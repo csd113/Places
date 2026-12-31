@@ -153,6 +153,11 @@ pub(super) const HEADER: u64 = 3 * 16;
 const SUPPORT_BYTES: u64 = 131_072 * 8;
 const CELL_CAPACITY: u32 = 65_536;
 
+pub(super) struct DiffuseHistory {
+    pub buffer: wgpu::Buffer,
+    mirror: Option<DrawableSize>,
+}
+
 // The cell change masks are shared by the three independent pixel
 // ranges in receiver_lookup.wgsl. The main eye has two words of 8 bytes
 // per pixel. Water adds three and an opaque mirror adds four at the end.
@@ -163,7 +168,7 @@ pub(super) fn diffuse_history(
     spare: u64,
     water: bool,
     mirror: Option<&Receivers>,
-) -> Option<wgpu::Buffer> {
+) -> Option<DiffuseHistory> {
     if paths.jobs.size() <= work_bytes(paths.size) || !metal_tuning(device) {
         return None;
     }
@@ -176,25 +181,26 @@ pub(super) fn diffuse_history(
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     let available = spare.min(limit);
-    let with_water = bytes.saturating_add(pixels.saturating_mul(24));
-    let main = if water && with_water <= available {
-        with_water
+    let main = if water {
+        bytes.saturating_add(pixels.saturating_mul(24))
     } else {
         bytes
     };
-    let size = mirror.map_or(main, |p| {
-        let total = paired_bytes(paths, p);
-        if total <= available { total } else { main }
+    // The shader indexes mirrors from the end of the binding. Keep the
+    // allocation decision, since its size alone cannot identify the ranges.
+    let paired = mirror.and_then(|view| {
+        let area = u64::from(view.size.width).saturating_mul(u64::from(view.size.height));
+        let total = main.saturating_add(area.saturating_mul(32));
+        (total <= available).then_some((total, view.size))
     });
-    (size <= available).then(|| history(device, size))
-}
-
-fn paired_bytes(eye: &Receivers, mirror: &Receivers) -> u64 {
-    let area =
-        |view: &Receivers| u64::from(view.size.width).saturating_mul(u64::from(view.size.height));
-    (u64::from(CELL_CAPACITY) * 8)
-        .saturating_add(area(eye).saturating_mul(40))
-        .saturating_add(area(mirror).saturating_mul(32))
+    let size = paired.map_or(
+        if main <= available { main } else { bytes },
+        |(total, _)| total,
+    );
+    (size <= available).then(|| DiffuseHistory {
+        buffer: history(device, size),
+        mirror: paired.map(|(_, extent)| extent),
+    })
 }
 
 fn history(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
@@ -539,15 +545,15 @@ impl Receivers {
         &self,
         device: &wgpu::Device,
         programs: &Programs,
-        scene: &StaticVisibility,
-        layer: Layer<'_>,
+        view: &Inputs<'_>,
         index: &Self,
         diffuse: &wgpu::Buffer,
     ) -> Groups {
+        let scene = view.scene;
         let field = &scene.live.volume;
-        let blend = matches!(layer, Layer::Blend);
-        let paired =
-            matches!(layer, Layer::Mirror(Some(_))) && diffuse.size() >= paired_bytes(index, self);
+        let blend = matches!(view.layer, Layer::Blend);
+        let paired = matches!(view.layer, Layer::Mirror(Some(_)))
+            && view.history.diffuse.as_ref().and_then(|h| h.mirror) == Some(self.size);
         let refresh = index
             .motion
             .as_ref()
@@ -671,14 +677,17 @@ impl Receivers {
         self.classify(device, encoder, &lighting.classify, inputs);
         let programs = &lighting.receivers;
         let &Inputs {
-            scene,
+            scene: _,
             history,
             layer,
             moving,
         } = inputs;
         // Captures may run the refresh on behalf of the main eye. Only
         // the main opaque queue has endpoint history for individual pixels.
-        let diffuse = history.diffuse().unwrap_or(&programs.empty_history);
+        let diffuse = history
+            .diffuse
+            .as_ref()
+            .map_or(&programs.empty_history, |h| &h.buffer);
         let index = match layer {
             Layer::Mirror(Some(main)) | Layer::Capture(Some(main)) => main,
             Layer::Opaque | Layer::Blend | Layer::Mirror(None) | Layer::Capture(None) => self,
@@ -698,7 +707,7 @@ impl Receivers {
             *cache = None;
         }
         let groups =
-            cache.get_or_insert_with(|| self.bind(device, programs, scene, layer, index, diffuse));
+            cache.get_or_insert_with(|| self.bind(device, programs, inputs, index, diffuse));
         let (first, second) = layer.labels();
         // Commit deferred claims and renew the static, rigid and posed
         // candidates once, before the first reader in this submission chain.

@@ -53,6 +53,7 @@ use super::world::{
 use crate::engine::lighting::flashlight::{
     Flashlight, PosedBlocker, PosedVisibilityCache, camera_attached_light,
 };
+use crate::engine::lighting::reflections::refresh::PoolCapture;
 use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::LoadedLevel;
 use crate::engine::logging;
@@ -1635,7 +1636,6 @@ impl WgpuRenderer {
     pub(crate) fn auto_quality_limits(&self, aa: AntiAliasing) -> (QualityLevel, TextureQuality) {
         const MIB: u64 = 1024 * 1024;
         let size = self.drawable_size;
-        let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         let targets = self.post.as_ref().map_or_else(
             || {
                 super::postprocess::planned_bytes(
@@ -1653,13 +1653,16 @@ impl WgpuRenderer {
         let world = self
             .resident_world_charge()
             .saturating_sub(self.receiver_history.bytes());
-        let constrained = available < 768 * MIB || world > available.saturating_sub(available / 8);
+        // Native attachments already account for pixel count, AA, and
+        // receiver storage. Reserve the installed world before grading the
+        // remaining budget for a lighting transition.
+        let headroom = available.saturating_sub(world);
+        let constrained = available < 768 * MIB || headroom < available / 8;
         let hardware = matches!(
             self.adapter_info.device_type,
             wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
         );
         let full = hardware
-            && self.gpu_budget.working_set.is_some()
             && self.anisotropy_supported()
             && self
                 .device
@@ -1668,9 +1671,11 @@ impl WgpuRenderer {
             && limits.max_bind_groups >= 6
             && limits.max_texture_array_layers >= 512
             && limits.max_storage_buffer_binding_size >= 256 * MIB;
-        let level = if constrained || size.is_empty() || pixels > 4_194_304 || !hardware {
+        let level = if constrained || size.is_empty() || !hardware {
             QualityLevel::Low
-        } else if full && pixels <= 2_560_000 && available >= 2048 * MIB {
+        } else if full && headroom >= 3072 * MIB {
+            QualityLevel::Ultra
+        } else if full && headroom >= 2048 * MIB {
             QualityLevel::High
         } else {
             QualityLevel::Medium
@@ -1737,13 +1742,14 @@ impl WgpuRenderer {
         let current_mirror = self
             .live_planar_bytes()
             .saturating_add(self.retiring_planar_bytes);
-        let mirror_delta = if self.reflections.planar_wanted() {
-            super::reflections::planar_bytes(planar_size_for(size))
-                .saturating_sub(PLANAR_RESERVE)
-                .saturating_sub(current_mirror.saturating_sub(PLANAR_RESERVE))
-        } else {
-            0
-        };
+        let mirror_delta = self
+            .reflections
+            .planar_quality(self.lighting_quality)
+            .map_or(0, |tier| {
+                super::reflections::planar_bytes(planar_size_for(size, tier))
+                    .saturating_sub(PLANAR_RESERVE)
+                    .saturating_sub(current_mirror.saturating_sub(PLANAR_RESERVE))
+            });
         let total = self
             .resident_world_charge()
             .saturating_sub(evictable)
@@ -1922,7 +1928,11 @@ impl WgpuRenderer {
         let upload_started = cpu_trace_start(self.animation_seconds);
         let environment = self.level_environment();
         if let Some(dynamic) = self.world_dynamic.as_mut() {
-            dynamic.sync_geometry(&self.queue, &self.dynamic, &environment);
+            dynamic.sync_geometry(&self.queue, &self.dynamic, &environment, |bounds| {
+                if let Some(live) = &mut self.live {
+                    live.probes.reflection_changes.invalidate(Some(bounds));
+                }
+            });
         }
         cpu_trace_finish("dynamic_upload", upload_started);
         update
@@ -2876,6 +2886,13 @@ impl WgpuRenderer {
         if let Some(dynamic) = self.world_dynamic.as_mut() {
             let _updated = dynamic.set_object_emission_scale(&self.queue, id, scale);
         }
+        if let Some(live) = &mut self.live
+            && let Some(object) = self.dynamic.get(id).filter(|object| object.visible())
+        {
+            live.probes
+                .reflection_changes
+                .invalidate(Some(object.world_bounds()));
+        }
         true
     }
 
@@ -3275,6 +3292,9 @@ impl WgpuRenderer {
             }
             binding.enabled = enabled;
             changed = true;
+            if let Some(live) = &mut self.live {
+                live.apply_toggle(controller, enabled);
+            }
             if let Some(slot) = binding.material_slot
                 && let Some(materials) = self.world_materials.as_mut()
             {
@@ -3287,12 +3307,11 @@ impl WgpuRenderer {
             }
         }
         if changed {
-            if let Some(live) = &mut self.live {
-                live.apply_toggles(toggles.iter().filter_map(|&(owner, _)| {
-                    Some((owner, self.switchable_lights.get(&owner)?.enabled))
-                }));
+            if self.live.is_some() {
+                self.reflection_targets.set_pool_capture(None);
+            } else {
+                self.reflection_targets.invalidate();
             }
-            self.reflection_targets.invalidate();
         }
     }
 
@@ -3307,6 +3326,19 @@ impl WgpuRenderer {
             return 0;
         }
         let before = self.dynamic.float_count();
+        if before != 0
+            && let Some(live) = &mut self.live
+        {
+            for object in
+                self.dynamic.objects().iter().filter(|object| {
+                    !object.occludes && object.visible() && object.float().is_some()
+                })
+            {
+                live.probes
+                    .reflection_changes
+                    .invalidate(Some(object.world_bounds()));
+            }
+        }
         self.dynamic.clear_floats();
         let spawned =
             self.dynamic
@@ -3676,7 +3708,7 @@ impl WgpuRenderer {
                 .dynamic
                 .objects()
                 .iter()
-                .filter(|object| object.visible() && object.occludes)
+                .filter(|object| object.visible())
                 .filter(|object| !partial || admitted.contains(&Arc::as_ptr(object.mesh()).addr()))
             {
                 if self
@@ -3684,6 +3716,12 @@ impl WgpuRenderer {
                     .as_ref()
                     .is_none_or(|gpu| !gpu.has_visible_draw(object.id()))
                 {
+                    if !object.occludes {
+                        live.probes
+                            .reflection_changes
+                            .invalidate(Some(object.world_bounds()));
+                        continue;
+                    }
                     live.caster_published(object.world_bounds());
                     if let Some(shadow) = &mut self.flashlight_shadow {
                         shadow.invalidate(&object.world_bounds());
@@ -6022,8 +6060,8 @@ impl WgpuRenderer {
     /// a draw's bind group holds; no pixel data is re-uploaded, no bind group
     /// is rebuilt, and the environment binding does not follow it. An empty or
     /// unknown value keeps the default (High). A real change logs the active
-    /// preset once and is otherwise zero-work — the recorded value is applied
-    /// at bind time.
+    /// preset once and invalidates depth and captures that used the old
+    /// sampler. The new value is applied at bind time.
     pub fn request_texture_filtering(&mut self, mode: &str) {
         self.graphics_requested.filtering = TextureFiltering::parse(mode);
     }
@@ -6049,6 +6087,7 @@ impl WgpuRenderer {
         if let Some(live) = &mut self.live {
             live.invalidate_depth();
         }
+        self.reflection_targets.invalidate();
         self.filtering = filtering;
         logging::info(format!(
             "[wgpu] texture filtering: {} active (trilinear, {}x requested, {}x effective)",
@@ -6071,6 +6110,7 @@ impl WgpuRenderer {
             return;
         }
         self.real_character_self_shadows = enabled;
+        self.reflection_targets.invalidate();
         self.characters.set_real_self_shadows(enabled);
         self.sync_pose_visibility();
         self.world_characters = None;
@@ -6353,22 +6393,30 @@ impl WgpuRenderer {
         if let Some(props) = self.world_props.as_mut() {
             props.update_animations(&self.queue, emission_seconds);
         }
-        // Use the same clipped water triangles for reflection and refraction.
-        // A merged plane's bounds alone can include gaps between separate pools.
-        let pools = (self.reflections.planar_wanted()
-            && self.reflections.planar_pool_enabled()
-            && Self::water_optics_enabled())
-        .then_some(&self.reflections.routing);
+        // A merged plane's bounds can include gaps between separate pools.
+        let planar_quality = self.reflections.planar_quality(self.lighting_quality);
+        let pool_quality = self.reflections.pool_quality(self.lighting_quality);
+        if planar_quality.is_none()
+            && self.reflection_targets.planar().is_some()
+            && self.prepared_install.is_none()
+        {
+            self.retire_planar();
+        }
+        let pools = pool_quality.and(Some(&self.reflections.routing));
         // A staged installation can keep the previous target through a
         // resize. Project both the scissor and the depth mask in its pixels.
         let capture_size = self
-            .reflection_targets
-            .planar()
-            .map_or_else(|| planar_size_for(self.drawable_size), |target| target.size);
-        let (water_bounds, visible_pool) =
+            .prepared_install
+            .as_ref()
+            .and_then(|_| self.reflection_targets.planar())
+            .map_or_else(
+                || planar_size_for(self.drawable_size, planar_quality.unwrap_or_default()),
+                |target| target.size,
+            );
+        let (visible_water, visible_pool) =
             self.water_interactions
                 .visible_water(&frame, pools, capture_size);
-        let mut plane_index = if self.reflections.planar_wanted() {
+        let mut plane_index = if planar_quality.is_some() {
             nearest_visible_reflection_plane(
                 &self.reflections.routing,
                 frame.eye.into(),
@@ -6379,43 +6427,10 @@ impl WgpuRenderer {
         } else {
             None
         };
-        if plane_index.is_some() && !self.prepare_planar_target() {
+        if plane_index.is_some() && !self.prepare_planar_target(capture_size) {
             plane_index = None;
         }
         self.active_plane = plane_index;
-        // Select the probe nearest the camera every frame.
-        self.active_probe = if self.reflections_enabled {
-            crate::engine::render::common::reflections::nearest_probe(
-                &self.reflections.routing.probe_points,
-                frame.eye.into(),
-            )
-            .unwrap_or(0)
-        } else {
-            0
-        };
-        let face = if self.reflections_enabled
-            && self
-                .world_materials
-                .as_ref()
-                .is_some_and(WorldMaterials::uses_cubes)
-        {
-            self.reflection_targets.next_face(self.active_probe)
-        } else {
-            None
-        };
-        // Pending receiver work survives skipped views. A later visible frame
-        // consumes the latest uploaded pose before its first draw. Any active
-        // planar capture conservatively requests all receivers; a flashlight
-        // depth pass needs geometry, not these receiving-light queries.
-        if plane_index.is_some()
-            || face.is_some()
-            || self
-                .world_characters
-                .as_ref()
-                .is_some_and(|characters| characters.posed_visibility_needed(&frame, self.culling))
-        {
-            self.flush_posed_ambient(true);
-        }
         self.prepare_flashlight_shadow();
         if let Some(live) = self.live.as_mut()
             && let Err(error) = live
@@ -6501,8 +6516,41 @@ impl WgpuRenderer {
             }
             let _submission = self.queue.submit([encoder.finish()]);
         }
+        let pool_view = plane_index
+            .filter(|&i| Some(i) == visible_pool && workspace.is_none() && !inspection)
+            .zip(pool_quality)
+            .map(|(plane, quality)| PoolCapture {
+                plane,
+                quality,
+                frame: self.gpu_timer.frame_id(),
+                lamps: self
+                    .live
+                    .as_ref()
+                    .map_or(0, |live| live.probes.receiver_epoch()),
+                projection: frame.view_projection,
+                eye: frame.eye,
+            });
+        let retained = pool_view
+            .filter(|_| !shadow_work && !beam_work)
+            .and_then(|next| self.reusable_pool(&frame, next));
+        let refresh = plane_index.filter(|_| retained.is_none());
+        let face = self.prepare_cube_face(
+            &frame,
+            refresh.is_some() || probe_work || shadow_work || beam_work,
+        );
+        // Pending receiver work survives skipped views. Only an actual
+        // capture or visible actor needs the latest pose before drawing.
+        if refresh.is_some()
+            || face.is_some()
+            || self
+                .world_characters
+                .as_ref()
+                .is_some_and(|characters| characters.posed_visibility_needed(&frame, self.culling))
+        {
+            self.flush_posed_ambient(true);
+        }
         let lights = BeamUniform::new(self.flashlight, self.flashlight_shadow.as_ref());
-        if plane_index.is_some() || face.is_some() {
+        if refresh.is_some() || face.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
                 pipeline.update_light_uniform(&self.queue, &lights);
             }
@@ -6516,22 +6564,29 @@ impl WgpuRenderer {
             self.mark_fatal("Could not render local reflection view".into());
             return;
         }
-        let pool = plane_index
-            .filter(|_| workspace.is_none() && !inspection)
-            .and_then(|index| self.prepare_pool_mask(&frame, index));
+        let pool = pool_view
+            .filter(|_| refresh.is_some())
+            .and_then(|view| self.prepare_pool_mask(&frame, view.plane));
         if self.fatal.is_some() {
             return;
         }
-        let captured = plane_index.is_some_and(|index| {
+        let captured = refresh.filter(|&index| {
             self.encode_reflection(&frame, ReflectionView::Plane(index), pool.as_ref())
         });
+        // Keep sampling in the camera space which actually wrote the image.
+        // Reuse never advances its age. Mirrors, a failed capture or leaving
+        // the water behind invalidate any previous pool image.
+        let sampled = retained.map(|view| view.plane).or(captured);
+        let projection = retained.map_or(frame.view_projection, |view| view.projection);
+        self.reflection_targets
+            .set_pool_capture(retained.or_else(|| captured.and(pool_view)));
         // The main pass samples the frame's real reflection sources (the
         // capture suppressed them for its own submission).
         let probes_resident = !self.reflection_targets.probes().is_empty();
         if let Some(materials) = self.world_materials.as_mut() {
             materials.update_reflection_modes(
                 &self.queue,
-                captured.then_some(plane_index).flatten(),
+                sampled,
                 probes_resident,
                 self.reflections_enabled,
             );
@@ -6545,10 +6600,10 @@ impl WgpuRenderer {
         }
         let environment_template = self.level_environment();
         if let Some(environment) = self.environment.as_mut() {
-            let uniform = captured.then_some(plane_index).flatten().and_then(|index| {
+            let uniform = sampled.and_then(|index| {
                 self.reflections.routing.planes.get(index).map(|plane| {
                     (
-                        planar_view_projection(frame.view_projection, plane),
+                        planar_view_projection(projection, plane),
                         [
                             plane.normal[0],
                             plane.normal[1],
@@ -6633,7 +6688,7 @@ impl WgpuRenderer {
                 &self.dynamic,
             );
         }
-        self.prepare_refraction_frame(&frame, offscreen, water_bounds);
+        self.prepare_refraction_frame(&frame, offscreen, visible_water);
         self.last_frame = Some(frame);
         // A frame whose present was skipped (`PLACES_BENCH_NOSWAP`) must not
         // hold the swapchain: discard it before acquiring the next one.
@@ -6703,6 +6758,11 @@ impl WgpuRenderer {
             pipeline.upload_camera(&self.queue, camera);
             if let Some(world) = self.scene_pipeline.as_mut() {
                 let paths = self.post.as_ref().and_then(PostProcess::paths);
+                world.local_atlas = !inspection
+                    && self
+                        .live
+                        .as_ref()
+                        .is_some_and(super::lighting::Lighting::local_atlas_ready);
                 world.bind_receivers(&self.device, paths, self.receiver_history.eye());
             }
         }
@@ -6739,11 +6799,12 @@ impl WgpuRenderer {
     }
 
     fn reset_refraction(&mut self) {
+        let was_active = self.water_active || self.glass_active;
         self.refraction_snapshot = None;
+        self.refraction_region = None;
         self.water_active = false;
         self.glass_active = false;
         self.glass_surfaces.clear();
-        let was_active = self.refraction_region.take().is_some();
         if let Some(pipeline) = self.scene_pipeline.as_mut() {
             pipeline.bind_refraction(&self.device, None);
             if was_active {
@@ -6757,6 +6818,8 @@ impl WgpuRenderer {
         serde_json::json!({
             "glass_active": self.glass_active,
             "glass_triangles": self.glass_surfaces.len(),
+            "snapshot_texel_bytes": self.refraction_snapshot.as_ref().map_or(0, super::refraction::Snapshot::bytes),
+            "snapshot_shares_emissive": self.refraction_snapshot.is_some(),
             "scene_copies": u8::from(self.refraction_region.is_some()),
             "scene_copy": self.refraction_region.map(|([x, y], size)| [x, y, size.width, size.height]),
         })
@@ -6766,18 +6829,7 @@ impl WgpuRenderer {
     fn water_diagnostics(&self) -> serde_json::Value {
         serde_json::json!({
             "active": self.water_active,
-            "snapshot_texel_bytes": self.refraction_snapshot.as_ref().map_or(0, super::refraction::Snapshot::bytes),
-            "snapshot_extra_texel_bytes": 0,
-            "snapshot_shares_emissive": self.refraction_snapshot.is_some(),
             "interactions": self.water_interactions.diagnostics(),
-        })
-    }
-
-    fn water_optics_enabled() -> bool {
-        static WATER_OPTICS: OnceLock<bool> = OnceLock::new();
-        *WATER_OPTICS.get_or_init(|| {
-            !(std::env::var("PLACES_BENCH").as_deref() == Ok("1")
-                && std::env::var("PLACES_BENCH_WATER_OPTICS").as_deref() == Ok("off"))
         })
     }
 
@@ -6785,22 +6837,20 @@ impl WgpuRenderer {
         &mut self,
         frame: &super::world::WorldFrame,
         offscreen: bool,
-        visible_water: Option<crate::engine::spatial::Aabb>,
+        visible_water: bool,
     ) {
         use super::refraction;
-        let water_allowed = Self::water_optics_enabled();
-        let water_bounds = visible_water.filter(|_| water_allowed);
+        let water_active = offscreen && visible_water;
         let glass_bounds = refraction::visible_glass(&self.glass_surfaces, frame);
-        let visible = water_bounds.is_some() || glass_bounds.is_some();
         let targets = self
             .post
             .as_ref()
             .and_then(|post| offscreen.then_some((post.scene_size()?, post.scene_depth_view()?)));
-        // Retain the allocation through camera turns. Drop water-only storage
-        // when the setting is disabled, and defer first allocation until use.
-        let size = if visible {
+        // Only refractive glass needs the opaque image. Keep its binding
+        // through camera turns, but copy only while a pane is visible.
+        let size = if glass_bounds.is_some() {
             targets.map(|(dimensions, _)| dimensions)
-        } else if water_allowed || !self.glass_surfaces.is_empty() {
+        } else if !self.glass_surfaces.is_empty() {
             self.refraction_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.size)
@@ -6822,32 +6872,30 @@ impl WgpuRenderer {
         if let (Some(snapshot), Some((_, depth))) = (self.refraction_snapshot.as_mut(), targets) {
             snapshot.set_depth(depth);
         }
-        let scene_size = targets.and(size);
-        let glass = glass_bounds.zip(scene_size).map(|(bounds, dimensions)| {
-            (
-                bounds,
-                refraction::glass_scene_scale(dimensions, self.drawable_size),
-            )
-        });
-        let region = scene_size.and_then(|dimensions| {
-            refraction::scene_copy_region(frame.view_projection, dimensions, water_bounds, glass)
-        });
-        let water_active = region.is_some() && water_bounds.is_some();
-        let glass_active = region.is_some() && glass.is_some();
+        let (region, glass_scale) = if let (Some(bounds), Some(snapshot)) =
+            (glass_bounds, self.refraction_snapshot.as_ref())
+        {
+            let scale = refraction::glass_scene_scale(snapshot.size, self.drawable_size);
+            let region =
+                refraction::scene_copy_region(frame.view_projection, snapshot.size, bounds, scale);
+            (Some(region), scale)
+        } else {
+            (None, glam::Vec2::ZERO)
+        };
         if let Some(pipeline) = self.scene_pipeline.as_mut() {
             pipeline.bind_refraction(&self.device, self.refraction_snapshot.as_ref());
-            if region.is_some() || self.refraction_region.is_some() {
+            if water_active || self.water_active || region.is_some() || self.glass_active {
                 let uniform = self.water_interactions.uniform(
                     frame.view_projection,
                     self.animation_seconds,
                     water_active,
-                    glass.map_or(glam::Vec2::ZERO, |(_, scale)| scale),
+                    glass_scale,
                 );
                 pipeline.upload_refraction(&self.queue, &uniform);
             }
         }
         self.water_active = water_active;
-        self.glass_active = glass_active;
+        self.glass_active = region.is_some();
         self.refraction_region = region;
     }
 
@@ -6895,7 +6943,7 @@ impl WgpuRenderer {
             post.paths(),
             mirror.and_then(|target| target.paths.as_ref()),
             spare,
-            self.water_interactions.has_surfaces(),
+            self.lighting_quality == QualityLevel::Ultra && self.water_interactions.has_surfaces(),
         );
         if self.receiver_history.bytes() != previous {
             self.refresh_runtime_image_admission();
@@ -7001,8 +7049,70 @@ impl WgpuRenderer {
         }
     }
 
-    fn prepare_planar_target(&mut self) -> bool {
-        let size = planar_size_for(self.drawable_size);
+    fn prepare_cube_face(
+        &mut self,
+        frame: &super::world::WorldFrame,
+        busy: bool,
+    ) -> Option<crate::engine::lighting::reflections::refresh::Face> {
+        if let Some(live) = &mut self.live {
+            self.reflection_targets
+                .mark_changes(&live.probes.reflection_changes);
+            live.probes.clear_reflection_changes();
+        }
+        let nearest = if self.reflections_enabled {
+            self.world_materials
+                .as_ref()
+                .zip(self.world.as_ref())
+                .and_then(|(materials, world)| {
+                    materials.visible_cube_receiver(world.draws(), frame)
+                })
+                .and_then(|point| {
+                    crate::engine::render::common::reflections::nearest_probe(
+                        &self.reflections.routing.probe_points,
+                        point,
+                    )
+                })
+        } else {
+            None
+        };
+        self.active_probe = nearest.unwrap_or(0);
+        let animated = self.water_interactions.has_surfaces()
+            || self
+                .world_materials
+                .as_ref()
+                .is_some_and(WorldMaterials::has_animations)
+            || self
+                .world_props
+                .as_ref()
+                .is_some_and(WgpuProps::has_animations);
+        self.reflection_targets
+            .next_face(self.lighting_quality, nearest, animated, busy)
+    }
+
+    fn reusable_pool(
+        &self,
+        frame: &super::world::WorldFrame,
+        next: PoolCapture,
+    ) -> Option<PoolCapture> {
+        let last = self.reflection_targets.planar()?.pool?;
+        let plane = self.reflections.routing.planes.get(next.plane)?;
+        if !last.reusable_for(next)
+            || plane.distance(next.eye.to_array()) < 0.1
+            || plane.distance(last.eye.to_array()) < 0.1
+        {
+            return None;
+        }
+        let live = self.live.as_ref()?;
+        let mirror = CaptureFrame::planar(frame, plane);
+        let visible = |bounds: &crate::engine::spatial::Aabb| {
+            frame.frustum.intersects_aabb(bounds) || mirror.frustum.intersects_aabb(bounds)
+        };
+        let changed = live.probes.motion().affects(visible)
+            || live.probes.reflection_changes.affects(visible);
+        (!changed).then_some(last)
+    }
+
+    fn prepare_planar_target(&mut self, size: DrawableSize) -> bool {
         if let Some(target) = self.reflection_targets.planar() {
             if target.size == size || self.prepared_install.is_some() {
                 return true;
@@ -8558,13 +8668,17 @@ impl WgpuRenderer {
         resume: bool,
     ) -> Option<wgpu::RenderPass<'a>> {
         let (color, depth, label, clear) = match view {
-            ReflectionView::Plane(_) => {
+            ReflectionView::Plane(index) => {
                 let planar = self.reflection_targets.planar()?;
                 (
                     planar.view(),
                     planar.depth_view(),
                     if resume { "plane-blend" } else { "planar" },
-                    CLEAR_COLOR,
+                    if self.reflections.routing.planes.get(index)?.pool {
+                        wgpu::Color::TRANSPARENT
+                    } else {
+                        CLEAR_COLOR
+                    },
                 )
             }
             ReflectionView::Cube(face) => {

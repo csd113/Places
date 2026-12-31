@@ -46,7 +46,7 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
             jobs.pixels[index].y = history | (remember<<8u) | (visible & remember);
         }
     }
-    if (sample.w & FORWARD_PATHS)!=0u {
+    if water_visibility_only(sample.w) {
         publish_visibility(at,sample.xyz,n,visible);
         return;
     }

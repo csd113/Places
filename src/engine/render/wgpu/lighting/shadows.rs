@@ -17,13 +17,20 @@ use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
 
 #[derive(Clone, Copy, PartialEq)]
+enum PoseUse {
+    World,
+    Handheld,
+    ReflectionOnly,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Pose {
     actor: u64,
     revision: u64,
     transform: Mat4,
     opacity: u32,
     albedo: u64,
-    world: bool,
+    usage: PoseUse,
     bounds: Aabb,
 }
 
@@ -41,6 +48,7 @@ impl Casters {
         dynamic: &DynamicVisibility,
         actors: &CharacterScene,
         uploaded: Option<&WgpuCharacters>,
+        reflected: &mut super::probes::Motion,
     ) -> (Option<&[Aabb]>, &[Aabb]) {
         self.changes.clear();
         self.handheld_only.clear();
@@ -56,27 +64,35 @@ impl Casters {
         let poses = uploaded
             .into_iter()
             .flat_map(|gpu| gpu.posed_characters(actors))
-            .filter(|(character, _)| character.casts_flashlight_shadow())
+            .filter(|(character, _)| character.is_visible() || character.casts_flashlight_shadow())
             .map(|(character, bounds)| Pose {
                 actor: character.blood_identity(),
                 revision: character.animator().revision(),
                 transform: character.transform(),
                 opacity: character.opacity().to_bits(),
                 albedo: character.albedo_revision(),
-                world: character.casts_world_shadow(),
+                usage: if character.casts_world_shadow() {
+                    PoseUse::World
+                } else if character.casts_flashlight_shadow() {
+                    PoseUse::Handheld
+                } else {
+                    PoseUse::ReflectionOnly
+                },
                 bounds,
             });
-        self.record_poses(poses);
+        self.record_poses(poses, reflected);
         (complete.then_some(&self.changes), &self.handheld_only)
     }
 
-    fn record_poses(&mut self, poses: impl Iterator<Item = Pose>) {
-        let mut invalidate = |pose: Pose| {
-            if pose.world {
-                self.changes.push(pose.bounds);
-            } else {
-                self.handheld_only.push(pose.bounds);
-            }
+    fn record_poses(
+        &mut self,
+        poses: impl Iterator<Item = Pose>,
+        reflected: &mut super::probes::Motion,
+    ) {
+        let mut invalidate = |pose: Pose| match pose.usage {
+            PoseUse::World => self.changes.push(pose.bounds),
+            PoseUse::Handheld => self.handheld_only.push(pose.bounds),
+            PoseUse::ReflectionOnly => reflected.invalidate(Some(pose.bounds)),
         };
         let mut count = 0_usize;
         for (index, pose) in poses.enumerate() {
@@ -92,7 +108,7 @@ impl Casters {
             if let Some((slot, previous)) = found {
                 if *previous != pose {
                     invalidate(*previous);
-                    if previous.bounds != pose.bounds || previous.world != pose.world {
+                    if previous.bounds != pose.bounds || previous.usage != pose.usage {
                         invalidate(pose);
                     }
                     *previous = pose;

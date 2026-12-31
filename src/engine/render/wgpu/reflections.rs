@@ -8,7 +8,7 @@
 //!   the active anchors. Only complete views become visible, after filtering.
 //!   Face order is +X/-X/+Y/-Y/+Z/-Z.
 //! * **Planar mirrors.** A real second view of the level, mirrored through a
-//!   plane derived from the geometry itself: half the render size, its own
+//!   plane derived from the geometry itself, with a tiered resolution, its own
 //!   depth, rendered with the mirrored view-projection and a reversed front
 //!   face (the reference's `glFrontFace(GL_CW)`, which compensates for the
 //!   mirror flipping every triangle's winding). Allowed on Medium and Full.
@@ -25,8 +25,8 @@ mod filter;
 use super::lighting::receivers;
 use crate::engine::lighting::reflection_probe::mip_levels_for;
 use crate::engine::lighting::reflection_probe::{CUBE_FACE_DIRECTIONS, CUBE_FACE_UPS};
-use crate::engine::lighting::reflections::refresh::Face;
-use crate::engine::quality::ReflectionQuality;
+use crate::engine::lighting::reflections::refresh::{Face, PoolCapture};
+use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::render::common::reflections::{
     ReflectionPlane, mirror_matrix, planar_target_size,
 };
@@ -269,8 +269,9 @@ impl ProbeCube {
     }
 }
 
-/// The planar mirror target: half the render size, its own depth.
+/// The image and projection must be retired or replaced together.
 pub struct PlanarTarget {
+    pub(super) pool: Option<PoolCapture>,
     pub(super) paths: Option<receivers::Receivers>,
     /// Kept for ownership; the view references it.
     _texture: wgpu::Texture,
@@ -321,6 +322,7 @@ impl PlanarTarget {
         });
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
+            pool: None,
             _texture: texture,
             view,
             _depth_texture: depth_texture,
@@ -435,16 +437,56 @@ impl ReflectionTargets {
     }
 
     pub(super) fn invalidate(&mut self) {
+        self.set_pool_capture(None);
         if let Some(filter) = &mut self.filter {
             filter.schedule.invalidate();
         }
     }
 
-    pub(super) fn next_face(&mut self, nearest: usize) -> Option<Face> {
+    pub(super) const fn set_pool_capture(&mut self, capture: Option<PoolCapture>) {
+        if let Some(planar) = &mut self.planar {
+            planar.pool = capture;
+        }
+    }
+
+    /// Keep the invalidations even when no receiver is on screen. Both
+    /// anchors can contribute to a pixel and use distinct face frusta.
+    pub(super) fn mark_changes(&mut self, changes: &super::lighting::probes::Motion) {
+        if changes.is_empty() {
+            return;
+        }
+        let Some(filter) = self.filter.as_mut() else {
+            return;
+        };
+        for (index, probe) in self.probes.iter().enumerate() {
+            let mut mask = 0_u8;
+            for side in 0..6 {
+                let matrix = probe_face_view_projection(probe.position, side);
+                let frustum = Frustum::from_view_projection(&matrix, DepthRange::ZeroToOne);
+                if changes.affects(|bounds| frustum.intersects_aabb(bounds)) {
+                    mask |= 1 << side;
+                }
+            }
+            filter.schedule.dirty_faces(index, mask);
+        }
+    }
+
+    pub(super) fn next_face(
+        &mut self,
+        lighting: QualityLevel,
+        nearest: Option<usize>,
+        animated: bool,
+        busy: bool,
+    ) -> Option<Face> {
         let filter = self.filter.as_mut()?;
-        filter
-            .schedule
-            .advance(filter.quality, nearest, self.probes.len())
+        filter.schedule.advance(
+            filter.quality,
+            lighting,
+            nearest,
+            self.probes.len(),
+            animated,
+            busy,
+        )
     }
 
     pub(super) fn anchors(&self) -> [[f32; 4]; MAX_REFLECTION_PROBES] {
@@ -472,7 +514,7 @@ impl ReflectionTargets {
         encoder: &mut wgpu::CommandEncoder,
         timer: &super::gpu_timing::GpuTimer,
     ) {
-        if job.last()
+        if job.publish != 0
             && let Some(filter) = &self.filter
             && let Some(cube) = self.probes.get(job.probe)
         {
@@ -527,12 +569,16 @@ pub(super) fn planar_bytes(size: DrawableSize) -> u64 {
         .saturating_add(receivers::bytes(size, receivers::View::Capture))
 }
 
-/// The planar target size for the current render size.
-///
-/// A Reflections setting that does not draw the planar pass never runs it; the
-/// caller checks [`crate::engine::render::common::reflections::Reflections::planar_wanted`]
-/// first.
+/// Linear resolution per axis. Low pools have no planar allocation.
 #[must_use]
-pub fn planar_size_for(render_size: DrawableSize) -> DrawableSize {
-    planar_target_size(render_size)
+pub fn planar_size_for(render_size: DrawableSize, quality: QualityLevel) -> DrawableSize {
+    let DrawableSize { width, height } = render_size;
+    match quality {
+        QualityLevel::Medium => DrawableSize::new(width.div_ceil(3), height.div_ceil(3)),
+        QualityLevel::Ultra => DrawableSize::new(
+            width.saturating_sub(width / 4),
+            height.saturating_sub(height / 4),
+        ),
+        QualityLevel::Low | QualityLevel::High => planar_target_size(render_size),
+    }
 }

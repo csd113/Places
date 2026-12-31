@@ -39,7 +39,9 @@ pub struct History {
     age: u32,
     eye: Option<wgpu::Buffer>,
     mirror: Option<wgpu::Buffer>,
-    diffuse: Option<wgpu::Buffer>,
+    // Keep the binding stable while moving. The probe scheduler gates
+    // reuse separately because even an unchanged eye can see a new field.
+    pub(super) diffuse: Option<super::receivers::DiffuseHistory>,
 }
 
 impl History {
@@ -48,7 +50,11 @@ impl History {
             .as_ref()
             .map_or(0, wgpu::Buffer::size)
             .saturating_add(self.mirror.as_ref().map_or(0, wgpu::Buffer::size))
-            .saturating_add(self.diffuse.as_ref().map_or(0, wgpu::Buffer::size))
+            .saturating_add(
+                self.diffuse
+                    .as_ref()
+                    .map_or(0, |history| history.buffer.size()),
+            )
     }
 
     // Reprojection is unnecessary. Motion suspends both the fill and
@@ -108,12 +114,6 @@ impl History {
                 super::receivers::diffuse_history(device, paths, spare, water, mirror)
             });
         }
-    }
-
-    // Keep the binding stable while moving. The probe scheduler gates
-    // reuse separately because even an unchanged eye can see a new field.
-    pub const fn diffuse(&self) -> Option<&wgpu::Buffer> {
-        self.diffuse.as_ref()
     }
 
     pub fn eye(&self) -> Option<&wgpu::Buffer> {

@@ -24,9 +24,25 @@ fn surface_reflection(in: VsOut, normal: vec3<f32>, view: vec3<f32>, water_refle
             let shift = (camera.view_projection * vec4<f32>(delta, 0.0)).xy * vec2<f32>(0.085, -0.025);
             uv += clamp(shift, vec2<f32>(-0.012), vec2<f32>(0.012));
         }
+        let inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+        let on_plane = reflection_plane_weight(environment.planar_plane, in.world_position);
+        if (water) {
+            // Reprojection may reveal a texel outside the last capture's
+            // scissor or depth mask. Fill only its uncovered fraction from
+            // the local probes. Captured black has full coverage.
+            let image = textureSampleLevel(planar_map, reflection_sampler, uv, 0.0);
+            let valid = inside * step(1.0e-4, clip.w);
+            sample_color = image.rgb * valid;
+            if (image.a * valid < 1.0) {
+                let fallback = local_radiance(in.world_position, reflect(-view, normal), material.roughness,
+                    probe_view.reflections[0], probe_view.reflections[1]);
+                sample_color += fallback * (1.0 - image.a * valid);
+            }
+            return water_reflection_strength(material.reflection_strength) * weight * on_plane * sample_color;
+        }
         // A rough surface reads a small disc around the projected point; a
         // polished one reads the single texel the plane projects to.
-        let blur = select(planar_blur_radius(material.roughness), 0.0, water);
+        let blur = planar_blur_radius(material.roughness);
         if (planar_uses_blur(blur)) {
             let offsets = planar_blur_offsets(blur);
             sample_color += textureSampleLevel(planar_map, reflection_sampler, uv + offsets[0], 0.0).rgb;
@@ -37,10 +53,7 @@ fn surface_reflection(in: VsOut, normal: vec3<f32>, view: vec3<f32>, water_refle
         } else {
             sample_color = textureSampleLevel(planar_map, reflection_sampler, uv, 0.0).rgb;
         }
-        // Outside the reflected frame there is no image to show.
-        let inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
         // Only a fragment on (or very near) the mirror plane reflects.
-        let on_plane = reflection_plane_weight(environment.planar_plane, in.world_position);
         combine = combine * inside * on_plane;
     } else {
         let reflected = reflect(-view, normal);

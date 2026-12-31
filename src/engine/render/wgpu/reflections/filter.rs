@@ -17,6 +17,7 @@ pub(super) struct Filter {
     pub depth: wgpu::TextureView,
     pipeline: wgpu::ComputePipeline,
     levels: Vec<Level>,
+    source: wgpu::Texture,
     temporary: wgpu::Texture,
     blend: wgpu::Buffer,
 }
@@ -157,7 +158,9 @@ impl Filter {
             "reflection-faces",
             cube.face_size,
             1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
         );
         let temporary = texture(
             device,
@@ -204,6 +207,7 @@ impl Filter {
             depth,
             pipeline,
             levels,
+            source,
             temporary,
             blend: inputs.blend,
         })
@@ -217,6 +221,26 @@ impl Filter {
         encoder: &mut wgpu::CommandEncoder,
         timer: &GpuTimer,
     ) {
+        // All anchors share the raw target. Restore unaffected sides from
+        // this anchor's sharp mip before the filter crosses face boundaries.
+        for side in 0..6_u32 {
+            if job.publish & (1 << side) != 0 {
+                continue;
+            }
+            let mut sharp = cube.texture().as_image_copy();
+            sharp.origin.z = side;
+            let mut raw = self.source.as_image_copy();
+            raw.origin.z = side;
+            encoder.copy_texture_to_texture(
+                sharp,
+                raw,
+                wgpu::Extent3d {
+                    width: cube.face_size,
+                    height: cube.face_size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         queue.write_buffer(
             &self.blend,
             0,

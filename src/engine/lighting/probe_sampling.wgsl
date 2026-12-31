@@ -13,7 +13,10 @@ const LOCAL_PROBES: u32 = 1u<<22u;
 // This hint affects list subdivision only, never probe selection.
 const DENSE_PATHS: u32 = 1u<<24u;
 const EMPTY_HEMISPHERE: u32 = 1u<<25u;
-const FORWARD_PATHS: u32 = 1u<<26u;
+const WATER_RECEIVER: u32 = 1u<<26u;
+// With diagnostics off, opaque answers use -1 and forward masks use
+// positive values. This reference is resolved after both compute passes.
+const SHARED_RECEIVER = -2.0;
 
 // Reject only if every component of every possible facing dot product
 // is non-positive. The box includes both tori and all support bands.
@@ -22,8 +25,28 @@ fn outside_sites(p: vec3<f32>, n: vec3<f32>) -> bool {
     return all(behind | (n==vec3<f32>(0.0)));
 }
 
+const TRILINEAR = 0u;
 const TETRAHEDRAL = 1u;
 const BALANCED = 2u;
+
+// Full trilinear lighting evaluates even the diffuse lobe at the wave
+// normal. Other tiers precompute that low-frequency term on the surface.
+fn water_visibility_only(flags: u32) -> bool {
+    return (flags & WATER_RECEIVER)!=0u && probe_view.fine_filter==TRILINEAR;
+}
+
+// The path through a tetrahedron visits 000, the largest coordinate,
+// all but the smallest coordinate, then 111. A tie contributes zero
+// weight on the shared face, so either ordering gives the same answer.
+fn fine_taps(candidates: u32, blend: vec3<f32>) -> u32 {
+    let bits = candidates & 255u;
+    if probe_view.fine_filter!=TETRAHEDRAL {return bits;}
+    let largest = max(blend.x,max(blend.y,blend.z));
+    let smallest = min(blend.x,min(blend.y,blend.z));
+    let first = select(select(4u,2u,blend.y==largest),1u,blend.x==largest);
+    let last = select(select(4u,2u,blend.y==smallest),1u,blend.x==smallest);
+    return bits & (129u | (1u<<first) | (128u>>last));
+}
 
 fn fine_support(local_only: bool) -> f32 {
     // The fine interpolation reaches full energy at weight 0.014.
@@ -69,9 +92,9 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
     let q = biased/step-PROBE_CENTER;
     let base = vec3<i32>(floor(q));
     let candidates = support_taps(base,step,0u,false);
-    var taps = candidates & 255u;
-    if taps==0u {return 0u;}
     let blend = fract(q);
+    var taps = fine_taps(candidates,blend);
+    if taps==0u {return 0u;}
     let origin = (vec3<f32>(base)+PROBE_CENTER)*step - p;
     let start = probe_minimum(probe_view,false);
     let size = probe_size(probe_view,false);
@@ -321,7 +344,7 @@ fn finish_support(coarse: Indirect, local: Indirect, missing: f32) -> Indirect {
 fn interpolate_fine(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>) -> Indirect {
     let grid = footprint_at(point,geometric,false,0.56);
     var result: Indirect;
-    var taps = support_taps(grid.base,grid.step,0u,false)&255u;
+    var taps = fine_taps(support_taps(grid.base,grid.step,0u,false),grid.blend);
     while taps!=0u {
         let i=firstTrailingBit(taps);
         taps &= taps-1u;

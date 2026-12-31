@@ -3,7 +3,7 @@
 use super::mesh::{LevelMesh, LevelMeshRange, MATERIAL_NONE, SurfaceKind};
 use super::view::{DrawableSize, PLANAR_REFLECTION_SCALE_DIVISOR};
 use crate::engine::materials::MaterialReflection;
-use crate::engine::quality::ReflectionQuality;
+use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::spatial::Frustum;
 
 pub use crate::engine::lighting::reflections::{ReflectionPlane, ReflectionRouting, nearest_probe};
@@ -193,21 +193,36 @@ impl Reflections {
         self.quality = quality;
     }
 
-    /// Only Full may replace a pool's probe with the live planar capture.
+    /// The reflection control caps the lighting tier. Simple and Low use
+    /// the existing environment probes without requesting a pool target.
     #[must_use]
-    pub const fn planar_pool_enabled(&self) -> bool {
-        matches!(self.quality, ReflectionQuality::Full)
+    pub const fn pool_quality(&self, lighting: QualityLevel) -> Option<QualityLevel> {
+        match (self.quality, lighting) {
+            (ReflectionQuality::Off | ReflectionQuality::Simple, _) | (_, QualityLevel::Low) => {
+                None
+            }
+            (ReflectionQuality::Medium, _) => Some(QualityLevel::Medium),
+            (ReflectionQuality::Full, _) => Some(lighting),
+        }
     }
 
-    /// Whether the planar pass should run: enabled, profile-permitted and the
-    /// level actually produced a mirror plane.
+    /// One target serves either a mirror or a pool. Size it once for the
+    /// largest eligible consumer to avoid reallocations when switching views.
     #[must_use]
-    pub fn planar_wanted(&self) -> bool {
-        self.quality.draws_planar()
-            && self
-                .routing
-                .planes
-                .iter()
-                .any(|plane| !plane.pool || self.planar_pool_enabled())
+    pub fn planar_quality(&self, lighting: QualityLevel) -> Option<QualityLevel> {
+        if !self.quality.draws_planar() {
+            return None;
+        }
+        self.routing
+            .planes
+            .iter()
+            .filter_map(|plane| {
+                if plane.pool {
+                    self.pool_quality(lighting)
+                } else {
+                    Some(QualityLevel::High)
+                }
+            })
+            .max()
     }
 }

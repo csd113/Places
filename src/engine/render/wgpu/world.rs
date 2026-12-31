@@ -1173,7 +1173,7 @@ pub struct WorldDraw {
     pub range: usize,
     /// First triangle of the original range in this placement.
     first_triangle: usize,
-    /// All indexed corners use forward-shaded water. This range alone needs no receiver pass.
+    /// All indexed corners belong to a water surface.
     water_only: bool,
     /// The material-defined pass this range draws in.
     pub pass: BatchPass,
@@ -2095,6 +2095,7 @@ enum WorldShaderKind {
     Architecture,
     Model,
     ResolvedModel,
+    LocalAtlas,
 }
 
 /// One world pipeline variant's distinguishing state.
@@ -2292,16 +2293,18 @@ fn world_fragment_constants(
     format: wgpu::TextureFormat,
     variant: WorldPipelineVariant,
     capture: bool,
-) -> [(&'static str, f64); 8] {
+) -> [(&'static str, f64); 9] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
-    let resolved = matches!(variant.shader_kind, WorldShaderKind::ResolvedModel);
+    let atlas = matches!(variant.shader_kind, WorldShaderKind::LocalAtlas);
+    let resolved = atlas || matches!(variant.shader_kind, WorldShaderKind::ResolvedModel);
     // Opaque, cutout and shadow programs have no scene-read optics.
     let blend = variant.blend.is_some() && format != DEPTH_FORMAT;
     [
         display,
         ("editor_ceiling_gate", f64::from(u8::from(architectural))),
         ("resolved_indirect", f64::from(u8::from(resolved))),
+        ("local_atlas", f64::from(u8::from(atlas))),
         ("reflection_capture", f64::from(u8::from(capture))),
         ("water_blend_pass", f64::from(u8::from(blend))),
         (
@@ -2756,6 +2759,7 @@ fn build_entity_pipelines(
 struct ModelPipelines {
     opaque: wgpu::RenderPipeline,
     resolved: Option<wgpu::RenderPipeline>,
+    local_atlas: Option<wgpu::RenderPipeline>,
     emission: wgpu::RenderPipeline,
     opaque_culled: wgpu::RenderPipeline,
     emission_culled: wgpu::RenderPipeline,
@@ -2811,9 +2815,18 @@ fn build_model_pipelines(
             ..opaque
         })
     });
+    let main = format == super::postprocess::SCENE_FORMAT && state == (wgpu::FrontFace::Ccw, true);
+    let local_atlas = main.then(|| {
+        build(WorldPipelineVariant {
+            shader_kind: WorldShaderKind::LocalAtlas,
+            label: "places-wgpu-world-local-atlas",
+            ..opaque
+        })
+    });
     ModelPipelines {
         opaque: scene,
         resolved,
+        local_atlas,
         emission: bloom,
         opaque_culled,
         emission_culled,
@@ -2895,6 +2908,7 @@ struct WorldPrograms {
 /// * **emission-blend** — straight coverage blending for transparent emission.
 pub struct WorldPipeline {
     programs: std::sync::Arc<WorldPrograms>,
+    pub(super) local_atlas: bool,
     bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     water_buffer: wgpu::Buffer,
@@ -3077,6 +3091,7 @@ impl WorldPipeline {
             create_dynamic_lights_binding(device, &programs.lights_layout);
         Self {
             programs,
+            local_atlas: false,
             bind_group,
             camera_buffer,
             water_buffer,
@@ -3431,6 +3446,20 @@ impl WorldPipeline {
             return resolved;
         }
         &models.opaque
+    }
+
+    fn opaque_architecture(&self) -> &wgpu::RenderPipeline {
+        #[cfg(feature = "visual-diagnostics")]
+        if !self.visual_diagnostic.is_final() {
+            return self.opaque_model();
+        }
+        if self.local_atlas
+            && self.path_views[0] != self.path_fallback
+            && let Some(atlas) = &self.programs.models.local_atlas
+        {
+            return atlas;
+        }
+        self.opaque_model()
     }
 
     fn pipeline_for(&self, pass: BatchPass) -> &wgpu::RenderPipeline {
@@ -4686,7 +4715,7 @@ impl WorldPipeline {
         } else if pass_kind == BatchPass::Opaque && !geometry.editor_cutaway {
             // Gameplay architecture uses the same two-sided vertex layout
             // and shading as models, without the editor ceiling discard.
-            pass.set_pipeline(self.opaque_model());
+            pass.set_pipeline(self.opaque_architecture());
         } else {
             pass.set_pipeline(self.pipeline_for(pass_kind));
         }

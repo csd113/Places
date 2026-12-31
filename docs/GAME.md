@@ -303,20 +303,25 @@ performance preferences.
 **Auto Quality (60 FPS)** is local and optional. The
 [game loop](../src/game/app/auto_quality.rs) rechecks the saved choice
 against the physical drawable, adapter features, device limits, target costs
-and any reliable working-set recommendation. It takes a conservative starting
-point when memory information is missing. Temporary quality overrides suspend
-tuning. VSync and frame limits stay under player control.
+and any reliable working-set recommendation. The renderer charges native
+targets and the installed world before selecting a ceiling. Without a saved
+choice that fits, a trial starts at High or below. Temporary quality overrides
+suspend tuning. VSync and frame limits stay under player control.
 
 After 120 warm-up frames, the game compares actual frame intervals with
 distinct asynchronous GPU samples. It measures drawable acquisition and
 presentation separately from the upper bound on CPU work. Loading, menus,
 focus loss, pauses, resize and resource transitions interrupt sampling.
-Two consecutive 90-frame windows of GPU pressure can lower lighting and
-reflections together before reducing scale. The uncapped threshold of
+Two consecutive 90-frame windows of GPU pressure can lower lighting one
+tier and cap reflections at that tier's [lighting budget](ENGINE.md#pool-reflections).
+Ultra steps down to High first. Reflections Off stays off. Scale drops
+only once the lowest lighting and reflection budgets are in use.
+The uncapped threshold of
 15.5 ms leaves headroom below 16.67 ms. With display pacing, the threshold
 rises above 18 ms. An explicit frame limiter or unsupported timing holds the
-starting choice. A single upward trial requires four stronger windows without
-display pacing or a prior reduction. Each change starts a 180-frame cooldown
+starting choice. A single upward trial restores scale first or raises lighting
+one tier, including Ultra when the device has room. It requires four stronger
+windows without display pacing or a prior reduction. Each change starts a 180-frame cooldown
 and fresh sample history. Tuning ends after twelve windows without a change
 or sustained pressure at the lowest settings. It cannot guarantee 60 FPS
 on every system or in every view.

@@ -585,6 +585,10 @@ impl WgpuProps {
         }
     }
 
+    pub(super) const fn has_animations(&self) -> bool {
+        !self.animated_controllers.is_empty()
+    }
+
     /// Only authored animations need a frame visit. Steady power is event-driven.
     pub fn update_animations(&mut self, queue: &wgpu::Queue, seconds: f32) {
         self.animation_seconds = seconds;

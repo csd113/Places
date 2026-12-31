@@ -273,6 +273,7 @@ admission, staging, live changes and sampler fallback. The game reads its
 actual presentation mode to show VSync fallback. Optional [Auto quality](GAME.md#auto-quality)
 uses those same transactions. The [frame loop](../src/game/app/auto_quality.rs)
 owns gameplay timing, temporary choices and the decision to save a stable result.
+Auto adjusts lighting one tier at a time under the renderer's memory ceiling.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 The [game](GAME.md#the-play-loop) separates overlapping interaction
@@ -317,7 +318,8 @@ view settles. Moving views still share triangle lists and can skip
 absent probe sites using a current mask for the cell. With spare
 memory on Apple silicon, the eye and planar capture can each reuse their
 own previous indirect result when the sampling footprint is unchanged.
-Water can retain fine-grid visibility while shading the current waves.
+Compatible coplanar pixels can share the current diffuse result below
+Maximum. Water can resolve diffuse light before shading the current waves.
 On Apple silicon the [pool capture](ENGINE.md#pool-reflections) can use
 the current eye's opaque depth to limit reflected shading. The
 [visibility pass](../src/engine/render/wgpu/pool_visibility.rs) borrows
@@ -334,8 +336,9 @@ when the receiver answers are available.
 Shared geometry code matches [clipped grid edges](../src/engine/render/common/contact.rs),
 splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)
 for drawing and lighting. The [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl)
-checks live geometry when smoothing conflicts with full shadow coverage
-at a contact. The [receiver shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
+can use complete local shadow maps directly on main architectural surfaces.
+Models and uncertain faces retain the live contact query.
+The [receiver shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
 reuses only definitive outcomes for identical stationary receivers and
 stable light faces. The [shadow renderer](../src/engine/render/wgpu/lighting/shadows.rs)
 groups faces by layer and draws only within the dirty tiles. A pending
@@ -344,7 +347,13 @@ The scheduler reserves capacity for overdue motion so that vacated areas
 recover during continuous activity. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
 owns device admission, resources and pass execution. Doors and moving props
 use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
-share the planar capture with mirrors and can use live environment probes.
+share the planar capture with mirrors. The [reflection scheduler](../src/engine/lighting/reflections/refresh.rs)
+limits reuse by motion and lighting tier. The stored projection and
+coverage let water fall back to local probes as new areas become visible.
+Cube captures prioritize visible receivers and track changed faces using
+object, emitter and shadow bounds. The [filter](../src/engine/render/wgpu/reflections/filter.rs)
+publishes coherent images after restoring untouched faces.
+Water blends over the scene directly. Only glass uses the opaque snapshot.
 Common geometry groups water by height and recovers triangle membership
 from the prepared volume definitions and indexed mesh. The GPU upload
 keeps distinct wet and dry corners even on a shared edge. The renderer

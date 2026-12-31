@@ -533,7 +533,7 @@ pub struct WorldMaterials {
     per_draw: Vec<usize>,
     /// Only these materials can change reflection mode after installation.
     reflection_slots: Vec<usize>,
-    uses_cubes: bool,
+    cube_draws: Vec<usize>,
     reflection_state: Option<(Option<usize>, bool, bool)>,
     animations: Vec<(
         usize,
@@ -801,9 +801,13 @@ impl WorldMaterials {
         }
         stats.materials = entries.len();
         Self {
-            uses_cubes: entries
+            cube_draws: per_draw
                 .iter()
-                .any(|entry| entry.authored_reflection_mode == 1),
+                .enumerate()
+                .filter_map(|(draw, &slot)| {
+                    (entries.get(slot)?.authored_reflection_mode == 1).then_some(draw)
+                })
+                .collect(),
             entries,
             per_draw,
             reflection_slots,
@@ -813,13 +817,39 @@ impl WorldMaterials {
         }
     }
 
-    /// Routing precedes material response. A routed probe can have no
-    /// actual consumer after eligibility is resolved. Include pool fallback
-    /// and off-camera surfaces to keep history ready on sudden re-entry.
-    /// GLB props, moving models and characters all use the plain reflection
-    /// mode in `GpuMaterial::model_with_fluorescence`.
-    pub(super) const fn uses_cubes(&self) -> bool {
-        self.uses_cubes
+    /// Weight captures like the shader, by proximity to the receiver.
+    /// Include the fallback for uncovered pool pixels. Model materials
+    /// use the plain reflection mode and never consume these cubes.
+    pub(super) fn visible_cube_receiver(
+        &self,
+        draws: &[super::world::WorldDraw],
+        frame: &super::world::WorldFrame,
+    ) -> Option<[f32; 3]> {
+        self.cube_draws
+            .iter()
+            .filter_map(|&index| {
+                let bounds = &draws.get(index)?.bounds;
+                if !frame.visible(bounds) {
+                    return None;
+                }
+                Some(
+                    frame
+                        .eye
+                        .max(glam::Vec3::from_array(bounds.min))
+                        .min(glam::Vec3::from_array(bounds.max)),
+                )
+            })
+            .min_by(|a, b| {
+                frame
+                    .eye
+                    .distance_squared(*a)
+                    .total_cmp(&frame.eye.distance_squared(*b))
+            })
+            .map(|point| point.to_array())
+    }
+
+    pub(super) const fn has_animations(&self) -> bool {
+        !self.animations.is_empty()
     }
 
     /// Capture shaders suppress reflections independently. Only a change to

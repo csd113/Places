@@ -33,6 +33,12 @@ fn local_probes() -> bool {
     return environment.local_probes!=0u || (material.flags & MATERIAL_FLAG_LOCAL_PROBES)!=0u;
 }
 
+// Keep the extended search for primary surfaces and full trilinear quality.
+// Waves and captured views still test visibility at both grid resolutions.
+fn local_support(water: bool) -> bool {
+    return local_probes() || ((reflection_capture || water) && probe_view.fine_filter!=TRILINEAR);
+}
+
 fn pack_direction(normals: SurfaceNormals) -> vec4<u32> {
     let normal=normals.receiver;
     let uv = vec2<u32>(round(probe_oct(normals.material) * 65535.0));
@@ -104,16 +110,17 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
             // lane outside the visible primitive has no path to evaluate.
             // Other transparent layers over a covered pixel still trace.
             receiver_answer=vec4<f32>(0.0,0.0,0.0,-1.0);
-        } else if in.water_surface>0.5 || reflection_capture {
-            if same && (key.w & FORWARD_PATHS)!=0u && all(direction.xyz==bitcast<vec3<u32>>(normals.receiver)) {
-                // Forward water and reflected panes only share visibility.
-                // Evaluate current radiance with the full shading normal.
-                let mask=textureLoad(path_answers,pixel,0).w;
-                if mask>0.0 {visibility_mask=u32(mask)-1u;}
+        } else if in.water_surface>0.5 {
+            if same && (key.w & WATER_RECEIVER)!=0u && all(direction.xyz==bitcast<vec3<u32>>(normals.receiver)) {
+                // Only diffuse scatter can use the unperturbed surface.
+                // Direct light, Fresnel and reflection stay live.
+                let answer=resolved_receiver(in.clip.xy);
+                if answer.w>0.0 {visibility_mask=u32(answer.w)-1u;}
+                else {receiver_answer=answer;}
             }
-        } else if same && (key.w & FORWARD_PATHS)==0u && all(direction==pack_direction(normals))
-            && ((key.w & LOCAL_PROBES)!=0u)==local_probes() {
-            receiver_answer=textureLoad(path_answers,pixel,0);
+        } else if same && (key.w & WATER_RECEIVER)==0u && all(direction==pack_direction(normals))
+            && ((key.w & LOCAL_PROBES)!=0u)==local_support(false) {
+            receiver_answer=resolved_receiver(in.clip.xy);
         }
     }
     let shadows = lookup_shadows(in.clip.xy,in.world_position,normals.receiver);
@@ -126,7 +133,8 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         indirect.failures = receiver_answer.z;
         indirect.weight = -1.0-receiver_answer.w;
     } else if !screen || (!resolved_indirect && textureDimensions(path_answers).x<=1u) {
-        indirect = masked_indirect(in.world_position,normals.receiver,normal,visibility_mask,local_probes());
+        indirect = masked_indirect(in.world_position,normals.receiver,normal,visibility_mask,
+            local_support(water_blend_pass && in.water_surface>0.5));
     }
     let back = dot(normal, in.world_normal) < 0.0;
     let access = select(in.self_ambient.xz, in.self_ambient.yw, back);
@@ -180,7 +188,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
             pack4x8unorm(vec4<f32>(sqrt(saturate(response)), material.roughness)));
     }
     if (water_blend_pass && in.water_surface > 0.5 && water_presentation.controls.y > 0.5) {
-        let water = water_composite(in, normal, view, out.color - reflection, reflection, alpha, water_reflectance, selected_water);
+        let water = water_composite(in, view, out.color - reflection, reflection, alpha, water_reflectance, selected_water);
         out.color = water.rgb;
         out.alpha = water.a;
     }
@@ -204,15 +212,15 @@ fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> Pro
     // Match shade's explicit gradients for the same cutout coverage.
     let color = textureSampleGrad(base_texture,base_sampler,in.uv,dpdx(in.uv),dpdy(in.uv));
     let alpha = color.a * in.color.a * material.opacity * environment.opacity;
-    let forward = water_blend_pass && (in.water_surface>0.5 || reflection_capture);
-    if forward && probe_view.controls.x!=0u {discard;}
+    let water = water_blend_pass && in.water_surface>0.5;
+    if water_blend_pass && (water || reflection_capture) && probe_view.controls.x!=0u {discard;}
     if clip && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}
     if cutout && alpha < material.alpha_cutoff {discard;}
     if editor_ceiling_hidden(in) {discard;}
     let p = in.world_position;
     let local = local_probes();
-    let mask = select(0u,LOCAL_PROBES,local)
-        | select(0u,DENSE_PATHS,local && in.clip.w>2.0) | select(0u,FORWARD_PATHS,forward) | select(0u,BLEND_RECEIVER,water_blend_pass);
+    let mask = select(0u,LOCAL_PROBES,local_support(water))
+        | select(0u,DENSE_PATHS,local && in.clip.w>2.0) | select(0u,WATER_RECEIVER,water) | select(0u,BLEND_RECEIVER,water_blend_pass);
     let data = vec4<u32>(bitcast<vec3<u32>>(p),mask);
     return ProbeOutput(data,direction);
 }
@@ -243,7 +251,12 @@ fn receiver_sample(sample: Shaded) -> ScreenReceiver {
 
 fn resolved_receiver(pixel: vec2<f32>) -> vec4<f32> {
     if textureDimensions(path_answers).x<=1u {return vec4<f32>(0.0);}
-    return textureLoad(path_answers,vec2<i32>(pixel),0);
+    let at = vec2<i32>(pixel);
+    let answer = textureLoad(path_answers,at,0);
+    if answer.w==SHARED_RECEIVER && probe_view.controls.x==0u {
+        return textureLoad(path_answers,at & vec2<i32>(-2),0);
+    }
+    return answer;
 }
 
 @fragment
@@ -292,7 +305,9 @@ fn fs_cutout_raw(in: VsOut, @builtin(front_facing) front_facing: bool) -> @locat
 fn reflected(in: VsOut, front_facing: bool, cutout: bool) -> vec4<f32> {
     receiver_answer = resolved_receiver(in.clip.xy);
     let lit = shade(in, front_facing, cutout, false);
-    return vec4<f32>(target_color(lit.color),lit.alpha);
+    // A pool capture uses alpha to distinguish shaded black from unopened
+    // texels of its visibility mask. Only blended surfaces transmit light.
+    return vec4<f32>(target_color(lit.color), select(1.0, lit.alpha, water_blend_pass));
 }
 
 @fragment

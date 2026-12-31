@@ -131,6 +131,13 @@ pub struct LiveLight {
 }
 
 impl LiveLight {
+    /// The volume where changing this emitter can affect a captured view.
+    /// A directional light has no finite extent.
+    pub(in crate::engine) fn reflection_bounds(&self) -> Option<crate::engine::spatial::Aabb> {
+        self.local_bounds()
+            .or_else(|| self.influence().map(Influence::bounds))
+    }
+
     pub fn owner_tag(self) -> u32 {
         self.owner
             .and_then(|owner| u32::try_from(owner).ok())

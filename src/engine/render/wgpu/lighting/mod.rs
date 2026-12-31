@@ -20,7 +20,7 @@ use crate::engine::lighting::clusters::Grid;
 use crate::engine::lighting::flashlight::Flashlight;
 use crate::engine::lighting::indirect::{Change, Field, Profile};
 use crate::engine::lighting::shadows::ShadowCache;
-use crate::engine::lighting::sources::Sources;
+use crate::engine::lighting::sources::{Emitter, LightId, Sources, Spotlight};
 use crate::engine::render::common::character::CharacterScene;
 use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 
@@ -398,7 +398,7 @@ impl Lighting {
 
     pub fn relight(&mut self, replacement: Sources) -> Result<bool, String> {
         let edited = self.sources.relight(replacement, |light| {
-            self.probes.field.light_changed(light);
+            self.probes.light_changed(light);
         })?;
         self.changed |= edited;
         Ok(edited)
@@ -408,16 +408,18 @@ impl Lighting {
         self.sources.inherit_controls(&previous.sources);
     }
 
-    pub fn apply_toggles(&mut self, toggles: impl Iterator<Item = (usize, bool)>) {
+    pub fn apply_toggle(&mut self, owner: usize, enabled: bool) {
         // Lamps on one circuit can be far apart. Keep their influence
         // regions separate and invalidate the shared lists only once.
-        let mut switched = false;
-        for (owner, enabled) in toggles {
-            switched |= self.sources.set_enabled(owner, enabled, |light| {
-                self.probes.field.light_changed(light);
-            });
+        let mut located = false;
+        self.changed |= self.sources.set_enabled(owner, enabled, |light| {
+            self.probes.light_changed(light);
+            located = true;
+        });
+        if !located {
+            // A switch may control emission alone, with no light footprint.
+            self.probes.reflection_changes.invalidate(None);
         }
-        self.changed |= switched;
     }
 
     pub fn water_lit(&self) -> bool {
@@ -437,6 +439,9 @@ impl Lighting {
         let Some(changed) = self.sources.set_focus(id, on, intensity, color) else {
             return false;
         };
+        if changed {
+            self.probes.reflection_changes.invalidate(None);
+        }
         self.changed |= changed;
         true
     }
@@ -459,7 +464,7 @@ impl Lighting {
             .filter_map(|item| Some((item.float()?.prop_index, item.transform(), item.visible())));
         for (index, pose, present) in animated.chain(floating) {
             self.changed |= self.sources.place_prop(index, pose, present, |light| {
-                self.probes.field.light_changed(light);
+                self.probes.light_changed(light);
             })?;
         }
         Ok(())
@@ -475,7 +480,7 @@ impl Lighting {
         self.changed |=
             self.sources
                 .update_attachments(lights, local, peer, self.capacity, |light| {
-                    self.probes.field.light_changed(light);
+                    self.probes.light_changed(light);
                 })?;
         // A replacement can finish shadow prefill after the last membership
         // change. Its staged header may be stale even on a motionless frame.
@@ -499,7 +504,12 @@ impl Lighting {
         uploaded: Option<&WgpuCharacters>,
         beam: Option<&mut super::flashlight::FlashlightShadow>,
     ) -> bool {
-        let (changes, handheld_only) = self.casters.changes(dynamic, actors, uploaded);
+        let (changes, handheld_only) = self.casters.changes(
+            dynamic,
+            actors,
+            uploaded,
+            &mut self.probes.reflection_changes,
+        );
         if let Some(shadow) = beam {
             if let Some(regions) = changes {
                 for bounds in regions.iter().chain(handheld_only) {
@@ -507,6 +517,19 @@ impl Lighting {
                 }
             } else {
                 shadow.valid = false;
+            }
+            // The local beam has its own depth target outside the atlas.
+            if !shadow.valid
+                && let Some(light) = self
+                    .sources
+                    .lights
+                    .iter()
+                    .rev()
+                    .find(|light| light.id == LightId::Beam(Spotlight::Local) && light.active())
+            {
+                self.probes
+                    .reflection_changes
+                    .invalidate(light.reflection_bounds());
             }
         }
         let peer_changed = self.cache.invalidate(changes, handheld_only);
@@ -530,6 +553,7 @@ impl Lighting {
         if let Some(regions) = changes {
             for &bounds in regions {
                 self.probes.field.changed(Change::Geometry(Some(bounds)));
+                self.probes.reflection_changes.invalidate(Some(bounds));
             }
         } else {
             // Multiple updates between views can outlive the bounded motion history.
@@ -550,10 +574,18 @@ impl Lighting {
         if scheduled && let Some(light) = peer {
             let has_depth = self.cache.has_peer_depth();
             if previously_resident != has_depth || (has_depth && peer_changed) {
-                self.probes.field.light_changed(light);
+                self.probes.light_changed(light);
             }
         }
         self.atlas.prepare(queue, &self.cache);
+        // The cast shadow may move outside the caster's own bounds.
+        for update in &self.cache.updates {
+            if let Some(light) = self.sources.lights.get(update.source) {
+                self.probes
+                    .reflection_changes
+                    .invalidate(light.reflection_bounds());
+            }
+        }
         let fixed = self.sources.installed_counts().0;
         self.probes.sync_depth(
             self.cache
@@ -578,6 +610,22 @@ impl Lighting {
         #[cfg(not(feature = "visual-diagnostics"))]
         let _ = bytes;
         prefilling || !self.cache.updates.is_empty()
+    }
+
+    /// Only complete, guarded local cubes cover every architectural receiver.
+    /// Consult current assignments, including any withheld faces this frame.
+    pub(super) fn local_atlas_ready(&self) -> bool {
+        let lights = &self.sources.lights;
+        self.plan.quality != crate::engine::quality::QualityLevel::Ultra
+            && !lights.is_empty()
+            && self.cache.assignments.len() >= lights.len()
+            && lights
+                .iter()
+                .zip(&self.cache.assignments)
+                .all(|(light, slot)| {
+                    matches!(light.emitter, Emitter::Local(_))
+                        && slot.is_some_and(|resident| resident.pending == 0)
+                })
     }
 
     fn upload_records(&mut self, queue: &wgpu::Queue) -> u64 {

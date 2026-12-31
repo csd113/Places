@@ -40,16 +40,15 @@ fn water_wave_slope(position: vec2<f32>, motion: vec4<f32>, seconds: f32) -> vec
     return (vec2<f32>(2.8, 1.1) * cos(a) + vec2<f32>(-1.3, 3.2) * cos(b) * 0.45) * motion.y * 0.07;
 }
 
-struct WaterBody {
-    radiance: vec3<f32>,
-    transmission: vec3<f32>,
-};
-
-fn water_body(background: vec3<f32>, scatter: vec3<f32>, thickness: f32, opacity: f32, absorption: f32) -> WaterBody {
-    // Existing opacity controls colour density; authored scalar absorption
-    // remains additive. RGB extinction preferentially removes warm light.
+// A straight-alpha blend transmits the already sorted background once.
+// Keep colour-dependent scattering and reduce transmission to its luminance.
+// The reflected radiance already includes Fresnel and the material strength.
+fn water_body(scatter: vec3<f32>, reflection: vec3<f32>, reflectance: vec3<f32>, thickness: f32,
+              opacity: f32, absorption: f32) -> vec4<f32> {
     let extinction = (vec3<f32>(0.32, 0.095, 0.055) * (0.35 + opacity) + vec3<f32>(absorption)) * thickness;
     let transmission = exp(-extinction);
-    let radiance = background * transmission + max(scatter, vec3<f32>(0.0)) * (vec3<f32>(1.0) - transmission) * 0.82;
-    return WaterBody(radiance, transmission);
+    let body = vec3<f32>(1.0) - reflectance;
+    let coverage = clamp(1.0 - dot(transmission * body, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.001, 1.0);
+    let diffuse = max(scatter, vec3<f32>(0.0)) * (vec3<f32>(1.0) - transmission) * body * 0.82;
+    return vec4<f32>((diffuse + reflection) / coverage, coverage);
 }
