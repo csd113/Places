@@ -6,8 +6,9 @@ use crate::engine::level::PresentationLocks;
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{
-    DisplayModeInfo, DisplayStatus, GraphicsState, monitor_label, resolution_label,
-    step_display_mode, step_resolution,
+    DisplayStatus, GraphicsState, format_resolution, monitor_label, refresh_label,
+    requested_fullscreen_mode, resolution_label, select_fullscreen_mode, step_display_mode,
+    step_resolution,
 };
 use crate::game::multiplayer::{
     DownloadRetention, LanLifecycle, LocalGame, PackageOffer, PlayerName,
@@ -75,7 +76,8 @@ impl SettingsPage {
         match self {
             Self::Root => SETTINGS_SECTIONS.len().saturating_add(3),
             Self::Audio => 8,
-            Self::Display | Self::Multiplayer => 4,
+            Self::Display => 6,
+            Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
                     16
@@ -145,6 +147,8 @@ pub enum SettingsValue {
     Filtering,
     WindowMode,
     Resolution,
+    RefreshRate,
+    OutputResolution,
     Monitor,
     SpatialAudio,
     Volume(AudioVolume),
@@ -491,6 +495,8 @@ fn ui_signature(
     if ui_state.settings_page == SettingsPage::Display {
         display.current_mode().hash(&mut hasher);
         display.desktop_mode.hash(&mut hasher);
+        display.drawable_size.hash(&mut hasher);
+        display.modes.hash(&mut hasher);
         settings.fullscreen_mode().hash(&mut hasher);
     }
     version.hash(&mut hasher);
@@ -1251,9 +1257,25 @@ fn display_rows(settings: &Settings, display: &DisplayStatus) -> Vec<SettingsRow
     );
     push_row(
         &mut rows,
-        "Resolution",
+        if settings.window_mode() == WindowMode::Windowed {
+            "Window Size"
+        } else {
+            "Resolution"
+        },
         selector(&resolution_label(settings, display)),
         SettingsRowKind::Value(SettingsValue::Resolution),
+    );
+    push_row(
+        &mut rows,
+        "Refresh Rate",
+        selector(&refresh_label(settings, display)),
+        SettingsRowKind::Value(SettingsValue::RefreshRate),
+    );
+    push_row(
+        &mut rows,
+        "Output Pixels",
+        format_resolution(display.drawable_size),
+        SettingsRowKind::Value(SettingsValue::OutputResolution),
     );
     push_row(
         &mut rows,
@@ -1531,7 +1553,8 @@ fn adjust_value(
             ui_state.set_status(format!("Window mode: {}", mode.label()), false);
         }
         SettingsValue::Resolution => adjust_resolution(ui_state, settings, display, direction),
-        SettingsValue::Monitor => {}
+        SettingsValue::RefreshRate => adjust_refresh_rate(ui_state, settings, display, direction),
+        SettingsValue::Monitor | SettingsValue::OutputResolution => {}
         SettingsValue::VisualStyle => adjust_style(ui_state, settings, direction),
         SettingsValue::SpatialAudio => adjust_spatial_audio(ui_state, settings),
         SettingsValue::Volume(control) => {
@@ -1606,6 +1629,8 @@ fn map_controls_setting(ui_state: &mut UiState, value: SettingsValue) -> bool {
         | SettingsValue::Lighting
         | SettingsValue::WindowMode
         | SettingsValue::Resolution
+        | SettingsValue::RefreshRate
+        | SettingsValue::OutputResolution
         | SettingsValue::Monitor
         | SettingsValue::SpatialAudio
         | SettingsValue::Volume(_)
@@ -1689,19 +1714,54 @@ fn adjust_resolution(
             ui_state.set_status("Borderless uses the active monitor's current mode", false);
         }
         WindowMode::Fullscreen => {
-            let choices = display.fullscreen_choices();
-            let current = settings
-                .fullscreen_mode()
-                .map(|(width, height, refresh)| DisplayModeInfo::new(width, height, refresh))
-                .or_else(|| display.current_mode());
-            if let Some(next) = step_display_mode(&choices, current, direction) {
-                let _changed =
-                    settings.set_fullscreen_mode(next.width, next.height, next.refresh_millihz);
-                ui_state.set_status(format!("Fullscreen mode: {}", next.label()), false);
+            if let Some(current) = requested_fullscreen_mode(settings, display)
+                && let Some(next) = step_resolution(
+                    &display.fullscreen_resolutions(),
+                    (current.width, current.height),
+                    direction,
+                )
+            {
+                let choices = display.fullscreen_refresh_choices(next);
+                if let Some(mode) = select_fullscreen_mode(
+                    &choices,
+                    Some((next.0, next.1, current.refresh_millihz)),
+                    None,
+                ) {
+                    let _changed =
+                        settings.set_fullscreen_mode(mode.width, mode.height, mode.refresh_millihz);
+                    ui_state.set_status(format!("Fullscreen mode: {}", mode.label()), false);
+                }
             } else {
                 ui_state.set_status("This display reports no fullscreen modes", false);
             }
         }
+    }
+}
+
+fn adjust_refresh_rate(
+    ui_state: &mut UiState,
+    settings: &mut Settings,
+    display: &DisplayStatus,
+    direction: i32,
+) {
+    if settings.window_mode() != WindowMode::Fullscreen {
+        ui_state.set_status(
+            "Refresh rate follows the desktop in this window mode",
+            false,
+        );
+        return;
+    }
+    let Some(current) = requested_fullscreen_mode(settings, display) else {
+        return;
+    };
+    let choices = display.fullscreen_refresh_choices((current.width, current.height));
+    if let Some(next) = step_display_mode(&choices, Some(current), direction)
+        && settings.set_fullscreen_mode(next.width, next.height, next.refresh_millihz)
+    {
+        ui_state.set_status(
+            format!("Refresh rate: {}", refresh_label(settings, display)),
+            false,
+        );
     }
 }
 

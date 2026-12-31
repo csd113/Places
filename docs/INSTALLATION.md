@@ -165,6 +165,8 @@ a game-only export. On macOS the exporter copies the
 linked SDL3 runtime and its license, rewrites player/tool load commands to relative
 paths and ad-hoc signs the completed payload. Unexpected non-system dependencies
 stop the export before publication. Apple system frameworks remain OS-provided.
+The Mac game bundle declares its game category and opts into macOS Game Mode;
+macOS decides whether to activate it for the fullscreen game.
 The runtime license is found beside the installed SDL prefix; a nonstandard SDL
 installation can supply `PLACES_SDL_LICENSE=/absolute/path/LICENSE.txt`.
 This is a host-architecture export. Developer ID signing and notarization

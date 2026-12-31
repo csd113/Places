@@ -520,7 +520,12 @@ fn settings_layout(
             SettingsRowKind::Value(SettingsValue::Resolution) => {
                 settings.window_mode() != WindowMode::Borderless
             }
-            SettingsRowKind::Value(SettingsValue::Monitor) => false,
+            SettingsRowKind::Value(SettingsValue::RefreshRate) => {
+                settings.window_mode() == WindowMode::Fullscreen
+            }
+            SettingsRowKind::Value(SettingsValue::Monitor | SettingsValue::OutputResolution) => {
+                false
+            }
             SettingsRowKind::Value(_)
             | SettingsRowKind::Advanced
             | SettingsRowKind::Binding(_)
@@ -1145,7 +1150,7 @@ fn description(
                     SettingsValue::Resolution
                         if settings.window_mode() == WindowMode::Fullscreen =>
                     {
-                        "Exclusive fullscreen mode reported by the active monitor."
+                        "Choose a supported fullscreen resolution; select refresh rate separately."
                     }
                     SettingsValue::Resolution
                         if settings.window_mode() == WindowMode::Borderless =>
@@ -1153,7 +1158,13 @@ fn description(
                         "Borderless uses the active monitor's current mode."
                     }
                     SettingsValue::Resolution => {
-                        "Window size in logical pixels. The game adapts to display scaling."
+                        "Common window sizes that fit this display. Output pixels account for scaling."
+                    }
+                    SettingsValue::RefreshRate => {
+                        "Exclusive fullscreen refresh rate. Windowed and borderless follow the desktop."
+                    }
+                    SettingsValue::OutputResolution => {
+                        "Actual drawable pixels, before the independent 3D render scale."
                     }
                     SettingsValue::Monitor => {
                         "The current display mode. The desktop mode is shown when it differs."

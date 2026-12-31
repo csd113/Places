@@ -229,28 +229,6 @@ fn find_display_mode(modes: &[DisplayMode], target: DisplayModeInfo) -> Option<D
         .find(|mode| display_mode_info(*mode) == Some(target))
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Logical dimensions are checked and clamped before conversion."
-)]
-fn logical_mode_size(mode: DisplayMode) -> Option<(u32, u32)> {
-    let mode_info = display_mode_info(mode)?;
-    let density = f64::from(mode.pixel_density);
-    let scale = if density.is_finite() && density > 0.0_f64 {
-        density
-    } else {
-        1.0_f64
-    };
-    let logical = |edge| {
-        (f64::from(edge) / scale)
-            .round()
-            .clamp(1.0, f64::from(u32::MAX)) as u32
-    };
-    Some((logical(mode_info.width), logical(mode_info.height)))
-}
-
 fn select_exclusive_mode(
     display: Display,
     saved: Option<(u32, u32, u32)>,
@@ -2698,7 +2676,6 @@ impl FrameLoop<'_> {
             self.display_status.display_id = 0;
             self.display_status.desktop_mode = None;
             self.display_status.modes.clear();
-            self.display_status.logical_modes.clear();
             return;
         };
         self.display_status.display_id = display_id;
@@ -2709,11 +2686,6 @@ impl FrameLoop<'_> {
             .iter()
             .copied()
             .filter_map(display_mode_info)
-            .collect();
-        self.display_status.logical_modes = modes
-            .into_iter()
-            .chain(desktop)
-            .filter_map(logical_mode_size)
             .collect();
         if logging::verbose() {
             let mode_list = self

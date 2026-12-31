@@ -185,8 +185,13 @@ transaction. The game keeps the current world and pause state while the
 renderer prepares replacement resources. With VSync off, Graphics shows the selected fallback
 mode if the surface cannot use Immediate. The saved preference stays off.
 
+Display separates common window sizes (logical pixels), monitor-supported
+exclusive fullscreen resolutions, and refresh rates. Borderless follows the
+desktop. Output Pixels reports the real drawable size, including Retina scaling;
+Graphics Render Scale controls only the internal 3D resolution.
+
 When you enter or leave fullscreen or borderless mode, or change the
-fullscreen resolution, the game previews the change for ten seconds. Click
+fullscreen resolution or refresh rate, the game previews the change for ten seconds. Click
 or press Enter to keep it. Press Escape or wait for the countdown to end
 to restore the previous mode.
 

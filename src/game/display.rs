@@ -17,13 +17,23 @@
 
 use crate::game::settings::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, Settings, WindowMode};
 
-/// Windowed client sizes offered only when a backend reports no display modes.
-pub const FALLBACK_WINDOW_SIZES: [(u32, u32); 5] = [
+/// Common window client sizes in logical pixels, independent of fullscreen modes.
+const WINDOW_SIZES: [(u32, u32); 15] = [
+    (960, 540),
+    (1024, 768),
     (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1440, 900),
     (1600, 900),
     (1920, 1080),
+    (1920, 1200),
+    (2560, 1080),
     (2560, 1440),
+    (2560, 1600),
+    (3440, 1440),
     (3840, 2160),
+    (5120, 1440),
 ];
 
 /// One fullscreen display mode reported by the active monitor.
@@ -106,7 +116,6 @@ pub struct DisplayStatus {
     /// The active display's usable work area, in logical pixels. `(0, 0)` when
     /// the backend could not report it.
     pub usable_bounds: (u32, u32),
-    pub logical_modes: Vec<(u32, u32)>,
     /// Opaque backend display identity, for detecting a monitor move.
     pub display_id: u32,
     /// The active monitor's current desktop mode in physical pixels.
@@ -126,7 +135,6 @@ impl Default for DisplayStatus {
             window_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             drawable_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             usable_bounds: (0, 0),
-            logical_modes: Vec::new(),
             display_id: 0,
             desktop_mode: None,
             active_mode: None,
@@ -151,27 +159,14 @@ impl DisplayStatus {
         choices
     }
 
-    /// The windowed logical sizes offered on this display.
-    ///
-    /// Every reported mode is converted to logical pixels using their
-    /// reported pixel density and filtered against the work area. The current size is
-    /// always included so the selector can show and return to whatever the
-    /// window actually is. Never empty.
+    /// The available window sizes: familiar sizes that fit this monitor, plus
+    /// the actual current size (including a manually resized window).
     #[must_use]
     pub fn resolution_choices(&self, current: (u32, u32)) -> Vec<(u32, u32)> {
-        let mut choices: Vec<(u32, u32)> = self
-            .logical_modes
-            .iter()
-            .copied()
+        let mut choices = WINDOW_SIZES
+            .into_iter()
             .filter(|size| fits(*size, self.usable_bounds))
-            .collect();
-        if choices.is_empty() {
-            choices.extend(
-                FALLBACK_WINDOW_SIZES
-                    .into_iter()
-                    .filter(|size| fits(*size, self.usable_bounds)),
-            );
-        }
+            .collect::<Vec<_>>();
         if !choices.contains(&current) {
             choices.push(current);
         }
@@ -180,7 +175,29 @@ impl DisplayStatus {
         choices
     }
 
-    /// The mode the active monitor currently uses for its desktop.
+    /// Unique resolutions reported by the active display, regardless of refresh rate.
+    #[must_use]
+    pub fn fullscreen_resolutions(&self) -> Vec<(u32, u32)> {
+        let mut resolutions = self
+            .fullscreen_choices()
+            .into_iter()
+            .map(|mode| (mode.width, mode.height))
+            .collect::<Vec<_>>();
+        resolutions.sort_unstable();
+        resolutions.dedup();
+        resolutions
+    }
+
+    /// The supported refresh rates at one exclusive fullscreen resolution.
+    #[must_use]
+    pub fn fullscreen_refresh_choices(&self, size: (u32, u32)) -> Vec<DisplayModeInfo> {
+        self.fullscreen_choices()
+            .into_iter()
+            .filter(|mode| (mode.width, mode.height) == size)
+            .collect()
+    }
+
+    /// The mode the active monitor currently uses.
     #[must_use]
     pub fn current_mode(&self) -> Option<DisplayModeInfo> {
         self.active_mode.or(self.desktop_mode)
@@ -343,22 +360,46 @@ pub fn format_resolution(size: (u32, u32)) -> String {
     format!("{} x {}", size.0, size.1)
 }
 
-/// The player-facing value of the Resolution row for the current state.
+/// The requested exclusive mode if available, otherwise the current display mode.
+#[must_use]
+pub fn requested_fullscreen_mode(
+    settings: &Settings,
+    status: &DisplayStatus,
+) -> Option<DisplayModeInfo> {
+    select_fullscreen_mode(
+        &status.fullscreen_choices(),
+        settings.fullscreen_mode(),
+        status.current_mode(),
+    )
+}
+
+/// The selected window size or exclusive fullscreen resolution, without refresh rate.
 #[must_use]
 pub fn resolution_label(settings: &Settings, status: &DisplayStatus) -> String {
     match settings.window_mode() {
         WindowMode::Windowed => format_resolution(settings.window_size()),
-        WindowMode::Borderless => status.current_mode().map_or_else(
-            || "Follows Display".to_string(),
-            DisplayModeInfo::compact_label,
+        WindowMode::Borderless => "Desktop (automatic)".to_string(),
+        WindowMode::Fullscreen => requested_fullscreen_mode(settings, status).map_or_else(
+            || "Unavailable".to_string(),
+            |mode| format_resolution((mode.width, mode.height)),
         ),
-        WindowMode::Fullscreen => settings
-            .fullscreen_mode()
-            .map(|(width, height, refresh)| {
-                DisplayModeInfo::new(width, height, refresh).compact_label()
-            })
-            .or_else(|| status.current_mode().map(DisplayModeInfo::compact_label))
-            .unwrap_or_else(|| "Follows Display".to_string()),
+    }
+}
+
+/// Refresh is selectable only in exclusive mode; other modes follow the desktop.
+#[must_use]
+pub fn refresh_label(settings: &Settings, status: &DisplayStatus) -> String {
+    let mode = match settings.window_mode() {
+        WindowMode::Fullscreen => requested_fullscreen_mode(settings, status),
+        WindowMode::Windowed | WindowMode::Borderless => status.current_mode(),
+    };
+    match mode.map_or(0, |selected| selected.refresh_millihz) {
+        0 => "Automatic".to_string(),
+        refresh if refresh % 1000 == 0 => format!("{} Hz", refresh / 1000),
+        refresh if refresh % 10 == 0 => {
+            format!("{}.{:02} Hz", refresh / 1000, (refresh % 1000) / 10)
+        }
+        refresh => format!("{}.{:03} Hz", refresh / 1000, refresh % 1000),
     }
 }
 
