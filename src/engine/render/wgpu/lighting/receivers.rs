@@ -646,7 +646,10 @@ impl Receivers {
         pipeline: &wgpu::ComputePipeline,
         inputs: &Inputs<'_>,
     ) {
-        if !inputs.history.filling() {
+        let spatial = inputs.moving
+            && inputs.history.spatial
+            && matches!(inputs.layer, Layer::Opaque | Layer::Blend);
+        if !spatial && (inputs.moving || !inputs.history.filling()) {
             return;
         }
         let history = match inputs.layer {
@@ -662,6 +665,7 @@ impl Receivers {
                 inputs.scene,
                 self,
                 buffer,
+                spatial,
             );
         }
     }

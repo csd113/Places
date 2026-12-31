@@ -1,19 +1,23 @@
-// The atlas prefilter is shared between live shading and the stationary
+// The atlas prefilter is shared between live shading and the shadow
 // classifier. Only a final, unsmoothed 0 or 1 can replace a live query.
 struct ShadowMask {
     dark: vec2<u32>,
     clear: vec2<u32>,
 };
 
+fn blocker_search(edge: f32) -> f32 {
+    return min(5.5, edge * 0.016);
+}
+
 // Return the centre result directly. The caller supplies the wider
 // filter for the few footprints that still span a penumbra.
-fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32) -> vec2<f32> {
+fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32, spatial: bool) -> vec2<f32> {
     let edge = f32(light.flags.y);
     let lo = vec2<f32>(0.5);
     let hi = vec2<f32>(edge - 0.5);
     let uv = clamp(sample.uv*edge,lo,hi);
     let center = shadow_quad(sample,uv,atlas_edge);
-    let search = min(5.5, edge * 0.016);
+    let search = blocker_search(edge);
     let extent = light.radiance_extent.w/sample.pitch;
     let footprint = min(search,0.6*extent/sample.linear_z);
     // Each pair of corners shares one receiver-plane offset. Issue the
@@ -39,6 +43,8 @@ fn shadow_filter(light: LiveLight, sample: ShadowReceiver, atlas_edge: f32) -> v
         blocked = blocked && all(gaps>vec4<f32>(0.0));
     }
     if separation<=0.0 {return vec2<f32>(1.0,0.0);}
+    // Opposite sides of an edge must not share even a subpixel penumbra.
+    if spatial && !blocked {return vec2<f32>(-1.0,0.0);}
     // Resolve very small gaps continuously across the projected texel.
     // Limit the transition in world units to preserve thin occluders.
     let width = min(0.008,sample.pitch*sample.linear_z)*SHADOW_NEAR/(sample.linear_z*sample.linear_z);

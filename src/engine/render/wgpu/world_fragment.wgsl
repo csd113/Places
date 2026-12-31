@@ -2,7 +2,7 @@
 // This presentation-only gate retains collision, lighting, and package geometry.
 // Testing the geometric normal also handles a sloped roof and its top backing.
 override editor_ceiling_gate: bool = true;
-// Set only on a main opaque pipeline with a full-size answer texture.
+// Only for opaque geometry or the water sheet that owns the prepass answer.
 override resolved_indirect: bool = false;
 override reflection_capture: bool = false;
 
@@ -19,12 +19,19 @@ fn lookup_shadows(pixel: vec2<f32>, p: vec3<f32>, n: vec3<f32>) -> ShadowMask {
         return ShadowMask();
     }
     let size = textureDimensions(path_positions);
-    let at = vec2<u32>(pixel);
-    let index = at.x+(at.y+select(0u,size.y,water_blend_pass))*size.x;
+    let spatial = local_atlas && !reflection_capture && probe_view.previous[1].w==0;
+    let index = shadow_index(vec2<u32>(pixel),size,water_blend_pass,spatial);
     let key = shadow_key(n,probe_view.lamp_version);
     if key!=0u && size.x>1u && index<arrayLength(&saved_shadows) {
         let prior = saved_shadows[index];
-        if prior.epoch_axis==key && all(prior.point==bitcast<vec3<u32>>(p)) {return prior.mask;}
+        if prior.epoch_axis==key {
+            if spatial {
+                let d = bitcast<vec3<f32>>(prior.point)-p;
+                if abs(dot(d,n))<=0.0002 && dot(d,d)<=SHADOW_REUSE_RADIUS*SHADOW_REUSE_RADIUS {
+                    return prior.mask;
+                }
+            } else if all(prior.point==bitcast<vec3<u32>>(p)) {return prior.mask;}
+        }
     }
     return ShadowMask();
 }
@@ -86,7 +93,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     let normals = surface_normals(in, front_facing, selected_water);
     // Only reflection captures have a clipping plane. Keep the main
     // opaque receiver free of discard so hidden fragments can be culled.
-    if !screen && dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 { discard; }
+    if reflection_capture && dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 { discard; }
     let normal = normals.material;
     let view = unit_direction_or_zero(camera.position - in.world_position);
     // The author can inspect pigment and relief in an unpowered room.
@@ -100,7 +107,9 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         return studio;
     }
     var visibility_mask=256u;
-    if water_blend_pass && textureDimensions(path_positions).x>1u {
+    if water_blend_pass && resolved_indirect {
+        receiver_answer = resolved_receiver(in.clip.xy);
+    } else if water_blend_pass && textureDimensions(path_positions).x>1u {
         let pixel=vec2<i32>(in.clip.xy);
         let key=textureLoad(path_positions,pixel,0);
         let direction=textureLoad(path_directions,pixel,0);
@@ -132,7 +141,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         indirect.age = receiver_answer.y;
         indirect.failures = receiver_answer.z;
         indirect.weight = -1.0-receiver_answer.w;
-    } else if !screen || (!resolved_indirect && textureDimensions(path_answers).x<=1u) {
+    } else if !resolved_indirect && (!screen || textureDimensions(path_answers).x<=1u) {
         indirect = masked_indirect(in.world_position,normals.receiver,normal,visibility_mask,
             local_support(water_blend_pass && in.water_surface>0.5));
     }
@@ -214,7 +223,7 @@ fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> Pro
     let alpha = color.a * in.color.a * material.opacity * environment.opacity;
     let water = water_blend_pass && in.water_surface>0.5;
     if water_blend_pass && (water || reflection_capture) && probe_view.controls.x!=0u {discard;}
-    if clip && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}
+    if clip && reflection_capture && dot(camera.clip_plane, vec4<f32>(in.world_position,1.0))<0.0 {discard;}
     if cutout && alpha < material.alpha_cutoff {discard;}
     if editor_ceiling_hidden(in) {discard;}
     let p = in.world_position;

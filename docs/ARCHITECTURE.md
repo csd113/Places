@@ -326,9 +326,10 @@ the current eye's opaque depth to limit reflected shading. The
 the mirror queue before lighting starts. Optional shadow and diffuse
 histories use negotiated device limits and spare scene memory.
 Each view shares visibility decisions and depth between passes with
-matching coverage. The main eye shares its
-[transparent draw order](ENGINE.md#prepared-world-installation) across receiver,
-colour and emission passes. On Apple silicon, Metal can use
+matching coverage. The main eye prepares the
+[transparent draw order](ENGINE.md#prepared-world-installation) once.
+The receiver pass can prioritize one horizontal water sheet while
+colour and emission retain the sorted order. On Apple silicon, Metal can use
 a larger main-view index, smaller workgroups for the first pass and a
 specialized [opaque shader](../src/engine/render/wgpu/world_fragment.wgsl)
 when the receiver answers are available.
@@ -336,11 +337,14 @@ when the receiver answers are available.
 Shared geometry code matches [clipped grid edges](../src/engine/render/common/contact.rs),
 splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)
 for drawing and lighting. The [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl)
-can use complete local shadow maps directly on main architectural surfaces.
+can use complete local shadow maps for both opaque and translucent
+architecture in the main view. Reflection captures use this path
+for opaque architecture.
 Models and uncertain faces retain the live contact query.
 The [receiver shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
-reuses only definitive outcomes for identical stationary receivers and
-stable light faces. The [shadow renderer](../src/engine/render/wgpu/lighting/shadows.rs)
+reuses definitive outcomes at identical stationary receivers. In motion
+the main view can share fresh shadow decisions on nearby coplanar
+surfaces with stable light faces. The [shadow renderer](../src/engine/render/wgpu/lighting/shadows.rs)
 groups faces by layer and draws only within the dirty tiles. A pending
 cube face uses live geometry while its clean neighbours retain depth.
 The scheduler reserves capacity for overdue motion so that vacated areas

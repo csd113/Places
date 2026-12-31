@@ -92,7 +92,7 @@ fn atlas_visibility(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>)
     let sample = local_shadow(light,position,geometric,live_lights.counts.z);
     if sample.linear_z < SHADOW_NEAR { return vec2<f32>(1.0,0.0); }
     if any(abs(sample.uv - 0.5) >= vec2<f32>(0.5)) { return vec2<f32>(-1.0,0.0); }
-    return shadow_filter(light,sample,atlas_edge);
+    return shadow_filter(light,sample,atlas_edge,false);
 }
 
 fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge: f32,
@@ -121,7 +121,7 @@ fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, inci
         // centre as opaque instead of retracing the contact through the BVH.
         let sample = local_shadow(light,position,geometric,live_lights.counts.z);
         if sample.linear_z<SHADOW_NEAR {return 1.0;}
-        let filtered = shadow_filter(light,sample,f32(live_lights.counts.z));
+        let filtered = shadow_filter(light,sample,f32(live_lights.counts.z),false);
         return max(0.0,filtered.x-filtered.y);
     }
     if light.flags.w == 2u { return 1.0; }
@@ -149,13 +149,20 @@ fn live_shadow(light: LiveLight, position: vec3<f32>, geometric: vec3<f32>, inci
 fn add_light(result: ptr<function,Direct>, clear: bool, light: LiveLight,
              position: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>,
              view: vec3<f32>, water: u32, optics: vec4<f32>) {
-    let sample = emitter_sample(light,position,live_lights.cabin);
+    var sample: LightSample;
+    if local_atlas {
+        let delta = light.position_range.xyz - position;
+        if dot(geometric,delta)<=0.0 || dot(normal,delta)<=0.0 {return;}
+        sample = aperture_sample(light,delta);
+    } else {
+        sample = emitter_sample(light,position,live_lights.cabin);
+    }
     if sample.attenuation <= 0.0 { return; }
     let incoming = sample.incoming;
     let attenuation = sample.attenuation;
     let solid_angle = sample.extent;
     let nl = saturate(dot(normal, incoming));
-    if nl <= 0.0 || dot(geometric, incoming) <= 0.0 { return; }
+    if nl <= 0.0 || (!local_atlas && dot(geometric, incoming) <= 0.0) { return; }
     var visibility = 1.0;
     if !clear {visibility = live_shadow(light,position,geometric,incoming);}
     // Occluded lamps still count towards the visibility diagnostic.
@@ -208,11 +215,7 @@ fn add_light(result: ptr<function,Direct>, clear: bool, light: LiveLight,
 }
 
 fn cluster_offset(position: vec3<f32>, grid: vec4<u32>) -> u32 {
-    let clip = camera.view_projection * vec4<f32>(position, 1.0);
-    let coord = saturate(clip.xy / max(1e-7, clip.w) * 0.5 + 0.5);
-    let tile = min(vec2<u32>(coord * vec2<f32>(grid.xy)), grid.xy - 1u);
-    let slice = cluster_slice(clip.w, grid.z);
-    return ((slice * grid.y + tile.y) * grid.x + tile.x) * grid.w;
+    return cluster_base(camera.view_projection * vec4<f32>(position, 1.0), grid);
 }
 
 fn direct_lighting(position: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>,

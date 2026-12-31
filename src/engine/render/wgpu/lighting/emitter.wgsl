@@ -144,13 +144,33 @@ fn aperture_offset(offset: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
     return axis * clamp(dot(offset, axis) / max(1e-9, dot(axis, axis)), -1.0, 1.0);
 }
 
+// The all-local shader can test the receiver hemisphere before evaluating
+// the aperture, without carrying the spot, sun and cabin paths in its loop.
+fn aperture_sample(light: LiveLight, delta: vec3<f32>) -> LightSample {
+    let ceiling = (light.flags.z & 255u) == 1u;
+    if ceiling && (delta.y <= 0.0 || delta.y > light.axis_v.w) {return LightSample();}
+    let d = delta - aperture_offset(delta,light.axis_u.xyz) - aperture_offset(delta,light.axis_v.xyz);
+    let reach = select(dot(d,d),dot(d.xz,d.xz),ceiling);
+    let range = light.position_range.w;
+    if reach >= range * range {return LightSample();}
+    let t = sqrt(reach) / range;
+    let falloff = (light.flags.z >> 8u) & 255u;
+    var attenuation = 1.0;
+    if falloff == 0u {attenuation = (1.0-t)*(1.0-t)*(1.0+2.0*t);}
+    if falloff == 1u {attenuation = 1.0-t;}
+    let inverse = inverseSqrt(max(dot(delta,delta),1e-9));
+    let incoming = delta * inverse;
+    if ceiling {attenuation *= max(incoming.y,0.0);}
+    return LightSample(incoming,attenuation,light.radiance_extent.w*inverse);
+}
+
 // Direct and diffuse bounce evaluate identical shape, colour, range and falloff.
 fn emitter_sample(light: LiveLight, position: vec3<f32>, cabin: Cabin) -> LightSample {
     var result: LightSample;
     let kind = light.flags.z & 255u;
     var incoming = light.direction_far.xyz;
     var attenuation = 1.0;
-    var solid_angle = light.radiance_extent.w;
+    let solid_angle = light.radiance_extent.w;
     if kind != 2u {
         let delta = light.position_range.xyz - position;
         if kind>=3u {
@@ -171,20 +191,7 @@ fn emitter_sample(light: LiveLight, position: vec3<f32>, cabin: Cabin) -> LightS
             }
             return LightSample(incoming,attenuation,solid_angle/d);
         }
-        let ceiling = kind == 1u;
-        if ceiling && (delta.y <= 0.0 || delta.y > light.axis_v.w) { return result; }
-        let d = delta - aperture_offset(delta, light.axis_u.xyz) - aperture_offset(delta, light.axis_v.xyz);
-        let reach = select(dot(d,d), dot(d.xz, d.xz), ceiling);
-        let range = light.position_range.w;
-        if reach >= range * range { return result; }
-        let t = sqrt(reach) / range;
-        let falloff = (light.flags.z >> 8u) & 255u;
-        if falloff == 0u { attenuation = (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t); }
-        if falloff == 1u { attenuation = 1.0 - t; }
-        let inverse = inverseSqrt(max(dot(delta, delta), 1e-9));
-        incoming = delta * inverse;
-        if ceiling { attenuation *= max(incoming.y, 0.0); }
-        solid_angle *= inverse;
+        return aperture_sample(light,delta);
     }
     return LightSample(incoming, attenuation, solid_angle);
 }

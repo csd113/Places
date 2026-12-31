@@ -122,13 +122,19 @@ fn listed_path(a: vec3<f32>, b: vec3<f32>, slot: u32, count: u32) -> u32 {
         let edge0 = bitcast<vec3<f32>>(trace_word(id,row+1u).xyz);
         let edge1 = bitcast<vec3<f32>>(trace_word(id,row+2u).xyz);
         let tvw = ray_triangle(local_ray,origin,edge0,edge1,ray.end);
-        if tvw.x>0.0 && ray_transmission(id,mesh,face.w,tvw.yz,1.0)<=0.05 {
+        if tvw.x>0.0 {
+            // The primary pass can settle plain opaque and transmissive
+            // triangles without carrying the alpha sampler in every lane.
+            if PRIMARY_LOOKUP {
+                if face.w==1u {continue;}
+                if face.w!=0u {return PATH_UNKNOWN;}
+            } else if ray_transmission(id,mesh,face.w,tvw.yz,1.0)>0.05 {continue;}
             if ambiguous_hit(ray,tvw) {return PATH_UNKNOWN;}
             return PATH_BLOCKED;
         }
     }
     let posed = (count>>8u) & 255u;
-    if PRIMARY_LOOKUP && posed!=0u {return PATH_UNKNOWN;}
+    if PRIMARY_LOOKUP && (posed!=0u || (count&CHECK_POSES)!=0u) {return PATH_UNKNOWN;}
     for (var j=0u; !PRIMARY_LOOKUP && j<posed; j++) {
         let face = posed_faces[patches[slot].faces[prefix+j]];
         let tvw = ray_triangle(ray,face.a_solid.xyz,face.edge0.xyz,face.edge1.xyz,ray.end);
@@ -140,7 +146,7 @@ fn listed_path(a: vec3<f32>, b: vec3<f32>, slot: u32, count: u32) -> u32 {
             }
         }
     }
-    if (count & CHECK_POSES)!=0u {
+    if !PRIMARY_LOOKUP && (count & CHECK_POSES)!=0u {
         let hit = trace_poses(ray,probe_view.counts.xyz,0u,0u,true,ray_miss(ray.end));
         if hit.key.x!=RAY_MISS {return PATH_BLOCKED;}
     }

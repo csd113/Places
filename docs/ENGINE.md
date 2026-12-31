@@ -738,28 +738,39 @@ but depth smoothing would transmit light at a contact, the
 [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl) checks the
 segment against live geometry. A confirmed blocker removes only the
 smoothed centre contribution. The wider filter still resolves the
-penumbra. With complete, clean local-light faces, the main architectural
-pass below Maximum can remove that centre contribution directly. This
-requires receiver storage and no per-body exclusions. Other emitters,
+penumbra. Below Maximum, complete, clean local shadow maps let the
+renderer remove that centre contribution directly. This applies to
+opaque architecture in the main view and reflection captures, and to
+translucent architecture in the main view. These shaders reject lights
+behind either the geometric or material normal before calculating aperture
+falloff. They require receiver storage and no per-body exclusions. Other emitters,
 dirty faces and models retain the live check. Ambient contact occlusion
 modulates only the indirect share of an opaque pixel.
 
-For a stationary view, the [shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
-can use spare GPU memory after the scene targets fit. It fills interleaved
-rows over sixteen frames. Shadow and diffuse histories use the smaller
-of the device's negotiated storage binding and buffer limits, subject to
-the remaining scene budget. The required receiver queue still fits the
+The [shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
+can use spare GPU memory after the scene targets fit. A stationary view
+fills interleaved rows over sixteen frames. Shadow and diffuse histories
+use the smaller of the device's negotiated storage binding and buffer
+limits, subject to the remaining scene budget. The required receiver queue still fits the
 portable plan. A missing history leaves the corresponding live lookup
 available. Each record holds an exact position, a cardinal
 normal and two masks for the first 64 installed lights. The
 [classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
-shares the live filter. It can rule out a lamp or certify full visibility.
+reads the same cluster lists and projection as the direct pass. It can
+rule out a lamp or certify full visibility using the live filter.
 A soft edge, a contact correction, a nonresident face or a face being
 redrawn still needs the live path. A new lamp record or a change to the
 set of redrawn faces invalidates the masks. Projection changes suspend
-reuse. Each fragment still evaluates its current material and shading
-normal. The main eye keeps separate records for opaque and translucent
-receivers. Only opaque receivers use this history in a planar capture.
+temporal reuse. The main eye keeps separate records for opaque and
+translucent receivers. Only opaque receivers use this history in a
+planar capture.
+
+When the camera moves, the main local-light pass can use the same storage
+to classify one point per 4 × 4 block in the current frame. A fragment
+can use that point's masks only on the same cardinal plane, within 5 cm
+of the point and 0.2 mm of the plane. Small shadow footprints, moving
+shadow faces and mixed depths keep per-fragment filtering. Each fragment
+still evaluates its current material and shading normal.
 The [direct shader](../src/engine/render/wgpu/lighting/direct.wgsl)
 adds contributions in light order to a single total per fragment.
 It runs the wider penumbra filter where required, even when the
@@ -872,13 +883,19 @@ Below Maximum, water can use the diffuse answer at the underlying surface
 normal. Its direct lighting, specular highlights and reflection use the
 current wave and ripple normals. Maximum reuses only the fine-grid
 visibility mask and evaluates diffuse light with the wave normal too.
-Mixed layers verify the receiver position and normal before reuse. A
-different surface at the same pixel still evaluates its own paths.
+With complete local shadow maps, the main view can give one horizontal
+water sheet the last write in the unblended receiver pass. Draws on
+that plane with the same water material can read the diffuse answer
+directly. Other layers verify the receiver position and normal before
+reuse and evaluate their own paths on a mismatch. Colour and emission
+retain the original back-to-front draw order.
 
 A compute pass tests the visibility planes and fine-grid support only
-for the surviving receivers. It queues incomplete paths
-and weakly supported pixels for a second pass. The main view fills
-newly requested triangle lists between the passes, so many pixels can
+for the surviving receivers. It handles plain triangle intersections
+directly and queues paths needing texture coverage or posed traversal
+for [refinement](../src/engine/render/wgpu/lighting/receiver_refine.wgsl).
+Incomplete paths and weakly supported pixels use the same queue. The main
+view fills newly requested triangle lists between the passes, so many pixels can
 share a single search. The main target can reserve 1 MiB for a list of newly claimed
 slots. The GPU dispatches groups for the actual request count. Overflow
 or a missing list selects a full scan. A separate occupancy bit per slot
@@ -891,7 +908,9 @@ Below Maximum, a 2 × 2 block can share one current-frame diffuse answer.
 The [visibility pass](../src/engine/render/wgpu/lighting/receiver_visibility.wgsl)
 requires identical receiver flags and geometric normals, closely matching
 shading normals, at most 3 cm separation and 0.2 mm of displacement off
-the same plane. The colour pass reads the result after any refinement.
+the same plane. One workgroup processes block leaders while three
+neighbouring groups check the remaining pixels in the tile. The colour
+pass reads the result after any refinement.
 Depth discontinuities and creases get independent searches. Diagnostic
 views and Maximum evaluate each receiver separately.
 
@@ -924,7 +943,8 @@ serially within each thread. Other devices use 16 × 16 workgroups
 and check for motion at runtime. The pipeline constant and dispatch
 dimensions come from the same choice. With full-size answers bound, the
 [opaque program](../src/engine/render/wgpu/world.rs) for gameplay geometry
-and two-sided models can omit the forward diffuse search on Apple GPUs.
+and two-sided models can omit the forward diffuse search on Apple GPUs
+in both the main scene and reflection captures.
 Targets without these answers keep the general shader. Direct shadow
 tests and the precision of geometry and lighting are the same on both
 paths.
@@ -1325,8 +1345,10 @@ its own fixture kind and material slot. A subsequent load or full editor
 preview checks the sources again.
 
 The main eye's [transparent order](../src/engine/render/wgpu/world.rs) lives
-in frame scratch. The Blend receiver, colour and bloom emission passes borrow
-the same sorted ranges and posed spans, including non-emitting coverage.
+in frame scratch. The Blend receiver, colour and bloom emission passes
+borrow the same ranges and posed spans, including non-emitting coverage.
+After giving a water sheet priority in the receiver pass, the renderer
+restores the original distance and tie ordering before any blending.
 Glass refraction changes the colour pass bindings. Captures, shadows and direct
 rendering prepare their own ranges. Transparent draws share bindings only
 across consecutive compatible entries in sorted order.

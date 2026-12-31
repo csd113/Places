@@ -30,3 +30,11 @@ fn cluster_slice(depth: f32, slices: u32) -> u32 {
     let unit = log2(max(depth, CLUSTER_NEAR) / CLUSTER_NEAR) / CLUSTER_LOG_RANGE;
     return min(u32(max(0.0, unit) * f32(slices)), slices - 1u);
 }
+
+// The fragment and shadow classifier must agree on tile and depth slice.
+fn cluster_base(clip: vec4<f32>, grid: vec4<u32>) -> u32 {
+    let coord = saturate(clip.xy / max(1e-7, clip.w) * 0.5 + 0.5);
+    let tile = min(vec2<u32>(coord * vec2<f32>(grid.xy)), grid.xy - 1u);
+    let slice = cluster_slice(clip.w, grid.z);
+    return ((slice * grid.y + tile.y) * grid.x + tile.x) * grid.w;
+}

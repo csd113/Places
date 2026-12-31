@@ -1180,6 +1180,11 @@ pub struct WorldDraw {
 }
 
 impl WorldDraw {
+    fn water_sheet(&self) -> Option<(u32, MaterialIndex)> {
+        let y = self.bounds.min[1].to_bits();
+        (self.water_only && y == self.bounds.max[1].to_bits()).then_some((y, self.material))
+    }
+
     pub(super) const fn surface_key(&self) -> SurfaceKey {
         SurfaceKey {
             kind: self.kind,
@@ -2018,14 +2023,16 @@ fn selected_slots(
     })
 }
 
+fn transparency_order(left: &TransparentEntry, right: &TransparentEntry) -> std::cmp::Ordering {
+    right
+        .distance
+        .total_cmp(&left.distance)
+        .then_with(|| left.ordinal.cmp(&right.ordinal))
+}
+
 fn sort_transparency(items: &mut [TransparentEntry]) {
     // Exact original stable ties without an allocating stable-sort workspace.
-    items.sort_unstable_by(|left, right| {
-        right
-            .distance
-            .total_cmp(&left.distance)
-            .then_with(|| left.ordinal.cmp(&right.ordinal))
-    });
+    items.sort_unstable_by(transparency_order);
 }
 
 /// Merge only adjacent triangles of the same instance and material, after the
@@ -2096,6 +2103,7 @@ enum WorldShaderKind {
     Model,
     ResolvedModel,
     LocalAtlas,
+    LocalBlend,
 }
 
 /// One world pipeline variant's distinguishing state.
@@ -2296,8 +2304,14 @@ fn world_fragment_constants(
 ) -> [(&'static str, f64); 9] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
-    let atlas = matches!(variant.shader_kind, WorldShaderKind::LocalAtlas);
-    let resolved = atlas || matches!(variant.shader_kind, WorldShaderKind::ResolvedModel);
+    let atlas = matches!(
+        variant.shader_kind,
+        WorldShaderKind::LocalAtlas | WorldShaderKind::LocalBlend
+    );
+    let resolved = matches!(
+        variant.shader_kind,
+        WorldShaderKind::LocalAtlas | WorldShaderKind::ResolvedModel
+    );
     // Opaque, cutout and shadow programs have no scene-read optics.
     let blend = variant.blend.is_some() && format != DEPTH_FORMAT;
     [
@@ -2309,7 +2323,9 @@ fn world_fragment_constants(
         ("water_blend_pass", f64::from(u8::from(blend))),
         (
             "ribbed_glass_displacement_pixels",
-            if blend && architectural {
+            if blend
+                && (architectural || matches!(variant.shader_kind, WorldShaderKind::LocalBlend))
+            {
                 f64::from(super::refraction::GLASS_DISPLACEMENT)
             } else {
                 0.0_f64
@@ -2760,6 +2776,8 @@ struct ModelPipelines {
     opaque: wgpu::RenderPipeline,
     resolved: Option<wgpu::RenderPipeline>,
     local_atlas: Option<wgpu::RenderPipeline>,
+    local_blend: Option<wgpu::RenderPipeline>,
+    water_sheet: Option<wgpu::RenderPipeline>,
     emission: wgpu::RenderPipeline,
     opaque_culled: wgpu::RenderPipeline,
     emission_culled: wgpu::RenderPipeline,
@@ -2776,7 +2794,7 @@ fn build_model_pipelines(
     format: wgpu::TextureFormat,
     state: (wgpu::FrontFace, bool),
 ) -> ModelPipelines {
-    let [mut opaque, _, _, mut emission, _, _] = world_pipeline_variants(false);
+    let [mut opaque, _, blend, mut emission, _, _] = world_pipeline_variants(false);
     opaque.shader_kind = WorldShaderKind::Model;
     emission.shader_kind = WorldShaderKind::Model;
     let build = |variant| {
@@ -2803,30 +2821,46 @@ fn build_model_pipelines(
     ] = build_entity_pipelines(device, layout, shader, format, (state.0, state.1, false));
     // Gameplay geometry and two-sided models share this program. On
     // Apple GPUs the unused forward sampler spills registers even when
-    // every pixel has a prepass answer. Keep the generic program for
-    // targets without receiver storage and for all other passes.
-    let resolved = (format == super::postprocess::SCENE_FORMAT
-        && state == (wgpu::FrontFace::Ccw, true)
-        && super::lighting::receivers::metal_tuning(device))
-    .then(|| {
+    // every pixel has a prepass answer. Reflections also bind their own
+    // full-size answers. Keep the generic program for unbound targets.
+    let scene_target = format == super::postprocess::SCENE_FORMAT && state.1;
+    let resolved = (scene_target && super::lighting::receivers::metal_tuning(device)).then(|| {
         build(WorldPipelineVariant {
             shader_kind: WorldShaderKind::ResolvedModel,
             label: "places-wgpu-world-resolved",
             ..opaque
         })
     });
-    let main = format == super::postprocess::SCENE_FORMAT && state == (wgpu::FrontFace::Ccw, true);
-    let local_atlas = main.then(|| {
+    let main = scene_target && state.0 == wgpu::FrontFace::Ccw;
+    let local_atlas = scene_target.then(|| {
         build(WorldPipelineVariant {
             shader_kind: WorldShaderKind::LocalAtlas,
             label: "places-wgpu-world-local-atlas",
             ..opaque
         })
     });
+    // Only the last translucent layer owns the prepass answer. Specialize
+    // direct lighting independently so other layers retain forward diffuse.
+    let local_blend = main.then(|| {
+        build(WorldPipelineVariant {
+            shader_kind: WorldShaderKind::LocalBlend,
+            label: "places-wgpu-world-local-blend",
+            ..blend
+        })
+    });
+    let water_sheet = main.then(|| {
+        build(WorldPipelineVariant {
+            shader_kind: WorldShaderKind::LocalAtlas,
+            label: "places-wgpu-water-sheet",
+            ..blend
+        })
+    });
     ModelPipelines {
         opaque: scene,
         resolved,
         local_atlas,
+        local_blend,
+        water_sheet,
         emission: bloom,
         opaque_culled,
         emission_culled,
@@ -3448,18 +3482,43 @@ impl WorldPipeline {
         &models.opaque
     }
 
-    fn opaque_architecture(&self) -> &wgpu::RenderPipeline {
+    pub(super) fn local_architecture(&self) -> bool {
         #[cfg(feature = "visual-diagnostics")]
         if !self.visual_diagnostic.is_final() {
-            return self.opaque_model();
+            return false;
         }
-        if self.local_atlas
-            && self.path_views[0] != self.path_fallback
-            && let Some(atlas) = &self.programs.models.local_atlas
-        {
-            return atlas;
+        self.local_atlas && self.path_views[0] != self.path_fallback
+    }
+
+    fn architecture_pipeline(
+        &self,
+        pass: BatchPass,
+        cutaway: bool,
+        emission: bool,
+    ) -> &wgpu::RenderPipeline {
+        if emission {
+            return self.emission_pipeline_for(pass);
         }
-        self.opaque_model()
+        if cutaway {
+            return self.pipeline_for(pass);
+        }
+        if self.local_architecture() {
+            let models = &self.programs.models;
+            let local = match pass {
+                BatchPass::Opaque => models.local_atlas.as_ref(),
+                BatchPass::Translucent => models.local_blend.as_ref(),
+                BatchPass::Cutout => None,
+            };
+            if let Some(program) = local {
+                return program;
+            }
+        }
+        // Gameplay architecture shares the two-sided opaque model layout.
+        if pass == BatchPass::Opaque {
+            self.opaque_model()
+        } else {
+            self.pipeline_for(pass)
+        }
     }
 
     fn pipeline_for(&self, pass: BatchPass) -> &wgpu::RenderPipeline {
@@ -3763,9 +3822,51 @@ impl WorldEncodeInputs<'_> {
 pub(super) struct PreparedTransparency<'a> {
     inputs: WorldEncodeInputs<'a>,
     items: std::cell::RefMut<'a, Vec<TransparentEntry>>,
+    resolved_sheet: Option<(u32, MaterialIndex)>,
 }
 
 impl PreparedTransparency<'_> {
+    /// One horizontal sheet has a single world position per covered pixel.
+    /// Give that sheet the last write in the unblended receiver pass only.
+    /// Other layers retain the checked, forward fallback at intersections.
+    pub(super) fn resolve_layers(
+        &mut self,
+        water: bool,
+        encode: impl FnOnce(&Self) -> wgpu::LoadOp<f32>,
+    ) {
+        let draws = &self.inputs.geometry.draws;
+        let sheet = |entry: &TransparentEntry| {
+            let TransparentItem::World(index) = entry.item else {
+                return None;
+            };
+            draws.get(usize::try_from(index).ok()?)?.water_sheet()
+        };
+        let chosen = if water && !self.inputs.geometry.editor_cutaway {
+            self.items.iter().rev().find_map(sheet)
+        } else {
+            None
+        };
+        let Some(key) = chosen else {
+            let _ = encode(self);
+            return;
+        };
+        let preferred = |item: &TransparentEntry| sheet(item) == Some(key);
+        let reorder = !self.items.is_sorted_by_key(preferred);
+        if reorder {
+            self.items.sort_unstable_by(|a, b| {
+                preferred(a)
+                    .cmp(&preferred(b))
+                    .then_with(|| transparency_order(a, b))
+            });
+        }
+        if matches!(encode(self), wgpu::LoadOp::Load) {
+            self.resolved_sheet = Some(key);
+        }
+        if reorder {
+            sort_transparency(&mut self.items);
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -3844,6 +3945,7 @@ impl WorldPipeline {
                     .copied(),
                 pass_kind,
                 false,
+                None,
             );
             match pass_kind {
                 BatchPass::Opaque => {
@@ -3902,7 +4004,11 @@ impl WorldPipeline {
             sort_transparency(&mut items);
             coalesce_character_triangles(&mut items);
         }
-        PreparedTransparency { inputs, items }
+        PreparedTransparency {
+            inputs,
+            items,
+            resolved_sheet: None,
+        }
     }
 
     pub(super) fn encode_prepared_transparency<'a>(
@@ -3915,20 +4021,21 @@ impl WorldPipeline {
             refraction,
             ..prepared.inputs
         };
-        self.encode_transparent_items(pass, inputs, &prepared.items, false)
+        self.encode_transparent_items(pass, inputs, prepared, false)
     }
 
     fn encode_transparent_items<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         inputs: WorldEncodeInputs<'a>,
-        items: &[TransparentEntry],
+        prepared: &PreparedTransparency<'a>,
         emission_only: bool,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         // Each run borrows the sorted stream in place. Family-local slot numbers
         // never cross a pipeline family boundary, and no draw changes position.
-        for run in items
+        for run in prepared
+            .items
             .chunk_by(|a, b| std::mem::discriminant(&a.item) == std::mem::discriminant(&b.item))
         {
             let Some(first) = run.first() else { continue };
@@ -3945,6 +4052,7 @@ impl WorldPipeline {
                     }),
                     BatchPass::Translucent,
                     emission_only,
+                    prepared.resolved_sheet.filter(|_| !emission_only),
                 )),
                 TransparentItem::Prop(_) => {
                     if let Some(props) = inputs.props {
@@ -4577,6 +4685,7 @@ impl WorldPipeline {
                     .copied(),
                 pass_kind,
                 true,
+                None,
             );
             totals.draw_calls = totals.draw_calls.saturating_add(class.draw_calls);
             totals.visible_batches = totals.visible_batches.saturating_add(class.visible_batches);
@@ -4592,7 +4701,7 @@ impl WorldPipeline {
             }
         }
         // Include nonemitters that cover emission behind them.
-        totals.absorb(self.encode_transparent_items(pass, inputs, &prepared.items, true));
+        totals.absorb(self.encode_transparent_items(pass, inputs, prepared, true));
         totals
     }
 
@@ -4700,6 +4809,7 @@ impl WorldPipeline {
         indices: impl Iterator<Item = u32>,
         pass_kind: BatchPass,
         emission_only: bool,
+        resolved_sheet: Option<(u32, MaterialIndex)>,
     ) -> WorldDrawTotals {
         let mut draws = indices.peekable();
         if draws.peek().is_none() {
@@ -4710,15 +4820,11 @@ impl WorldPipeline {
         let textures = inputs.textures;
         let filtering = inputs.filtering;
         let mut totals = WorldDrawTotals::default();
-        if emission_only {
-            pass.set_pipeline(self.emission_pipeline_for(pass_kind));
-        } else if pass_kind == BatchPass::Opaque && !geometry.editor_cutaway {
-            // Gameplay architecture uses the same two-sided vertex layout
-            // and shading as models, without the editor ceiling discard.
-            pass.set_pipeline(self.opaque_architecture());
-        } else {
-            pass.set_pipeline(self.pipeline_for(pass_kind));
-        }
+        let ordinary =
+            self.architecture_pipeline(pass_kind, geometry.editor_cutaway, emission_only);
+        pass.set_pipeline(ordinary);
+        let sheet = resolved_sheet.zip(self.programs.models.water_sheet.as_ref());
+        let mut using_sheet = false;
         self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(3, inputs.environment, &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
@@ -4732,6 +4838,13 @@ impl WorldPipeline {
             let Some(draw) = geometry.draws.get(vertex_index) else {
                 continue;
             };
+            if let Some((key, program)) = sheet {
+                let covered = draw.water_sheet() == Some(key);
+                if using_sheet != covered {
+                    pass.set_pipeline(if covered { program } else { ordinary });
+                    using_sheet = covered;
+                }
+            }
             if draw.index_count == 0
                 || (self.programs.format == DEPTH_FORMAT && !draw.surface_key().casts_shadow())
             {

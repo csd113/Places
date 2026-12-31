@@ -6763,6 +6763,12 @@ impl WgpuRenderer {
                         .live
                         .as_ref()
                         .is_some_and(super::lighting::Lighting::local_atlas_ready);
+                self.receiver_history.set_spatial(
+                    world.local_atlas
+                        && self.live.as_ref().is_some_and(|live| {
+                            live.probes.moving_view() && live.probes.receiver_epoch() != 0
+                        }),
+                );
                 world.bind_receivers(&self.device, paths, self.receiver_history.eye());
             }
         }
@@ -7938,7 +7944,7 @@ impl WgpuRenderer {
         if let (Some(scene), Some(depth)) = (post.resolved_scene_view(), post.scene_depth_view()) {
             // Both passes read the same opaque depth. Refraction changes the
             // colour binding, never the selected geometry or its order.
-            let prepared = self
+            let mut prepared = self
                 .scene_pipeline
                 .as_ref()
                 .or(self.receiver_pipeline.as_ref())
@@ -7949,17 +7955,24 @@ impl WgpuRenderer {
             let prepare_water = self.water_active
                 && (self.receiver_history.eye().is_some()
                     || super::lighting::receivers::metal_tuning(&self.device));
-            if let Some(order) = &prepared
+            if let Some(order) = &mut prepared
                 && (order.has_non_water() || (prepare_water && !order.is_empty()))
             {
-                let _ = self.encode_receiver_visibility(
-                    encoder,
-                    depth,
-                    frame,
-                    timer,
-                    PathLayer::Blend(order),
-                    None,
-                );
+                let sheet = prepare_water
+                    && self
+                        .scene_pipeline
+                        .as_ref()
+                        .is_some_and(WorldPipeline::local_architecture);
+                order.resolve_layers(sheet, |layers| {
+                    self.encode_receiver_visibility(
+                        encoder,
+                        depth,
+                        frame,
+                        timer,
+                        PathLayer::Blend(layers),
+                        None,
+                    )
+                });
             }
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -8592,7 +8605,12 @@ impl WgpuRenderer {
             ReflectionView::Cube(_) => self.reflection_targets.paths.as_ref(),
             ReflectionView::Plane(_) => self.reflection_targets.planar()?.paths.as_ref(),
         };
-        self.capture_pipeline.as_mut()?.bind_receivers(
+        let pipeline = self.capture_pipeline.as_mut()?;
+        pipeline.local_atlas = self
+            .live
+            .as_ref()
+            .is_some_and(super::lighting::Lighting::local_atlas_ready);
+        pipeline.bind_receivers(
             &self.device,
             paths,
             view.plane().and_then(|_| self.receiver_history.mirror()),
@@ -8602,7 +8620,7 @@ impl WgpuRenderer {
             super::world::CameraUniform::new(capture.view_projection, capture.eye)
                 .with_clip_plane(capture.clip_plane),
         );
-        self.capture_pipeline.as_mut()?.upload_camera(
+        pipeline.upload_camera(
             &self.queue,
             super::world::CameraUniform::new(capture.view_projection, capture.eye)
                 .with_clip_plane(capture.clip_plane),

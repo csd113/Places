@@ -740,7 +740,7 @@ impl Probes {
     }
 
     pub(in crate::engine::render::wgpu) const fn moving_view(&self) -> bool {
-        matches!(self.generations.endpoints, Endpoints::Moving)
+        self.generations.endpoint_mode() == 0
     }
 
     pub(in crate::engine::render::wgpu) const fn motion(&self) -> &Motion {

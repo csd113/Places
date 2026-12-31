@@ -59,6 +59,7 @@ impl Programs {
 pub struct Bindings {
     pub lights: wgpu::Buffer,
     pub clusters: wgpu::Buffer,
+    cluster_camera: wgpu::Buffer,
     pub depth: wgpu::TextureView,
     pub volume: probes::Volume,
 }
@@ -82,6 +83,12 @@ impl Bindings {
         Self {
             lights: buffer("lighting-sources", light_bytes),
             clusters: buffer("lighting-clusters", cluster_bytes),
+            cluster_camera: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("lighting-cluster-camera"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            }),
             depth: shadows::depth_array(depth),
             volume,
         }

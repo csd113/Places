@@ -24,12 +24,7 @@ impl Clusters {
         buffers: &Bindings,
         program: &wgpu::ComputePipeline,
     ) -> Self {
-        let camera = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lighting-cluster-camera"),
-            size: 64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: false,
-        });
+        let camera = buffers.cluster_camera.clone();
         let binding = super::super::compute::group(
             device,
             program,

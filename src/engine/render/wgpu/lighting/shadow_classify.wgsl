@@ -5,6 +5,8 @@
 @group(0) @binding(4) var shadow_maps: texture_depth_2d_array;
 @group(0) @binding(5) var probe_sampler: sampler;
 @group(0) @binding(6) var<storage,read_write> saved_shadows: array<ShadowRecord>;
+@group(0) @binding(7) var<storage,read> cluster_bits: array<u32>;
+@group(0) @binding(8) var<uniform> projection: mat4x4<f32>;
 
 // Wider footprints always need a live query. The classifier never
 // performs the comparison samples or certifies a penumbra.
@@ -13,43 +15,82 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
     return vec2<f32>(-1.0,0.0);
 }
 
-// Fill interleaved scanlines gradually. A missed stripe or an unsupported
-// source simply evaluates the complete live lighting path in the fragment.
-@compute @workgroup_size(8,8)
-fn classify_shadows(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = textureDimensions(positions);
-    let at = vec2<u32>(id.x,id.y*16u+(probe_view.size_frame.w&15u));
-    if any(at>=size) {return;}
-    let receiver = textureLoad(positions,vec2<i32>(at),0);
-    let n = bitcast<vec3<f32>>(textureLoad(directions,vec2<i32>(at),0).xyz);
-    let key = shadow_key(n,probe_view.lamp_version);
-    if key==0u {return;}
-    let p = bitcast<vec3<f32>>(receiver.xyz);
-    var mask: ShadowMask;
-    for (var i=0u; i<min(64u,probe_view.fixed_locals); i++) {
-        let word = i>>5u;
-        let bit = 1u<<(i&31u);
+// Only certify solid footprints. Each pixel still uses its own cluster,
+// so a light missing from the anchor's list gets evaluated in the fragment.
+fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32) -> vec2<u32> {
+    var remaining = bits;
+    var dark = 0u;
+    var clear = 0u;
+    while remaining!=0u {
+        let lane = firstTrailingBit(remaining);
+        remaining &= remaining-1u;
+        let i = base+lane;
+        if i>=probe_view.fixed_locals {break;}
+        let bit = 1u<<lane;
         let light = live_lights.items[i];
-        if (light.flags.z&255u)>1u {continue;}
-        let emitter = emitter_sample(light,p,live_lights.cabin);
-        if emitter.attenuation<=0.0 || dot(n,emitter.incoming)<=0.0 {
-            mask.dark[word] |= bit;
+        let kind = light.flags.z&255u;
+        if kind>1u {continue;}
+        let delta = light.position_range.xyz-p;
+        // A block can be wholly behind the receiver plane or outside
+        // the lamp's conservative radius. Keep the boundary per pixel.
+        let reach = light.position_range.w+light.radiance_extent.w+SHADOW_REUSE_RADIUS+0.001;
+        let distance2 = select(dot(delta,delta),dot(delta.xz,delta.xz),kind==1u);
+        if dot(n,delta) < -0.0002 || distance2>reach*reach {
+            dark |= bit;
+            continue;
+        }
+        if dot(n,delta)<=0.0 || aperture_sample(light,delta).attenuation<=0.0 {
+            if !moving {dark |= bit;}
             continue;
         }
         if light.flags.x==0u || light.flags.w==2u {continue;}
         let sample = local_shadow(light,p,n,live_lights.counts.z);
-        if (updated_faces(probe_view,i)&(1u<<sample.face))!=0u {continue;}
+        let changed = updated_faces(probe_view,i);
+        if (changed&select(1u<<sample.face,63u,moving))!=0u {continue;}
         if sample.linear_z<SHADOW_NEAR || any(abs(sample.uv-0.5)>=vec2<f32>(0.5)) {continue;}
-        let footprint = shadow_filter(light,sample,f32(live_lights.counts.z));
-        // A nonzero contact correction needs a live segment test.
+        // A compact face or a near contact may cover less than the
+        // maximum reuse distance. Leave it on live filtering.
+        let span = blocker_search(f32(light.flags.y))*sample.pitch*sample.linear_z;
+        if moving && min(span,0.6*light.radiance_extent.w)<SHADOW_REUSE_RADIUS+0.005 {continue;}
+        let footprint = shadow_filter(light,sample,f32(live_lights.counts.z),moving);
         if footprint.y==0.0 {
-            if footprint.x==1.0 {mask.clear[word]|=bit;}
-            if footprint.x==0.0 {mask.dark[word]|=bit;}
+            if footprint.x==1.0 {clear|=bit;}
+            if footprint.x==0.0 {dark|=bit;}
         }
     }
-    let blend = (receiver.w&BLEND_RECEIVER)!=0u;
-    let index = at.x+(at.y+select(0u,size.y,blend))*size.x;
-    if index<arrayLength(&saved_shadows) {
-        saved_shadows[index] = ShadowRecord(receiver.xyz,key,mask);
+    return vec2<u32>(dark,clear);
+}
+
+// A still view fills interleaved scanlines gradually. During movement
+// each frame replaces the anchors before any fragment reads their masks.
+@compute @workgroup_size(8,8)
+fn classify_shadows(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(positions);
+    let moving = probe_view.previous[1].w==0;
+    var at = vec2<u32>(id.x,id.y*16u+(probe_view.size_frame.w&15u));
+    if moving {
+        if any(id.xy*SHADOW_BLOCK>=size) {return;}
+        at = shadow_anchor(id.xy*SHADOW_BLOCK,size);
     }
+    if any(at>=size) {return;}
+    let receiver = textureLoad(positions,vec2<i32>(at),0);
+    let n = bitcast<vec3<f32>>(textureLoad(directions,vec2<i32>(at),0).xyz);
+    let blend = (receiver.w&BLEND_RECEIVER)!=0u || receiver.w==0x00800000u;
+    let index = shadow_index(at,size,blend,moving);
+    if index>=arrayLength(&saved_shadows) {return;}
+    let key = shadow_key(n,probe_view.lamp_version);
+    if key==0u {
+        if moving {saved_shadows[index] = ShadowRecord();}
+        return;
+    }
+    let p = bitcast<vec3<f32>>(receiver.xyz);
+    var mask: ShadowMask;
+    let grid = live_lights.grid;
+    let offset = cluster_base(projection*vec4<f32>(p,1.0),grid);
+    for (var word=0u; word<min(2u,grid.w); word++) {
+        let flags = classify_word(p,n,moving,word*32u,cluster_bits[offset+word]);
+        mask.dark[word] = flags.x;
+        mask.clear[word] = flags.y;
+    }
+    saved_shadows[index] = ShadowRecord(receiver.xyz,key,mask);
 }

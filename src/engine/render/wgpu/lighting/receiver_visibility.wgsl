@@ -126,11 +126,14 @@ fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
     let share = share_receivers();
     var id = thread.xy;
     if share {
-        // Keep leaders together so early returns skip whole waves.
-        // Pack the even pixels first on each axis, including odd extents.
-        let even = (dims+1u)/2u;
-        let odd = select(vec2<u32>(0u),vec2<u32>(1u),id>=even);
-        id = 2u*(id-odd*even)+odd;
+        // Keep leaders in one group and their three neighbours nearby in
+        // the texture cache. The last tile can be partial on either axis.
+        let span = vec2<u32>(2u*receiver_edge);
+        let origin = (id/span)*span;
+        let local = id-origin;
+        let even = (min(span,dims-origin)+1u)/2u;
+        let odd = select(vec2<u32>(0u),vec2<u32>(1u),local>=even);
+        id = origin+2u*(local-odd*even)+odd;
     }
     let at = vec2<i32>(id);
     var sample = textureLoad(receivers,at,0);

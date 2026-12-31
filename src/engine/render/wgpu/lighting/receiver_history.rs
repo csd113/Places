@@ -8,6 +8,7 @@ use wgpu::BindingResource::{Sampler, TextureView};
 // Match ShadowRecord and the interleaved row schedule in shadow_classify.
 pub const RECORD_BYTES: u64 = 32;
 const STRIPES: u32 = 16;
+const TILE: u32 = 4;
 const EDGE: u32 = 8;
 
 pub(super) fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
@@ -37,6 +38,7 @@ struct Key {
 pub struct History {
     key: Option<Key>,
     age: u32,
+    pub(super) spatial: bool,
     eye: Option<wgpu::Buffer>,
     mirror: Option<wgpu::Buffer>,
     // Keep the binding stable while moving. The probe scheduler gates
@@ -57,21 +59,25 @@ impl History {
             )
     }
 
-    // Reprojection is unnecessary. Motion suspends both the fill and
-    // reads, and each new read still checks the exact endpoint and epoch.
+    // Motion suspends temporal reuse. The local-light path can still
+    // classify a fresh grid for the current view in the same storage.
     pub fn begin(&mut self, projection: glam::Mat4, lamps: u32, plane: Option<usize>) -> bool {
         let key = Key {
             projection,
             lamps,
             plane,
         };
-        let stable = self.key.replace(key) == Some(key) && (1..=0x1fff_ffff).contains(&lamps);
+        let previous = self.key.replace(key);
+        let valid = (1..=0x1fff_ffff).contains(&lamps);
+        let stable = previous == Some(key) && valid;
         self.age = if stable {
             self.age.saturating_add(1)
         } else {
             0
         };
-        self.age == 1 && (self.eye.is_none() || (plane.is_some() && self.mirror.is_none()))
+        // A camera already in motion can use the eye buffer on its first frame.
+        (self.age == 1 || (previous.is_none() && valid))
+            && (self.eye.is_none() || (plane.is_some() && self.mirror.is_none()))
     }
 
     // Acquire only spare capacity once the mandatory scene targets fit.
@@ -117,7 +123,11 @@ impl History {
     }
 
     pub fn eye(&self) -> Option<&wgpu::Buffer> {
-        self.eye.as_ref().filter(|_| self.age != 0)
+        self.eye.as_ref().filter(|_| self.age != 0 || self.spatial)
+    }
+
+    pub const fn set_spatial(&mut self, spatial: bool) {
+        self.spatial = spatial;
     }
 
     pub fn mirror(&self) -> Option<&wgpu::Buffer> {
@@ -136,6 +146,7 @@ pub fn classify(
     scene: &StaticVisibility,
     paths: &Receivers,
     buffer: &wgpu::Buffer,
+    spatial: bool,
 ) {
     let binding = compute::group(
         device,
@@ -148,6 +159,8 @@ pub fn classify(
             TextureView(&scene.live.depth),
             Sampler(&scene.live.volume.sampler),
             buffer.as_entire_binding(),
+            scene.live.clusters.as_entire_binding(),
+            scene.live.cluster_camera.as_entire_binding(),
         ],
     );
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -156,9 +169,10 @@ pub fn classify(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &binding, &[]);
+    let (cols, rows) = if spatial { (TILE, TILE) } else { (1, STRIPES) };
     pass.dispatch_workgroups(
-        paths.size.width.div_ceil(EDGE),
-        paths.size.height.div_ceil(EDGE * STRIPES),
+        paths.size.width.div_ceil(cols).div_ceil(EDGE),
+        paths.size.height.div_ceil(rows).div_ceil(EDGE),
         1,
     );
 }
