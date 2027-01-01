@@ -127,6 +127,9 @@ fn shade_entity(in: VsOut, base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, 
         // creases. The primary, sheen, emission and fog get no extra shadow.
         let scattered = dot(luma,pigment*ambient)*weather*(1.0-fog.a);
         result.ambient_fraction = saturate(scattered/max(dot(luma,result.color),0.00001));
+        // The signed HDR alpha keeps its AO magnitude while excluding
+        // the actor itself from projected shadows, including at zero fill.
+        result.ambient_fraction = -max(result.ambient_fraction,0.0001);
         result.receiver.x = pack2x16unorm(probe_oct(normal));
     }
     return result;
@@ -268,6 +271,9 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
             indirect.energy * body, material.emission_vertex);
         let y = vec3<f32>(0.2126, 0.7152, 0.0722);
         out.ambient_fraction = saturate(dot(y, diffuse) * transmission / max(0.00001, dot(y, out.color)));
+        if any(emission > vec3<f32>(0.0)) || any(fluorescence > vec3<f32>(0.0)) {
+            out.ambient_fraction = -max(out.ambient_fraction,0.0001);
+        }
         var response = vec3<f32>(0.0);
         if local {
             let weight = reflection_surface_weight(normal, view, material.roughness, false, 0.0);

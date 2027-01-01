@@ -282,10 +282,12 @@ Each selection applies all five unlocked choices together. Bloom, anti-aliasing,
 field of view, character self-shadows, visual style and VSync keep their own values.
 
 Characters and movable props use the [world's live diffuse field](ENGINE.md#real-time-lighting),
-directional shading from nearby lights, material highlights and soft floor
-contacts by default. **Real character self shadows** restores per-pixel
-direct lighting, posed visibility and cast shadows for characters at a
-higher rendering cost. Movable props keep the lightweight path.
+directional shading from nearby lights and material highlights by default.
+Nearby characters cast animated shadows on floors and walls, with separate
+contacts under each foot. Distant characters and movable props use soft
+directional footprints. **Real character self shadows** restores per-pixel
+direct lighting, posed visibility and full geometry shadows for characters
+at a higher rendering cost. Movable props keep the lightweight path.
 
 | Preset | Scale per axis | Scene at 1920 × 1080 | Texture edge | Filter | Lighting | Reflections |
 | --- | ---: | ---: | ---: | ---: | --- | --- |

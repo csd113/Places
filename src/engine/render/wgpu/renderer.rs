@@ -6597,7 +6597,7 @@ impl WgpuRenderer {
                 let actors = self
                     .world_characters
                     .iter()
-                    .flat_map(WgpuCharacters::probe_receivers);
+                    .flat_map(|gpu| gpu.probe_receivers(&self.characters));
                 let props = self
                     .world_dynamic
                     .iter()
@@ -6606,6 +6606,9 @@ impl WgpuRenderer {
                     &self.queue,
                     level,
                     actors.chain(props),
+                    self.world_dynamic
+                        .iter()
+                        .flat_map(WgpuDynamic::shadow_blockers),
                     &live.probes,
                     probe_work,
                 )

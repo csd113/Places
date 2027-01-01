@@ -1082,14 +1082,25 @@ impl WgpuDynamic {
         }
     }
 
-    pub(super) fn probe_receivers(&self) -> impl Iterator<Item = (u32, Aabb, f32)> + '_ {
+    pub(super) fn probe_receivers(
+        &self,
+    ) -> impl Iterator<Item = super::lighting::entities::Subject<'_>> {
         self.objects.iter().filter_map(|object| {
             let slot = object.environment.uploaded_uniform().entity_slot;
-            (object.visible && slot != 0).then_some((
+            (object.visible && slot != 0).then_some(super::lighting::entities::Subject {
                 slot,
-                object.world_bounds,
-                f32::from(object.occludes),
-            ))
+                bounds: object.world_bounds,
+                opacity: f32::from(object.occludes),
+                pose: None,
+            })
+        })
+    }
+
+    /// Moving world casters, including door leaves. A rotated leaf's broad
+    /// bounds conservatively shorten the shadow near its open edge.
+    pub(super) fn shadow_blockers(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.objects.iter().enumerate().filter_map(|(i, object)| {
+            (object.visible && self.occludes(i)).then_some(object.world_bounds)
         })
     }
 

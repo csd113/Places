@@ -1,10 +1,5 @@
 // Same tiles, plane atlas and first-order RGB basis as world diffuse.
 // Each group writes three anchors for one draw, shared across all views.
-struct EntityReceiver {
-    centre: vec3<f32>,
-    index: u32,
-    span: vec4<f32>,
-};
 @group(0) @binding(0) var<uniform> view: ProbeView;
 @group(0) @binding(1) var field: texture_2d<f32>;
 @group(0) @binding(2) var probe_sampler: sampler;
@@ -35,6 +30,7 @@ fn consider_light(key: ptr<function,DominantLight>, slot: u32, p: vec3<f32>) {
     let axis = lamp.incoming*squared;
     (*key).peak = max((*key).peak,score);
     (*key).weight += squared*score;
+    (*key).incident += vec4<f32>(lamp.incoming, lamp.extent)*(squared*score);
     (*key).red += axis*rgb.r;
     (*key).green += axis*rgb.g;
     (*key).blue += axis*rgb.b;
@@ -115,6 +111,31 @@ fn gather_entity(p: vec3<f32>, outer: bool) -> Bands {
     return result;
 }
 
+// Reduce all three visible samples, favouring the torso. A short
+// resultant means the lamps disagree. Avoid selecting a winner by ID.
+var<workgroup> shadow_keys: array<DominantLight,3>;
+
+fn shadow_light(index: u32) {
+    var incident = vec4<f32>(0.0);
+    var colours = mat3x3<f32>();
+    var power = 0.0;
+    for (var i=0u; i<3u; i++) {
+        let k = shadow_keys[i];
+        let intensity = select(0.25,0.5,i==1u)*k.peak/(0.12+k.peak);
+        let weight = intensity/max(1e-12,k.weight);
+        incident += k.incident*weight;
+        colours += mat3x3<f32>(k.red,k.green,k.blue)*weight;
+        power += intensity;
+    }
+    let strength = length(incident.xyz);
+    let axis = incident.xyz/max(strength,1e-6);
+    let hue = max(axis*colours,vec3<f32>(0.0));
+    let agreement = smoothstep(0.35,0.95,strength/max(power,1e-6));
+    let fraction = hue/max(0.001,max(hue.r,max(hue.g,hue.b)));
+    lighting[index].direction = vec4<f32>(axis,incident.w/max(power,1e-6));
+    lighting[index].blocked = vec4<f32>(fraction,agreement*smoothstep(0.02,0.68,power));
+}
+
 @compute @workgroup_size(3)
 fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) anchor: u32) {
     let actor = entities[group.x];
@@ -152,4 +173,7 @@ fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     lighting[index].bands[offset] = entity_band(r,scale*key.red,share);
     lighting[index].bands[offset+1u] = entity_band(g,scale*key.green,share);
     lighting[index].bands[offset+2u] = entity_band(b,scale*key.blue,share);
+    shadow_keys[anchor] = key;
+    workgroupBarrier();
+    if anchor==0u { shadow_light(index); }
 }

@@ -330,11 +330,14 @@ directional probe samples per character or movable prop with the strongest
 visible local lighting. The [renderer](../src/engine/render/wgpu/lighting/entities.rs)
 caches the local contribution separately from probe updates and shares
 the combined RGB gradients across views. The [material shader](../src/engine/render/wgpu/world_fragment.wgsl)
-uses those gradients for diffuse shading and sheen. The main screen pass
-applies ambient occlusion and batches floor contacts. Stationary meshes
-can reuse floor contacts while the field updates. By default, moving a
-mesh leaves world lighting and reflection caches intact. Its attached
-lights still report changes.
+uses those gradients for diffuse shading and sheen. The same gather
+estimates the visible light blocked by each actor. The main screen pass
+[projects shadows](../src/engine/lighting/entity_shadows.wgsl) onto nearby
+floors and walls using [posed proxies](../src/engine/render/wgpu/lighting/entities/proxy.rs)
+and [local blocker planes](../src/engine/render/wgpu/lighting/entities/receivers.rs).
+It combines overlapping silhouettes before resolving ambient occlusion
+and reflections. By default, moving a mesh leaves world lighting and
+reflection caches intact. Its attached lights still report changes.
 The [shadow classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 can reuse exact visibility for stationary point lights independently of
 changes to their radiance. With real character self shadows enabled,

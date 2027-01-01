@@ -196,7 +196,13 @@ impl Staged {
             plan.staging
         ));
         Self {
-            entities: entities::Entities::new(device, &programs.entities, &bindings, &probes.masks),
+            entities: entities::Entities::new(
+                device,
+                &programs.entities,
+                &bindings,
+                &probes.masks,
+                level,
+            ),
             bindings,
             clusters,
             atlas,

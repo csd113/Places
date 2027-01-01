@@ -1085,8 +1085,12 @@ local contributions across probe publications and camera movement. The
 renderer refreshes a receiver when its samples move or a nearby light
 changes power, colour, reach or shadow depth. It checks both the old and
 new bounds of a moving light. Invalid bounds or an overflowing change
-list trigger a refresh for all receivers. The vertex shader reads only
-the sample heights and combined coefficients.
+list trigger a refresh for all receivers. The world vertex shader reads
+only the sample heights and combined coefficients. For shadow projection,
+the three samples also share a weighted direction, angular emitter size
+and colour. The gather gives the middle sample half the weight and each
+end a quarter. Opposing directions reduce the length of the combined
+vector and fade the projection as the dominant light changes.
 
 The directional probe terms supply the horizontal and vertical gradients.
 A weakly directional sample favours upward normals. As local light takes
@@ -1100,10 +1104,9 @@ use the same directions for a roughness-dependent highlight. Opaque and cutout d
 send only their ambient share to the existing screen occlusion filter.
 Opacity, emission, fog and the reviewed character cavity tint still apply.
 
-Within one installed level the renderer reuses floor contacts for
-unchanged slots, bounds and opacity. Probe publication, a grid scroll,
-a change in interpolation support or a change in lighting mode refreshes
-the directional samples even when every actor stays still.
+Probe publication, a grid scroll, a change in interpolation support or
+a change in lighting mode refreshes the directional samples even when
+every actor stays still.
 
 These draws retain depth and normal coverage. They skip the per-pixel
 light loop, shadow queries, traced visibility, reflection sampling and
@@ -1115,12 +1118,48 @@ independently. Doors, electrical panels and lifts remain world casters.
 Flashlight-only actors keep their special beam coverage. Enabling real
 character self shadows restores the full posed path for characters.
 
-The [screen pass](../src/engine/lighting/screen.wgsl) draws soft contacts
-in one instanced batch using the same upload. The highest walkable floor
-under each centre sets the projection height. Lift widens and fades the
-footprint, while walls and pillars limit its radius. Only upward-facing
-pixels at the supporting depth accept the shadow. This approximation can
-lose coverage on slopes and stair edges. It does not project onto walls.
+**Projected entity shadows.** At model upload the renderer fits a
+[proxy](../src/engine/render/wgpu/lighting/entities/proxy.rs) to the vertices
+owned most strongly by each joint. Small nearby tips contribute to the
+outline of a larger parent part, so fingers shape the hand. The renderer
+keeps up to 24 parts, each with a capsule along its long axis and a convex
+mesh of ten support vertices. The capsule follows the draw palette. The mesh samples
+the original vertex weights, including joint blends. A short link between
+adjacent joints closes gaps at shoulders and elbows. Each end follows its
+own joint, and the link shares the limb's coverage. Posed shapes are
+reusable until the actor, pose revision, transform, bounds, opacity or
+surrounding blockers change. Feet and paws use the walkable floor under
+each sole. Lift widens and fades these floor-only contacts.
+
+The [receiver neighbourhood](../src/engine/render/wgpu/lighting/entities/receivers.rs)
+uses the collision grid to find nearby walls, pillars and solid scenery.
+Moving world casters such as door leaves supply current bounds. Up to four
+planes clip the projection on the actor's side of each solid. A fifth
+blocker shortens the radius. Only a bounded face can receive a wall
+shadow. Reconstructed depth and normals must agree with that face or the
+selected floor. The convex approximation can lose coverage at corners,
+open doors, stair edges and slopes.
+
+One instanced [shadow draw](../src/engine/lighting/entity_shadows.wgsl)
+in the [screen pass](../src/engine/render/wgpu/screen.rs) projects each
+part along the cached light direction. The receiving plane limits the
+rasterized area, so an off-camera actor can cast a visible shadow.
+Penumbra width grows with projection distance and emitter size. Screen
+size, eye distance and light strength control the transition from a
+directional footprint to capsules and then to the projected mesh outline.
+On walls the projection follows the full posed axis of each part but
+limits shear across its thickness. This keeps spaces between limbs and
+the torso readable in grazing light. The shader blends the signed distances
+to the capsule and mesh outlines before computing coverage. Rigid props
+and unrigged models keep a footprint that contracts in diffuse light.
+
+The sign of the opaque HDR alpha excludes lightweight actors and emitting
+pixels from projection. Its magnitude still carries the ambient share.
+The batch estimates blocked radiance by channel and keeps the maximum
+across overlapping parts and actors. The [resolve](../src/engine/lighting/screen.wgsl)
+subtracts this once from the ordinary shaded result, preserving screen
+reflections and the existing ambient occlusion calculation. Projection
+needs neither a new depth map nor a separate render pass.
 
 Small static props and characters using the full posed path use a local
 footprint on each grid. A static prop batch must fit within a metre

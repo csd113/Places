@@ -11,7 +11,9 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SOURCE: &str = concat!(
     include_str!("../../lighting/world_reflection_weight.wgsl"),
     include_str!("../../lighting/reflections/sampling.wgsl"),
+    include_str!("../../lighting/entity_light.wgsl"),
     include_str!("../../lighting/screen.wgsl"),
+    include_str!("../../lighting/entity_shadows.wgsl"),
 );
 
 pub const fn target(write_mask: wgpu::ColorWrites) -> wgpu::ColorTargetState {
@@ -94,6 +96,22 @@ fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+pub(super) fn shadow_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("entity-shadow-input"),
+        entries: &[0, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }),
+    })
+}
+
 pub struct Pipelines {
     compose: wgpu::RenderPipeline,
     contact: wgpu::RenderPipeline,
@@ -105,23 +123,32 @@ pub fn pipeline(device: &wgpu::Device) -> Pipelines {
         label,
         source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
     });
-    let resources = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label,
-        bind_group_layouts: &[
-            Some(&layout(device)),
-            Some(&super::world::environment_bind_group_layout(device)),
-        ],
-        immediate_size: 0,
-    });
+    let resources = |second: &wgpu::BindGroupLayout| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label,
+            bind_group_layouts: &[Some(&layout(device)), Some(second)],
+            immediate_size: 0,
+        })
+    };
     let instances = [Some(wgpu::VertexBufferLayout {
         array_stride: super::lighting::entities::STRIDE,
         step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x4],
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x3, 2 => Uint32,
+            3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32x3,
+            7 => Float32x3, 8 => Float32x3, 9 => Float32x3, 10 => Float32x3,
+            11 => Float32x3, 12 => Float32x3, 13 => Uint32, 14 => Float32, 15 => Float32x4
+        ],
     })];
     let create = |contact: bool| {
+        let second = if contact {
+            shadow_layout(device)
+        } else {
+            super::world::environment_bind_group_layout(device)
+        };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label,
-            layout: Some(&resources),
+            layout: Some(&resources(&second)),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some(if contact { "footprint" } else { "fullscreen" }),
@@ -137,7 +164,20 @@ pub fn pipeline(device: &wgpu::Device) -> Pipelines {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: SCENE_FORMAT,
-                    blend: contact.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    // Union the blocked radiance in the cleared target, then
+                    // subtract it once from the ordinary AO and specular resolve.
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: if contact {
+                                wgpu::BlendOperation::Max
+                            } else {
+                                wgpu::BlendOperation::Subtract
+                            },
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
                     write_mask: if contact {
                         wgpu::ColorWrites::COLOR
                     } else {
@@ -238,23 +278,31 @@ impl Receivers {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&pipeline.compose);
         pass.set_bind_group(0, &self.binding, &[]);
-        pass.set_bind_group(1, input.environment, &[]);
-        pass.draw(0..3, 0..1);
-        if let Some((instances, count)) = input.contacts
-            && count > 0
+        if let Some(batch) = &input.contacts
+            && batch.instances > 0
             && input.view.budget[2] == 0
         {
             pass.set_pipeline(&pipeline.contact);
-            pass.set_vertex_buffer(0, instances.slice(..));
-            pass.draw(0..6, 0..count);
+            pass.set_bind_group(1, batch.bindings, &[]);
+            pass.set_vertex_buffer(0, batch.vertices.slice(..));
+            pass.draw(0..6_u32.saturating_mul(batch.planes), 0..batch.instances);
         }
+        pass.set_pipeline(&pipeline.compose);
+        pass.set_bind_group(1, input.environment, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
+pub struct Contacts<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub bindings: &'a wgpu::BindGroup,
+    pub instances: u32,
+    pub planes: u32,
+}
+
 pub struct Frame<'a> {
-    pub contacts: Option<(&'a wgpu::Buffer, u32)>,
+    pub contacts: Option<Contacts<'a>>,
     pub timer: Option<&'a GpuTimer>,
     pub queue: &'a wgpu::Queue,
     pub view: View,

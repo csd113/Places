@@ -1,7 +1,7 @@
 //! Physical allocations made for an admitted lighting profile. The current
 //! world stays alive until every replacement buffer and target is valid.
 
-use super::entities::{INPUT_BYTES, OUTPUT_BYTES};
+use super::entities::{INPUT_BYTES, OUTPUT_BYTES, SHAPE_BYTES};
 use super::{Cabin, Grid, HEADER, Header, LIGHT_BYTES, Sources, probes};
 use crate::engine::level::LevelDef;
 use crate::engine::lighting::{
@@ -117,7 +117,7 @@ impl Plan {
             // Up to eight trace groups for each of the 512 update slots.
             || grid.words.max(grid.cells.div_ceil(64)).max(8 * 512)
                 > limits.max_compute_workgroups_per_dimension
-            || first_view > limits.max_buffer_size
+            || first_view.max(SHAPE_BYTES) > limits.max_buffer_size
             || cameras > limits.max_buffer_size
             || jobs > limits.max_uniform_buffer_binding_size
         {

@@ -59,6 +59,7 @@ pub(super) enum CharacterPass {
 
 /// One distinct model uploaded in model space.
 struct CharacterMeshGpu {
+    shadow: super::lighting::entities::Proxy,
     source: Arc<crate::engine::props::LoadedPropAsset>,
     skin_source: Option<SkinSource>,
     /// Triangle indices, shared by every character of this model.
@@ -866,6 +867,7 @@ impl WgpuCharacters {
         let index_buffer =
             super::world::upload_index_buffer(ctx.device, &packed, "places-wgpu-character-indices");
         Some(CharacterMeshGpu {
+            shadow: super::lighting::entities::Proxy::new(model),
             source: Arc::clone(asset),
             skin_source: SkinSource::new(ctx.device, ctx.queue, model),
             index_buffer,
@@ -1368,18 +1370,26 @@ impl WgpuCharacters {
         })
     }
 
-    pub(super) fn probe_receivers(&self) -> impl Iterator<Item = (u32, Aabb, f32)> + '_ {
-        self.characters.iter().filter_map(|entry| {
+    pub(super) fn probe_receivers<'a>(
+        &'a self,
+        scene: &'a CharacterScene,
+    ) -> impl Iterator<Item = super::lighting::entities::Subject<'a>> {
+        self.characters.iter().filter_map(move |entry| {
             let uniform = entry.environment.uploaded_uniform();
-            (uniform.entity_slot != 0 && (entry.visible || entry.arms.is_some())).then_some((
-                uniform.entity_slot,
-                entry.world_bounds,
-                if entry.visible && entry.occlusion == Occlusion::Body {
-                    uniform.opacity
-                } else {
-                    0.0
-                },
-            ))
+            if uniform.entity_slot == 0 || !(entry.visible || entry.arms.is_some()) {
+                return None;
+            }
+            let casts = entry.visible && entry.occlusion == Occlusion::Body;
+            Some(super::lighting::entities::Subject {
+                slot: uniform.entity_slot,
+                bounds: entry.world_bounds,
+                opacity: if casts { uniform.opacity } else { 0.0 },
+                pose: self
+                    .meshes
+                    .get(entry.mesh)
+                    .map(|mesh| &mesh.shadow)
+                    .zip(entry.key.resolve(scene)),
+            })
         })
     }
 
