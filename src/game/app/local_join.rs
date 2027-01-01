@@ -85,18 +85,19 @@ impl FrameLoop<'_> {
     }
 
     fn show_join_stage(&mut self, stage: JoinStage) {
+        self.ui_state.local_games.lobby = None;
         self.ui_state.local_games.join = Some(JoinDialog::new(stage));
         self.ui_state.pointer.invalidate();
     }
 
-    fn cancel_local_join(&mut self) {
+    pub(super) fn cancel_local_join(&mut self) {
         let awaiting = self
             .ui_state
             .local_games
             .join
             .as_ref()
             .is_some_and(|join| matches!(join.stage, JoinStage::AwaitingHost));
-        self.stop_local_session(false);
+        self.stop_local_session(self.ui_state.local_games.lobby.is_some());
         self.multiplayer.join = None;
         self.ui_state.local_games.join = None;
         if matches!(
@@ -148,7 +149,8 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn cancel_pending_host_join(&mut self) {
-        if matches!(self.multiplayer.lifecycle, LanLifecycle::HostOpen)
+        if self.multiplayer.lobby.is_none()
+            && self.multiplayer.presence.peer.is_none()
             && self
                 .multiplayer
                 .session
@@ -236,6 +238,14 @@ impl FrameLoop<'_> {
         self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
     }
 
+    fn request_download_consent(&mut self, offer: crate::game::multiplayer::PackageOffer) {
+        if let Some(join) = &mut self.multiplayer.join {
+            join.phase = JoinPhase::Consent;
+        }
+        let retention = DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
+        self.show_join_stage(JoinStage::Consent { offer, retention });
+    }
+
     fn apply_join_event(&mut self, event: SessionEvent, role: Role, stopping: bool) {
         if stopping {
             if let SessionEvent::Ended(result) = event {
@@ -244,6 +254,18 @@ impl FrameLoop<'_> {
             return;
         }
         match event {
+            SessionEvent::LobbyJoined(name) => {
+                if let Some(room) = &mut self.multiplayer.lobby {
+                    room.join(self.multiplayer.world.delivery.connection, name);
+                }
+            }
+            SessionEvent::Vote(index, received) => {
+                if let Some(room) = &mut self.multiplayer.lobby {
+                    room.vote(self.multiplayer.world.delivery.connection, index, received);
+                }
+            }
+            SessionEvent::Ballot(choices) => self.show_lobby(choices, false),
+            SessionEvent::Lobby(state) => self.show_lobby_state(state),
             SessionEvent::HuntUse {
                 member,
                 epoch,
@@ -253,14 +275,7 @@ impl FrameLoop<'_> {
                 self.receive_prop_hunt_use(&member, epoch, intent, &pose);
             }
             SessionEvent::Ended(result) => self.local_session_ended(role, false, result),
-            SessionEvent::Consent(offer) => {
-                if let Some(join) = &mut self.multiplayer.join {
-                    join.phase = JoinPhase::Consent;
-                }
-                let retention =
-                    DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
-                self.show_join_stage(JoinStage::Consent { offer, retention });
-            }
+            SessionEvent::Consent(offer) => self.request_download_consent(offer),
             SessionEvent::Verifying => {
                 if let Some(join) = &mut self.multiplayer.join {
                     join.phase = JoinPhase::Verifying;
@@ -370,6 +385,7 @@ impl FrameLoop<'_> {
         );
         self.checkpoints.resume = None;
         self.ui_state.local_games.join = None;
+        self.ui_state.local_games.lobby = None;
         self.multiplayer.joined_archive = Some(JoinedArchive {
             path: package.source.entry.path.clone(),
             temporary: package.temporary.clone(),
@@ -385,6 +401,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn local_world_committed(&mut self, generation: u64) {
+        self.launch_lobby(generation);
         if self
             .multiplayer
             .pending_join
@@ -425,6 +442,9 @@ impl FrameLoop<'_> {
         result: Result<EndReason, String>,
     ) {
         self.multiplayer.session = None;
+        if let Some(room) = &mut self.multiplayer.lobby {
+            room.leave(self.multiplayer.world.delivery.connection);
+        }
         if role == Role::Guest {
             for link in &mut self.multiplayer.others {
                 link.presence.clear(self.renderer);
@@ -461,7 +481,9 @@ impl FrameLoop<'_> {
                 }
             }
             Role::Guest => {
-                self.close_local_games();
+                if !stopping || self.multiplayer.discovery.is_none() {
+                    self.close_local_games();
+                }
                 if self.game.app_state() == AppState::LocalGames {
                     self.multiplayer.joined_archive = None;
                 }

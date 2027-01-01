@@ -8,6 +8,7 @@ use sdl3::dialog::DialogError;
 
 use super::{AppState, FrameLoop, loading::Worker};
 use crate::engine::loader::{self, LevelManager};
+use crate::game::multiplayer::{PlayerName, lobby::Lobby};
 
 type Selection = Result<Vec<PathBuf>, DialogError>;
 
@@ -23,12 +24,14 @@ struct View {
 }
 
 enum Task {
+    Lobby(Vec<usize>, PlayerName),
     Refresh,
     Cards(View),
     Install(Option<PathBuf>),
 }
 
 enum Response {
+    Lobby(Lobby),
     Catalog(Box<LevelManager>, Option<Result<Report, String>>),
     Cards(View, loader::MenuCards),
 }
@@ -64,6 +67,7 @@ pub(super) struct MapImport {
     refreshing: bool,
     deferred: Option<loader::LevelEntry>,
     requested: Option<View>,
+    checking_lobby: bool,
     displayed: Option<(View, loader::MenuCards)>,
 }
 
@@ -96,6 +100,11 @@ impl MapImport {
             self.worker = Some(Worker::spawn(move |request: Task, control| {
                 let _budget = control.enter_budget();
                 let report = match request {
+                    Task::Lobby(rows, host) => {
+                        return Lobby::prepare(&owner, &rows, host)
+                            .map(Response::Lobby)
+                            .map(Some);
+                    }
                     Task::Cards(view) => {
                         let cards = owner.menu_cards(view.selected, &view.rows);
                         return Ok(Some(Response::Cards(view, cards)));
@@ -113,15 +122,33 @@ impl MapImport {
             })?);
         }
         let worker = self.worker.as_mut().ok_or("Missing catalog worker")?;
+        let checking = matches!(task, Task::Lobby(_, _));
         let installing = matches!(task, Task::Install(_));
         let refreshing = matches!(task, Task::Refresh);
         let _request = worker.request(task)?;
         self.running = installing;
+        self.checking_lobby = checking;
         self.refreshing = refreshing;
         self.displayed = None;
         self.requested = None;
         self.deferred = None;
         Ok(())
+    }
+
+    pub(super) fn prepare_lobby(
+        &mut self,
+        manager: &LevelManager,
+        rows: Vec<usize>,
+        host: PlayerName,
+    ) -> Result<(), String> {
+        if self.refreshing || self.busy() || self.checking_lobby {
+            return Err("Wait until the map list is ready.".into());
+        }
+        self.submit(Task::Lobby(rows, host), manager)
+    }
+
+    pub(super) const fn refreshing(&self) -> bool {
+        self.refreshing
     }
 
     pub(super) fn cards(
@@ -130,7 +157,7 @@ impl MapImport {
         selected: usize,
         rows: Vec<usize>,
     ) -> Option<&loader::MenuCards> {
-        if self.busy() || self.refreshing {
+        if self.busy() || self.refreshing || self.checking_lobby {
             return None;
         }
         let view = View { selected, rows };
@@ -159,7 +186,7 @@ impl MapImport {
     pub(super) fn leave(&mut self) {
         self.deferred = None;
         self.displayed = None;
-        if self.requested.take().is_some()
+        if (self.requested.take().is_some() || std::mem::take(&mut self.checking_lobby))
             && let Some(worker) = &mut self.worker
         {
             worker.cancel();
@@ -255,9 +282,22 @@ impl FrameLoop<'_> {
         self.map_import.running = false;
         self.map_import.refreshing = false;
         self.map_import.requested = None;
+        if std::mem::take(&mut self.map_import.checking_lobby)
+            && let Some(crate::game::ui::LobbyView::Picking {
+                checking,
+                count: _,
+                selected: _,
+            }) = &mut self.ui_state.local_games.lobby
+        {
+            *checking = false;
+        }
         match outcome {
+            Ok(Response::Lobby(room)) => self.open_lobby(room),
             Ok(Response::Cards(view, cards)) => {
-                if self.game.app_state() == AppState::LevelSelect && cards.current() {
+                if (self.game.app_state() == AppState::LevelSelect
+                    || self.ui_state.local_games.lobby.is_some())
+                    && cards.current()
+                {
                     self.trace.record("explore_cards", self.load_generation, "");
                     self.map_import.displayed = Some((view, cards));
                 }

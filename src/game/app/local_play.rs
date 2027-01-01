@@ -75,11 +75,20 @@ impl FrameLoop<'_> {
         let local_pose = Pose::from_game(self.game, tool, self.flashlight_is_lit(), hands);
         self.for_each_link(|app| app.sync_link_avatar(delta, local_pose));
         let waves_active = self.local_play_overlay_available();
-        if let Some(scene) = &self.multiplayer.horde_scene
+        let companions = self
+            .multiplayer
+            .horde_scene
+            .as_ref()
+            .map(|scene| (&scene.teammates, scene.received))
+            .or_else(|| {
+                let scene = self.multiplayer.remote_scene.as_ref()?;
+                Some((scene.companions.as_ref()?, scene.received))
+            });
+        if let Some((visitors, received)) = companions
             && let Some(host) = self.multiplayer.presence.peer.as_ref()
         {
-            scene.sync_guests(
-                host,
+            visitors.sync_guests(
+                (host, received),
                 &mut self.multiplayer.others,
                 self.renderer,
                 self.game,
@@ -172,10 +181,14 @@ impl FrameLoop<'_> {
                 self.settings.multiplayer_name.as_str(),
                 (loaded.display_name(), &loaded.level.id),
                 role,
-                self.game
-                    .entities()
-                    .has_horde()
-                    .then_some(&self.multiplayer.others),
+                (self.game.entities().has_horde()
+                    || self.multiplayer.group_host
+                    || self
+                        .multiplayer
+                        .remote_scene
+                        .as_ref()
+                        .is_some_and(|scene| scene.companions.is_some()))
+                .then_some(&self.multiplayer.others),
                 visit.as_ref(),
             );
         }

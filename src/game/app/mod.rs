@@ -16,6 +16,7 @@ mod item_runtime;
 mod loading;
 mod local_horde;
 mod local_join;
+mod local_lobby;
 mod local_play;
 mod local_prop_hunt;
 mod local_world;
@@ -1756,7 +1757,7 @@ impl FrameLoop<'_> {
             if let LevelTransition::Linked(arrival) = transition {
                 self.linked_arrival = Some(arrival.clone());
             }
-            self.begin_local_travel(level, false);
+            self.for_each_link(|app| app.begin_local_travel(level, false));
         }
         accepted
     }
@@ -4133,7 +4134,7 @@ impl FrameLoop<'_> {
             MenuNavEvent::Activate => self.activate(),
             MenuNavEvent::Back => {
                 if self.game.app_state() == AppState::LocalGames {
-                    self.goto(AppState::LevelSelect);
+                    self.leave_lobby();
                     return;
                 }
                 let in_settings = matches!(
@@ -4151,7 +4152,7 @@ impl FrameLoop<'_> {
     }
 
     /// Moves the current menu's selection, wrapping at both ends.
-    const fn cycle_selection(&mut self, up: bool) {
+    fn cycle_selection(&mut self, up: bool) {
         let level_count = self
             .ui_state
             .level_entries
@@ -4685,7 +4686,7 @@ impl FrameLoop<'_> {
                     self.load_return_state = self.game.app_state();
                 }
                 self.renderer.cancel_prepared_install();
-                self.multiplayer.presence.travel = None;
+                self.multiplayer.clear_travel();
                 self.multiplayer.world.pending_layout = None;
                 self.pending_commit = None;
                 self.stop_menu_background();
@@ -4797,6 +4798,7 @@ impl FrameLoop<'_> {
         let retry = (matches!(intent, LoadIntent::Play)
             && self.checkpoints.resume.is_none()
             && self.multiplayer.pending_join.is_none()
+            && self.multiplayer.lobby.is_none()
             && self.multiplayer.active_temporary().is_none()
             && self.multiplayer.presence.travel.is_none()
             && self.elevator_arrival.is_none()
@@ -4878,7 +4880,7 @@ impl FrameLoop<'_> {
         self.game.reset_timing();
         self.game.set_app_state(self.load_return_state);
         self.ui_state.clear_status();
-        self.multiplayer.presence.travel = None;
+        self.multiplayer.clear_travel();
         self.trace.record("cancel", self.load_generation, "");
         self.trace_world("load_cancelled");
     }
@@ -5220,7 +5222,7 @@ impl FrameLoop<'_> {
         self.game.set_app_state(self.load_return_state);
         self.clear_loading_inputs(graphics);
         self.game.reset_timing();
-        self.multiplayer.presence.travel = None;
+        self.multiplayer.clear_travel();
     }
 
     fn notify_upload(&mut self) -> Result<(), String> {
@@ -5659,7 +5661,7 @@ impl FrameLoop<'_> {
             self.install_loaded_world(pending);
         });
         self.local_world_committed(generation);
-        self.finish_local_travel(generation);
+        self.for_each_link(|app| app.finish_local_travel(generation));
     }
 
     fn install_live_level(
@@ -5675,7 +5677,7 @@ impl FrameLoop<'_> {
                 current.entry.path != loaded.entry.path || current.entry.id != loaded.entry.id
             }) || self.checkpoints.live_revision.as_ref() != Some(&revision)
             {
-                self.cancel_pending_host_join();
+                self.for_each_link(Self::cancel_pending_host_join);
             }
             self.checkpoints.live_revision = Some(revision);
         }
@@ -5884,6 +5886,45 @@ impl FrameLoop<'_> {
     }
 
     fn sync_menu_images(&mut self) {
+        if self.game.app_state() == AppState::LocalGames
+            && self.ui_state.local_games.join.is_none()
+            && !self.ui_state.loading_map
+            && !self.ui_state.status_is_modal()
+            && let Some(view) = &self.ui_state.local_games.lobby
+        {
+            let layout = ui::menu_layout(
+                AppState::LocalGames,
+                self.ui_state,
+                self.settings,
+                self.display_status,
+            );
+            let maps = layout.rows.iter().filter(|row| row.index < view.count());
+            let choices = view.choices();
+            let cards = if choices.is_none() {
+                let rows = maps.clone().map(|row| row.index).collect();
+                self.map_import.cards(
+                    self.level_manager,
+                    self.ui_state.local_games.selection,
+                    rows,
+                )
+            } else {
+                None
+            };
+            let images = maps
+                .filter_map(|row| {
+                    let image = match choices {
+                        Some(options) => options.get(row.index)?.image.as_ref()?,
+                        None => cards?.images.get(&row.index)?,
+                    };
+                    Some(render::UiImage {
+                        bounds: ui::lobby_icon_bounds(row),
+                        image: std::sync::Arc::clone(image),
+                    })
+                })
+                .collect();
+            self.renderer.set_ui_images(images);
+            return;
+        }
         if self.game.app_state() != AppState::LevelSelect
             || self.ui_state.resume_offer.is_some()
             || self.ui_state.loading_map

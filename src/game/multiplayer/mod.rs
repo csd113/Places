@@ -3,6 +3,7 @@
 mod computer_name;
 mod discovery;
 pub(super) mod horde;
+pub(super) mod lobby;
 mod package;
 mod play;
 mod presence;
@@ -18,7 +19,7 @@ mod wave;
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use play::{ChatText, PeerPose, Pose};
-pub(super) use presence::{Presence, RegroupRequest, WaveSource, roster_key};
+pub(super) use presence::{Companions, Presence, RegroupRequest, WaveSource, roster_key};
 pub(super) use protocol::{Availability, LocalGame};
 pub(super) use session::{Command, EndReason, Role, Session, SessionEvent};
 pub(super) use sight::MemberSight;
@@ -155,6 +156,8 @@ pub(super) struct LocalMultiplayer {
     pub(super) lifecycle: LanLifecycle,
     pub(super) join: Option<LocalJoin>,
     pub(super) host: Option<Host>,
+    pub(super) lobby: Option<lobby::Lobby>,
+    pub(super) group_host: bool,
     pub(super) discovery: Option<Discovery>,
     pub(super) session: Option<Session>,
     pub(super) pending_join: Option<(u64, ReadyPackage)>,
@@ -240,6 +243,13 @@ impl LocalMultiplayer {
         }
     }
 
+    pub(super) fn clear_travel(&mut self) {
+        self.presence.travel = None;
+        for link in &mut self.others {
+            link.presence.travel = None;
+        }
+    }
+
     pub(super) fn prefer_resident(&mut self) {
         if self.host.is_none() {
             return;
@@ -298,6 +308,8 @@ impl LocalMultiplayer {
             lifecycle: LanLifecycle::Closed,
             join: None,
             host: None,
+            lobby: None,
+            group_host: false,
             discovery: None,
             session: None,
             pending_join: None,
@@ -364,7 +376,9 @@ impl LocalMultiplayer {
                 .filter(|link| link.session.is_some())
                 .count(),
         );
-        let (availability, here) = if seats == 4 && source.is_some() {
+        let ballot = self.lobby.as_ref().filter(|room| room.open());
+        let available = source.is_some() || ballot.is_some();
+        let (availability, here) = if seats == 4 && available {
             (
                 match occupied {
                     0 => Availability::FourSeatOne,
@@ -380,7 +394,7 @@ impl LocalMultiplayer {
                 .zip(self.session.as_ref().and_then(Session::peer_visit))
                 .is_some_and(|((entry, _, _), visit)| !visit.is_here(&entry.id));
             (Availability::Full, guest_elsewhere.then_some(1))
-        } else if source.is_none() {
+        } else if !available {
             (Availability::Unavailable, None)
         } else if self.session.is_some() {
             (Availability::Joining, None)
@@ -391,13 +405,18 @@ impl LocalMultiplayer {
             && let Some(incoming) = host
                 .poll(now, availability, here)
                 .map_err(|error| error.to_string())?
-            && let Some((entry, revision, title)) = source
         {
-            let mut offered = entry.clone();
-            title.clone_into(&mut offered.name);
-            let map = package::SourceMap {
-                entry: offered,
-                revision: revision.clone(),
+            let target = if let Some(room) = ballot {
+                session::Target::Lobby(Arc::clone(&room.choices))
+            } else if let Some((entry, revision, title)) = source {
+                let mut offered = entry.clone();
+                title.clone_into(&mut offered.name);
+                session::Target::Map(package::SourceMap {
+                    entry: offered,
+                    revision: revision.clone(),
+                })
+            } else {
+                return Ok(());
             };
             self.next_connection = self
                 .next_connection
@@ -413,7 +432,7 @@ impl LocalMultiplayer {
             } else {
                 return Ok(());
             };
-            *slot = Some(Session::host(incoming, name.clone(), colour, map)?);
+            *slot = Some(Session::host(incoming, name.clone(), colour, target)?);
             delivery.connection = self.next_connection;
         }
         Ok(())

@@ -83,6 +83,12 @@ impl FrameLoop<'_> {
 
     pub(super) fn stop_local_host(&mut self) {
         let was_hosting = self.multiplayer.host.take().is_some();
+        let lobby = self.multiplayer.lobby.take().is_some();
+        self.multiplayer.group_host = false;
+        if lobby {
+            self.ui_state.local_games = LocalGames::default();
+            self.ui_state.pointer.invalidate();
+        }
         self.for_each_link(|app| {
             if app
                 .multiplayer
@@ -90,7 +96,7 @@ impl FrameLoop<'_> {
                 .as_ref()
                 .is_some_and(|session| session.role() == Role::Host)
             {
-                app.stop_local_session(app.multiplayer.presence.peer.is_some());
+                app.stop_local_session(lobby || app.multiplayer.presence.peer.is_some());
             }
         });
         if was_hosting {
@@ -137,17 +143,29 @@ impl FrameLoop<'_> {
             self.activate_join_dialog();
             return;
         }
+        if self.ui_state.local_games.lobby.is_some() {
+            self.activate_lobby();
+            return;
+        }
         let games = &self.ui_state.local_games;
         match games.selection.cmp(&games.entries.len()) {
             std::cmp::Ordering::Less => self.start_local_join(),
             std::cmp::Ordering::Equal => self.search_local_games(),
+            std::cmp::Ordering::Greater
+                if games.selection == games.entries.len().saturating_add(1) =>
+            {
+                self.pick_lobby_maps();
+            }
             std::cmp::Ordering::Greater => self.goto(AppState::LevelSelect),
         }
     }
 
     pub(super) fn poll_local_multiplayer(&mut self) {
         let now = Instant::now();
-        let source = if self.load_intent.is_none() && self.local_horde_has_headroom() {
+        let source = if self.multiplayer.lobby.is_none()
+            && self.load_intent.is_none()
+            && self.local_horde_has_headroom()
+        {
             self.current_level
                 .as_ref()
                 .zip(self.checkpoints.live_revision.as_ref())
@@ -155,13 +173,13 @@ impl FrameLoop<'_> {
         } else {
             None
         };
-        let seats = self
+        let world_seats = self
             .current_level
             .as_ref()
             .and_then(|loaded| crate::engine::game_mode::prop_hunt(&loaded.level))
             .map_or_else(
                 || {
-                    if self.game.entities().has_horde() {
+                    if self.multiplayer.group_host || self.game.entities().has_horde() {
                         4
                     } else {
                         2
@@ -169,6 +187,11 @@ impl FrameLoop<'_> {
                 },
                 |(_, starts)| starts.capacity(),
             );
+        let seats = self
+            .multiplayer
+            .lobby
+            .as_ref()
+            .map_or(world_seats, |room| room.seats);
         if let Err(error) = self.multiplayer.poll_host(
             now,
             seats,
@@ -193,6 +216,7 @@ impl FrameLoop<'_> {
         }
         self.for_each_link(Self::poll_join_session);
         self.multiplayer.prefer_resident();
+        self.poll_lobby();
         self.game
             .entities_mut()
             .select_horde_peer(self.multiplayer.world.delivery.connection);
@@ -208,7 +232,7 @@ impl FrameLoop<'_> {
             let games = &mut self.ui_state.local_games;
             let before = games.entries.len();
             let previous = games.entries.get(games.selection).map(|game| game.endpoint);
-            let back_selected = games.selection > before;
+            let action = games.selection.saturating_sub(before);
             let result = search.poll(now, &mut games.entries);
             let total = games.entries.len();
             games.selection = if let Some(endpoint) = previous {
@@ -218,7 +242,7 @@ impl FrameLoop<'_> {
                     .position(|game| game.endpoint == endpoint)
                     .unwrap_or(total)
             } else {
-                total.saturating_add(usize::from(back_selected))
+                total.saturating_add(action)
             };
             if total != before {
                 self.ui_state.pointer.invalidate();

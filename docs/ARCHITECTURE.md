@@ -405,8 +405,12 @@ fixture and decal sheet indices separate from level material indices.
 The [post-processing pipeline](../src/engine/render/wgpu/postprocess.rs)
 can resolve the scene and composite the HUD in one pass before presentation.
 
-For [LAN play](GAME.md#lan-play), the game samples the host world and the
-session worker schedules framed messages on the socket. The
+For [LAN play](GAME.md#lan-play), the optional [pre-game lobby](../src/game/multiplayer/lobby.rs)
+uses Explore's catalogue and the existing session connections. The host
+owns the ballot, deadline and result. The [load coordinator](../src/game/app/local_lobby.rs)
+admits the winning revision before those same connections offer it to guests.
+During play the game samples the host world and the session worker
+schedules framed messages on the socket. The
 [engine](ENGINE.md#runtime-systems) identifies reset bodies and routes
 interaction messages to the initiator. The game owns visit lifetimes,
 prop versions and linked travel deadlines. On arrival it seeds shared

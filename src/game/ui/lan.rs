@@ -223,3 +223,253 @@ fn mb(bytes: u64) -> String {
     let hundredths = (bytes % 1_000_000) / 10_000;
     format!("{whole}.{hundredths:02} MB")
 }
+
+use super::{LOCAL_GAME_VISIBLE_ROWS, MenuRow, visible_offset};
+use crate::game::multiplayer::lobby::{MAX_CHOICES, Phase};
+use crate::game::ui::LobbyView;
+
+pub fn lobby_icon_bounds(entry: &MenuRow) -> [f32; 4] {
+    [entry.bounds.left + 6.0, entry.bounds.top + 2.0, 48.0, 27.0]
+}
+
+pub(super) fn lobby_layout(layout: &mut MenuLayout, ui: &UiState, view: &LobbyView) {
+    let games = &ui.local_games;
+    let total = view.count();
+    let offset = visible_offset(
+        games.scroll,
+        games.selection,
+        total,
+        LOCAL_GAME_VISIBLE_ROWS,
+    );
+    for (position, index) in (offset..total).take(LOCAL_GAME_VISIBLE_ROWS).enumerate() {
+        let mut entry = row(
+            index,
+            String::new(),
+            String::new(),
+            row_y(position, 35.0, 65.0),
+            31.0,
+        );
+        match view {
+            LobbyView::Picking {
+                selected,
+                checking,
+                count: _,
+            } => {
+                if let Some(name) = ui.level_entries.get(index) {
+                    entry.label.clone_from(name);
+                }
+                entry.enabled =
+                    !checking && (selected.len() < MAX_CHOICES || selected.contains(&index));
+            }
+            LobbyView::Room {
+                choices,
+                state,
+                host: _,
+            } => {
+                entry.bounds.right = 302.0;
+                if let Some(choice) = choices.get(index) {
+                    entry.label.clone_from(&choice.title);
+                }
+                entry.enabled = state
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.phase, Phase::Voting(_)));
+            }
+        }
+        layout.rows.push(entry);
+    }
+    if total > LOCAL_GAME_VISIBLE_ROWS {
+        layout.scroll = Some((offset, LOCAL_GAME_VISIBLE_ROWS, total));
+    }
+    if view.primary() {
+        let (label, enabled) = match view {
+            LobbyView::Picking {
+                selected,
+                checking,
+                count: _,
+            } => ("Open lobby", !selected.is_empty() && !checking),
+            LobbyView::Room {
+                choices: _,
+                state: _,
+                host: _,
+            } => ("Start voting", true),
+        };
+        let mut action = row(total, label.into(), String::new(), 212.0, 21.0);
+        action.enabled = enabled;
+        action.bounds.right = 239.0;
+        layout.rows.push(action);
+    }
+    let label = match view {
+        LobbyView::Picking {
+            count: _,
+            selected: _,
+            checking: _,
+        } => "Back",
+        LobbyView::Room {
+            host: true,
+            choices: _,
+            state: _,
+        } => "Close lobby",
+        LobbyView::Room {
+            host: false,
+            choices: _,
+            state: _,
+        } => "Leave lobby",
+    };
+    let mut leave = row(
+        total.saturating_add(usize::from(view.primary())),
+        label.into(),
+        String::new(),
+        212.0,
+        21.0,
+    );
+    leave.bounds.left = 246.0;
+    layout.rows.push(leave);
+}
+
+pub(super) fn draw_choice(
+    vertices: &mut Vec<Vertex>,
+    entry: &MenuRow,
+    view: &LobbyView,
+    color: [f32; 3],
+) {
+    let [left, top, width, height] = lobby_icon_bounds(entry);
+    add_rect(
+        vertices,
+        left,
+        top,
+        left + width,
+        top + height,
+        [0.12, 0.14, 0.16],
+    );
+    draw_text(vertices, "P", left + 20.0, top + 10.0, 1.0, MUTED);
+    let x = left + width + 7.0;
+    let right = entry.bounds.right;
+    let (mark, count) = match view {
+        LobbyView::Picking {
+            selected,
+            count: _,
+            checking: _,
+        } => (
+            if selected.contains(&entry.index) {
+                "Added"
+            } else {
+                ""
+            },
+            None,
+        ),
+        LobbyView::Room {
+            state,
+            choices: _,
+            host: _,
+        } => {
+            let Some(snapshot) = state else { return };
+            let label = if snapshot.phase == Phase::Winner(entry.index) {
+                "Winner"
+            } else if snapshot.mine == Some(entry.index) {
+                "Your vote"
+            } else {
+                ""
+            };
+            (label, snapshot.totals.get(entry.index))
+        }
+    };
+    let space = right - x - if count.is_some() { 8.0 } else { 53.0 };
+    let title = fit_text(&entry.label, space, 0.875);
+    let ink = if mark.is_empty() { color } else { ACCENT };
+    let y = if count.is_some() {
+        top + 4.0
+    } else {
+        top + 10.0
+    };
+    draw_text(vertices, &title, x, y, 0.875, ink);
+    if let Some(votes) = count {
+        let label = if *votes == 1 {
+            "1 vote".to_owned()
+        } else {
+            format!("{votes} votes")
+        };
+        draw_text(vertices, &label, x, top + 16.0, 0.75, TEXT);
+        draw_text(vertices, mark, x + 56.0, top + 16.0, 0.75, ACCENT);
+    } else {
+        draw_text(vertices, mark, right - 44.0, top + 10.0, 0.875, ACCENT);
+    }
+}
+
+pub(super) fn lobby_geometry(view: &LobbyView, layout: &MenuLayout, ui: &UiState) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    match view {
+        LobbyView::Picking {
+            selected,
+            checking,
+            count,
+        } => {
+            let subtitle = if *checking {
+                "Checking maps...".into()
+            } else if *count == 0 {
+                "Install a map in Explore to host a lobby.".into()
+            } else {
+                format!("Choose up to four maps.  {} selected", selected.len())
+            };
+            panel(&mut vertices, "HOST A LOBBY", &subtitle, false);
+        }
+        LobbyView::Room {
+            choices,
+            host,
+            state,
+        } => {
+            let status = match state.as_ref().map(|s| s.phase) {
+                Some(Phase::Waiting) if *host => "Waiting for players. Start when ready.".into(),
+                Some(Phase::Waiting) => "Waiting for the host to start voting.".into(),
+                Some(Phase::Voting(seconds)) => format!("Vote for a map   {seconds}s left"),
+                Some(Phase::Winner(index)) => {
+                    choices.get(index).map_or_else(String::new, |choice| {
+                        format!("Winner  {}", fit_middle(&choice.title, 50))
+                    })
+                }
+                None => "Joining lobby...".into(),
+            };
+            panel(&mut vertices, "LOCAL LOBBY", &status, false);
+            if let Some(snapshot) = state {
+                draw_text(&mut vertices, "PLAYERS", 315.0, 69.0, 0.875, MUTED);
+                for (i, player) in snapshot.players.iter().enumerate() {
+                    let y = row_y(i, 26.0, 84.0);
+                    let name = fit_text(player, 127.0, 0.875);
+                    let colour = if i == snapshot.me { ACCENT } else { TEXT };
+                    draw_text(&mut vertices, &name, 315.0, y, 0.875, colour);
+                    let tag = match (i == 0, i == snapshot.me) {
+                        (true, true) => "Host / You",
+                        (true, false) => "Host",
+                        (false, true) => "You",
+                        (false, false) => "",
+                    };
+                    draw_text(&mut vertices, tag, 315.0, y + 10.0, 0.75, MUTED);
+                }
+            }
+        }
+    }
+    draw_rows(&mut vertices, layout, AppState::LocalGames, ui);
+    let help = match view {
+        LobbyView::Picking {
+            count: _,
+            selected: _,
+            checking: _,
+        } => "Click / Enter to add or remove a map",
+        LobbyView::Room {
+            state: Some(snapshot),
+            choices: _,
+            host: _,
+        } if matches!(snapshot.phase, Phase::Voting(_)) => {
+            "Click / Enter to vote or change your vote"
+        }
+        LobbyView::Room {
+            choices: _,
+            state: _,
+            host: _,
+        } => "Esc to leave",
+    };
+    small_line(&mut vertices, help, 245.0, MUTED);
+    if ui.status_is_modal() {
+        super::draw_error(&mut vertices, ui);
+    }
+    vertices
+}

@@ -117,21 +117,34 @@ impl FrameLoop<'_> {
     ) -> Result<(), String> {
         self.multiplayer.world.pending_layout = None;
         if let Some(role) = self.shared_role() {
-            let direct_join = role == Role::Guest
+            let direct_host = role == Role::Host
                 && self
                     .multiplayer
-                    .pending_join
+                    .lobby
                     .as_ref()
-                    .is_some_and(|(request, package)| {
-                        *request == id && package.source.entry.id == level.id
-                    });
+                    .is_some_and(|room| room.loading == Some(id));
+            let direct_join =
+                direct_host
+                    || role == Role::Guest
+                        && self.multiplayer.pending_join.as_ref().is_some_and(
+                            |(request, package)| {
+                                *request == id && package.source.entry.id == level.id
+                            },
+                        );
             if crate::engine::game_mode::prop_hunt(level).is_some() && !direct_join {
                 return Err("Join the Prop Hunt lobby directly. Linked travel into a running match is unavailable.".into());
             }
             if crate::engine::level::zombie_horde::enabled(level) && !direct_join {
                 return Err("Join the host directly on the Zombie Horde map. Linked travel into LAN Horde is unavailable.".into());
             }
-            crate::game::zombie_horde::validate_lan_character_capacity(level, placed_characters)?;
+            if direct_host {
+                crate::game::zombie_horde::validate_horde_host(level, placed_characters)?;
+            } else {
+                crate::game::zombie_horde::validate_lan_character_capacity(
+                    level,
+                    placed_characters,
+                )?;
+            }
             let mut layout = MemberWorld::new(level, SharedLighting::from_world(entities, level))?;
             if role == Role::Host {
                 if let Some(previous) = self.multiplayer.world.members.get(&level.id) {
@@ -662,10 +675,11 @@ impl FrameLoop<'_> {
         let Some(member) = self.shared_live_member().map(str::to_owned) else {
             return;
         };
-        let Some(epoch) = self.multiplayer.world.guest_epoch() else {
-            return;
-        };
-        if self.multiplayer.world.delivery.guest.as_deref() != Some(member.as_str()) {
+        let recipients = std::iter::once(&self.multiplayer.world.delivery)
+            .chain(self.multiplayer.others.iter().map(|link| &link.delivery))
+            .filter(|delivery| delivery.here(&member).is_some())
+            .count();
+        if recipients == 0 {
             return;
         }
         if self.multiplayer.last_scene.is_none()
@@ -682,18 +696,26 @@ impl FrameLoop<'_> {
                 }
             };
         self.multiplayer.last_scene = Some(Instant::now());
-        if self.prop_hunt_active() {
-            for link in &self.multiplayer.others {
-                if let Some(target_epoch) = link.delivery.here(&member)
-                    && let Some(session) = &link.session
-                {
-                    session.share_scene(member.clone(), target_epoch, scene.clone());
-                }
+        let relay = self.multiplayer.group_host && !self.prop_hunt_active();
+        // The shared projection is sampled once. Each guest sees only the
+        // other connections settled in this member.
+        let mut views = std::iter::repeat_n(scene, recipients);
+        self.for_each_link(|app| {
+            let Some(epoch) = app.multiplayer.world.delivery.here(&member) else {
+                return;
+            };
+            let Some(session) = &app.multiplayer.session else {
+                return;
+            };
+            let Some(mut view) = views.next() else { return };
+            if relay {
+                view.companions = Some(crate::game::multiplayer::Companions::sample(
+                    &app.multiplayer.others,
+                    &member,
+                ));
             }
-        }
-        if let Some(session) = &self.multiplayer.session {
-            session.share_scene(member, epoch, scene);
-        }
+            session.share_scene(member.clone(), epoch, view);
+        });
     }
 
     /// Applies a host scene only to the guest's matching level and visit. Any
@@ -773,6 +795,8 @@ impl FrameLoop<'_> {
         descriptors.retain(|id, _| spawned.contains(id));
         let frames = self.authoritative_actor_frames(scene);
         self.multiplayer.remote_scene = Some(RemoteScene {
+            companions: scene.companions.clone(),
+            received: Instant::now(),
             member: member.into(),
             epoch,
             host_epoch,
@@ -933,6 +957,11 @@ impl FrameLoop<'_> {
     pub(super) fn clear_remote_scene(&mut self) {
         self.multiplayer.last_scene = None;
         if let Some(mut remote) = self.multiplayer.remote_scene.take() {
+            if remote.companions.is_some() {
+                for link in &mut self.multiplayer.others {
+                    link.presence.clear(self.renderer);
+                }
+            }
             // A replica-created actor belongs to the exact member and visit
             // that spawned it. A stale scene must not hand it back to a newer
             // world that happens to reuse the same runtime id.

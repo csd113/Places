@@ -16,9 +16,8 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-// Older peers reject the extra field in a pose. Detect the mismatch during
-// the handshake, before transferring a map.
-pub(super) const VERSION: u16 = 11;
+// Both direct and lobby joins require the same control vocabulary.
+pub(super) const VERSION: u16 = 12;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 // A full scene can contain both the maximum rendered actor count and every
@@ -105,6 +104,16 @@ pub(super) enum Control {
         name: String,
         preferred_colour: String,
     },
+    Ballot {
+        choices: Vec<super::lobby::Choice>,
+    },
+    Lobby {
+        state: super::lobby::Snapshot,
+    },
+    Vote {
+        index: usize,
+    },
+    LobbyDone,
     Offer {
         version: u16,
         package: PackageOffer,
@@ -426,6 +435,10 @@ impl<'a> Connection<'a> {
                 version: _,
                 package: _,
             }
+            | Control::Ballot { choices: _ }
+            | Control::Lobby { state: _ }
+            | Control::Vote { index: _ }
+            | Control::LobbyDone
             | Control::InvitationExpired
             | Control::PackageUnavailable
             | Control::Download

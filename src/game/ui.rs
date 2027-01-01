@@ -10,6 +10,7 @@ use crate::game::display::{
     requested_fullscreen_mode, resolution_label, select_fullscreen_mode, step_display_mode,
     step_resolution,
 };
+use crate::game::multiplayer::lobby::{Choice, Phase, Snapshot};
 use crate::game::multiplayer::{
     DownloadRetention, LanLifecycle, LocalGame, PackageOffer, PlayerName,
 };
@@ -23,7 +24,7 @@ pub use health::{
 mod menu;
 pub(crate) use menu::{
     CapturedVolumeMotion, EXPLORE_ACTION_COUNT, PAUSE_ACTION_COUNT, SEARCH_LOCAL_ACTION,
-    level_icon_bounds,
+    level_icon_bounds, lobby_icon_bounds,
 };
 mod subtitles;
 pub(crate) use subtitles::Subtitles;
@@ -184,8 +185,75 @@ pub(crate) struct VolumeDrag {
     initial: f32,
 }
 
+#[derive(Debug, Clone, Hash)]
+pub(super) enum LobbyView {
+    Picking {
+        count: usize,
+        selected: Vec<usize>,
+        checking: bool,
+    },
+    Room {
+        choices: std::sync::Arc<[Choice]>,
+        host: bool,
+        state: Option<Snapshot>,
+    },
+}
+
+impl LobbyView {
+    pub(super) fn choices(&self) -> Option<&[Choice]> {
+        match self {
+            Self::Picking {
+                count: _,
+                selected: _,
+                checking: _,
+            } => None,
+            Self::Room {
+                choices,
+                host: _,
+                state: _,
+            } => Some(choices),
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Self::Picking {
+                count,
+                selected: _,
+                checking: _,
+            } => *count,
+            Self::Room {
+                choices,
+                state: _,
+                host: _,
+            } => choices.len(),
+        }
+    }
+
+    pub(super) fn primary(&self) -> bool {
+        match self {
+            Self::Picking {
+                count: _,
+                selected: _,
+                checking: _,
+            } => true,
+            Self::Room {
+                host,
+                state,
+                choices: _,
+            } => {
+                *host
+                    && state
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.phase == Phase::Waiting)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Hash)]
 pub(super) struct LocalGames {
+    pub(super) lobby: Option<LobbyView>,
     pub(super) entries: Vec<LocalGame>,
     pub(super) selection: usize,
     pub(super) searching: bool,
@@ -194,8 +262,21 @@ pub(super) struct LocalGames {
 }
 
 impl LocalGames {
-    pub(super) const fn item_count(&self) -> usize {
-        self.entries.len().saturating_add(2)
+    fn rows(&self) -> usize {
+        self.lobby
+            .as_ref()
+            .map_or(self.entries.len(), LobbyView::count)
+    }
+
+    pub(super) fn item_count(&self) -> usize {
+        self.lobby.as_ref().map_or_else(
+            || self.entries.len().saturating_add(3),
+            |view| {
+                view.count()
+                    .saturating_add(1)
+                    .saturating_add(usize::from(view.primary()))
+            },
+        )
     }
 }
 

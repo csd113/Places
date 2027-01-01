@@ -414,11 +414,35 @@ waiting. A guest who loses the host leaves the session.
 
 ## LAN play
 
-Ordinary maps accept one guest. A Horde host can accept up to three guests
-on the same network. [Prop Hunt](#prop-hunt) admits one or three guests
-according to the available starts. Each guest matches an installed package
-or accepts an exact download. The host owns the shared world and the Horde
-and Prop Hunt rounds. Clients own input, audio and renderer settings.
+From **Explore**, choose **Search for Local Games** and **Host a lobby**.
+Select one to four installed maps and choose **Open lobby**. Guests join
+from the local games list. The [catalogue worker](../src/game/app/map_import.rs)
+checks each selected member and retains its exact revision. The lobby has
+four seats including the host, limited by the smallest [Prop Hunt](#prop-hunt)
+start capacity on the ballot. Opening a running map from Pause still allows
+one guest on ordinary maps, three in Horde and one or three in Prop Hunt.
+
+**Start voting** opens a 20-second vote. The [host](../src/game/multiplayer/lobby.rs)
+keeps one replaceable choice per connection, including its own vote. A
+departure removes that choice. Rejoining gives a player a new connection
+and no vote. The host broadcasts the roster, remaining whole seconds,
+totals and each recipient's own selection. At expiry it freezes one result
+and chooses uniformly among all highest counts, including all-zero ties.
+
+The [session worker](../src/game/multiplayer/lobby_session.rs) sends the
+ballot and optional 16:9 previews up to 160 by 90 pixels on the admitted
+connection. No map download is needed to vote. After the three-second
+announcement the [game](../src/game/app/local_lobby.rs) stages the winning
+revision through normal world admission. Only a successful host commit
+releases the package offer. Cancelling or failing preparation closes the
+lobby. Guests check the announced member and title before the usual
+package lookup or consent prompt. Each guest enters play after its own
+world commit and initial shared state arrive.
+
+The host owns the shared world and the Horde and Prop Hunt rounds.
+Clients own input, audio and renderer settings. In ordinary group play,
+the host sends the same level scene to each settled guest in that member
+with the other guests' poses supplied by the shared player relay.
 
 For co-resident players the host evaluates shared trigger and logic bindings.
 The host seeds occupancy after restoring the destination bodies and player.
@@ -439,9 +463,9 @@ A guest can only move or abandon props leased to that connection. Other
 observers receive host-driven replicas. A departure reclaims that guest's
 leases and leaves the other visits and the shared run intact.
 
-All computers need matching LAN builds. Discovery revision 8 advertises
-available seats. [Session revision 11](../src/game/multiplayer/transport.rs)
-carries bounded level, Horde and Prop Hunt messages. A connected player who quits sends Leave
+All computers need matching LAN builds. Discovery revision 9 advertises
+available seats. [Session revision 12](../src/game/multiplayer/transport.rs)
+carries bounded lobby, level, Horde and Prop Hunt messages. A connected player who quits sends Leave
 after any partially written frame. Cancelling an unfinished join stops it
 without entering gameplay.
 
@@ -522,7 +546,7 @@ The [peer pose](../src/game/multiplayer/play.rs) carries airborne stance even
 at zero horizontal speed. Standing jumps and running jumps use the same
 takeoff and landing clips. The game still controls height and ground contact.
 
-Both peers need the same LAN protocol (11). The existing pose message
+The pose message
 carries [hand state](../src/game/player_model/hands.rs) with a held item key,
 target grip rotation, a short gesture and progress, travel state and tool
 phase. The owner converts the view-relative hold to R2’s forward axis.

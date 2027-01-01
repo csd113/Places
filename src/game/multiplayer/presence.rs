@@ -662,3 +662,113 @@ pub(in crate::game) fn roster_key(bindings: &KeyBindings) -> (Keycode, &'static 
         .find(|(_, label)| bindings.check_conflict("", label).is_none())
         .unwrap_or((Keycode::Tab, "Tab"))
 }
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Teammate {
+    connection: u64,
+    name: super::PlayerName,
+    colour: crate::game::player_colour::PlayerColour,
+    pose: Option<super::Pose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wave: Option<u32>,
+}
+
+/// The other settled guests visible to one recipient of a host scene.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(in crate::game) struct Companions(Vec<Teammate>);
+
+impl Companions {
+    pub(in crate::game) fn sample(others: &[super::GuestLink], member: &str) -> Self {
+        Self(
+            others
+                .iter()
+                .filter(|link| link.delivery.guest.as_deref() == Some(member))
+                .filter_map(|link| {
+                    let teammate = link.presence.peer.as_ref()?;
+                    let current = link
+                        .session
+                        .as_ref()?
+                        .peer_pose(member)
+                        .filter(|pose| pose.received.elapsed() < STALE_POSE);
+                    Some(Teammate {
+                        connection: link.delivery.connection,
+                        name: teammate.name.clone(),
+                        colour: teammate.remote_colour,
+                        wave: current
+                            .as_ref()
+                            .and_then(|pose| link.presence.wave_to_relay(pose)),
+                        pose: current.map(|p| p.pose),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.0.len() <= 2
+            && self.0.iter().all(|peer| {
+                peer.connection != 0
+                    && peer.pose.is_none_or(super::Pose::valid)
+                    && peer
+                        .wave
+                        .is_none_or(|serial| serial != 0 && peer.pose.is_some())
+            })
+            && self
+                .0
+                .windows(2)
+                .all(|pair| pair.first().map(|p| p.connection) != pair.last().map(|p| p.connection))
+    }
+
+    pub(in crate::game) fn sync_guests(
+        &self,
+        host: (&Peer, Instant),
+        links: &mut [super::GuestLink],
+        renderer: &mut Renderer,
+        game: &crate::game::Game,
+        waves_active: bool,
+        delta: f32,
+    ) {
+        let (profile, received) = host;
+        for (index, link) in links.iter_mut().enumerate() {
+            let Some(guest) = self.0.get(index) else {
+                if link.presence.peer.is_some() {
+                    link.presence.clear(renderer);
+                }
+                continue;
+            };
+            if link.presence.relay_id != Some(guest.connection) {
+                link.presence.clear(renderer);
+                link.presence.relay_id = Some(guest.connection);
+                link.presence.peer = Some(Peer {
+                    name: guest.name.clone(),
+                    remote_colour: guest.colour,
+                    local_colour: profile.local_colour,
+                    source: profile.source.clone(),
+                });
+            }
+            let pose = guest.pose.map(|pose| PeerPose {
+                member: String::new(),
+                pose,
+                received,
+                actor: Actor {
+                    visit: 0,
+                    reset: guest.connection,
+                },
+            });
+            link.presence.sync_avatar(
+                renderer,
+                pose,
+                WaveSource::Relayed(guest.wave),
+                game,
+                waves_active,
+                delta,
+            );
+        }
+    }
+}

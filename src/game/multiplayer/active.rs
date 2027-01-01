@@ -894,7 +894,10 @@ impl ActiveGame<'_> {
                     packet: WorldPacket::State { epoch, frame },
                 }
             }
-            Command::Download(_)
+            Command::Vote(_)
+            | Command::Lobby(_)
+            | Command::Launch(_)
+            | Command::Download(_)
             | Command::Ready
             | Command::Regroup
             | Command::DeclineRegroup
@@ -951,6 +954,10 @@ impl ActiveGame<'_> {
                 version: _,
                 package: _,
             }
+            | Control::Ballot { choices: _ }
+            | Control::Lobby { state: _ }
+            | Control::Vote { index: _ }
+            | Control::LobbyDone
             | Control::InvitationExpired
             | Control::PackageUnavailable
             | Control::Download

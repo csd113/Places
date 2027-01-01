@@ -721,6 +721,7 @@ impl SceneActor {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::game) struct LevelScene {
+    pub(in crate::game) companions: Option<super::presence::Companions>,
     doors: Vec<DoorCheckpoint>,
     animated_doors: Vec<crate::engine::animated_door::MotionSnapshot>,
     elevators: Vec<MotionSnapshot>,
@@ -782,6 +783,7 @@ impl LevelScene {
         }
         equip_actors(&mut actors, game.entities(), grips);
         let scene = Self {
+            companions: None,
             doors,
             animated_doors,
             elevators,
@@ -795,7 +797,10 @@ impl LevelScene {
     }
 
     pub(in crate::game) fn valid(&self) -> bool {
-        self.doors.len().saturating_add(self.animated_doors.len()) <= MAX_SCENE_DOORS
+        self.companions
+            .as_ref()
+            .is_none_or(super::presence::Companions::valid)
+            && self.doors.len().saturating_add(self.animated_doors.len()) <= MAX_SCENE_DOORS
             && self.elevators.len() <= MAX_SCENE_ELEVATORS
             && self.latches.len() <= crate::engine::entities::logic::MAX_LOGIC_NODES
             && self.actors.len() <= MAX_SCENE_ACTORS
@@ -912,6 +917,8 @@ impl LevelScene {
 /// for it. The set keeps local authored characters from being mistaken for
 /// remote duplicates when the scene is replaced or cleared.
 pub(in crate::game) struct RemoteScene {
+    pub(in crate::game) companions: Option<super::presence::Companions>,
+    pub(in crate::game) received: std::time::Instant,
     pub(in crate::game) member: String,
     pub(in crate::game) epoch: u32,
     pub(in crate::game) host_epoch: u32,

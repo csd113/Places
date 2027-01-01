@@ -14,6 +14,7 @@ use std::hash::{Hash, Hasher};
 
 #[path = "lan.rs"]
 mod lan;
+pub use lan::lobby_icon_bounds;
 
 const TEXT: [f32; 3] = [1.0, 0.95, 0.84];
 const MUTED: [f32; 3] = [0.65, 0.65, 0.59];
@@ -423,6 +424,10 @@ fn level_select_layout(layout: &mut MenuLayout, ui: &UiState) {
 
 fn local_games_layout(layout: &mut MenuLayout, ui: &UiState) {
     let games = &ui.local_games;
+    if let Some(view) = &games.lobby {
+        lan::lobby_layout(layout, ui, view);
+        return;
+    }
     let total = games.entries.len();
     let offset = visible_offset(
         games.scroll,
@@ -455,13 +460,24 @@ fn local_games_layout(layout: &mut MenuLayout, ui: &UiState) {
         192.0,
         20.0,
     ));
-    layout.rows.push(row(
+    let mut host = row(
         total.saturating_add(1),
+        "Host a lobby".into(),
+        String::new(),
+        214.0,
+        20.0,
+    );
+    host.bounds.right = 298.0;
+    layout.rows.push(host);
+    let mut back = row(
+        total.saturating_add(2),
         "Back".into(),
         String::new(),
         214.0,
         20.0,
-    ));
+    );
+    back.bounds.left = 304.0;
+    layout.rows.push(back);
     if total > LOCAL_GAME_VISIBLE_ROWS {
         layout.scroll = Some((offset, LOCAL_GAME_VISIBLE_ROWS, total));
     }
@@ -752,6 +768,14 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
         } else {
             TEXT
         };
+        if state == AppState::LocalGames
+            && ui.local_games.join.is_none()
+            && let Some(view) = &ui.local_games.lobby
+            && entry.index < view.count()
+        {
+            lan::draw_choice(vertices, entry, view, color);
+            continue;
+        }
         if state == AppState::LocalGames
             && ui.local_games.join.is_none()
             && let Some(game) = ui.local_games.entries.get(entry.index)
@@ -1267,7 +1291,7 @@ fn screen_titles(state: AppState, ui: &UiState) -> (&str, &str) {
             if ui.local_games.searching {
                 "Searching your local network..."
             } else if ui.local_games.entries.is_empty() {
-                "No games found. Ask your host to open their map."
+                "No games found. Search again or host a lobby."
             } else {
                 "Map / Host"
             },
@@ -1318,6 +1342,11 @@ pub(super) fn geometry(
     let layout = menu_layout(state, ui, settings, display);
     if let Some(dialog) = &ui.local_games.join {
         return lan::dialog_geometry(dialog, &layout, ui);
+    }
+    if state == AppState::LocalGames
+        && let Some(view) = &ui.local_games.lobby
+    {
+        return lan::lobby_geometry(view, &layout, ui);
     }
     if let Some(draft) = &ui.multiplayer_name_draft {
         return multiplayer_name_geometry(draft, &layout, state, ui);
@@ -1809,7 +1838,7 @@ impl UiState {
             games.scroll = visible_offset(
                 games.scroll,
                 games.selection,
-                games.entries.len(),
+                games.rows(),
                 LOCAL_GAME_VISIBLE_ROWS,
             );
         }
@@ -1851,10 +1880,11 @@ impl UiState {
             )
         } else if state == AppState::LocalGames {
             let games = &mut self.local_games;
+            let total = games.rows();
             (
                 &mut games.scroll,
                 &mut games.selection,
-                games.entries.len(),
+                total,
                 LOCAL_GAME_VISIBLE_ROWS,
             )
         } else if matches!(state, AppState::Settings | AppState::PauseSettings) {

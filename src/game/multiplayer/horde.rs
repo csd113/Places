@@ -314,17 +314,6 @@ struct Board {
     loose: Option<LooseMount>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Teammate {
-    connection: u64,
-    name: super::PlayerName,
-    colour: crate::game::player_colour::PlayerColour,
-    pose: Option<super::Pose>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    wave: Option<u32>,
-}
-
 /// Local hit retained until the host confirms the buying guest's request.
 pub(in crate::game) struct PendingDoor {
     pub request: NonZeroU64,
@@ -340,14 +329,13 @@ pub(in crate::game) struct PendingDoor {
 pub(in crate::game) struct Scene {
     // Consecutive draws of the same relay snapshot do not refresh its poses.
     #[serde(skip, default = "Instant::now")]
-    received: Instant,
+    pub(in crate::game) received: Instant,
     #[serde(skip)]
     robot_shot: Option<Instant>,
     pub(in crate::game) state: State,
     pub(in crate::game) peer: PeerStatus,
     actors: Vec<Actor>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    teammates: Vec<Teammate>,
+    pub(in crate::game) teammates: super::presence::Companions,
     boards: Vec<Board>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     doors: Vec<crate::engine::door::Checkpoint>,
@@ -400,27 +388,7 @@ impl Scene {
             state,
             peer,
             actors,
-            teammates: others
-                .iter()
-                .filter(|link| link.delivery.guest.as_deref() == Some(member))
-                .filter_map(|link| {
-                    let teammate = link.presence.peer.as_ref()?;
-                    let current = link
-                        .session
-                        .as_ref()?
-                        .peer_pose(member)
-                        .filter(|pose| pose.received.elapsed() < Duration::from_millis(750));
-                    Some(Teammate {
-                        connection: link.delivery.connection,
-                        name: teammate.name.clone(),
-                        colour: teammate.remote_colour,
-                        wave: current
-                            .as_ref()
-                            .and_then(|pose| link.presence.wave_to_relay(pose)),
-                        pose: current.map(|p| p.pose),
-                    })
-                })
-                .collect(),
+            teammates: super::presence::Companions::sample(others, member),
             boards,
             doors: if game
                 .doors()
@@ -450,18 +418,7 @@ impl Scene {
             && self.peer.ammo.mode == crate::engine::rules::pistol::AmmoMode::Off
             && self.peer.ammo.loaded <= crate::engine::rules::pistol::MAGAZINE
             && self.peer.ammo.reserve <= crate::engine::rules::pistol::HORDE_RESERVE
-            && self.teammates.len() <= 2
-            && self.teammates.iter().all(|peer| {
-                peer.connection != 0
-                    && peer.pose.is_none_or(super::Pose::valid)
-                    && peer
-                        .wave
-                        .is_none_or(|serial| serial != 0 && peer.pose.is_some())
-            })
-            && self
-                .teammates
-                .windows(2)
-                .all(|pair| pair.first().map(|p| p.connection) != pair.last().map(|p| p.connection))
+            && self.teammates.valid()
             && self.actors.len().saturating_add(self.teammates.len())
                 <= MAX_CHARACTERS.saturating_sub(2)
             && self.boards.len() <= MAX_LEVEL_PHYSICS_PROPS
@@ -475,52 +432,6 @@ impl Scene {
                 .boards
                 .iter()
                 .all(|board| board.loose.as_ref().is_none_or(LooseMount::valid))
-    }
-
-    pub(in crate::game) fn sync_guests(
-        &self,
-        host: &super::play::Peer,
-        links: &mut [super::GuestLink],
-        renderer: &mut Renderer,
-        game: &crate::game::Game,
-        waves_active: bool,
-        delta: f32,
-    ) {
-        for (index, link) in links.iter_mut().enumerate() {
-            let Some(guest) = self.teammates.get(index) else {
-                if link.presence.peer.is_some() {
-                    link.presence.clear(renderer);
-                }
-                continue;
-            };
-            if link.presence.relay_id != Some(guest.connection) {
-                link.presence.clear(renderer);
-                link.presence.relay_id = Some(guest.connection);
-                link.presence.peer = Some(super::play::Peer {
-                    name: guest.name.clone(),
-                    remote_colour: guest.colour,
-                    local_colour: host.local_colour,
-                    source: host.source.clone(),
-                });
-            }
-            let pose = guest.pose.map(|pose| super::PeerPose {
-                member: String::new(),
-                pose,
-                received: self.received,
-                actor: super::wave::Actor {
-                    visit: 0,
-                    reset: guest.connection,
-                },
-            });
-            link.presence.sync_avatar(
-                renderer,
-                pose,
-                super::WaveSource::Relayed(guest.wave),
-                game,
-                waves_active,
-                delta,
-            );
-        }
     }
 
     pub(in crate::game) fn active_robot(&self) -> Option<(&str, f32)> {

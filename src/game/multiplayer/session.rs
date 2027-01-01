@@ -1,6 +1,5 @@
 //! Cancellable, single-peer LAN session and join handshake.
 
-use super::PlayerName;
 use super::discovery::Incoming;
 use super::horde::Scene;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
@@ -11,6 +10,7 @@ use super::scene::{LevelScene, SceneUpdate, Scenes};
 use super::shared_world::{Intent, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
 use super::wave::{Mailbox, PeerWave};
+use super::{PlayerName, lobby};
 use crate::engine::{
     package::archive::{InstallLocation, InstallRoot},
     resources,
@@ -35,6 +35,13 @@ const PENDING_EVENTS: usize = 512;
 const EVENT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[path = "active.rs"]
 mod active;
+#[path = "lobby_session.rs"]
+mod lobby_session;
+
+pub(super) enum Target {
+    Map(SourceMap),
+    Lobby(Arc<[lobby::Choice]>),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +51,9 @@ pub(in crate::game) enum Role {
 }
 
 pub(in crate::game) enum Command {
+    Vote(usize),
+    Lobby(lobby::Snapshot),
+    Launch(Box<SourceMap>),
     Download(DownloadRetention),
     Ready,
     Travel {
@@ -105,6 +115,10 @@ impl Command {
 }
 
 pub(in crate::game) enum SessionEvent {
+    LobbyJoined(PlayerName),
+    Vote(usize, Instant),
+    Ballot(Arc<[lobby::Choice]>),
+    Lobby(lobby::Snapshot),
     Consent(PackageOffer),
     Verifying,
     Package(Box<ReadyPackage>),
@@ -168,10 +182,10 @@ impl Session {
         incoming: Incoming,
         name: PlayerName,
         colour: PlayerColour,
-        map: SourceMap,
+        target: Target,
     ) -> Result<Self, String> {
         Self::spawn(Role::Host, move |worker| {
-            worker.host(incoming, &name, colour, &map)
+            worker.host(incoming, &name, colour, target)
         })
     }
 
@@ -575,7 +589,7 @@ impl Worker {
         incoming: Incoming,
         name: &PlayerName,
         colour: PlayerColour,
-        map: &SourceMap,
+        target: Target,
     ) -> Result<EndReason, String> {
         let (stream, admission) = incoming.into_parts();
         let mut connection = Connection::new(stream, &self.cancelled, Role::Host, "handshake")
@@ -597,8 +611,17 @@ impl Worker {
         let preferred =
             PlayerColour::parse(&preferred_colour).ok_or("The guest provided an invalid colour")?;
         let colours = Colours::choose(colour, preferred);
+        let map = match target {
+            Target::Map(source) => source,
+            Target::Lobby(choices) => {
+                let Some(source) = self.host_lobby(&mut connection, &choices, peer.clone())? else {
+                    return Ok(EndReason::PeerLeft);
+                };
+                source
+            }
+        };
         connection.set_phase("offer");
-        let (package, mut file) = match package::host_offer(map) {
+        let (package, mut file) = match package::host_offer(&map) {
             Ok(offer) => offer,
             Err(error) => {
                 connection.send(&Control::PackageUnavailable)?;
@@ -634,7 +657,7 @@ impl Worker {
             source: map.clone(),
         }))?;
         connection.set_phase("gameplay");
-        self.active(&mut connection, Role::Host, map, invitation)
+        self.active(&mut connection, Role::Host, &map, invitation)
     }
 
     fn host_prepare_guest(
@@ -683,9 +706,20 @@ impl Worker {
             preferred_colour: colour.hex(),
         })?;
         connection.set_phase("offer");
-        let response = connection.wait_control(OFFER_TIMEOUT).map_err(|error| {
+        let first = connection.wait_control(OFFER_TIMEOUT).map_err(|error| {
             format!("Could not join the local host: {error}. Search again for available games.")
         })?;
+        let (response, winner) = if let Control::Ballot { choices } = first {
+            let Some((next, choice)) = self.guest_lobby(&mut connection, choices)? else {
+                return Ok(EndReason::PeerLeft);
+            };
+            (next, Some(choice))
+        } else {
+            (first, None)
+        };
+        if matches!(response, Control::Leave) {
+            return Ok(EndReason::PeerLeft);
+        }
         if matches!(response, Control::InvitationExpired) {
             return Err("The invitation expired. Search again and select the host.".into());
         }
@@ -700,6 +734,10 @@ impl Worker {
             return Err("Incompatible response from the local host".into());
         };
         offer.validate()?;
+        if winner.is_some_and(|choice| choice.member != offer.member || choice.title != offer.title)
+        {
+            return Err("The offered map does not match the lobby winner".into());
+        }
         connection.set_phase("lookup");
         let started = Instant::now();
         let Some(package) = self.guest_package(&mut connection, &offer, levels)? else {
@@ -807,6 +845,9 @@ impl Worker {
                 .requests
                 .recv_timeout(connection.command_wait(deadline))
             {
+                // An input queued before the menu received the final tally cannot
+                // act as download consent or as confirmation of world readiness.
+                Ok(Command::Vote(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(action) => {
                     connection.check_waiting_peer()?;
                     if self.leave_requested.load(Ordering::Acquire) {
@@ -818,7 +859,6 @@ impl Worker {
                     }
                     return Ok(Some(action));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
             }
         }
