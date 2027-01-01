@@ -93,10 +93,16 @@ fn receiver_code(point: vec3<f32>, cell: vec3<i32>) -> u32 {
 // A receiver carries the accepted and uncertain corners in two bytes.
 // Preserve the signed offset of the biased footprint so the compute
 // shader can recover the same cells even at a cell boundary.
-fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
-    if probe_view.size_frame.x==0u || probe_view.controls.x==1u {return 0u;}
-    if outside_sites(p,normal) {return EMPTY_HEMISPHERE;}
-    if probe_coverage(p,false)<=0.0 {return 0u;}
+struct ReceiverMask {
+    flags: u32,
+    support: f32,
+};
+
+fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> ReceiverMask {
+    var mask: ReceiverMask;
+    if probe_view.size_frame.x==0u || probe_view.controls.x==1u {return mask;}
+    if outside_sites(p,normal) {return ReceiverMask(EMPTY_HEMISPHERE,0.0);}
+    if probe_coverage(p,false)<=0.0 {return mask;}
     let step = probe_step(probe_view,false);
     let biased = p+normal*step*0.56;
     let q = biased/step-PROBE_CENTER;
@@ -104,7 +110,7 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
     let candidates = support_taps(base,step,0u,false);
     let blend = fract(q);
     var taps = fine_taps(candidates,blend);
-    if taps==0u {return 0u;}
+    if taps==0u {return mask;}
     let origin = (vec3<f32>(base)+PROBE_CENTER)*step - p;
     let start = probe_minimum(probe_view,false);
     let size = probe_size(probe_view,false);
@@ -113,7 +119,7 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
     let first = select(rem,rem+size,rem<vec3<i32>(0));
     let next = select(first+1,vec3<i32>(0),first+1==size);
     let inv_extent = 1.0/vec2<f32>(textureDimensions(irradiance));
-    var flags = receiver_code(p,base)<<16u;
+    mask.flags = receiver_code(p,base)<<16u;
     while taps!=0u {
         let i=firstTrailingBit(taps);
         taps &= taps-1u;
@@ -138,10 +144,13 @@ fn receiver_mask(p: vec3<f32>, normal: vec3<f32>) -> u32 {
         let ny = textureGather(2,irradiance,probe_sampler,uv);
         let nz = textureGather(3,irradiance,probe_sampler,uv);
         let result = plane_visibility(nx,ny,nz,delta);
-        if result==1.0 {flags |= 1u<<i;}
-        if result==PROBE_UNCERTAIN {flags |= 256u<<i;}
+        if result==1.0 {
+            mask.flags |= 1u<<i;
+            mask.support += weight;
+        }
+        if result==PROBE_UNCERTAIN {mask.flags |= 256u<<i;}
     }
-    return flags;
+    return mask;
 }
 
 fn near_lighting(point: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>, mask: u32) -> Indirect {

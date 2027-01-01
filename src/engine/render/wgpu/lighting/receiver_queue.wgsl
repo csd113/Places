@@ -22,6 +22,8 @@ struct Queue {
     pixels: array<vec2<u32>>,
 };
 
+// An exact path added a contributor after the plane-only support check.
+const GAINED_SUPPORT = 1u<<24u;
 const SUPPORT_LIMIT: u32 = 131072u;
 const SUPPORT_ROW: u32 = 256u;
 

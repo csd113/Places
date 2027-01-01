@@ -620,7 +620,7 @@ impl Lighting {
     }
 
     /// Only complete, guarded local cubes cover every architectural receiver.
-    /// Consult current assignments, including any withheld faces this frame.
+    /// Clusters omit unpowered fixtures. UV and water-only sources still cast.
     pub(super) fn local_atlas_ready(&self) -> bool {
         let lights = &self.sources.lights;
         self.plan.quality != crate::engine::quality::QualityLevel::Ultra
@@ -631,7 +631,7 @@ impl Lighting {
                 .zip(&self.cache.assignments)
                 .all(|(light, slot)| {
                     matches!(light.emitter, Emitter::Local(_))
-                        && slot.is_some_and(|resident| resident.pending == 0)
+                        && (!light.casts() || slot.is_some_and(|resident| resident.pending == 0))
                 })
     }
 

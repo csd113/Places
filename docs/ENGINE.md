@@ -780,7 +780,9 @@ but depth smoothing would transmit light at a contact, the
 segment against live geometry. A confirmed blocker removes only the
 smoothed centre contribution. The wider filter still resolves the
 penumbra. Below Maximum, complete, clean local shadow maps let the
-renderer remove that centre contribution directly. This applies to
+renderer remove that centre contribution directly. A switched-off local
+fixture needs no atlas slot when its visible, ultraviolet and focused
+water contributions are all zero. This optimization applies to
 opaque architecture in the main view and reflection captures, and to
 translucent architecture in the main view. These shaders reject lights
 behind either the geometric or material normal before calculating aperture
@@ -926,7 +928,10 @@ record the actual surface position and normals before shading. The
 [opaque colour pass](../src/engine/render/wgpu/renderer.rs) loads the
 depth from that prepass in the game and reflection captures. The passes
 use invariant projected positions and matching cutout gradients.
-In reflections the receiver pass clips geometry to the plane. The
+In reflections the receiver pass clips geometry to the plane. Both planar
+receiver dispatches use the padded raster scissor rounded out to whole
+tiles aligned to the shared-pixel layout. This keeps shared pixels with their anchors
+and preserves the full target's coordinates at partial edges. The
 matching opaque shader accepts only that depth and leaves it unchanged.
 Cutouts and forward layers still test the plane directly. Other colour
 passes use a less-than-or-equal depth test.
@@ -950,6 +955,9 @@ A compute pass tests the visibility planes and fine-grid support only
 for the surviving receivers. It handles plain triangle intersections
 directly and queues paths needing texture coverage or posed traversal
 for [refinement](../src/engine/render/wgpu/lighting/receiver_refine.wgsl).
+The plane test sums the weights of definitely visible corners. If those
+weights cannot guarantee enough support, refinement reads radiance using
+the resolved visibility mask and blends in wider support as needed.
 Incomplete paths and weakly supported pixels use the same queue. The main
 view fills newly requested triangle lists between the passes, so many pixels can
 share a single search. The main target can reserve 1 MiB for a list of newly claimed
@@ -1411,8 +1419,11 @@ without anisotropic filtering.
 
 The [resource limits](../src/engine/runtime/resources.rs) cover the displayed
 world, incoming data, staging, auxiliary textures, attachments and retiring
-resources. The renderer uses half the selected Metal device's recommended
-working set by default. This is a pressure threshold on shared memory. No
+resources. On unload or replacement, retained pipelines switch to fallback
+or incoming lighting bindings before the retirement fence. The old world's
+charge remains until the queue signals completion. The renderer uses half
+the selected Metal device's recommended working set by default. This
+is a pressure threshold on shared memory. No
 free VRAM estimate comes from process usage or system RAM. Without a device
 recommendation the default is 2 GiB. `PLACES_MAP_GPU_MIB` sets a positive
 whole-MiB limit, subject to a ceiling of three quarters of a known working

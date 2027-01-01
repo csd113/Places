@@ -57,12 +57,13 @@ fn reuse_energy(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, sample: vec4<u32>,
 }
 
 fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
-                   visible: u32, missed: u32, eligible: u32, local_only: bool, record: u32) {
+                   visible: u32, missed: u32, eligible: u32, local_only: bool, record: u32,
+                   supported: bool, gained: bool) {
     // Missing paths, coarse support and diagnostics go through the same
     // general sampling code as the forward pass. Return here only where
     // the fine grid is sufficient on its own.
     let mode = probe_view.controls.x;
-    if missed==0u && (mode<4u || mode>6u) && probe_coverage(p,false)>=1.0 {
+    if supported && missed==0u && (mode<4u || mode>6u) && probe_coverage(p,false)>=1.0 {
         let material = select(material_axis(code),n,code==0u);
         let fine = near_lighting(p,n,material,visible);
         if fine.weight>=fine_support(local_only) {
@@ -94,7 +95,8 @@ fn resolve_support(at: vec2<i32>, p: vec3<f32>, n: vec3<f32>, code: u32,
     let address = u32(at.x)+textureDimensions(receivers).x*u32(at.y);
     // Only these unresolved paths may update the exact endpoint history.
     let remember = missed & eligible;
-    jobs.pixels[slot] = vec2<u32>(address,visible | (missed<<8u) | (remember<<16u));
+    let flags = visible | (missed<<8u) | (remember<<16u);
+    jobs.pixels[slot] = vec2<u32>(address,flags | select(0u,GAINED_SUPPORT,gained));
 }
 
 fn share_receivers() -> bool {
@@ -118,13 +120,14 @@ fn can_share(at: vec2<i32>, sample: vec4<u32>, axes: vec4<u32>, p: vec3<f32>, n:
     return dot(m,b)>0.999;
 }
 
+@group(0) @binding(16) var<uniform> receiver_origin: vec2<u32>;
 override receiver_edge: u32 = 16u;
 @compute @workgroup_size(receiver_edge,receiver_edge)
 fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
     let dims = textureDimensions(receivers);
-    if any(thread.xy>=dims) {return;}
+    var id = thread.xy+receiver_origin;
+    if any(id>=dims) {return;}
     let share = share_receivers();
-    var id = thread.xy;
     if share {
         // Keep leaders in one group and their three neighbours nearby in
         // the texture cache. The last tile can be partial on either axis.
@@ -187,7 +190,11 @@ fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
             diffuse_history[record+3u] = sample.zw;
         }
     }
-    if any(n!=vec3<f32>(0.0)) {sample.w |= receiver_mask(p,n);}
+    // Plane-visible weights are a lower bound. Resolving uncertain paths
+    // can only add support. Defer radiance until one pass owns the answer.
+    let mask = receiver_mask(p,n);
+    sample.w |= mask.flags;
+    let supported = mask.support>=fine_support(local_receiver);
     let empty = (sample.w & EMPTY_HEMISPHERE)!=0u;
     if empty || probe_view.size_frame.x==0u || all(n==vec3<f32>(0.0)) || probe_view.controls.x==1u {
         if history {jobs.pixels[index+1u] = vec2<u32>(0u);}
@@ -254,5 +261,6 @@ fn visibility(@builtin(global_invocation_id) thread: vec3<u32>) {
         publish_visibility(at,sample.xyz,n,visible);
         return;
     }
-    resolve_support(at,p,n,axes.w,visible,missed,eligible,local_receiver,record);
+    resolve_support(at,p,n,axes.w,visible,missed,eligible,local_receiver,record,
+                    supported,visible!=(mask.flags & 255u));
 }

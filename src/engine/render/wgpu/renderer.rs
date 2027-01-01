@@ -185,6 +185,8 @@ fn render_trace_start(seconds: f32) -> Option<std::time::Instant> {
 fn render_trace_finish(
     stamps: [Option<std::time::Instant>; 6],
     acquire: Option<std::time::Duration>,
+    local_atlas: bool,
+    planar_extent: Option<DrawableSize>,
 ) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static REPORTS: AtomicUsize = AtomicUsize::new(0);
@@ -207,7 +209,7 @@ fn render_trace_finish(
             end.saturating_duration_since(begin).as_secs_f64() * 1_000.0_f64
         };
         logging::info(format!(
-            "[render-cpu] total_ms={total:.6} poll_setup_ms={:.6} prepare_ms={:.6} acquire_ms={:.6} encode_ms={:.6} submit_ms={:.6}",
+            "[render-cpu] total_ms={total:.6} poll_setup_ms={:.6} prepare_ms={:.6} acquire_ms={:.6} encode_ms={:.6} submit_ms={:.6} local_atlas={local_atlas} planar_receivers={planar_extent:?}",
             ms(polled, start),
             ms(prepared, polled),
             acquire.unwrap_or_default().as_secs_f64() * 1_000.0_f64,
@@ -3002,6 +3004,9 @@ impl WgpuRenderer {
         self.clear_blood();
         self.static_visibility = super::lighting_visibility::StaticVisibility::new(&self.device);
         self.visibility_replaced();
+        // Cached pipelines outlive the world. Detach their atlas, probe and
+        // geometry views before fencing, even if no new scene is drawn.
+        self.bind_lighting_visibility();
         self.world_dynamic = None;
         self.world_characters = None;
         self.world_effects = None;
@@ -3069,6 +3074,7 @@ impl WgpuRenderer {
             pipeline.release_frame_scratch();
         }
         if let Some(shadow) = self.flashlight_shadow.as_mut() {
+            shadow.valid = false;
             shadow.pipeline.release_frame_scratch();
         }
     }
@@ -5728,6 +5734,7 @@ impl WgpuRenderer {
         }
         self.flashlight_characters.clear();
         self.visibility_replaced();
+        self.bind_lighting_visibility();
         // The GPU side of the previous level's dynamic scene dies with it. The
         // neutral scene is level content too: a graphics rebuild keeps its
         // objects, while a reload starts from the newly installed definition,
@@ -6784,6 +6791,19 @@ impl WgpuRenderer {
                 trace_submitted,
             ],
             self.acquire_wait,
+            self.scene_pipeline
+                .as_ref()
+                .is_some_and(WorldPipeline::local_architecture),
+            captured.and_then(|_| {
+                Some(
+                    self.reflection_targets
+                        .planar()?
+                        .paths
+                        .as_ref()?
+                        .extent
+                        .get(),
+                )
+            }),
         );
         self.pending_frame = Some(PendingFrame {
             surface,
@@ -8644,15 +8664,19 @@ impl WgpuRenderer {
         );
         // Reuse the padded sampling footprint before preparing visibility
         // and transparency. Keep the actual camera and full mirror target.
-        if self.culling
-            && let ReflectionView::Plane(index) = view
+        if let ReflectionView::Plane(index) = view
             && let Some(plane) = self.reflections.routing.planes.get(index)
             && let Some(planar) = self.reflection_targets.planar()
         {
             let region =
                 self.water_interactions
                     .capture_region(capture.view_projection, planar.size, plane);
-            capture_frame.restrict_culling(planar.size, region);
+            if self.culling {
+                capture_frame.restrict_culling(planar.size, region);
+            }
+            if let Some(paths) = &planar.paths {
+                paths.set_capture_region(&self.queue, region);
+            }
         }
         if let Some(characters) = self.world_characters.as_mut() {
             characters.prepare_transparency(

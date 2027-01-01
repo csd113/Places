@@ -323,8 +323,11 @@ surfaces can seek additional support through openings. The
 static triangle searches and track the [rigid tree slots](../src/engine/lighting/transport/tracing/bodies.rs)
 referenced by cached paths. The
 [visibility cache](../src/engine/lighting/probe_paths.wgsl) tracks which
-individual paths can safely reuse an exact result. Planar and cube
-captures consult the refreshed main triangle index. The
+individual paths can safely reuse an exact result. The visibility pass
+uses confirmed fine-grid support to defer radiance reads for weak samples.
+Planar and cube captures consult the refreshed main triangle index.
+Planar receivers run within the padded capture bounds rounded out to
+whole tiles. The
 [ray hierarchy](../src/engine/lighting/transport/bvh.rs) omits fully
 transmissive sheets while preserving the original surface indices.
 The main opaque pass records individual fine-grid paths once the

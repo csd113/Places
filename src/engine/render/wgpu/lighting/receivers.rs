@@ -60,6 +60,7 @@ pub(in crate::engine::render::wgpu) fn metal_tuning(device: &wgpu::Device) -> bo
         && std::env::var_os("PLACES_METAL_LIGHTING_TUNING").is_none_or(|value| value == "1")
 }
 
+const ORIGIN_BYTES: u64 = 8;
 const SMALL_EDGE: u32 = 8;
 const DEFAULT_EDGE: u32 = 16;
 
@@ -338,6 +339,7 @@ pub fn bytes(size: DrawableSize, view: View) -> u64 {
         .saturating_add(plan.motion)
         .saturating_add(plan.queue)
         .saturating_add(HEADER)
+        .saturating_add(ORIGIN_BYTES)
 }
 
 #[derive(Clone, Copy)]
@@ -385,6 +387,8 @@ pub struct Receivers {
     pub size: DrawableSize,
     jobs: wgpu::Buffer,
     dispatch: wgpu::Buffer,
+    origin: wgpu::Buffer,
+    pub(in crate::engine::render::wgpu) extent: std::cell::Cell<DrawableSize>,
     motion: Option<wgpu::Buffer>,
     idle: std::cell::Cell<bool>,
     needs_refresh: std::cell::Cell<bool>,
@@ -461,6 +465,12 @@ impl Receivers {
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
             ),
+            origin: buffer(
+                "receiver-origin",
+                ORIGIN_BYTES,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            ),
+            extent: std::cell::Cell::new(size),
             dispatch: buffer(
                 "receiver-dispatch",
                 HEADER,
@@ -488,6 +498,32 @@ impl Receivers {
             ),
             slots: plan.slots,
         })
+    }
+
+    // Both planar passes share the raster scissor. Round out to whole 2x2
+    // workgroup tiles so the leader permutation stays in full-image space.
+    pub(in crate::engine::render::wgpu) fn set_capture_region(
+        &self,
+        queue: &wgpu::Queue,
+        ([x, y], size): super::super::refraction::CopyRegion,
+    ) {
+        const TILE: u32 = 2 * DEFAULT_EDGE;
+        let axis = |start: u32, length: u32, limit: u32| {
+            let end = start.saturating_add(length);
+            if length == 0 || end > limit {
+                return (0, limit);
+            }
+            let low = start & !(TILE - 1);
+            let high = end
+                .checked_next_multiple_of(TILE)
+                .unwrap_or(limit)
+                .min(limit);
+            (low, high.saturating_sub(low))
+        };
+        let (left, width) = axis(x, size.width, self.size.width);
+        let (top, height) = axis(y, size.height, self.size.height);
+        queue.write_buffer(&self.origin, 0, bytemuck::bytes_of(&[left, top]));
+        self.extent.set(DrawableSize::new(width, height));
     }
 
     // Captures have no persistent pixel history in this queue. Its header
@@ -590,7 +626,9 @@ impl Receivers {
                 &programs.empty_history
             }
             .as_entire_binding(),
+            self.origin.as_entire_binding(),
         ];
+        let [refine @ .., _] = inputs.clone();
         // The plane test runs only for the surviving receiver.
         let extended = !blend && self.jobs.size() > work_bytes(self.size);
         Groups {
@@ -598,13 +636,10 @@ impl Receivers {
             diffuse: diffuse.clone(),
             refresh,
             primary: group(device, &programs.primary, inputs.clone()),
-            moving: programs
-                .moving
-                .as_ref()
-                .map(|p| group(device, p, inputs.clone())),
-            refinement: group(device, &programs.refine, inputs.clone()),
+            moving: programs.moving.as_ref().map(|p| group(device, p, inputs)),
+            refinement: group(device, &programs.refine, refine.clone()),
             support: programs.support.as_ref().filter(|_| extended).map(|p| {
-                let [base @ .., _] = inputs;
+                let [base @ .., _] = refine;
                 group(device, p, base)
             }),
         }
@@ -729,7 +764,7 @@ impl Receivers {
             encoder,
             timer,
             refresh,
-            programs.primary_dispatch(first, groups, self.size, moving),
+            programs.primary_dispatch(first, groups, self.extent.get(), moving),
         );
         // The queue remains writable storage during indirect execution. Copy
         // both argument sets after primary. Requests never resize refinement.

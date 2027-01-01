@@ -37,7 +37,7 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     // shared table is full, retain the exact result for that pixel under
     // the same motion and pose checks as a primary hit. These words are
     // beyond the queue and exist only for eligible opaque receivers.
-    let remember = job.y>>16u;
+    let remember = (job.y>>16u) & 255u;
     if remember!=0u {
         let index = width*textureDimensions(receivers).y+2u*job.x+1u;
         let history = jobs.pixels[index].y;
@@ -53,9 +53,8 @@ fn refine(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     let local_only = (sample.w & LOCAL_PROBES)!=0u;
     let area = width*textureDimensions(receivers).y;
     if separate_support && !local_only && arrayLength(&jobs.pixels)>area && (mode<4u || mode>6u) {
-        // Without misses the primary pass already tried this exact mask.
-        // Partial coverage always needs the support pass for the blend.
-        if (job.y & 0xff00u)!=0u && probe_coverage(p,false)>=1.0 {
+        // Only newly visible corners can lift the plane-only lower bound.
+        if ((job.y & GAINED_SUPPORT)!=0u || visible!=(job.y & 255u)) && probe_coverage(p,false)>=1.0 {
             let fine = near_lighting(p,n,m,visible);
             if fine.weight>=fine_support(false) {
                 textureStore(answers,at,vec4<f32>(fine.energy,-1.0));
