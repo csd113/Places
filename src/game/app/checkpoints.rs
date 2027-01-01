@@ -2,8 +2,9 @@
 use super::{FrameLoop, LoadIntent, loading};
 use crate::engine::loader::LevelEntry;
 use crate::engine::package::world::PackageRevision;
-use crate::game::campaign::{Binding, CampaignSave, Installation};
-use crate::game::checkpoint::{self, PackageGuard, Snapshot, Target, WriteOutcome};
+use crate::game::campaign::{Binding, CampaignSave, Installation, Notice};
+use crate::game::checkpoint::{self, Captured, PackageGuard, Snapshot, Target};
+use crate::game::save::WriteOutcome;
 
 #[derive(Default)]
 pub(super) struct Session {
@@ -13,11 +14,55 @@ pub(super) struct Session {
     pub resume: Option<Resume>,
     pub live_revision: Option<PackageRevision>,
     pub(super) offered: Option<Offer>,
+    pub(super) waiting: Option<Selection>,
+}
+
+pub(super) enum Selection {
+    Resume,
+    Explore(LevelEntry),
 }
 
 pub(super) struct Offer {
     entry: LevelEntry,
-    target: Option<Target>,
+    target: Target,
+    checksum: Option<String>,
+    label: String,
+}
+
+impl Offer {
+    pub(super) fn probe(
+        entry: LevelEntry,
+        canonical: std::path::PathBuf,
+        inputs: &crate::engine::package::world::PlayInputs,
+    ) -> Result<Option<Self>, String> {
+        let _work = crate::engine::perf::workload::span("checkpoint_probe", 1);
+        let target = Target::from_package(
+            &entry,
+            canonical,
+            inputs.opened().project_id.as_deref(),
+            inputs.revision().clone(),
+        );
+        target.verify_current()?;
+        let (label, checksum) = match checkpoint::read(&target.identity) {
+            Ok(None) => return Ok(None),
+            Ok(Some(saved)) => {
+                let suffix = if saved.recovered {
+                    " (recovered previous save)"
+                } else {
+                    ""
+                };
+                (format!("{}{suffix}", saved.name), Some(saved.checksum))
+            }
+            Err(problem) => (problem, None),
+        };
+        target.verify_current()?;
+        Ok(Some(Self {
+            entry,
+            target,
+            checksum,
+            label,
+        }))
+    }
 }
 
 pub(super) struct Resume {
@@ -61,49 +106,29 @@ impl Resume {
 impl FrameLoop<'_> {
     pub(super) fn offer_checkpoint(&mut self, entry: LevelEntry) {
         self.checkpoints.resume = None;
-        match Self::inspect_checkpoint_offer(&entry) {
-            Ok(Some((target, saved))) => {
-                self.ui_state.resume_offer = Some((
-                    format!(
-                        "{}{}",
-                        saved.name,
-                        if saved.recovered {
-                            " (recovered previous save)"
-                        } else {
-                            ""
-                        }
-                    ),
-                    true,
-                ));
-                self.ui_state.resume_index = 0;
-                self.checkpoints.offered = Some(Offer {
-                    entry,
-                    target: Some(target),
-                });
-            }
-            Ok(None) => self.request_load(loading::Source::entry(entry), LoadIntent::Play),
-            Err(problem) => {
-                self.ui_state.resume_offer = Some((problem, false));
-                self.ui_state.resume_index = 1;
-                self.checkpoints.offered = Some(Offer {
-                    entry,
-                    target: None,
-                });
-            }
+        self.checkpoints.offered = None;
+        if !self.campaign.idle() {
+            self.checkpoints.waiting = Some(Selection::Explore(entry));
+            return;
         }
+        self.request_load(loading::Source::explore(entry), LoadIntent::Play);
         self.ui_state.pointer.invalidate();
     }
 
-    fn inspect_checkpoint_offer(
-        entry: &LevelEntry,
-    ) -> Result<Option<(Target, checkpoint::Saved)>, String> {
-        let Some(target) = Target::for_entry(entry)? else {
-            return Ok(None);
-        };
-        let Some(saved) = checkpoint::read(&target.identity)? else {
-            return Ok(None);
-        };
-        Ok(Some((target, saved)))
+    pub(super) fn show_checkpoint_offer(&mut self, offer: Offer) {
+        self.load_intent = None;
+        self.load_source = None;
+        self.load_phase = None;
+        self.game.set_app_state(self.load_return_state);
+        self.game.reset_timing();
+        self.ui_state.clear_status();
+        let available = offer.checksum.is_some();
+        self.ui_state.resume_offer = Some((offer.label.clone(), available));
+        self.ui_state.resume_index = usize::from(!available);
+        self.trace
+            .record("checkpoint_offer", self.load_generation, &offer.entry.id);
+        self.checkpoints.offered = Some(offer);
+        self.ui_state.pointer.invalidate();
     }
 
     pub(super) fn activate_checkpoint_offer(&mut self) {
@@ -124,23 +149,43 @@ impl FrameLoop<'_> {
         }
         let Some(Offer {
             entry,
-            target: offered_target,
+            target,
+            checksum,
+            label: _,
         }) = self.checkpoints.offered.take()
         else {
             return;
         };
         self.ui_state.resume_offer = None;
         self.checkpoints.resume = None;
-        if index == 0 {
-            let result = offered_target
+        let result = if index == 0 {
+            checksum
                 .ok_or_else(|| "No verified checkpoint offer".to_string())
-                .and_then(|target| self.select_resume(entry, target));
-            match result {
-                Ok(source) => self.request_load(source, LoadIntent::Play),
-                Err(problem) => self.ui_state.set_status(problem, true),
-            }
+                .and_then(|digest| self.select_resume(entry, target, Some(&digest)))
         } else {
-            self.request_load(loading::Source::entry(entry), LoadIntent::Play);
+            // Starting over also binds the exact selected installation. A
+            // newly replaced save requires a fresh decision.
+            target.verify_current().and_then(|()| {
+                let current = checkpoint::read(&target.identity);
+                match (&checksum, current) {
+                    (Some(expected), Ok(Some(saved))) if *expected == saved.checksum => {}
+                    (None, Err(_)) => {}
+                    _ => {
+                        return Err(
+                            "Checkpoint changed while selecting the level. Select it again.".into(),
+                        );
+                    }
+                }
+                Ok(loading::Source::exact_at(
+                    entry,
+                    target.revision,
+                    target.installation.canonical,
+                ))
+            })
+        };
+        match result {
+            Ok(source) => self.request_load(source, LoadIntent::Play),
+            Err(problem) => self.ui_state.set_status(problem, true),
         }
     }
 
@@ -148,10 +193,14 @@ impl FrameLoop<'_> {
         &mut self,
         mut entry: LevelEntry,
         target: Target,
+        offered: Option<&str>,
     ) -> Result<loading::Source, String> {
         let package = target.hold_package()?;
         let saved =
             checkpoint::read(&target.identity)?.ok_or("No checkpoint exists for this level")?;
+        if offered.is_some_and(|expected| expected != saved.checksum) {
+            return Err("Checkpoint changed while selecting the level. Select it again.".into());
+        }
         entry.path.clone_from(&target.installation.canonical);
         let source = loading::Source::exact(entry, target.revision.clone());
         let mut resume = Resume {
@@ -168,23 +217,17 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn resume_current_checkpoint(&mut self) {
-        let Some(entry) = self
-            .current_level
-            .as_ref()
-            .map(|loaded| loaded.entry.clone())
-        else {
+        if !self.campaign.idle() {
+            self.checkpoints.waiting = Some(Selection::Resume);
+            return;
+        }
+        let Some(loaded) = self.current_level.as_ref() else {
             return;
         };
-        let result = Target::for_entry(&entry).and_then(|selection| {
-            let target = selection.ok_or("Saving is disabled for this level")?;
-            if !self.campaign.owns_current(&target.installation) {
-                return Err(
-                    "The current level's installation changed; select it again before resuming"
-                        .into(),
-                );
-            }
-            self.select_resume(entry, target)
-        });
+        let entry = loaded.entry.clone();
+        let result = self
+            .live_target()
+            .and_then(|target| self.select_resume(entry, target, None));
         match result {
             Ok(source) => self.request_load(source, LoadIntent::Play),
             Err(problem) => self.checkpoint_notice(&format!("Resume unavailable: {problem}")),
@@ -220,8 +263,8 @@ impl FrameLoop<'_> {
         prepared.loaded.entry.path = resume.target.installation.original().to_path_buf();
         let snapshot = &resume.snapshot;
         let collision = std::mem::take(&mut prepared.collision);
-        let mut candidate = crate::game::Game::new(
-            crate::game::installed_spawn(&prepared.loaded.level, &collision.floor),
+        let mut candidate = crate::game::Game::from_prepared(
+            crate::game::installed_spawn(&prepared.loaded.level, collision.floor()),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );
@@ -265,17 +308,14 @@ impl FrameLoop<'_> {
             self.checkpoints.pending = Some((name, age + self.game.sim_delta_seconds()));
             return;
         }
-        match self.capture_checkpoint(&name) {
-            Ok(WriteOutcome::Written) => {
-                self.checkpoint_notice(&format!("Checkpoint saved: {name}"));
-                self.trace_world("checkpoint_saved");
-            }
-            Ok(WriteOutcome::WrittenUnconfirmed(problem)) => {
-                self.checkpoint_notice(&format!(
-                    "Checkpoint written, durability not confirmed: {problem}"
-                ));
-                self.trace_world("checkpoint_written_unconfirmed");
-            }
+        let dispatch = crate::engine::perf::workload::span("checkpoint_dispatch", 1);
+        let generation = self.load_generation;
+        let queued = self
+            .capture_checkpoint()
+            .and_then(|save| self.campaign.checkpoint(generation, name, save));
+        drop(dispatch);
+        match queued {
+            Ok(()) => self.trace.record("checkpoint_queued", generation, ""),
             Err(problem) => {
                 self.checkpoint_notice(&format!("Checkpoint not saved: {problem}"));
                 self.trace_world("checkpoint_refused");
@@ -283,16 +323,22 @@ impl FrameLoop<'_> {
         }
     }
 
-    fn capture_checkpoint(&self, name: &str) -> Result<WriteOutcome, String> {
+    fn live_target(&self) -> Result<Target, String> {
         let loaded = self.current_level.as_ref().ok_or("No active level")?;
         let revision = self
             .checkpoints
             .live_revision
             .as_ref()
             .ok_or("No verified live package revision")?;
-        let (receipt, generation) = self.campaign.lock_checkpoint()?;
-        let target = Target::for_level(loaded, receipt.installation(), revision)?;
-        let _package = target.hold_package()?;
+        Target::for_level(loaded, self.campaign.installation()?, revision)
+    }
+
+    fn capture_checkpoint(&self) -> Result<Captured, String> {
+        let _capture = crate::engine::perf::workload::span("checkpoint_capture", 1);
+        let generation = self.campaign.checkpoint_generation()?;
+        let target = self.live_target()?;
+        let loaded = self.current_level.as_ref().ok_or("No active level")?;
+        let capture = crate::engine::perf::workload::span("checkpoint_state", 1);
         let mut cargo = self.elevator_cargo.clone();
         cargo.refresh(&loaded.level, self.game, &self.items)?;
         let snapshot = Snapshot {
@@ -306,13 +352,76 @@ impl FrameLoop<'_> {
             )?,
             flashlight: self.flashlight.is_on(),
         };
-        // Prove closure restoration before replacing the previous valid save.
-        let mut witness = crate::engine::entities::EntityWorld::from_level(&loaded.level);
-        witness.restore_checkpoint(&snapshot.world)?;
-        target.verify_current()?;
-        checkpoint::write(&receipt, &target.identity, name, &snapshot, || {
-            target.verify_current()
+        drop(capture);
+        Ok(Captured {
+            target,
+            loaded: loaded.clone(),
+            snapshot,
         })
+    }
+
+    fn report_save(&mut self, notice: Notice) {
+        let (generation, name, result) = match notice {
+            Notice::Collection(message) => {
+                crate::engine::logging::warn(&message);
+                self.checkpoint_notice(&message);
+                return;
+            }
+            Notice::Checkpoint {
+                generation,
+                name,
+                result,
+            } => (generation, name, result),
+        };
+        let (event, message) = match result {
+            Ok(WriteOutcome::Written) => ("checkpoint_saved", format!("Checkpoint saved: {name}")),
+            Ok(WriteOutcome::WrittenUnconfirmed(problem)) => (
+                "checkpoint_written_unconfirmed",
+                format!("Checkpoint written, durability not confirmed: {problem}"),
+            ),
+            Err(problem) => (
+                "checkpoint_refused",
+                format!("Checkpoint not saved: {problem}"),
+            ),
+        };
+        if generation == self.load_generation && self.current_level.is_some() {
+            self.checkpoint_notice(&message);
+            self.trace_world(event);
+        } else {
+            // Never attribute a late acknowledgement to another visit.
+            crate::engine::logging::info(&message);
+            self.trace.record(event, generation, &message);
+        }
+    }
+
+    pub(super) fn poll_saves(&mut self, shutting_down: bool) -> bool {
+        if !shutting_down && self.campaign.idle() && self.checkpoints.waiting.is_none() {
+            return true;
+        }
+        loop {
+            match self.campaign.poll(shutting_down) {
+                Ok(Some(notice)) => self.report_save(notice),
+                Ok(None) => break,
+                Err(problem) => {
+                    self.fatal_error = Some(problem);
+                    self.game.stop();
+                    return true;
+                }
+            }
+        }
+        if let Some(problem) = self.campaign.flush() {
+            self.checkpoint_notice(&problem);
+        }
+        if !self.campaign.idle() {
+            return false;
+        }
+        if !shutting_down && let Some(selection) = self.checkpoints.waiting.take() {
+            match selection {
+                Selection::Explore(entry) => self.offer_checkpoint(entry),
+                Selection::Resume => self.resume_current_checkpoint(),
+            }
+        }
+        true
     }
 
     /// Before upload, establish and retain the authoritative receipt. CPU

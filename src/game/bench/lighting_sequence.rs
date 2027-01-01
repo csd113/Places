@@ -40,6 +40,8 @@ pub enum LightingAction {
         fixture: usize,
         enabled: bool,
     },
+    /// Exercise the same reset path as an authored reset-to-start event.
+    ResetToStart,
     Door {
         id: String,
         open: bool,
@@ -94,7 +96,8 @@ impl LightingAction {
             Self::Appearance { texture, key: _ } => {
                 texture.as_ref().is_none_or(|id| !id.is_empty())
             }
-            Self::Despawn { key: _ }
+            Self::ResetToStart
+            | Self::Despawn { key: _ }
             | Self::ToggleFixture {
                 fixture: _,
                 enabled: _,

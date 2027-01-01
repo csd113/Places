@@ -3,7 +3,7 @@
 use crate::engine::level::{AnimatedDoorBox, ComponentDef, LevelDef};
 
 /// Placed prop ids, transforms and sizes.
-pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
+pub(super) fn validate_props(level: &LevelDef, rigs: super::RigCheck) -> Result<(), String> {
     let mut span_slices = 0.0_f32;
     for (i, prop) in level.props.iter().enumerate() {
         if prop.model.trim().is_empty() {
@@ -86,10 +86,15 @@ pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
     {
         return Err("A level supports at most 64 animated doors".into());
     }
-    let _validated_doors = crate::engine::animated_door::load(level)?;
+    if matches!(rigs, super::RigCheck::Installed) {
+        let _validated_doors = crate::engine::animated_door::load(level)?;
+    }
     crate::engine::escalator::validate(level)?;
     crate::engine::electrical_panel::validate(level)?;
-    validate_character_rigs(level)
+    if matches!(rigs, super::RigCheck::Installed) {
+        validate_character_rigs(level)?;
+    }
+    Ok(())
 }
 
 pub fn validate_installed_rigs(level: &LevelDef) -> Result<(), String> {

@@ -25,11 +25,39 @@ use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 /// ownership can be cancelled before any part is installed in the renderer.
 pub struct PreparedGeometry {
     pub(super) upload: super::wgpu::world::WorldUpload,
-    decals: super::wgpu::decals::DecalUpload,
+    pub(super) decals: super::wgpu::decals::DecalUpload,
+    // Transfers the complete model set through the preview and player
+    // handoffs without inflating the renderer's stack footprint.
+    pub(super) draws: Box<super::wgpu::renderer::PreparedDraws>,
     pub(crate) transport: std::sync::Arc<crate::engine::lighting::transport::TransportScene>,
-    rays: crate::engine::lighting::transport::tracing::Mesh,
+    pub(super) rays: crate::engine::lighting::transport::tracing::Mesh,
 }
+/// A non-owning reference to the displayed world's fixed surfaces. The
+/// game issues this only for unmodified visits of the checked build.
+#[derive(Clone)]
+pub struct VisibilitySource {
+    build: std::sync::Weak<super::LevelBuild>,
+    transport: std::sync::Weak<crate::engine::lighting::transport::TransportScene>,
+    occluders: super::common::occlusion::OccluderSource,
+}
+
+impl VisibilitySource {
+    pub(crate) fn matches(&self, build: &std::sync::Arc<super::LevelBuild>) -> bool {
+        self.build
+            .upgrade()
+            .is_some_and(|owner| std::sync::Arc::ptr_eq(&owner, build))
+    }
+}
+
 impl PreparedGeometry {
+    pub(crate) fn source(&self, build: &std::sync::Arc<super::LevelBuild>) -> VisibilitySource {
+        VisibilitySource {
+            build: std::sync::Arc::downgrade(build),
+            transport: std::sync::Arc::downgrade(&self.transport),
+            occluders: self.upload.occluder_source(),
+        }
+    }
+
     /// Packs immutable geometry and occlusion while the UI continues presenting.
     /// # Errors
     /// Refuses scratch allocation under pressure or a cancelled load.
@@ -37,8 +65,9 @@ impl PreparedGeometry {
         loaded: &LoadedLevel,
         build: &super::LevelBuild,
         editor_cutaway: bool,
+        assets: &mut crate::engine::props::PropAssets,
     ) -> Result<Self, String> {
-        Self::prepare(loaded, build, editor_cutaway, None)
+        Self::prepare(loaded, build, editor_cutaway, None, None, assets)
     }
 
     /// The checked collision record carries the opacity resolved at build
@@ -47,8 +76,16 @@ impl PreparedGeometry {
         loaded: &LoadedLevel,
         build: &super::LevelBuild,
         volumes: &crate::engine::level::WaterVolumes,
+        previous: Option<(&VisibilitySource, &LoadedLevel)>,
+        assets: &mut crate::engine::props::PropAssets,
     ) -> Result<Self, String> {
-        Self::prepare(loaded, build, false, Some(volumes))
+        let source = previous.and_then(|(source, old)| {
+            loaded
+                .materials
+                .same_surfaces(&old.materials)
+                .then_some(source)
+        });
+        Self::prepare(loaded, build, false, Some(volumes), source, assets)
     }
 
     fn prepare(
@@ -56,6 +93,8 @@ impl PreparedGeometry {
         build: &super::LevelBuild,
         editor_cutaway: bool,
         volumes: Option<&crate::engine::level::WaterVolumes>,
+        source: Option<&VisibilitySource>,
+        assets: &mut crate::engine::props::PropAssets,
     ) -> Result<Self, String> {
         let _reservation = crate::engine::resources::allocation(
             build
@@ -68,10 +107,33 @@ impl PreparedGeometry {
                 )),
         )?;
         let materials = super::MaterialRenderState::from_table(&loaded.materials);
-        let (transport, water) = super::prepare_runtime_transport(loaded, build, volumes)
-            .ok_or("Could not admit complete world geometry for ray queries")?;
+        let transport_time =
+            crate::engine::perf::workload::span("transport", build.mesh.vertex_count);
+        let (transport, water) = if let (Some(scene), Some(resolved)) =
+            (source.and_then(|prior| prior.transport.upgrade()), volumes)
+        {
+            let _hit = crate::engine::perf::workload::span("transport_hit", 1);
+            let water = super::common::water::WaterSheets::from_volumes(
+                &loaded.level,
+                &build.mesh,
+                &loaded.materials,
+                resolved,
+            );
+            (scene, water)
+        } else {
+            super::prepare_runtime_transport(loaded, build, volumes)
+                .ok_or("Could not admit complete world geometry for ray queries")?
+        };
+        drop(transport_time);
+        let ray_time = crate::engine::perf::workload::span("trace_mesh", 1);
         let rays = transport.trace_mesh(crate::engine::resources::cpu_budget())?;
+        drop(ray_time);
+        let _packing = crate::engine::perf::workload::span("pack_world", build.mesh.vertex_count);
+        assets.prepare_image_keys(build.batches.iter().flat_map(|batch| &batch.textures))?;
         let prepared = Self {
+            draws: Box::new(super::wgpu::renderer::PreparedDraws::new(
+                loaded, assets, &transport,
+            )?),
             transport,
             rays,
             decals: super::wgpu::decals::DecalUpload::prepare(loaded, &build.mesh),
@@ -80,6 +142,7 @@ impl PreparedGeometry {
                 &materials,
                 editor_cutaway,
                 water,
+                source.and_then(|prior| prior.occluders.upgrade()),
             ),
         };
         crate::engine::resources::checkpoint()?;
@@ -97,7 +160,7 @@ pub struct Renderer {
 #[must_use]
 pub struct AdmittedWorld<'a> {
     renderer: &'a mut WgpuRenderer,
-    loaded: &'a LoadedLevel,
+    loaded: std::sync::Arc<LoadedLevel>,
     build: std::sync::Arc<super::LevelBuild>,
     assets: crate::engine::props::PropAssets,
     geometry: PreparedGeometry,
@@ -114,13 +177,8 @@ impl AdmittedWorld<'_> {
             characters,
             preserve_playback,
         );
-        self.renderer.set_prepared_geometry(
-            self.plan,
-            self.geometry.upload,
-            self.geometry.decals,
-            self.geometry.transport,
-            self.geometry.rays,
-        );
+        self.renderer
+            .set_prepared_geometry(self.plan, self.geometry);
     }
 }
 
@@ -269,22 +327,26 @@ impl Renderer {
     /// Bind the incoming world to its GPU budget and texture plan before staging.
     /// # Errors
     /// Refuses an overlap that exceeds the operating GPU budget.
-    pub fn admit_prepared<'a>(
-        &'a mut self,
-        loaded: &'a LoadedLevel,
+    pub fn admit_prepared(
+        &mut self,
+        loaded: &LoadedLevel,
         build: std::sync::Arc<super::LevelBuild>,
         assets: crate::engine::props::PropAssets,
         geometry: PreparedGeometry,
-    ) -> Result<AdmittedWorld<'a>, crate::engine::resources::InstallError> {
-        let decals = geometry.decals.geometry_bytes();
-        let plan = self.renderer.admit_prepared(
-            loaded,
-            &build,
-            &assets,
-            &geometry.upload,
-            decals,
-            geometry.rays.bytes(),
-        )?;
+    ) -> Result<AdmittedWorld<'_>, crate::engine::resources::InstallError> {
+        self.admit_shared(std::sync::Arc::new(loaded.clone()), build, assets, geometry)
+    }
+
+    pub(crate) fn admit_shared(
+        &mut self,
+        loaded: std::sync::Arc<LoadedLevel>,
+        build: std::sync::Arc<super::LevelBuild>,
+        assets: crate::engine::props::PropAssets,
+        geometry: PreparedGeometry,
+    ) -> Result<AdmittedWorld<'_>, crate::engine::resources::InstallError> {
+        let plan = self
+            .renderer
+            .admit_prepared(&loaded, &build, &assets, &geometry)?;
         Ok(AdmittedWorld {
             renderer: &mut self.renderer,
             loaded,

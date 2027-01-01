@@ -17,6 +17,7 @@ pub(super) fn parse_glb_with_limits(
     uv_max: f32,
     triangle_limit: usize,
 ) -> Result<PendingModel<'_>, GltfError> {
+    let _work = crate::engine::perf::workload::span("model", bytes.len());
     let (json, binary) = parse_container(bytes)?;
     let materials = validate_document_root(&json)?;
     decode_model(&json, binary, materials, uv_max, triangle_limit)
@@ -27,6 +28,7 @@ pub(in crate::engine) fn parse_animation_supplement(
     expected_nodes: &[super::PropNode],
     include: impl Fn(&str) -> bool,
 ) -> Result<Vec<super::PropAnimation>, GltfError> {
+    let _work = crate::engine::perf::workload::span("motion", bytes.len());
     let (json, binary) = parse_container(bytes)?;
     let _materials = validate_document_root(&json)?;
     if super::mesh::animation_nodes(&json)? != expected_nodes {

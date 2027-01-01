@@ -1,7 +1,7 @@
 //! Installed-level discovery, material resolution and transactional import.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ const fn source_rank(source_type: LevelSourceType) -> u8 {
 }
 
 fn ambiguous_installed_paths(
-    discovered: &[(LevelEntry, bool)],
+    discovered: &[(LevelEntry, Option<String>)],
     owners: &DiscoveryOwners,
 ) -> std::collections::BTreeSet<PathBuf> {
     // Conflicts exclude complete community paths. Bundled rows retain their
@@ -106,14 +106,14 @@ struct MetadataReceipt {
 
 const MAX_METADATA_RECEIPTS: usize = 64;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
-type MetadataCache = std::collections::BTreeMap<PathBuf, Arc<MetadataReceipt>>;
+type MetadataCache = BTreeMap<PathBuf, (Arc<MetadataReceipt>, usize)>;
 type PackageScope = (String, Option<String>);
 type DiscoveryOwners = std::collections::BTreeMap<PackageScope, BTreeSet<PathBuf>>;
 
 struct DiscoveredMap {
     path: PathBuf,
     scope: PackageScope,
-    entries: Vec<(LevelEntry, bool)>,
+    entries: Vec<(LevelEntry, Option<String>)>,
     metadata: MetadataReceipt,
 }
 
@@ -157,14 +157,22 @@ impl DiscoveredMap {
                         };
                         format!("{} / {name}", index.name)
                     };
-                    (
-                        item,
-                        !index.menu_entry_only || level.id == index.entry_level,
-                    )
+                    let visible = !index.menu_entry_only || level.id == index.entry_level;
+                    let name = visible.then(|| {
+                        if level.id == index.entry_level {
+                            index.name.clone()
+                        } else if level.display_name.is_empty() {
+                            level.id.clone()
+                        } else {
+                            level.display_name.clone()
+                        }
+                    });
+                    (item, name)
                 })
                 .collect()
         } else {
-            vec![(entry, true)]
+            let name = entry.name.clone();
+            vec![(entry, Some(name))]
         };
         Self {
             path,
@@ -180,7 +188,7 @@ impl DiscoveredMap {
 
     fn record(
         self,
-        discovered: &mut Vec<(LevelEntry, bool)>,
+        discovered: &mut Vec<(LevelEntry, Option<String>)>,
         receipts: &mut MetadataCache,
         owners: &mut DiscoveryOwners,
     ) {
@@ -206,17 +214,36 @@ impl LevelPixels {
         self,
         entry: LevelEntry,
         opened: OpenedPackage,
-    ) -> Result<LoadedLevel, String> {
-        Ok(LoadedLevel {
+        identity: String,
+    ) -> LoadedLevel {
+        LoadedLevel {
             project_id: opened.project_id,
             project_map_name: opened.project_map_name,
-            package_identity: Some(world::manifest_identity(&opened.manifest)?),
+            package_identity: Some(identity),
             catalog: self.catalog,
             prop_hunt: None,
             level: opened.level,
             materials: self.materials,
             light_sheets: self.light_sheets,
             entry,
+        }
+    }
+}
+
+/// A menu submission owns no package readers after the worker hands it back.
+#[derive(Default)]
+pub struct MenuCards {
+    pub description: String,
+    pub images: BTreeMap<usize, Arc<RawImage>>,
+    stamps: Vec<(PathBuf, Option<world::PackageFileIdentity>)>,
+}
+
+impl MenuCards {
+    pub fn current(&self) -> bool {
+        self.stamps.iter().all(|(path, stamp)| {
+            stamp
+                .as_ref()
+                .map_or_else(|| !path.is_file(), |file| file.matches_named_metadata(path))
         })
     }
 }
@@ -228,6 +255,7 @@ pub struct LevelManager {
     import_dir: PathBuf,
     entries: Vec<LevelEntry>,
     menu_entries: Vec<LevelEntry>,
+    menu_names: Vec<String>,
     menu_images: RefCell<MenuImageCache>,
     metadata: RefCell<MetadataCache>,
     prop_catalog: Arc<PropCatalog>,
@@ -259,6 +287,7 @@ impl LevelManager {
             import_dir,
             entries: Vec::new(),
             menu_entries: Vec::new(),
+            menu_names: Vec::new(),
             menu_images: RefCell::new(std::collections::BTreeMap::new()),
             metadata: RefCell::new(MetadataCache::new()),
             prop_catalog: Arc::new(PropCatalog::load_default()),
@@ -277,6 +306,7 @@ impl LevelManager {
             import_dir: self.import_dir.clone(),
             entries: self.entries.clone(),
             menu_entries: self.menu_entries.clone(),
+            menu_names: self.menu_names.clone(),
             menu_images: RefCell::new(std::collections::BTreeMap::new()),
             metadata: RefCell::new(self.metadata.borrow().clone()),
             prop_catalog: Arc::clone(&self.prop_catalog),
@@ -301,49 +331,97 @@ impl LevelManager {
         self.menu_entries.get(index)
     }
 
-    pub(crate) const fn menu_submission(&self) -> MenuSubmission<'_> {
-        MenuSubmission {
-            manager: self,
-            identities: std::collections::BTreeMap::new(),
-        }
-    }
-
-    /// Bounded visible-row image cache, independent of prepared level loading.
     #[must_use]
     pub fn menu_thumbnail(&self, index: usize) -> Option<Arc<RawImage>> {
-        self.menu_submission().thumbnail(index)
+        self.menu_cards(index, &[index]).images.remove(&index)
     }
 
-    /// Metadata only; reads no prepared world or texture records.
     pub fn menu_description(&self, index: usize) -> String {
-        self.menu_submission().description(index)
+        self.menu_cards(index, &[]).description
     }
-}
 
-/// Only successful package checks for the current selection and visible rows.
-/// Drop after each submission so a replacement at the same path is seen next time.
-pub struct MenuSubmission<'a> {
-    manager: &'a LevelManager,
-    identities: std::collections::BTreeMap<&'a Path, String>,
-}
+    /// A submission checks each visible package once, including all of its
+    /// sibling rows and the selected description. Discard failed file reads.
+    pub(crate) fn menu_cards(&self, selected: usize, rows: &[usize]) -> MenuCards {
+        let _work = crate::engine::perf::workload::span("menu_cards", rows.len());
+        let mut cards = MenuCards::default();
+        let selection = self.get_menu_entry(selected);
+        let mut seen = BTreeSet::new();
+        for entry in selection
+            .into_iter()
+            .chain(rows.iter().filter_map(|&row| self.get_menu_entry(row)))
+        {
+            if !seen.insert(&entry.path) {
+                continue;
+            }
+            if crate::engine::resources::checkpoint().is_err() {
+                break;
+            }
+            let path = &entry.path;
+            let cached = self
+                .metadata
+                .borrow()
+                .get(path)
+                .map(|(receipt, _)| Arc::clone(receipt));
+            let snapshot = world::read_cards(
+                entry,
+                cached.as_ref().map(|r| r.identity.as_str()),
+                |reader, card| {
+                    let mut images = Vec::new();
+                    for &slot in rows {
+                        if let Some(row) = self.get_menu_entry(slot).filter(|row| row.path == *path)
+                            && let Some(image) = self.card_image(reader, &card, row)
+                        {
+                            images.push((slot, image));
+                        }
+                    }
+                    let receipt = Arc::new(MetadataReceipt {
+                        identity: card.identity,
+                        version: card.version,
+                        project: card.project.map(|index| index.project),
+                    });
+                    (images, receipt)
+                },
+            );
+            if let Ok(((images, receipt), stamp)) = snapshot {
+                cards.images.extend(images);
+                cards.stamps.push((path.clone(), Some(stamp)));
+                if cached.is_none_or(|previous| previous.identity != receipt.identity) {
+                    Self::retain_metadata(&mut self.metadata.borrow_mut(), path, &receipt);
+                }
+                if let Some(row) = selection.filter(|row| row.path == *path) {
+                    cards.description = Self::describe(row, Some(&receipt));
+                }
+            } else {
+                cards
+                    .stamps
+                    .push((path.clone(), world::PackageFileIdentity::capture(path).ok()));
+                if let Some(row) = selection.filter(|row| row.path == *path) {
+                    cards.description = Self::describe(row, None);
+                }
+            }
+        }
+        cards
+    }
 
-impl MenuSubmission<'_> {
-    pub(crate) fn thumbnail(&mut self, index: usize) -> Option<Arc<RawImage>> {
-        let entry = self.manager.get_menu_entry(index)?;
-        crate::engine::resources::checkpoint().ok()?;
-        let identity = match self.identities.entry(&entry.path) {
-            Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(slot) => slot.insert(world::discovery_identity(&entry.path).ok()?),
-        };
-        let key = (entry.path.clone(), entry.id.clone(), identity.clone());
-        let mut cache = self.manager.menu_images.borrow_mut();
+    fn card_image(
+        &self,
+        reader: &mut crate::engine::package::PackageReader<&mut fs::File>,
+        info: &world::DiscoveredCard,
+        entry: &LevelEntry,
+    ) -> Option<Arc<RawImage>> {
+        let key = (entry.path.clone(), entry.id.clone(), info.identity.clone());
+        let mut cache = self.menu_images.borrow_mut();
         if let Some(cached) = cache.get(&key) {
             return cached.clone();
         }
-        let image = match crate::engine::package::project::menu_thumbnail(&entry.path, &entry.id) {
+        let image = match crate::engine::package::project::read_thumbnail(
+            reader,
+            info.project.as_ref(),
+            &entry.id,
+        ) {
             Ok(image) => image.map(Arc::new),
             Err(error) => {
-                // Cancellation is transient, never a missing thumbnail.
                 crate::engine::resources::checkpoint().ok()?;
                 crate::engine::logging::warn_once(
                     format!("thumbnail:{}:{}", entry.path.display(), entry.id),
@@ -359,20 +437,8 @@ impl MenuSubmission<'_> {
         image
     }
 
-    /// Resolve the selection first so its checked receipt also covers sibling rows.
-    pub(crate) fn description(&mut self, index: usize) -> String {
-        let Some(entry) = self.manager.get_menu_entry(index) else {
-            return String::new();
-        };
-        let receipt = self.manager.current_metadata(&entry.path);
-        if let Some(metadata) = &receipt {
-            drop(
-                self.identities
-                    .insert(&entry.path, metadata.identity.clone()),
-            );
-        }
+    fn describe(entry: &LevelEntry, receipt: Option<&MetadataReceipt>) -> String {
         let description = receipt
-            .as_ref()
             .and_then(|metadata| metadata.project.as_ref())
             .and_then(|project| {
                 project.level(Some(&entry.id)).ok().map(|level| {
@@ -384,9 +450,8 @@ impl MenuSubmission<'_> {
                 })
             })
             .unwrap_or_default();
-        let version = receipt
-            .as_ref()
-            .map_or_default(|metadata| format!("\nPackage version {}", metadata.version));
+        let version =
+            receipt.map_or_default(|metadata| format!("\nPackage version {}", metadata.version));
         if description.trim().is_empty() {
             format!(
                 "{}\n\nA place to explore at your own pace.\n\nBy {}{version}",
@@ -404,63 +469,25 @@ impl MenuSubmission<'_> {
             )
         }
     }
-}
 
-impl LevelManager {
-    /// Names from the just-discovered snapshot; startup does not reopen each
-    /// project for menu naming. Import/refresh replaces this snapshot together.
     pub(crate) fn menu_names(&self) -> Vec<String> {
-        let receipts = self.metadata.borrow().clone();
-        self.menu_entries
-            .iter()
-            .map(|entry| {
-                let receipt = receipts
-                    .get(&entry.path)
-                    .cloned()
-                    .or_else(|| self.current_metadata(&entry.path));
-                let prefix = receipt
-                    .as_ref()
-                    .and_then(|metadata| metadata.project.as_ref())
-                    .map(|project| format!("{} / ", project.name));
-                prefix
-                    .as_deref()
-                    .and_then(|project_prefix| entry.name.strip_prefix(project_prefix))
-                    .unwrap_or(&entry.name)
-                    .to_string()
-            })
-            .collect()
-    }
-
-    fn current_metadata(&self, path: &Path) -> Option<Arc<MetadataReceipt>> {
-        // Full discovery already establishes the identity on a cache miss.
-        if let Some(receipt) = self.metadata.borrow().get(path)
-            && receipt.identity == world::discovery_identity(path).ok()?
-        {
-            return Some(Arc::clone(receipt));
-        }
-        let (opened, project, identity) = world::discover(path).ok()?;
-        let receipt = Arc::new(MetadataReceipt {
-            identity,
-            version: opened.manifest.package_version,
-            project: project.map(|index| index.project),
-        });
-        Self::retain_metadata(&mut self.metadata.borrow_mut(), path, &receipt);
-        Some(receipt)
+        self.menu_names.clone()
     }
 
     fn retain_metadata(cache: &mut MetadataCache, path: &Path, receipt: &Arc<MetadataReceipt>) {
-        let charge = |item: &MetadataReceipt| {
-            serde_json::to_vec(item).map_or(MAX_METADATA_BYTES, |bytes| bytes.len())
-        };
-        let bytes = cache
-            .iter()
-            .filter(|(cached, _)| cached.as_path() != path)
-            .fold(charge(receipt), |total, (_, cached)| {
-                total.saturating_add(charge(cached))
-            });
         drop(cache.remove(path));
-        if cache.len() < MAX_METADATA_RECEIPTS && bytes <= MAX_METADATA_BYTES {
-            drop(cache.insert(path.to_path_buf(), Arc::clone(receipt)));
+        if cache.len() >= MAX_METADATA_RECEIPTS {
+            return;
+        }
+        let Ok(encoded) = serde_json::to_vec(receipt.as_ref()) else {
+            return;
+        };
+        let charge = encoded.len();
+        let bytes = cache.values().fold(charge, |total, (_, retained)| {
+            total.saturating_add(*retained)
+        });
+        if bytes <= MAX_METADATA_BYTES {
+            drop(cache.insert(path.to_path_buf(), (Arc::clone(receipt), charge)));
         }
     }
 
@@ -468,12 +495,9 @@ impl LevelManager {
     pub(crate) fn diagnostic_cached_images(&self) -> serde_json::Value {
         let mut diagnostics = self.texture_cache.borrow().diagnostic_retention();
         let receipts = self.metadata.borrow();
-        let encoded_bytes = receipts.values().fold(0_usize, |total, receipt| {
-            total.saturating_add(
-                serde_json::to_vec(receipt.as_ref())
-                    .map_or(MAX_METADATA_BYTES, |bytes| bytes.len()),
-            )
-        });
+        let encoded_bytes = receipts
+            .values()
+            .fold(0_usize, |total, (_, charge)| total.saturating_add(*charge));
         if let Some(object) = diagnostics.as_object_mut() {
             drop(object.insert("metadata_receipts".into(), serde_json::json!({
                 "entries": receipts.len(), "encoded_bytes": encoded_bytes,
@@ -520,7 +544,8 @@ impl LevelManager {
         }
     }
 
-    fn refresh_checked(&mut self) -> Result<(), String> {
+    pub(crate) fn refresh_checked(&mut self) -> Result<(), String> {
+        let _work = crate::engine::perf::workload::span("catalog_refresh", 1);
         crate::engine::resources::checkpoint()?;
         let mut discovered = Vec::new();
         let mut receipts = MetadataCache::new();
@@ -551,6 +576,8 @@ impl LevelManager {
         let mut unique: Vec<LevelEntry> = Vec::with_capacity(discovered.len());
         let ambiguous_paths = ambiguous_installed_paths(&discovered, &owners);
         self.menu_entries.clear();
+        self.menu_names.clear();
+        let mut accepted = BTreeMap::<String, usize>::new();
         for (entry, visible) in discovered {
             if entry.source_type == LevelSourceType::Installed
                 && ambiguous_paths.contains(&entry.path)
@@ -561,10 +588,8 @@ impl LevelManager {
                 );
                 continue;
             }
-            if let Some(existing) = unique
-                .iter()
-                .find(|existing| existing.id.eq_ignore_ascii_case(&entry.id))
-            {
+            let folded = entry.id.to_ascii_lowercase();
+            if let Some(existing) = accepted.get(&folded).and_then(|index| unique.get(*index)) {
                 crate::engine::logging::warn_once(
                     format!("level-duplicate:{}", entry.path.display()),
                     format!(
@@ -577,7 +602,9 @@ impl LevelManager {
                 );
                 continue;
             }
-            if visible {
+            let _previous = accepted.insert(folded, unique.len());
+            if let Some(name) = visible {
+                self.menu_names.push(name);
                 self.menu_entries.push(entry.clone());
             }
             unique.push(entry);
@@ -593,7 +620,7 @@ impl LevelManager {
     fn scan_package_dir(
         dir: &Path,
         source_type: LevelSourceType,
-        discovered: &mut Vec<(LevelEntry, bool)>,
+        discovered: &mut Vec<(LevelEntry, Option<String>)>,
         receipts: &mut MetadataCache,
         owners: &mut DiscoveryOwners,
     ) -> Result<(), String> {
@@ -637,7 +664,7 @@ impl LevelManager {
 
     fn add_retained_downloads(
         &self,
-        discovered: &mut Vec<(LevelEntry, bool)>,
+        discovered: &mut Vec<(LevelEntry, Option<String>)>,
         receipts: &mut MetadataCache,
         owners: &mut DiscoveryOwners,
     ) -> Result<(), String> {
@@ -865,8 +892,10 @@ impl LevelManager {
             world::open_level(&entry.path, &entry.id)
         };
         let result = opened.and_then(|package| {
-            self.resolve_pixels(&package.level)?
-                .assemble(entry.clone(), package)
+            let identity = world::manifest_identity(&package.manifest)?;
+            Ok(self
+                .resolve_pixels(&package.level)?
+                .assemble(entry.clone(), package, identity))
         });
         // Resolution has finished (or failed); only bounded optional cache
         // ownership remains. A successful level keeps its own image Arcs.
@@ -879,11 +908,17 @@ impl LevelManager {
     pub(crate) fn resolve_opened_level(
         &mut self,
         entry: &LevelEntry,
-        inputs: &world::PlayInputs<'_>,
+        inputs: &world::PlayInputs,
     ) -> Result<LevelPixels, String> {
+        let _work = crate::engine::perf::workload::span("pixels", 1);
         let result = if inputs.opened().level.id == entry.id {
             self.prop_catalog = Arc::clone(inputs.catalog());
-            self.resolve_pixels(&inputs.opened().level)
+            self.texture_cache
+                .get_mut()
+                .use_verified_images(inputs.textures());
+            let resolved = self.resolve_pixels(&inputs.opened().level);
+            self.texture_cache.get_mut().clear_verified_images();
+            resolved
         } else {
             Err("Opened package does not describe the selected level".into())
         };
@@ -904,6 +939,12 @@ impl LevelManager {
     /// staged and atomically published in the installed levels directory.
     /// A failed import preserves the previous installed file.
     pub fn import_file(&mut self, source_path: &Path) -> Result<ImportedPackage, String> {
+        let result = self.import_candidate(source_path);
+        self.refresh();
+        result
+    }
+
+    fn import_candidate(&self, source_path: &Path) -> Result<ImportedPackage, String> {
         if !source_path.exists() {
             return Err(format!(
                 "Source file does not exist: {}",
@@ -940,7 +981,7 @@ impl LevelManager {
     /// ZIP members may add maps, but a replacement requires an explicit
     /// single-package import. Identical, intact installs remain a no-op.
     pub(super) fn import_zip_member(
-        &mut self,
+        &self,
         name: &str,
         size: u64,
         input: &mut impl Read,
@@ -949,11 +990,12 @@ impl LevelManager {
     }
 
     fn install_import<R: Read>(
-        &mut self,
+        &self,
         portable_name: &str,
         zip_member_size: Option<u64>,
         open: impl FnOnce() -> Result<R, String>,
     ) -> Result<ImportedPackage, String> {
+        let _work = crate::engine::perf::workload::span("install_package", 1);
         let _validated = crate::engine::project::ProjectPath::new(portable_name.to_string())?;
         let file_name = std::ffi::OsStr::new(portable_name);
         fs::create_dir_all(&self.levels_dir)
@@ -976,8 +1018,9 @@ impl LevelManager {
                 ));
             }
         }
-        self.refresh();
-        // Admission resolves the stable package ID, independent of an incoming rename.
+        // Conflict admission enumerates the current directories under this
+        // lock, including earlier publications in the batch. It never uses
+        // the UI catalog. Rebuild that catalog once after the entire attempt.
         let (opened, plan) = import_package(
             open()?,
             &target_path,
@@ -993,7 +1036,6 @@ impl LevelManager {
                 Ok(plan)
             },
         )?;
-        self.refresh();
         Ok(ImportedPackage {
             entry: LevelEntry {
                 id: opened.level.id,
@@ -1009,6 +1051,7 @@ impl LevelManager {
 
     fn accept_import(&self, staged_path: &Path, named_target: &Path) -> Result<ImportPlan, String> {
         use crate::engine::package::release::{self, UpdateAdmission};
+        let _work = crate::engine::perf::workload::span("catalog_conflicts", 1);
         let incoming = release::inspect(staged_path)?;
         let mut matching = Vec::new();
         for (directory, bundled) in [(&self.assets_dir, true), (&self.levels_dir, false)] {
@@ -1120,6 +1163,14 @@ impl LevelManager {
     ///
     /// Returns a message with partial counts when a candidate fails admission.
     pub fn import_available(&mut self) -> Result<ImportCounts, String> {
+        let result = self.import_folders();
+        // Discover direct drops even if the folders were empty or failed
+        // partway through a batch.
+        self.refresh();
+        result
+    }
+
+    fn import_folders(&self) -> Result<ImportCounts, String> {
         fs::create_dir_all(&self.import_dir).map_err(|error| {
             format!(
                 "Failed to create import directory {}: {error}",
@@ -1154,7 +1205,7 @@ impl LevelManager {
             paths.sort();
             for path in paths {
                 if crate::engine::package::is_package_path(&path) {
-                    match self.import_file(&path) {
+                    match self.import_candidate(&path) {
                         Ok(import) => {
                             let count = match import.outcome {
                                 ImportOutcome::InstalledOrUpdated => {
@@ -1187,9 +1238,6 @@ impl LevelManager {
                 }
             }
         }
-        // Also discover packages dropped directly into levels/ while running,
-        // including when import/ is empty or a different candidate failed.
-        self.refresh();
         first_error.map_or(Ok(counts), |error| {
             Err(format!("{counts} Skipped a package: {error}"))
         })
@@ -1272,6 +1320,7 @@ fn stage_import(
     temporary: &Path,
     zip_member_size: Option<u64>,
 ) -> Result<OpenedPackage, String> {
+    let _work = crate::engine::perf::workload::span("stage_package", 1);
     let copied = std::io::copy(
         &mut input.take(MAX_IMPORT_BYTES.saturating_add(1)),
         &mut output,

@@ -664,10 +664,15 @@ impl Probes {
                 self.instances = storage(device, "lighting-body-growth", branches);
                 self.trace_group = None;
             }
-            for (start, run) in self.tree.changed_runs() {
+            // Bridge at most 1 KiB per avoided driver call. The CPU tree is
+            // authoritative for intermediate branches, including their tint.
+            let max_gap = const { 1024 / std::mem::size_of::<Branch>() };
+            for (start, run) in self.tree.changed_runs(max_gap) {
                 let offset = u64::try_from(start)
                     .unwrap_or_default()
                     .saturating_mul(super::super::buffer_element_bytes::<Branch>());
+                let _work =
+                    crate::engine::perf::workload::span("probe_write", std::mem::size_of_val(run));
                 queue.write_buffer(&self.instances, offset, bytemuck::cast_slice(run));
             }
             // Rigid path lists contain local mesh addresses. A new tree

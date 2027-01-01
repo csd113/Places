@@ -12,7 +12,41 @@ use crate::engine::audio::{
 use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, prop_cue};
 use crate::game::settings::AudioVolume;
 
+/// Static geometry, environment emitters and validated samples belong to
+/// exactly one prepared visit. The active stream never leaves the owner.
+pub(super) struct Playback {
+    scene: crate::engine::audio::acoustics::AcousticScene,
+    recordings: crate::engine::audio::RecordingPlan,
+    world: WorldAudio,
+}
+
+impl Playback {
+    pub(super) fn prepare(
+        loaded: &crate::engine::loader::LoadedLevel,
+        recordings: crate::engine::audio::RecordingPlan,
+    ) -> Result<Box<Self>, String> {
+        crate::engine::resources::checkpoint()?;
+        let mut world = WorldAudio::default();
+        world.prepare(&loaded.level, &loaded.catalog, &[]);
+        crate::engine::resources::checkpoint()?;
+        let scene = crate::engine::audio::acoustics::AcousticScene::for_playback(
+            &loaded.level,
+            loaded.catalog.assets(),
+        );
+        if !recordings.matches(&scene) {
+            return Err("The prepared visit changed its room or water recordings".into());
+        }
+        crate::engine::resources::checkpoint()?;
+        Ok(Box::new(Self {
+            scene,
+            recordings,
+            world,
+        }))
+    }
+}
+
 pub(super) struct Audio {
+    pub(super) pending: Option<Box<Playback>>,
     pub system: AudioSystem,
     world: WorldAudio,
     world_reset: u64,
@@ -28,6 +62,7 @@ impl Audio {
     ) -> Self {
         Self {
             system: AudioSystem::from_prepared(prepared, sdl),
+            pending: None,
             world: WorldAudio::default(),
             world_reset: 0,
             guest_fence: crate::engine::tall_guest::audio_fence::Fence::default(),
@@ -37,6 +72,8 @@ impl Audio {
     }
 
     pub fn clear_world(&mut self) {
+        let _work = crate::engine::perf::workload::span("audio_clear", 1);
+        self.pending = None;
         self.system.clear_world();
         self.guest_fence.clear();
         self.guest_delivery = guest_delivery::Delivery::new();
@@ -117,7 +154,13 @@ impl FrameLoop<'_> {
 
     pub(super) fn reconcile_audio_reset(&mut self) -> bool {
         if self.audio.world_reset != self.game.world_reset_count() {
-            self.audio.clear_world();
+            // Only a reset within the installed visit reaches this path.
+            // A world replacement explicitly retires the old scene at commit.
+            self.audio.guest_fence.clear();
+            self.audio.guest_delivery = guest_delivery::Delivery::new();
+            self.audio
+                .world
+                .restart_playback(&mut self.audio.system, self.game);
             self.audio.world_reset = self.game.world_reset_count();
             return true;
         }
@@ -201,6 +244,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn update_game_audio(&mut self) {
+        self.install_pending_audio();
         for position in self.game.entities_mut().take_switch_clicks() {
             self.play_game_sound(
                 "switch_click",
@@ -278,29 +322,37 @@ impl FrameLoop<'_> {
         self.audio.capture_output();
     }
 
+    fn install_pending_audio(&mut self) {
+        let Some(playback) = self.audio.pending.take() else {
+            return;
+        };
+        let _work = crate::engine::perf::workload::span("audio_install", 1);
+        self.trace.mark("audio_begin", self.load_generation);
+        let Playback {
+            mut world,
+            mut scene,
+            recordings,
+        } = *playback;
+        // The listener is current by this point. A resume or safe arrival
+        // may have restored live geometry and fixtures since preparation.
+        world.light_toggles(&self.game.light_states());
+        scene.reset_dynamic(self.game.doors(), self.game.world().elevators());
+        self.audio.world = world;
+        if let Err(error) = self.audio.system.install_prepared(scene, recordings) {
+            crate::engine::logging::warn(format!("Level audio unavailable: {error}"));
+        }
+        self.trace.mark("audio_end", self.load_generation);
+    }
+
     fn update_environment_audio(&mut self) {
-        let (listener_position, _) = self.listener_pose();
-        if let Some(loaded) = self.current_level.as_ref() {
-            if !self.audio.world.ready() {
-                self.audio
-                    .world
-                    .prepare(&loaded.level, &loaded.catalog, &self.game.light_states());
-                let scene = crate::engine::audio::acoustics::AcousticScene::for_playback(
-                    &loaded.level,
-                    loaded.catalog.assets(),
-                );
-                if let Err(error) = self.audio.system.install_scene(scene) {
-                    crate::engine::logging::warn(format!("Level audio unavailable: {error}"));
-                }
-            }
-            if self.simulation_active() {
-                self.audio.world.update_environment(
-                    self.game,
-                    listener_position,
-                    self.visual_delta_seconds(),
-                    &mut self.audio.system,
-                );
-            }
+        if self.audio.world.ready() && self.simulation_active() {
+            let (listener_position, _) = self.listener_pose();
+            self.audio.world.update_environment(
+                self.game,
+                listener_position,
+                self.visual_delta_seconds(),
+                &mut self.audio.system,
+            );
         }
     }
 

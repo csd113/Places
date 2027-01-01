@@ -235,7 +235,10 @@ files stay in the installed library. A level cannot supply a file path or
 bind these roles to an ordinary emitter.
 
 Preparation checks format, sample counts, hashes, levels, loop seams and
-the library memory budget. Complete-project publication rechecks all
+the library memory budget. Play can decode the checked recording bytes
+during [worker preparation](ENGINE.md#room-acoustics-and-playback). The
+decoded samples and acoustic scene stay local to that visit. Complete-project
+publication rechecks all
 selected recordings against the live installation. Admission rejects a
 missing or extra audio dependency. Use `verify-project` with
 `--require-current` after export to check the source and installed assets

@@ -33,7 +33,7 @@ pub enum TextureOrigin {
 }
 
 /// One material as a level uses it: its texture, tiling and tint.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedMaterial {
     /// Physical traction, consumed by the controller only while supported.
     pub ground_surface: super::GroundSurface,
@@ -115,6 +115,19 @@ pub struct MaterialTable {
 }
 
 impl MaterialTable {
+    /// Fast rejection before comparing the full ordered parameters. Equal
+    /// logical keys alone cannot vouch for alpha masks or emitted colours.
+    pub(in crate::engine) fn same_surfaces(&self, other: &Self) -> bool {
+        self.textures.len() == other.textures.len()
+            && self.textures.iter().zip(&other.textures).all(|(a, b)| {
+                Arc::ptr_eq(&a.image, &b.image)
+                    && a.key == b.key
+                    && a.origin == b.origin
+                    && a.class == b.class
+            })
+            && self.entries == other.entries
+    }
+
     /// Builds the logical table for a level: ids, tiling, tint and emission
     /// colour/intensity resolved through the catalog and an optional pack, with
     /// no image decoding.

@@ -20,8 +20,8 @@ impl FrameLoop<'_> {
         prepared: &mut loading::PreparedWorld,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
         let collision = std::mem::take(&mut prepared.collision);
-        let mut candidate = crate::game::Game::new(
-            crate::game::installed_spawn(&prepared.loaded.level, &collision.floor),
+        let mut candidate = crate::game::Game::from_prepared(
+            crate::game::installed_spawn(&prepared.loaded.level, collision.floor()),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );

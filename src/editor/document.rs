@@ -153,11 +153,15 @@ impl Document {
     /// # Errors
     /// Rejects unsupported schemas, malformed scenes and unsafe project paths.
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_member(path, None)
+    }
+
+    fn open_member(path: &Path, id: Option<&str>) -> Result<Self, String> {
         let (root, _) = ProjectFolder::resolve_manifest(path)?;
         save::ensure_idle(&root)?;
         member_publication::ensure_idle(&root)?;
         let (project, manifest_bytes) = ProjectFolder::open_snapshot(path)?;
-        let selected = LevelDocument::open(&project, None, |charge| {
+        let selected = LevelDocument::open(&project, id, |charge| {
             if charge > MAX_DOCUMENT_HEAP_CHARGE {
                 Err(document_memory_error())
             } else {
@@ -181,10 +185,13 @@ impl Document {
         })
     }
 
-    pub(super) fn open_with_recovery(path: &Path) -> Result<Self, String> {
+    pub(super) fn open_with_recovery(path: &Path, id: Option<&str>) -> Result<Self, String> {
         let (root, _) = ProjectFolder::resolve_manifest(path)?;
+        let mut stages = crate::engine::perf::loading::StageTimer::new("editor-open");
         let restored = save::recover(&root)?;
-        let mut document = Self::open(path)?;
+        stages.step("recovery");
+        let mut document = Self::open_member(path, id)?;
+        stages.step("document");
         document.recovery_notice = restored
             .then(|| "Restored the previous saved revision after an interrupted save.".into());
         Ok(document)

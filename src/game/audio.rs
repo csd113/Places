@@ -288,8 +288,9 @@ impl WorldAudio {
         self.distance = 0.0;
     }
 
-    pub(crate) fn restart_playback(&mut self, system: &mut AudioSystem) {
-        system.restart_world_playback();
+    pub(crate) fn restart_playback(&mut self, system: &mut AudioSystem, game: &Game) {
+        system.restart_world_playback(game.doors(), game.world().elevators());
+        self.light_toggles(&game.light_states());
         self.doors.clear();
         self.mechanisms = handling::Mechanisms::default();
         self.elevator_ride = None;
@@ -310,6 +311,7 @@ impl WorldAudio {
     }
 
     pub fn prepare(&mut self, level: &LevelDef, catalog: &PropCatalog, states: &[(usize, bool)]) {
+        let _work = crate::engine::perf::workload::span("world_audio", 1);
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         self.fluorescents = level
             .ceiling_lights

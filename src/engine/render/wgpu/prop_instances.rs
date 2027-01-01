@@ -174,10 +174,10 @@ impl DynamicInstances {
         }
     }
 
-    pub fn update(
+    pub fn update<'a>(
         &mut self,
         queue: &wgpu::Queue,
-        uniforms: impl Iterator<Item = super::world::EnvironmentUniform>,
+        uniforms: impl Iterator<Item = &'a super::world::EnvironmentUniform>,
     ) {
         self.pending.clear();
         self.pending.extend(uniforms.map(|uniform| {

@@ -530,6 +530,52 @@ impl PreparedLibrary {
     }
 }
 
+/// Device-free variants and packed music. Account for the shared library
+/// and the current scene while another scene is still cancellable.
+pub(super) struct Recordings {
+    root: PathBuf,
+    before: usize,
+    pub(super) bytes: usize,
+    cues: Vec<LoadedCue>,
+    score: Option<Score>,
+}
+
+impl Recordings {
+    pub(super) fn read(
+        &mut self,
+        selection: super::LevelAudio,
+        verified: Option<&crate::engine::package::dependencies::VerifiedInputs>,
+    ) -> Result<(), String> {
+        let mut total = self.before;
+        selection.read(&self.root, verified, |cue, data, info| {
+            crate::engine::resources::checkpoint()?;
+            let _work = crate::engine::perf::workload::span("audio_decode", data.len());
+            let music = cue.role == Some(Role::PoolSpa01);
+            let bytes = checked_memory(total, &info, music)?;
+            // Non-music decodes own temporary mixer frames as well as the
+            // finished sample array. The score copies only packed PCM.
+            let scratch = bytes
+                .saturating_sub(total)
+                .saturating_mul(if music { 1 } else { 2 });
+            let _charge = crate::engine::resources::allocation(scratch)?;
+            if music {
+                self.score = Some(Score::new(data, info.pcm, cue.gain)?);
+            } else {
+                let sound = decode(data, &info, &cue.id)?;
+                if let Some(entry) = self.cues.last_mut().filter(|entry| entry.id == cue.id) {
+                    entry.variants.push(sound);
+                } else {
+                    self.cues.push(LoadedCue::new(cue, vec![sound]));
+                }
+            }
+            total = bytes;
+            crate::engine::resources::checkpoint()
+        })?;
+        self.bytes = total.saturating_sub(self.before);
+        Ok(())
+    }
+}
+
 impl NativeAudio {
     pub fn from_prepared(prepared: PreparedLibrary, sdl: &sdl3::Sdl) -> Result<Self, String> {
         let PreparedLibrary {
@@ -843,29 +889,39 @@ impl NativeAudio {
         if self.scene_active {
             self.clear_world();
         }
-        let mut cues: Vec<LoadedCue> = Vec::new();
-        let mut score = None;
-        let mut bytes = self.stats.decoded_bytes;
-        scene.audio.read(&self.asset_root, |cue, data, info| {
-            let music = cue.role == Some(Role::PoolSpa01);
-            bytes = checked_memory(bytes, &info, music)?;
-            if music {
-                score = Some(Score::new(&data, info.pcm, cue.gain)?);
-            } else {
-                let sound = decode(data, &info, &cue.id)?;
-                if let Some(entry) = cues.last_mut().filter(|entry| entry.id == cue.id) {
-                    entry.variants.push(sound);
-                } else {
-                    cues.push(LoadedCue::new(cue, vec![sound]));
-                }
-            }
-            Ok(())
-        })?;
-        if score.is_some() {
-            self.manager.backend_mut().replace_score(score)?;
+        let mut clips = self.recordings();
+        clips.read(scene.audio, None)?;
+        self.install_prepared(scene, clips)
+    }
+
+    pub(super) fn recordings(&self) -> Recordings {
+        Recordings {
+            root: self.asset_root.clone(),
+            before: self.stats.decoded_bytes.saturating_add(self.level_bytes),
+            bytes: 0,
+            cues: Vec::new(),
+            score: None,
         }
-        self.cues.extend(cues);
-        self.level_bytes = bytes.saturating_sub(self.stats.decoded_bytes);
+    }
+
+    pub(super) fn install_prepared(
+        &mut self,
+        scene: AcousticScene,
+        clips: Recordings,
+    ) -> Result<(), String> {
+        if self.scene_active {
+            self.clear_world();
+        }
+        if clips.root != self.asset_root
+            || clips.bytes.saturating_add(self.stats.decoded_bytes) > MAX_DECODED_BYTES
+        {
+            return Err("Prepared audio does not fit this installed library".into());
+        }
+        if clips.score.is_some() {
+            self.manager.backend_mut().replace_score(clips.score)?;
+        }
+        self.cues.extend(clips.cues);
+        self.level_bytes = clips.bytes;
         self.room = scene.room_at(self.mix.listener.position);
         self.room_sample = Some((self.mix.listener.position, scene.revision));
         self.scene = scene;
@@ -892,6 +948,14 @@ impl NativeAudio {
             self.publish_output();
         }
     }
+    pub(super) fn reset_dynamic(
+        &mut self,
+        doors: &crate::engine::door::Doors,
+        elevators: &[crate::engine::elevator::Elevator],
+    ) {
+        self.scene.reset_dynamic(doors, elevators);
+    }
+
     pub fn update_doors(&mut self, doors: &crate::engine::door::Doors) {
         let previous_revision = self.scene.revision;
         self.scene.update_doors(doors);
@@ -1220,6 +1284,7 @@ impl NativeAudio {
     }
 
     pub(super) fn restart_world_playback(&mut self) {
+        let _work = crate::engine::perf::workload::span("playback_reset", 1);
         self.epoch = self.epoch.wrapping_add(1);
         self.world_epoch.store(self.epoch, Ordering::Release);
         self.music = None;
@@ -1709,7 +1774,7 @@ fn load_clips(
                 .map_err(|error| format!("{file}: {error}"))?;
             let info = wav_info(&bytes, cue.spatial)?;
             decoded_bytes = checked_memory(decoded_bytes, &info, false)?;
-            let data = decode(bytes, &info, file)?;
+            let data = decode(&bytes, &info, file)?;
             variants.push(data.clone());
             cache.push((path, data, info.channels));
         }
@@ -1736,7 +1801,7 @@ fn checked_memory(previous: usize, info: &WavInfo, music: bool) -> Result<usize,
     Ok(total)
 }
 
-fn decode(bytes: Vec<u8>, info: &WavInfo, file: &str) -> Result<StaticSoundData, String> {
+fn decode(bytes: &[u8], info: &WavInfo, file: &str) -> Result<StaticSoundData, String> {
     let data = StaticSoundData::from_cursor(Cursor::new(bytes))
         .map_err(|error| format!("{file}: {error}"))?;
     if data.frames.len() != info.frames

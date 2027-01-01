@@ -28,12 +28,40 @@ struct Triangle {
 /// Immutable, level-owned subset of solid architectural triangles.
 #[derive(Default)]
 pub struct Occluders {
-    triangles: Vec<Triangle>,
-    refraction_quads: Vec<[Vec3; 4]>,
+    triangles: std::sync::Arc<[Triangle]>,
+    refraction_quads: std::sync::Arc<[[Vec3; 4]]>,
     refraction_enabled: bool,
     // Camera-independent architectural depth only. Level replacement
     // drops this bounded cache along with the contributing triangles.
     shadows: std::collections::VecDeque<(Mat4, u32, OcclusionView)>,
+}
+
+/// Only fixed architecture is reusable. Never carry forward an enabled
+/// refraction view, a view-dependent proof or a previous shadow cache.
+#[derive(Clone)]
+pub(in crate::engine::render) struct OccluderSource {
+    triangles: std::sync::Weak<[Triangle]>,
+    quads: std::sync::Weak<[[Vec3; 4]]>,
+}
+
+impl OccluderSource {
+    pub(in crate::engine::render) fn upgrade(&self) -> Option<Occluders> {
+        Some(Occluders {
+            triangles: self.triangles.upgrade()?,
+            refraction_quads: self.quads.upgrade()?,
+            refraction_enabled: false,
+            shadows: std::collections::VecDeque::new(),
+        })
+    }
+}
+
+impl Occluders {
+    pub(in crate::engine::render) fn source(&self) -> OccluderSource {
+        OccluderSource {
+            triangles: std::sync::Arc::downgrade(&self.triangles),
+            quads: std::sync::Arc::downgrade(&self.refraction_quads),
+        }
+    }
 }
 
 #[expect(
@@ -82,8 +110,8 @@ impl Occluders {
         selected.sort_by(|left, right| right.area.total_cmp(&left.area));
         selected.truncate(MAX_OCCLUDERS);
         Self {
-            triangles: selected,
-            refraction_quads,
+            triangles: selected.into(),
+            refraction_quads: refraction_quads.into(),
             refraction_enabled: false,
             shadows: std::collections::VecDeque::new(),
         }
@@ -110,7 +138,7 @@ impl Occluders {
         }
         let mut result = OcclusionView::EMPTY;
         let mut scores = [0.0_f32; MAX_VIEW_OCCLUDERS];
-        for triangle in &self.triangles {
+        for triangle in self.triangles.iter() {
             if clip_plane != Vec4::ZERO
                 && triangle
                     .points
@@ -205,7 +233,7 @@ impl Occluders {
         clip_plane: Vec4,
     ) {
         let mut weights = [0.0_f32; MAX_REFRACTION_OCCLUDERS];
-        for points in &self.refraction_quads {
+        for points in self.refraction_quads.iter() {
             if clip_plane != Vec4::ZERO
                 && points
                     .iter()

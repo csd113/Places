@@ -69,6 +69,18 @@ struct Material {
 
 // Shared atmosphere and per-draw transforms. See EnvironmentUniform.
 struct Environment {
+    // The reference's `u_model`: the object transform; identity for the static
+    // world and for props, the moving transform for a dynamic object.
+    model: mat4x4<f32>,
+    normal_model: array<vec4<f32>, 3>,
+    posed_root: f32,
+    posed_ambient_base: f32,
+    // Per-instance opacity multiplier. `1.0` for the static world
+    // and for every draw without a fade; a character instance installs its
+    // clamped fade opacity, which multiplies fragment alpha. Scene and bloom
+    // blending apply that straight coverage once.
+    opacity: f32,
+    local_probes: u32,
     // The reference's `u_fog_color`.
     fog_color: vec3<f32>,
     // The reference's `u_fog_density`.
@@ -77,28 +89,16 @@ struct Environment {
     fog_reference_y: f32,
     // The reference's `u_fog_height_gain`.
     fog_height_gain: f32,
-    posed_root: f32,
-    posed_ambient_base: f32,
+    fog_region_count: u32,
+    _padding: u32,
     // The reference's `u_planar_matrix`: the mirrored view-projection.
     planar_matrix: mat4x4<f32>,
     // The reference's `u_planar_plane`: `xyz` the unit normal, `w` the offset.
     planar_plane: vec4<f32>,
-    // The reference's `u_model`: the object transform; identity for the static
-    // world and for props, the moving transform for a dynamic object.
-    model: mat4x4<f32>,
-    // Per-instance opacity multiplier (offset 192). `1.0` for the static world
-    // and for every draw without a fade; a character instance installs its
-    // clamped fade opacity, which multiplies fragment alpha. Scene and bloom
-    // blending apply that straight coverage once.
-    opacity: f32,
-    fog_region_count: u32,
-    local_probes: u32,
-    _padding: u32,
     // The level's regional fog volumes, the live ones first in authoring
     // order. Unused slots are all zero, so a read past the count adds nothing.
     fog_regions: array<FogRegion, 16u>,
     storm: Storm,
-    normal_model: array<vec4<f32>, 3>,
 };
 
 const MATERIAL_FLAG_NORMAL_ENABLED: u32 = 1u;

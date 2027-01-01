@@ -192,6 +192,9 @@ inside the editor. Use `places` to check exported projects. Compiling the applic
 /path/to/places-editor compile check-project /path/to/project
 ```
 
+With an existing project, `--level` opens the exact member before the
+editor queues the first preview. The project keeps its default entry.
+
 All tools share installation/user-path resolution and preserve the launch
 directory. Use `--asset-root` or `PLACES_ASSET_ROOT` for assets.
 Open a project literally named `compile` with `./compile`. Package play
@@ -426,7 +429,16 @@ WASD moves, mouse looks, Space jumps, Ctrl crouches, E uses/picks up/drops,
 left click throws a held item, F toggles the flashlight, and F1 requests authored guidance. Script instructions use a readable paged card: Page Up/Page Down browse and Enter continues. Quick testing queues up to 16 instruction messages; completed outcomes stay visible until Escape. Escape, Stop,
 focus loss and closing discard the temporary simulation and release input/audio.
 Preparation uses the existing single cancellable preview worker and reports its
-stage. Cancel rejects obsolete responses. If the Document is still resident,
+stage. Test prepares the playable actors and eligible spawn templates with
+the preview's asset cache. Editing retains its separate template picker.
+The worker can retain one set of static collision, navigation and placement
+warnings up to 16 MiB when memory allows. It compares the complete prepared
+test snapshot, including unsaved scripts. A repeat still checks gameplay
+and routes and creates fresh actors, physics and audio. The spawn or
+Play Here position is checked for each test.
+Restarting in the same world resets playback and updates the acoustic
+obstacles from the reset simulation. Cancel rejects obsolete responses.
+If the Document is still resident,
 the editor can keep that scene. When Test unloads the scene, the editor
 installs a complete preview before accepting another lighting-only update.
 Selection, editor camera and undo history remain authoring state.

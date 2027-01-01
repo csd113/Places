@@ -38,36 +38,93 @@ fn decoded_len(bytes: &[u8]) -> Option<usize> {
 
 pub type DecodedBatch = HashMap<String, Result<Arc<RawImage>, String>>;
 
+/// Admit a contiguous prefix of complete models. Splitting at a model
+/// boundary lets the next group use the same scratch limit instead of
+/// decoding overflow atlases serially. A single oversize model keeps the
+/// normal streaming fallback for any remaining images.
 pub fn decode_batch<'a>(
-    inputs: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    inputs: impl IntoIterator<Item = impl IntoIterator<Item = (&'a str, &'a [u8])>>,
     workers: usize,
-) -> DecodedBatch {
+    mut model_keys: Option<&mut super::model_keys::ModelImageKeys>,
+) -> (usize, DecodedBatch) {
+    let _work = crate::engine::perf::workload::span("decode_batch", 1);
+    let models = model_keys.is_some();
+    let max_jobs = decode_queue_size(workers);
     let mut remaining = MAX_BATCH_BYTES;
     let mut seen = HashSet::new();
     let mut jobs = Vec::new();
-    for (key, bytes) in inputs {
-        if !seen.insert(key) {
-            continue;
+    let mut admitted = 0_usize;
+    'group: for sources in inputs {
+        let start = jobs.len();
+        let available = remaining;
+        for (key, bytes) in sources {
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(length) = decoded_len(bytes) else {
+                continue;
+            };
+            if jobs.len() >= max_jobs || length > remaining {
+                if admitted != 0 {
+                    jobs.truncate(start);
+                    remaining = available;
+                    break 'group;
+                }
+                continue;
+            }
+            remaining = remaining.saturating_sub(length);
+            jobs.push((key, bytes, None, None));
         }
-        let Some(next) = decoded_len(bytes).and_then(|len| remaining.checked_sub(len)) else {
-            continue;
-        };
-        remaining = next;
-        jobs.push((key, bytes, None));
-        if jobs.len() >= workers.min(MAX_LEVEL_DECODE_WORKERS) {
+        admitted = admitted.saturating_add(1);
+        if jobs.len() >= max_jobs {
             break;
         }
     }
     let budget = crate::engine::resources::current();
     let reads = crate::engine::assets::reads::current();
-    crate::engine::runtime_work::for_each_mut(&mut jobs, 2, |(_, bytes, result)| {
+    crate::engine::runtime_work::for_each_mut(&mut jobs, 2, |(_, bytes, result, digest)| {
         let _asset_scope = crate::engine::assets::reads::enter(reads.clone());
         let _decode_scope = crate::engine::resources::enter(budget.clone());
-        *result = Some(decode_image(bytes).map(Arc::new));
+        if crate::engine::resources::checkpoint().is_err() {
+            return;
+        }
+        let decoded = decode_image(bytes).map(Arc::new);
+        if models
+            && let Ok(image) = &decoded
+            && crate::engine::resources::checkpoint().is_ok()
+        {
+            *digest = Some(super::model_keys::model_image_key(image));
+        }
+        *result = Some(decoded);
     });
-    jobs.into_iter()
-        .filter_map(|(key, _, result)| Some((key.to_owned(), result?)))
-        .collect()
+    let _jobs = crate::engine::perf::workload::span(
+        "atlas_bytes",
+        MAX_BATCH_BYTES.saturating_sub(remaining),
+    );
+    let decoded = jobs
+        .into_iter()
+        .filter_map(|(key, _, result, digest)| {
+            let decoded = result?;
+            if let (Some(keys), Ok(image), Some(identity)) =
+                (model_keys.as_deref_mut(), &decoded, digest)
+            {
+                keys.remember(Arc::downgrade(image), identity);
+            }
+            Some((key.to_owned(), decoded))
+        })
+        .collect();
+    (admitted, decoded)
+}
+
+/// Allow work stealing across unequal atlas sizes when the entire bounded
+/// pool is permitted. A stricter per-load cap still limits concurrent jobs.
+/// `MAX_BATCH_BYTES` applies to all queued pixels together.
+pub fn decode_queue_size(workers: usize) -> usize {
+    if workers > 1 && workers == crate::engine::runtime_work::global().workers() {
+        workers.saturating_mul(3)
+    } else {
+        workers.min(MAX_LEVEL_DECODE_WORKERS)
+    }
 }
 
 /// Bytes per RGBA texel.
@@ -150,10 +207,21 @@ impl RawImage {
     /// nothing here is meant to run per frame.
     #[must_use]
     pub fn downscaled_to(&self, max_edge: u32) -> Option<Self> {
+        self.downscaled_rows(max_edge, None)
+    }
+
+    pub(in crate::engine) fn downscaled_rows(
+        &self,
+        max_edge: u32,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Option<Self> {
         let (width, height) = self.downscaled_dimensions(max_edge)?;
         let buffer_len = rgba_byte_len(width, height)?;
         let mut rgba = vec![0u8; buffer_len];
         for out_y in 0..height {
+            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return None;
+            }
             let y0 = source_boundary(out_y, self.height, height);
             let y1 = source_boundary(out_y.saturating_add(1), self.height, height);
             for out_x in 0..width {
@@ -271,6 +339,7 @@ pub fn decode_image(bytes: &[u8]) -> Result<RawImage, String> {
 }
 
 fn decode_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, String> {
+    let _work = crate::engine::perf::workload::span("decode", bytes.len());
     if bytes.starts_with(b"RIFF") {
         decode_webp(bytes, sky)
     } else {
@@ -466,6 +535,22 @@ pub struct TextureCache {
     images: HashMap<String, Arc<RawImage>>,
     decodes: usize,
     revisions: HashMap<String, String>,
+    // Installed only within a single PlayInputs::read callback. Prefetch
+    // and serial resolution use the same hashed bytes and the same FNV key.
+    verified: HashMap<String, VerifiedImage>,
+}
+
+#[derive(Debug)]
+struct VerifiedImage {
+    encoded: Arc<[u8]>,
+    hash: std::sync::OnceLock<u64>,
+}
+
+impl VerifiedImage {
+    fn key(&self, logical: &str) -> String {
+        let hash = self.hash.get_or_init(|| texture_hash(&self.encoded));
+        format!("{logical}#image-v1-{hash:016x}")
+    }
 }
 
 impl TextureCache {
@@ -489,6 +574,26 @@ impl TextureCache {
                 total.saturating_add(image.rgba.capacity())
             });
         serde_json::json!({"entries":self.images.len(),"source_pixel_bytes":bytes,"cache_only_pixel_bytes":idle_bytes,"scope":"Worker source-image cache; active material owners overlap total bytes. Cache-only bytes have no material-table owner at this observation."})
+    }
+
+    pub(in crate::engine) fn use_verified_images<'a>(
+        &mut self,
+        images: impl Iterator<Item = (&'a str, Arc<[u8]>)>,
+    ) {
+        self.verified.clear();
+        self.verified.extend(images.map(|(name, encoded)| {
+            (
+                name.to_owned(),
+                VerifiedImage {
+                    encoded,
+                    hash: std::sync::OnceLock::new(),
+                },
+            )
+        }));
+    }
+
+    pub(in crate::engine) fn clear_verified_images(&mut self) {
+        self.verified.clear();
     }
 
     /// Bounds optional retention between level resolutions. Live worlds keep
@@ -569,6 +674,13 @@ impl TextureCache {
         logical: &str,
     ) -> Result<(Arc<RawImage>, String), String> {
         let path = root.join(relative);
+        if let Some(image) = self.verified.get(relative) {
+            let key = image.key(logical);
+            let bytes = Arc::clone(&image.encoded);
+            return self
+                .decode_keyed(logical, &bytes, key)
+                .map_err(|error| format!("`{}`: {error}", path.display()));
+        }
         let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
             .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
         self.decode_encoded(logical, &bytes)
@@ -584,7 +696,15 @@ impl TextureCache {
         logical: &str,
         bytes: &[u8],
     ) -> Result<(Arc<RawImage>, String), String> {
-        let key = texture_content_key(logical, bytes);
+        self.decode_keyed(logical, bytes, texture_content_key(logical, bytes))
+    }
+
+    fn decode_keyed(
+        &mut self,
+        logical: &str,
+        bytes: &[u8],
+        key: String,
+    ) -> Result<(Arc<RawImage>, String), String> {
         if self
             .revisions
             .get(logical)
@@ -652,18 +772,33 @@ impl TextureCache {
             let inputs: Vec<_> = group
                 .iter()
                 .filter_map(|&(logical, relative)| {
+                    if let Some(input) = self.verified.get(relative) {
+                        let key = input.key(logical);
+                        return (!self.images.contains_key(&key)).then(|| {
+                            (
+                                logical,
+                                key,
+                                std::borrow::Cow::Borrowed(input.encoded.as_ref()),
+                            )
+                        });
+                    }
                     let (key, bytes) =
                         read_relative_image(root, logical, relative, &self.images).ok()??;
-                    Some((logical, key, bytes))
+                    Some((logical, key, std::borrow::Cow::Owned(bytes)))
                 })
                 .collect();
-            let mut decoded = decode_batch(
-                inputs
+            let (_, mut decoded) = decode_batch(
+                [inputs
                     .iter()
-                    .map(|(_, key, bytes)| (key.as_str(), bytes.as_slice())),
+                    .map(|(_, key, bytes)| (key.as_str(), bytes.as_ref()))],
                 workers,
+                None,
             );
-            for (logical, key, _) in inputs {
+            let keys: Vec<_> = inputs
+                .into_iter()
+                .map(|(logical, key, _)| (logical, key))
+                .collect();
+            for (logical, key) in keys {
                 if let Some(Ok(image)) = decoded.remove(&key) {
                     self.insert_prefetched(logical, key, Arc::unwrap_or_clone(image));
                 }
@@ -734,6 +869,7 @@ fn read_relative_image(
     relative: &str,
     images: &HashMap<String, Arc<RawImage>>,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
+    let _work = crate::engine::perf::workload::span("image_read", 1);
     let path = root.join(relative);
     let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
@@ -746,10 +882,16 @@ fn read_relative_image(
 
 /// Encoded-content identity shared by CPU decoding and GPU texture lookup.
 pub(super) fn texture_content_key(logical: &str, bytes: &[u8]) -> String {
+    let hash = texture_hash(bytes);
+    format!("{logical}#image-v1-{hash:016x}")
+}
+
+fn texture_hash(bytes: &[u8]) -> u64 {
+    let _work = crate::engine::perf::workload::span("texture_hash", bytes.len());
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{logical}#image-v1-{hash:016x}")
+    hash
 }

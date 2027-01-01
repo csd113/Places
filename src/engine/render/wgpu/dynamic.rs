@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use super::environment::EnvironmentBindings;
+use super::environment::{EnvironmentBindings, Receiver, SharedEnvironment};
 use super::material::{EmissionRecord, GpuMaterial};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
@@ -387,6 +387,7 @@ struct DynamicObjectGpu {
     occludes: bool,
     diagnostic_hidden: bool,
     culling_reflected: Option<bool>,
+    probe_scale: f32,
     /// Slot into [`WgpuDynamic::meshes`].
     mesh: usize,
     /// This object's model transform and shared atmosphere.
@@ -404,39 +405,15 @@ struct DynamicObjectGpu {
 
 fn rigid_environment(base: &EnvironmentUniform, object: &DynamicObject) -> EnvironmentUniform {
     let mut uniform = base.with_model(object.transform());
-    uniform.local_probes = u32::from(crate::engine::lighting::indirect::small_receiver(
-        object.mesh().bounds,
-        object.scale(),
-    ));
+    uniform.local_probes = local_probes(object);
     uniform
 }
 
-impl DynamicObjectGpu {
-    fn sync_pose(
-        &mut self,
-        live: &DynamicObject,
-        environment: &EnvironmentUniform,
-    ) -> Option<EnvironmentUniform> {
-        self.visible = live.visible() && !self.diagnostic_hidden;
-        if !self.visible {
-            return None;
-        }
-        let transform = live.transform();
-        let previous = self.environment.uploaded_uniform();
-        if previous.model == transform.to_cols_array_2d() {
-            // The shared atmosphere can change without rigid motion.
-            Some(EnvironmentUniform {
-                model: previous.model,
-                normal_model: previous.normal_model,
-                local_probes: previous.local_probes,
-                ..*environment
-            })
-        } else {
-            self.world_bounds = live.world_bounds();
-            self.culling_reflected = super::world::culling_reflected(transform);
-            Some(rigid_environment(environment, live))
-        }
-    }
+fn local_probes(object: &DynamicObject) -> u32 {
+    u32::from(crate::engine::lighting::indirect::small_receiver(
+        object.mesh().bounds,
+        object.scale(),
+    ))
 }
 
 /// What one dynamic upload or frame did, as plain counters.
@@ -467,42 +444,69 @@ pub struct DynamicGpuStats {
 /// Every dynamic object the level draws.
 #[derive(Default)]
 pub struct WgpuDynamic {
+    environment: SharedEnvironment,
+    groups_dirty: bool,
     meshes: Vec<DynamicMeshGpu>,
     objects: Vec<DynamicObjectGpu>,
     materials: Vec<GpuMaterial>,
     stats: DynamicGpuStats,
     instance_groups: Vec<RigidInstanceGroup>,
+    /// Current submission owner for each object, independent of draw order.
+    instance_slots: Vec<Option<usize>>,
 }
 
-/// One mesh can instance only while every live member has the exact same
-/// fragment lighting and material state. Otherwise ordinary draws retain each
-/// object's original environment. Geometry is shared on either path.
+/// The mesh fixes texture bindings, alpha and primitive order. All remaining
+/// material overrides must match, including signed zero in the uploaded values.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct InstanceKey {
+    mesh: usize,
+    occludes: bool,
+    reflected: Option<bool>,
+    tint: [u32; 3],
+    emission: Option<([u32; 3], u32, Option<u32>)>,
+    scale: u32,
+    local_probes: u32,
+}
+
+impl DynamicObjectGpu {
+    fn instance_key(&self) -> InstanceKey {
+        InstanceKey {
+            mesh: self.mesh,
+            occludes: self.occludes,
+            reflected: self.culling_reflected,
+            tint: self.albedo_tint.map(f32::to_bits),
+            emission: self
+                .emission
+                .map(|e| (e.color.map(f32::to_bits), e.intensity.to_bits(), e.mask)),
+            scale: self.emission_scale.to_bits(),
+            local_probes: self.environment.uploaded_uniform().local_probes,
+        }
+    }
+}
+
+/// Preserve the allocation across temporary overrides. A diverging member
+/// draws independently without disabling the other copies of this mesh.
 pub struct RigidInstanceGroup {
     source: Arc<DynamicMesh>,
     member_ids: Vec<DynamicId>,
+    members: Vec<usize>,
+    key: InstanceKey,
     pub objects: Vec<usize>,
-    pub environment: EnvironmentBindings,
+    environment: EnvironmentBindings,
     pub instances: super::prop_instances::DynamicInstances,
-    pub compatible: bool,
 }
 
 pub struct DynamicSubmission<'a> {
     pub object: usize,
-    pub group: Option<&'a RigidInstanceGroup>,
+    pub group: Option<(usize, &'a RigidInstanceGroup)>,
     pub bounds: Aabb,
     pub environment: &'a wgpu::BindGroup,
 }
 
 fn same_fragment_environment(a: &EnvironmentUniform, b: &EnvironmentUniform) -> bool {
-    let model = std::mem::offset_of!(EnvironmentUniform, model);
-    let model_end = model.saturating_add(std::mem::size_of_val(&a.model));
-    let normal = std::mem::offset_of!(EnvironmentUniform, normal_model);
-    let normal_end = normal.saturating_add(std::mem::size_of_val(&a.normal_model));
-    let left = bytemuck::bytes_of(a);
-    let right = bytemuck::bytes_of(b);
-    left.get(..model) == right.get(..model)
-        && left.get(model_end..normal) == right.get(model_end..normal)
-        && left.get(normal_end..) == right.get(normal_end..)
+    // Only model and normal_model are fetched from instance storage.
+    let fragment = std::mem::offset_of!(EnvironmentUniform, posed_root);
+    bytemuck::bytes_of(a).get(fragment..) == bytemuck::bytes_of(b).get(fragment..)
 }
 
 /// The renderer state a dynamic upload needs: the shared texture cache, the
@@ -564,6 +568,7 @@ impl WgpuDynamic {
             .collect();
         let mut old_materials: Vec<_> = old.materials.into_iter().map(Some).collect();
         value.instance_groups = old.instance_groups;
+        value.environment = old.environment;
         let mut mesh_slots = HashMap::new();
         for object in scene.objects() {
             let mesh = object.mesh();
@@ -761,6 +766,7 @@ impl WgpuDynamic {
                 occludes: object.occludes,
                 diagnostic_hidden: super::diagnostic_model_hidden(&object.mesh().model_path),
                 culling_reflected: super::world::culling_reflected(object.transform()),
+                probe_scale: object.scale(),
                 mesh: mesh_index,
                 environment,
                 world_bounds: object.world_bounds(),
@@ -785,27 +791,37 @@ impl WgpuDynamic {
         }
         let specialized = super::world::specialized_instances();
         let mut previous = std::mem::take(&mut self.instance_groups);
-        for (mesh_slot, mesh) in self.meshes.iter().enumerate() {
-            // Sorted transparency retains one independently ordered object.
-            if mesh.submeshes.iter().any(|part| {
-                part.pass == BatchPass::Translucent
-                    || (specialized && (part.pass != BatchPass::Opaque || part.double_sided))
-            }) {
+        let mut partitions = Vec::<(InstanceKey, Vec<usize>)>::new();
+        let mut keys = HashMap::new();
+        for (slot, object) in self.objects.iter().enumerate() {
+            let Some(mesh) = self.meshes.get(object.mesh) else {
                 continue;
-            }
-            let objects: Vec<_> = self
-                .objects
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, object)| {
-                    (object.mesh == mesh_slot
-                        && (!specialized || object.culling_reflected.is_some()))
-                    .then_some(slot)
+            };
+            // Cutouts stay on their ordinary specialized path and transparent
+            // instances must always join the global back-to-front sort.
+            if (specialized && object.culling_reflected.is_none())
+                || mesh.submeshes.iter().any(|part| {
+                    part.pass == BatchPass::Translucent
+                        || (specialized && part.pass != BatchPass::Opaque)
                 })
-                .collect();
-            if objects.len() < 2 {
+            {
                 continue;
             }
+            let key = object.instance_key();
+            let index = *keys.entry(key).or_insert_with(|| {
+                let next = partitions.len();
+                partitions.push((key, Vec::new()));
+                next
+            });
+            if let Some((_, members)) = partitions.get_mut(index) {
+                members.push(slot);
+            }
+        }
+        self.instance_slots.resize(self.objects.len(), None);
+        for (key, objects) in partitions {
+            let Some(mesh) = self.meshes.get(key.mesh).filter(|_| objects.len() >= 2) else {
+                continue;
+            };
             let member_ids: Vec<_> = objects
                 .iter()
                 .filter_map(|slot| self.objects.get(*slot).map(|object| object.id))
@@ -814,7 +830,8 @@ impl WgpuDynamic {
                 Arc::ptr_eq(&group.source, &mesh.source) && group.member_ids == member_ids
             }) {
                 let mut retained = previous.remove(index);
-                retained.objects = objects;
+                retained.members = objects;
+                retained.key = key;
                 self.instance_groups.push(retained);
                 continue;
             }
@@ -834,48 +851,64 @@ impl WgpuDynamic {
             self.instance_groups.push(RigidInstanceGroup {
                 source: Arc::clone(&mesh.source),
                 member_ids,
-                objects,
+                key,
+                objects: Vec::with_capacity(objects.len()),
+                members: objects,
                 environment,
                 instances,
-                compatible: false,
             });
         }
     }
 
     fn sync_instance_groups(&mut self, queue: &wgpu::Queue) {
-        for group in &mut self.instance_groups {
-            let Some(reference) = group
-                .objects
-                .first()
-                .and_then(|slot| self.objects.get(*slot))
+        self.groups_dirty = false;
+        self.instance_slots.fill(None);
+        for (index, group) in self.instance_groups.iter_mut().enumerate() {
+            group.objects.clear();
+            let members = group.members.iter().filter_map(|&slot| {
+                self.objects
+                    .get(slot)
+                    .filter(|object| object.visible)
+                    .map(|object| (slot, object))
+            });
+            let Some((_, reference)) = members
+                .clone()
+                .find(|(_, object)| object.instance_key() == group.key)
+                .or_else(|| members.clone().next())
             else {
                 continue;
             };
             let uniform = reference.environment.uploaded_uniform();
-            group.compatible = group.objects.iter().all(|slot| {
-                self.objects.get(*slot).is_some_and(|object| {
-                    object.occludes == reference.occludes
-                        && object.culling_reflected == reference.culling_reflected
-                        && object.albedo_tint.map(f32::to_bits)
-                            == reference.albedo_tint.map(f32::to_bits)
-                        && object.emission == reference.emission
-                        && object.emission_scale.to_bits() == reference.emission_scale.to_bits()
-                        && same_fragment_environment(uniform, object.environment.uploaded_uniform())
-                })
-            });
-            if group.compatible {
-                let common = uniform.with_model(glam::Mat4::IDENTITY);
-                let _stats = group.environment.update(queue, &common);
-                group.instances.update(
-                    queue,
-                    group.objects.iter().filter_map(|slot| {
-                        self.objects
-                            .get(*slot)
-                            .map(|object| *object.environment.uploaded_uniform())
-                    }),
-                );
+            let key = reference.instance_key();
+            group.objects.extend(members.filter_map(|(slot, object)| {
+                (object.instance_key() == key
+                    && same_fragment_environment(uniform, object.environment.uploaded_uniform()))
+                .then_some(slot)
+            }));
+            if group.objects.len() < 2 {
+                group.objects.clear();
+                continue;
             }
+            for &slot in &group.objects {
+                if let Some(owner) = self.instance_slots.get_mut(slot) {
+                    *owner = Some(index);
+                }
+            }
+            let common = uniform.with_model(glam::Mat4::IDENTITY);
+            let _stats = group.environment.update(queue, &common);
+            group.instances.update(
+                queue,
+                group.objects.iter().filter_map(|&slot| {
+                    self.objects
+                        .get(slot)
+                        .map(|object| object.environment.uploaded_uniform())
+                }),
+            );
         }
+    }
+
+    pub(super) fn groups(&self) -> &[RigidInstanceGroup] {
+        &self.instance_groups
     }
 
     pub(super) fn occludes(&self, slot: usize) -> bool {
@@ -884,10 +917,12 @@ impl WgpuDynamic {
 
     pub fn submission(&self, slot: usize) -> Option<DynamicSubmission<'_>> {
         let group = self
-            .instance_groups
-            .iter()
-            .find(|group| group.compatible && group.objects.contains(&slot));
-        if let Some(instances) = group {
+            .instance_slots
+            .get(slot)
+            .copied()
+            .flatten()
+            .and_then(|index| Some((index, self.instance_groups.get(index)?)));
+        if let Some((_, instances)) = group {
             if instances.objects.first() != Some(&slot) {
                 return None;
             }
@@ -923,7 +958,12 @@ impl WgpuDynamic {
         if !scale.is_finite() || scale < 0.0 {
             return false;
         }
-        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
+        let Some((slot, object)) = self
+            .objects
+            .iter_mut()
+            .enumerate()
+            .find(|(_, object)| object.id == id)
+        else {
             return false;
         };
         if object.emission_scale.to_bits() == scale.to_bits() {
@@ -932,13 +972,13 @@ impl WgpuDynamic {
         let Some(mesh) = self.meshes.get(object.mesh) else {
             return false;
         };
-        for ((slot, emissive), submesh) in object
+        for ((material_slot, emissive), submesh) in object
             .materials
             .iter()
             .zip(&mut object.emissive)
             .zip(&mesh.submeshes)
         {
-            let Some(material) = self.materials.get_mut(*slot) else {
+            let Some(material) = self.materials.get_mut(*material_slot) else {
                 continue;
             };
             material.write_emission_scale(queue, scale);
@@ -950,10 +990,12 @@ impl WgpuDynamic {
             .is_emissive();
         }
         object.emission_scale = scale;
-        // A controller may write between sync and encode. Revalidate groups
-        // on the next ordinary sync; this frame keeps independent materials.
-        for group in &mut self.instance_groups {
-            group.compatible = false;
+        // A controller may write between synchronization and encoding.
+        // A repeat change can also bring an independent member back.
+        if self.instance_slots.get(slot).is_some_and(Option::is_some) {
+            self.sync_instance_groups(queue);
+        } else {
+            self.groups_dirty = true;
         }
         true
     }
@@ -1016,6 +1058,7 @@ impl WgpuDynamic {
         queue: &wgpu::Queue,
         storm: &crate::engine::render::common::storm::StormUniform,
     ) {
+        self.environment.set_storm(storm);
         for entry in &mut self.objects {
             entry.environment.update_storm(queue, storm);
         }
@@ -1032,6 +1075,8 @@ impl WgpuDynamic {
         environment: &EnvironmentUniform,
         mut reflected: impl FnMut(Aabb),
     ) {
+        let _work = crate::engine::perf::workload::span("sync_dynamic", self.objects.len());
+        let frame = self.environment.frame(environment);
         for (slot, object) in self.objects.iter_mut().enumerate() {
             let Some(live) = scene
                 .objects()
@@ -1045,28 +1090,52 @@ impl WgpuDynamic {
                 if object.visible && !object.occludes {
                     reflected(object.world_bounds);
                 }
+                self.groups_dirty |= object.visible;
                 object.visible = false;
                 continue;
             };
             // Shadow casters already report both extents through visibility.
             // A decorative object can change a reflection without a shadow.
-            let changed = !object.occludes
-                && (object.visible != (live.visible() && !object.diagnostic_hidden)
-                    || (object.visible
-                        && object.environment.uploaded_uniform().model
-                            != live.transform().to_cols_array_2d()));
-            if changed && object.visible {
+            let visible = live.visible() && !object.diagnostic_hidden;
+            let moved = visible && object.environment.moved(live.transform());
+            let changed = visible != object.visible || moved;
+            if changed && !object.occludes && object.visible {
                 reflected(object.world_bounds);
             }
-            let Some(model_environment) = object.sync_pose(live, environment) else {
+            self.groups_dirty |= changed;
+            object.visible = visible;
+            if !visible {
                 continue;
-            };
-            if changed {
+            }
+            if moved {
+                object.world_bounds = live.world_bounds();
+                object.culling_reflected = super::world::culling_reflected(live.transform());
+            }
+            if changed && !object.occludes {
                 reflected(object.world_bounds);
             }
-            let _update_stats = object.environment.update(queue, &model_environment);
+            if !moved
+                && object.probe_scale.to_bits() == live.scale().to_bits()
+                && object.environment.current(frame)
+            {
+                continue;
+            }
+            object.probe_scale = live.scale();
+            self.groups_dirty |= object.environment.update_receiver(
+                queue,
+                frame,
+                Receiver {
+                    model: live.transform(),
+                    root: environment.posed_root,
+                    ambient: environment.posed_ambient_base,
+                    opacity: environment.opacity,
+                    local_probes: local_probes(live),
+                },
+            );
         }
-        self.sync_instance_groups(queue);
+        if self.groups_dirty {
+            self.sync_instance_groups(queue);
+        }
         self.stats.draws = scene.draw_count();
         self.stats.vertices = scene.vertex_count();
     }
@@ -1077,7 +1146,9 @@ impl WgpuDynamic {
         let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
             return false;
         };
-        object.visible = visible && !object.diagnostic_hidden;
+        let shown = visible && !object.diagnostic_hidden;
+        self.groups_dirty |= object.visible != shown;
+        object.visible = shown;
         true
     }
 
@@ -1093,6 +1164,7 @@ impl WgpuDynamic {
         if let Some(object) = self.objects.get_mut(slot).filter(|object| object.id == id) {
             let visible = !object.diagnostic_hidden;
             if object.visible != visible {
+                self.groups_dirty = true;
                 object.visible = visible;
             }
         } else {

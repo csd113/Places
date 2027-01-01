@@ -703,13 +703,14 @@ enum LoadIntent {
 }
 
 struct PendingCommit {
+    playback: Option<Box<audio_runtime::Playback>>,
     cargo: elevator_cargo::Ledger,
     id: u64,
-    loaded: loader::LoadedLevel,
+    loaded: std::sync::Arc<loader::LoadedLevel>,
     canonical: Option<std::path::PathBuf>,
     revision: PackageRevision,
     campaign: Option<game::campaign::Binding>,
-    collision: CollisionWorld,
+    collision: game::PreparedCollision,
     resumed: Option<Box<game::Game>>,
     checkpoint: Option<crate::game::checkpoint::Snapshot>,
     physical: Option<item_runtime::PreparedItems>,
@@ -734,6 +735,22 @@ enum StartupPhase {
 struct PresentationState {
     has_presented: bool,
     pending_scene: Option<u64>,
+    pending_graphics: Option<u64>,
+    pending_input: Option<u64>,
+}
+
+impl PresentationState {
+    fn installed(&mut self, intent: LoadIntent, generation: u64, trace: bool) {
+        // Graphics swaps resources within the same visit. Keep the pending first
+        // scene and capture counter if this is the world's first presentation.
+        if matches!(intent, LoadIntent::Graphics) {
+            self.pending_graphics = Some(generation);
+        } else {
+            self.pending_scene = Some(generation);
+            self.pending_graphics = None;
+        }
+        self.pending_input = trace.then_some(generation);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -799,7 +816,7 @@ struct FrameLoop<'a> {
     /// The level definition currently uploaded to the renderer, kept so a live
     /// texture quality change can rebuild its GPU resources without
     /// re-reading the file and without touching the game's player state.
-    current_level: &'a mut Option<loader::LoadedLevel>,
+    current_level: &'a mut Option<std::sync::Arc<loader::LoadedLevel>>,
     /// What the windowing backend reports: actual window state, used by the
     /// Display screen and refreshed once per frame.
     display_status: &'a mut DisplayStatus,
@@ -955,7 +972,11 @@ impl FrameLoop<'_> {
         }
         self.trace
             .record("shutdown_requested", self.load_generation, "");
-        while !self.loader.is_finished()
+        // Release provisional receipt guards before draining queued writes.
+        self.pending_commit = None;
+        self.checkpoints.resume = None;
+        while !self.poll_saves(true)
+            || !self.loader.is_finished()
             || !self.map_import.is_finished()
             || !self.local_session_finished()
             || self
@@ -994,6 +1015,9 @@ impl FrameLoop<'_> {
             let _present_status = self.renderer.present(self.window);
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
+        if let Err(error) = self.campaign.finish() {
+            self.fatal_error = Some(error);
+        }
         if let Err(error) = self.loader.join_finished() {
             self.fatal_error = Some(error);
         }
@@ -1021,17 +1045,20 @@ impl FrameLoop<'_> {
         if self.trace.is_recording() {
             self.trace_world("runtime_context");
         } else {
-            self.record_periodic_journal_context(state);
+            self.record_journal_context("runtime_context", state);
         }
     }
 
-    fn record_periodic_journal_context(&mut self, state: AppState) {
-        // The support journal bounds each record. Keep the periodic context
-        // useful without collecting and serializing a whole world first.
+    fn record_journal_context(&mut self, event: &str, state: AppState) {
+        // The journal keeps 4 KiB per record. Keep the relevant identity
+        // and settings visible even when a world has thousands of actors.
+        // Recovery records are paired with the request's full failure detail.
         let (renderer_level, renderer_quality, renderer_lighting) =
             self.renderer.installed_identity();
         let detail = serde_json::json!({
-            "snapshot_scope": "periodic_journal",
+            "snapshot_scope": if event == "runtime_context" { "periodic_journal" } else { "event_journal" },
+            "requested_level_id": self.load_source.as_ref().map(loading::Source::level_id),
+            "self_shadows": self.settings.real_character_self_shadows,
             "state": format!("{state:?}"),
             "frame": self.game.frame_count(),
             "current_level_id": self.current_level.as_ref().map(|loaded| loaded.level.id.as_str()),
@@ -1049,7 +1076,7 @@ impl FrameLoop<'_> {
             "rss_bytes": perf::process_resident_bytes(),
         });
         self.trace
-            .record("runtime_context", self.load_generation, &detail.to_string());
+            .record(event, self.load_generation, &detail.to_string());
     }
 
     /// One complete frame: input, simulation, render, present, telemetry.
@@ -1071,6 +1098,7 @@ impl FrameLoop<'_> {
         self.game.update_timing();
 
         self.game.entities_mut().begin_script_frame();
+        let _saves_idle = self.poll_saves(false);
         self.trace.record("event_pump", self.load_generation, "");
         self.pump_events();
         if !self.game.is_running() {
@@ -2523,17 +2551,16 @@ impl FrameLoop<'_> {
                 bench::lighting_sequence::LightingAction::ToggleFixture { fixture, enabled } => {
                     self.apply_bench_fixture(*fixture, *enabled)
                 }
+                bench::lighting_sequence::LightingAction::ResetToStart => {
+                    let applied = self
+                        .game
+                        .dispatch_actions(&[level::ActionDef::ResetToStart], None)
+                        .player_reset;
+                    self.reconcile_gameplay_reset();
+                    applied
+                }
                 bench::lighting_sequence::LightingAction::Door { id, open } => {
-                    let target = Some(id.clone());
-                    let door_action = if *open {
-                        level::ActionDef::Open { target }
-                    } else {
-                        level::ActionDef::Close { target }
-                    };
-                    let report = self.game.dispatch_actions(&[door_action], None);
-                    report.unsupported == 0
-                        && report.missing_targets == 0
-                        && report.doors_acted == 1
+                    self.apply_bench_door(id, *open)
                 }
             };
             crate::engine::logging::info(format!(
@@ -2545,6 +2572,17 @@ impl FrameLoop<'_> {
                 self.game.stop();
             }
         }
+    }
+
+    fn apply_bench_door(&mut self, id: &str, open: bool) -> bool {
+        let target = Some(id.to_owned());
+        let door_action = if open {
+            level::ActionDef::Open { target }
+        } else {
+            level::ActionDef::Close { target }
+        };
+        let report = self.game.dispatch_actions(&[door_action], None);
+        report.unsupported == 0 && report.missing_targets == 0 && report.doors_acted == 1
     }
 
     fn apply_bench_fixture(&mut self, fixture: usize, enabled: bool) -> bool {
@@ -3770,6 +3808,14 @@ impl FrameLoop<'_> {
                 self.game.handle_escape(); // Opens Pause menu
             } else if !self.gameplay_controls_blocked() {
                 if self.prop_hunt_active() || !self.handle_tool_key(event) {
+                    if self.presentation.pending_input.is_some()
+                        && self.gameplay_active()
+                        && crate::game::input::pressed_control(event, &self.settings.bindings)
+                            .is_some()
+                        && let Some(id) = self.presentation.pending_input.take()
+                    {
+                        self.trace.mark("input_accepted", id);
+                    }
                     self.input_handler
                         .handle_gameplay_event(event, &self.settings.bindings);
                 }
@@ -4010,6 +4056,7 @@ impl FrameLoop<'_> {
 
     /// Dispatches one menu navigation event for the current screen.
     fn handle_menu_nav(&mut self, nav: MenuNavEvent) {
+        self.checkpoints.waiting = None;
         if let Some(confirm) = self.ui_state.restore_confirmation {
             match nav {
                 MenuNavEvent::Activate => self.activate_settings(),
@@ -4322,6 +4369,7 @@ impl FrameLoop<'_> {
     /// and "Load failed: ..." would appear in Settings, because one `UiState`
     /// field backs every screen's status line.
     fn goto(&mut self, state: AppState) {
+        self.checkpoints.waiting = None;
         self.close_console();
         self.close_local_chat();
         if self.load_intent.is_some() && state == AppState::Playing {
@@ -4337,6 +4385,9 @@ impl FrameLoop<'_> {
             self.ui_state.cancel_restore_defaults();
             self.ui_state.clear_status();
             self.ui_state.multiplayer_name_draft = None;
+            if self.game.app_state() == AppState::LevelSelect {
+                self.map_import.leave();
+            }
             if self.game.app_state() == AppState::LocalGames {
                 self.close_local_games();
             }
@@ -4379,6 +4430,7 @@ impl FrameLoop<'_> {
     }
 
     fn unload_world_for_menu(&mut self) {
+        self.checkpoints.waiting = None;
         self.prop_hunt_reset();
         // Hosts are closed by stop_local_host so its Hosting status owns the
         // graceful Leave frame. Calling the generic stop path first would
@@ -4404,6 +4456,8 @@ impl FrameLoop<'_> {
         self.load_phase = None;
         self.failed_graphics = None;
         self.presentation.pending_scene = None;
+        self.presentation.pending_graphics = None;
+        self.presentation.pending_input = None;
         self.ui_state.loading_map = false;
         self.ui_state.current_map = None;
         self.audio.clear_world();
@@ -4436,9 +4490,8 @@ impl FrameLoop<'_> {
         match self.ui_state.main_menu_idx {
             0 => {
                 // Discover newly installed external packages when Explore opens.
-                self.level_manager.refresh();
-                self.refresh_level_entries();
                 self.goto(AppState::LevelSelect);
+                self.refresh_explore();
             }
             1 => {
                 self.ui_state.settings_page = SettingsPage::Root;
@@ -4527,7 +4580,9 @@ impl FrameLoop<'_> {
         match selected.cmp(&num_levels) {
             // One of the installed levels: load it.
             Ordering::Less => {
-                if let Some(entry) = self.level_manager.get_menu_entry(selected).cloned() {
+                if let Some(entry) = self.level_manager.get_menu_entry(selected).cloned()
+                    && !self.map_import.defer_selection(&entry)
+                {
                     self.offer_checkpoint(entry);
                 }
             }
@@ -4558,8 +4613,15 @@ impl FrameLoop<'_> {
         let _accepted = self.try_request_load(source, intent);
     }
 
+    fn reusable_scene(&self, source: &loading::Source) -> Option<loading::Displayed> {
+        self.displayed_lease
+            .as_ref()?
+            .reusable(self.current_level.as_ref()?, source)
+    }
+
     /// Returns whether the loader accepted the request or reused a preparation.
     fn try_request_load(&mut self, source: loading::Source, intent: LoadIntent) -> bool {
+        self.checkpoints.waiting = None;
         self.linked_arrival = None;
         self.checkpoints.request = None;
         self.checkpoints.pending = None;
@@ -4583,6 +4645,8 @@ impl FrameLoop<'_> {
             return true;
         }
         let level_id = source.level_id().to_string();
+        self.trace
+            .record("activation", self.loader.next_generation(), &level_id);
         let (entry, identity) = match &source {
             loading::Source::Entry(entry, identity) => (entry, identity),
             loading::Source::Retained(loaded, identity) => (&loaded.entry, identity),
@@ -4605,11 +4669,14 @@ impl FrameLoop<'_> {
             }
         };
         let request = loading::Request {
+            recordings: (!matches!(intent, LoadIntent::Graphics))
+                .then(|| self.audio.system.recording_plan()),
+            previous: self.reusable_scene(&source),
             source: source.clone(),
             cargo,
             temporary_archive: self.multiplayer.temporary_for(&entry.path),
         };
-        match self.loader.request(request) {
+        match self.loader.request(request, &self.trace) {
             Ok(id) => {
                 if !matches!(intent, LoadIntent::Graphics) {
                     self.game.entities_mut().cancel_cinematic();
@@ -4708,8 +4775,10 @@ impl FrameLoop<'_> {
             return false;
         }
         let promoted = match (active_intent, intent) {
-            (LoadIntent::Play, _) | (_, LoadIntent::Play) => LoadIntent::Play,
-            // Only Graphics intents remain.
+            (LoadIntent::Play, _) => LoadIntent::Play,
+            // Graphics-only preparation owns no new physics, gameplay wall
+            // index or playback. Never promote an incomplete visit.
+            (LoadIntent::Graphics, LoadIntent::Play) => return false,
             (LoadIntent::Graphics, LoadIntent::Graphics) => LoadIntent::Graphics,
         };
         self.load_intent = Some(promoted);
@@ -4841,9 +4910,21 @@ impl FrameLoop<'_> {
             .resume
             .as_mut()
             .and_then(|resume| resume.deferred.take());
-        let (id, result) = deferred
-            .map(|(id, prepared)| (id, Ok(*prepared)))
+        let (id, outcome) = deferred
+            .map(|(id, prepared)| (id, Ok(loading::Preparation::World(prepared))))
             .or_else(|| self.loader.poll())?;
+        self.trace.mark("frame_pickup", id);
+        if id != self.load_generation {
+            return None;
+        }
+        let result = match outcome {
+            Ok(loading::Preparation::Offer(offer)) => {
+                self.show_checkpoint_offer(*offer);
+                return None;
+            }
+            Ok(loading::Preparation::World(prepared)) => Ok(*prepared),
+            Err(error) => Err(error),
+        };
         let Some(resume) = self.checkpoints.resume.as_mut() else {
             return Some((id, result));
         };
@@ -4883,11 +4964,12 @@ impl FrameLoop<'_> {
                         return;
                     }
                     let loading::PreparedWorld {
+                        playback,
                         cargo,
                         geometry,
                         caustics,
                         transport,
-                        loaded,
+                        loaded: prepared_level,
                         canonical,
                         revision,
                         build,
@@ -4903,10 +4985,13 @@ impl FrameLoop<'_> {
                     // while the player's selection remains intact. A fresh
                     // level must stage its records with that current selection.
                     self.request_renderer_graphics();
-                    let admitted = match self
-                        .renderer
-                        .admit_prepared(&loaded, build, assets, geometry)
-                    {
+                    let loaded = std::sync::Arc::new(prepared_level);
+                    let admitted = match self.renderer.admit_shared(
+                        std::sync::Arc::clone(&loaded),
+                        build,
+                        assets,
+                        geometry,
+                    ) {
                         Ok(world) => world,
                         Err(error) => {
                             match error {
@@ -4927,6 +5012,7 @@ impl FrameLoop<'_> {
                     self.renderer.set_prepared_caustics(caustics);
                     let campaign = self.take_resume_binding();
                     self.pending_commit = Some(PendingCommit {
+                        playback,
                         cargo,
                         id,
                         loaded,
@@ -5220,8 +5306,11 @@ impl FrameLoop<'_> {
     }
 
     fn trace_world(&mut self, event: &str) {
-        if self.trace.will_record(event) {
+        let _work = crate::engine::perf::workload::span("snapshot", 1);
+        if self.trace.is_recording() {
             self.record_world_snapshot(event);
+        } else if self.trace.will_record(event) {
+            self.record_journal_context(event, self.game.app_state());
         }
     }
 
@@ -5491,14 +5580,14 @@ impl FrameLoop<'_> {
     fn install_resumed_game(
         &mut self,
         resumed: Option<Box<Game>>,
-        collision: CollisionWorld,
+        collision: game::PreparedCollision,
         transport: Option<&crate::engine::lighting::transport::TransportScene>,
     ) {
         if let Some(candidate) = resumed {
             *self.game = *candidate;
         } else {
             self.game
-                .reset_level(*self.spawn_pos, *self.spawn_yaw, collision);
+                .install_collision(*self.spawn_pos, *self.spawn_yaw, collision);
         }
         if let Some(scene) = transport {
             self.game.entities_mut().fit_elevator_call_stations(scene);
@@ -5575,6 +5664,7 @@ impl FrameLoop<'_> {
             return;
         };
         let generation = pending.id;
+        self.trace.mark("renderer_commit", generation);
         if !matches!(pending.intent, LoadIntent::Graphics) {
             self.prop_hunt_reset();
         }
@@ -5593,7 +5683,7 @@ impl FrameLoop<'_> {
 
     fn install_live_level(
         &mut self,
-        loaded: loader::LoadedLevel,
+        loaded: std::sync::Arc<loader::LoadedLevel>,
         revision: PackageRevision,
         intent: LoadIntent,
     ) {
@@ -5615,14 +5705,14 @@ impl FrameLoop<'_> {
     fn set_installed_spawn(
         &mut self,
         level: &crate::engine::level::LevelDef,
-        collision: &CollisionWorld,
+        collision: &game::PreparedCollision,
         resumed: Option<&Game>,
     ) {
         if let Some(arrival) = resumed.filter(|_| self.linked_arrival.is_some()) {
             *self.spawn_pos = arrival.spawn_position();
             *self.spawn_yaw = arrival.player_yaw;
         } else {
-            let floor = resumed.map_or(&collision.floor, |candidate| &candidate.floor);
+            let floor = resumed.map_or_else(|| collision.floor(), |candidate| &candidate.floor);
             *self.spawn_pos = game::installed_spawn(level, floor);
             *self.spawn_yaw = level.spawn.yaw_degrees.to_radians();
         }
@@ -5630,6 +5720,7 @@ impl FrameLoop<'_> {
 
     fn install_loaded_world(&mut self, pending: PendingCommit) {
         let PendingCommit {
+            playback,
             cargo,
             id,
             loaded,
@@ -5651,6 +5742,7 @@ impl FrameLoop<'_> {
             self.elevator_cargo.forget_npc_residents(&loaded.level.id);
             self.console_runtime.reset_map_presentation();
             self.audio.clear_world();
+            self.audio.pending = playback;
             if self.elevator_arrival.is_none() {
                 self.flashlight = flashlight::Power::Off;
             }
@@ -5707,13 +5799,8 @@ impl FrameLoop<'_> {
         if !light_states.is_empty() {
             self.renderer.apply_light_toggles(&light_states);
         }
-        // A graphics-only rebuild replaces the resident resources in place: it
-        // is the same visited world, so it emits no new scene-presented signal
-        // and does not restart the ready-frame/capture counter. A real level
-        // commit (play or a replacement) does both.
-        if !matches!(intent, LoadIntent::Graphics) {
-            self.presentation.pending_scene = Some(self.load_generation);
-        }
+        self.presentation
+            .installed(intent, id, self.trace.is_recording());
         // What the renderer actually installed is the renderer's own answer,
         // never an assumption that the current settings were applied: a commit
         // can deliver an older configuration (an install that started before a
@@ -5738,6 +5825,7 @@ impl FrameLoop<'_> {
         self.apply_launch_overrides(intent, resuming_checkpoint);
         self.ui_state.loading_step = ui::LOADING_STEPS;
         install_timer.step("finalize");
+        self.trace.mark("game_installed", id);
         self.trace_world("world_committed");
         self.trace.record("ready", id, "");
         self.write_nav_debug(true);
@@ -5794,26 +5882,6 @@ impl FrameLoop<'_> {
         }
     }
 
-    /// Imports packs waiting in the import folders and refreshes the level list.
-    fn import_levels(&mut self) {
-        match self.level_manager.import_available() {
-            Ok(counts) => {
-                self.refresh_level_entries();
-                let status = if counts.installed_or_updated == 0 && counts.unchanged == 0 {
-                    "No packages found in the import folders.".into()
-                } else {
-                    counts.to_string()
-                };
-                self.ui_state.set_status(status, false);
-            }
-            Err(err) => {
-                self.refresh_level_entries();
-                self.ui_state
-                    .set_status(format!("Import failed: {err}"), true);
-            }
-        }
-    }
-
     /// Pause menu actions for the current visit.
     fn activate_pause_menu(&mut self) {
         match self.ui_state.pause_menu_idx {
@@ -5837,43 +5905,52 @@ impl FrameLoop<'_> {
     }
 
     fn sync_menu_images(&mut self) {
-        let mut submission = self.level_manager.menu_submission();
-        if self.game.app_state() == AppState::LevelSelect
-            && self.ui_state.description_index != Some(self.ui_state.level_select_idx)
+        if self.game.app_state() != AppState::LevelSelect
+            || self.ui_state.resume_offer.is_some()
+            || self.ui_state.loading_map
+            || self.ui_state.status_is_modal()
+            || self.ui_state.credits.is_some()
+            || self.startup != StartupPhase::Ready
         {
-            self.ui_state.description_index = Some(self.ui_state.level_select_idx);
-            let description = submission.description(self.ui_state.level_select_idx);
-            if description != self.ui_state.level_description {
-                self.ui_state.level_description = description;
-                self.ui_state.description_page = 0;
-            }
+            self.renderer.set_ui_images(Vec::new());
+            return;
         }
-        let images = if self.game.app_state() == AppState::LevelSelect
-            && self.ui_state.resume_offer.is_none()
-            && !self.ui_state.loading_map
-            && self.ui_state.details_open.is_none()
-            && !self.ui_state.status_is_modal()
-            && self.ui_state.credits.is_none()
-            && self.startup == StartupPhase::Ready
-        {
-            ui::menu_layout(
-                self.game.app_state(),
-                self.ui_state,
-                self.settings,
-                self.display_status,
-            )
+        let selected = self.ui_state.level_select_idx;
+        if self.ui_state.description_index != Some(selected) {
+            self.ui_state.level_description.clear();
+            self.ui_state.description_index = None;
+        }
+        let mut layout = ui::menu_layout(
+            self.game.app_state(),
+            self.ui_state,
+            self.settings,
+            self.display_status,
+        );
+        if self.ui_state.details_open.is_some() {
+            layout.rows.clear();
+        }
+        let rows = layout.rows.iter().map(|row| row.index).collect();
+        let Some(cards) = self.map_import.cards(self.level_manager, selected, rows) else {
+            self.renderer.set_ui_images(Vec::new());
+            return;
+        };
+        self.ui_state.description_index = Some(selected);
+        if self.ui_state.level_description != cards.description {
+            self.ui_state
+                .level_description
+                .clone_from(&cards.description);
+            self.ui_state.description_page = 0;
+        }
+        let images = layout
             .rows
             .iter()
             .filter_map(|row| {
                 Some(render::UiImage {
                     bounds: ui::level_icon_bounds(row),
-                    image: submission.thumbnail(row.index)?,
+                    image: std::sync::Arc::clone(cards.images.get(&row.index)?),
                 })
             })
-            .collect()
-        } else {
-            Vec::new()
-        };
+            .collect();
         self.renderer.set_ui_images(images);
     }
 
@@ -6273,6 +6350,16 @@ impl FrameLoop<'_> {
     }
 
     fn notify_presented(&mut self, ready: bool, presented: bool) {
+        if ready
+            && presented
+            && self.presentation.pending_graphics.is_some()
+            && self.renderer.graphics_applied() == self.requested_graphics()
+            && let Some(generation) = self.presentation.pending_graphics.take()
+            && let Some(loaded) = self.current_level.as_ref()
+        {
+            self.trace
+                .record("graphics_presented", generation, &loaded.level.id);
+        }
         if ready
             && presented
             && let Some(generation) = self.presentation.pending_scene.take()
@@ -6759,8 +6846,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if super::movement_probe::dispatch_debug(args)? {
         return Ok(());
     }
+    let mut startup_timer = perf::loading::StageTimer::new("pretrace");
     let preparation = crate::engine::assets::validate_installation()
         .and_then(|()| crate::engine::paths::initialize_user().map(|_| ()));
+    startup_timer.step("installation-and-paths");
     if let Err(message) = preparation {
         if args.is_empty() {
             diagnostics::show_notice("Places could not start", &message);
@@ -6771,6 +6860,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let interrupted = diagnostics::start();
+    startup_timer.step("journal");
     let result = run_desktop(interrupted);
     let error = result.as_ref().err().map(ToString::to_string);
     if let Some(message) = error.as_deref() {

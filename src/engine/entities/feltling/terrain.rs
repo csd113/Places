@@ -160,21 +160,27 @@ impl Feltling {
             (ankle - knee).normalize_or_zero(),
             (solved_target - solved_knee).normalize_or_zero(),
         );
-        let _upper = self.animator.set_node_global(
-            &upper_name,
-            Mat4::from_scale_rotation_translation(upper_scale, upper_delta * upper_rotation, hip),
-        );
-        let _lower = self.animator.set_node_global(
-            &lower_name,
-            Mat4::from_scale_rotation_translation(
-                lower_scale,
-                lower_delta * lower_rotation,
-                solved_knee,
+        let _changed = self.animator.set_node_globals([
+            (
+                upper_name.as_str(),
+                Mat4::from_scale_rotation_translation(
+                    upper_scale,
+                    upper_delta * upper_rotation,
+                    hip,
+                ),
             ),
-        );
-        let _foot = self.animator.set_node_global(
-            &foot_name,
-            Mat4::from_scale_rotation_translation(Vec3::ONE, rotation, solved_target),
-        );
+            (
+                lower_name.as_str(),
+                Mat4::from_scale_rotation_translation(
+                    lower_scale,
+                    lower_delta * lower_rotation,
+                    solved_knee,
+                ),
+            ),
+            (
+                foot_name.as_str(),
+                Mat4::from_scale_rotation_translation(Vec3::ONE, rotation, solved_target),
+            ),
+        ]);
     }
 }

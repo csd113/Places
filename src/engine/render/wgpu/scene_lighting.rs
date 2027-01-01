@@ -102,11 +102,16 @@ impl WgpuRenderer {
     }
 
     pub(super) fn upload_lighting(&self, pending: &mut PreparedInstall) -> Result<Ready, String> {
+        let _work = crate::engine::perf::workload::span("lighting_upload", 1);
         let setup = pending.setup.take().ok_or("Missing lighting plan")?;
         let rays = pending
             .rays
             .take()
             .ok_or("Missing packed visibility geometry")?;
+        let ray_copy = crate::engine::perf::workload::span(
+            "ray_copy",
+            std::mem::size_of_val(rays.rows.as_slice()),
+        );
         let geometry = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -114,17 +119,25 @@ impl WgpuRenderer {
                 contents: bytemuck::cast_slice(&rays.rows),
                 usage: wgpu::BufferUsages::STORAGE,
             });
+        drop(ray_copy);
+        let program_time = crate::engine::perf::workload::span("lighting_programs", 1);
+        let programs = self.programs();
+        drop(program_time);
+        let light_time = crate::engine::perf::workload::span("lighting_resources", 1);
         let staged = Staged::new(
             &self.device,
             &self.queue,
-            self.programs(),
+            programs,
             setup.plan,
             &pending.loaded.level,
             geometry,
             Reuse::default(),
         );
         let mut lighting = staged.publish(setup.sources);
+        drop(light_time);
+        let body_time = crate::engine::perf::workload::span("initial_visibility", 1);
         let visibility = self.stage_bodies(pending, &mut lighting)?;
+        drop(body_time);
         let targets = ReflectionTargets::for_quality(
             &self.device,
             setup.reflections,

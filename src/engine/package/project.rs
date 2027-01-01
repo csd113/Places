@@ -72,10 +72,23 @@ pub fn read_index<R: Read + Seek>(
     Ok(index)
 }
 
+/// Keep the validated namespace from the initial size check even for a
+/// large project. Structural inspection alone does not grant play permission.
+pub(crate) fn indexed_reader<R: Read + Seek>(
+    input: R,
+) -> Result<(PackageReader<R>, Option<ProjectPackage>), String> {
+    let (reader, project) = PackageReader::new_indexed(input).map_err(|error| error.to_string())?;
+    if let Some(index) = &project {
+        super::release::admit_places_version(&index.places_version)?;
+    }
+    Ok((reader, project))
+}
+
 /// Structural metadata only; grants no permission to decode or play a world.
 pub(crate) fn read_index_metadata<R: Read + Seek>(
     reader: &mut PackageReader<R>,
 ) -> Result<Option<ProjectPackage>, String> {
+    let _work = crate::engine::perf::workload::span("index", 1);
     if reader.has_view() || !reader.contains(INDEX) {
         return Ok(None);
     }
@@ -210,6 +223,7 @@ fn validate_member_release<R: Read + Seek>(
     index: &ProjectPackage,
     compiled: &ProjectMap,
 ) -> Result<(), String> {
+    let _work = crate::engine::perf::workload::span("release", 1);
     // Admit every member before discovery, selection or expensive preparation.
     // Reading by physical hash does not mutate the reader's selected view.
     let manifest_record = compiled
@@ -264,7 +278,9 @@ pub(crate) fn select<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     id: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(index) = read_index(reader)? {
+    if !reader.has_view()
+        && let Some(index) = read_index(reader)?
+    {
         let _member = select_index(reader, &index, id)?;
     }
     Ok(())
@@ -312,9 +328,16 @@ pub fn menu_thumbnail(
     path: &Path,
     level_id: &str,
 ) -> Result<Option<crate::engine::materials::RawImage>, String> {
-    let mut reader =
-        PackageReader::new(super::archive::open_file(path)?).map_err(|e| e.to_string())?;
-    let Some(index) = read_index(&mut reader)? else {
+    let (mut reader, index) = indexed_reader(super::archive::open_file(path)?)?;
+    read_thumbnail(&mut reader, index.as_ref(), level_id)
+}
+
+pub(in crate::engine) fn read_thumbnail<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    project: Option<&ProjectPackage>,
+    level_id: &str,
+) -> Result<Option<crate::engine::materials::RawImage>, String> {
+    let Some(index) = project else {
         return Ok(None);
     };
     let level = index.project.level(Some(level_id))?;

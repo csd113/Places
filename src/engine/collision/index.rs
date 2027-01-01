@@ -105,6 +105,7 @@ impl CollisionIndex {
     /// Builds the index over `boxes`.
     #[must_use]
     pub fn build(boxes: &[WallAabb]) -> Self {
+        let _work = crate::engine::perf::workload::span("collision_index", boxes.len());
         if boxes.is_empty() {
             return Self::empty();
         }

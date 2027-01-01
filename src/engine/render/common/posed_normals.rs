@@ -69,16 +69,26 @@ impl PosedNormals {
         clippy::arithmetic_side_effects,
         reason = "Finite imported vertices and bounded skin matrices; angle-weighted reference arithmetic uses double precision."
     )]
-    pub fn update(&mut self, model: &PropModel, animator: &CharacterAnimator) {
+    pub fn update(
+        &mut self,
+        model: &PropModel,
+        animator: &CharacterAnimator,
+        shared: Option<&[Vec3]>,
+    ) {
         for (index, (vertex, position)) in
             model.vertices.iter().zip(&mut self.positions).enumerate()
         {
-            let posed = animator.skin_position(
-                model.joints.get(index).copied().unwrap_or([0; 4]),
-                model.weights.get(index).copied().unwrap_or([0.0; 4]),
-                vertex.pos,
-            );
-            *position = Vec3::from_array(posed).as_dvec3();
+            let point = shared
+                .and_then(|points| points.get(index))
+                .copied()
+                .unwrap_or_else(|| {
+                    Vec3::from_array(animator.skin_position(
+                        model.joints.get(index).copied().unwrap_or([0; 4]),
+                        model.weights.get(index).copied().unwrap_or([0.0; 4]),
+                        vertex.pos,
+                    ))
+                });
+            *position = point.as_dvec3();
         }
         self.sums.fill(DVec3::ZERO);
         for face in &self.faces {
@@ -126,6 +136,11 @@ impl PosedNormals {
                     .unwrap_or([0.0, 1.0, 0.0]);
             }
         }
+    }
+
+    #[must_use]
+    pub fn position(&self, index: usize) -> Option<Vec3> {
+        self.positions.get(index).map(|position| position.as_vec3())
     }
 
     #[must_use]

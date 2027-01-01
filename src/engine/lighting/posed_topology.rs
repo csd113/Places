@@ -117,20 +117,6 @@ impl Topology {
     }
 
     pub fn refit(&mut self, points: &[Vec3]) -> Result<(), String> {
-        for (face, target) in self.faces.iter().zip(&mut self.triangles) {
-            let [ia, ib, ic] = face.indices;
-            let a = point(points, ia)?;
-            let b = point(points, ib)?;
-            let c = point(points, ic)?;
-            #[expect(
-                clippy::arithmetic_side_effects,
-                reason = "Finite vertex differences have no integer overflow or panic path"
-            )]
-            let (e0, e1) = (b - a, c - a);
-            target.a_solid = [a.x, a.y, a.z, 1.0];
-            target.edge0[..3].copy_from_slice(&e0.to_array());
-            target.edge1[..3].copy_from_slice(&e1.to_array());
-        }
         for index in (0..self.nodes.len()).rev() {
             let node = *self.nodes.get(index).ok_or("Missing refit node")?;
             let (min, max) = if node.count == 0 {
@@ -153,12 +139,28 @@ impl Topology {
                     .ok_or("Refit leaf overflow")?;
                 let mut min = Vec3::splat(f32::INFINITY);
                 let mut max = Vec3::splat(f32::NEG_INFINITY);
-                for face in self.faces.get(start..end).ok_or("Missing refit leaf")? {
-                    for id in face.indices {
-                        let p = point(points, id)?;
-                        min = min.min(p);
-                        max = max.max(p);
-                    }
+                let faces = self.faces.get(start..end).ok_or("Missing refit leaf")?;
+                let triangles = self
+                    .triangles
+                    .get_mut(start..end)
+                    .ok_or("Missing refit triangles")?;
+                // Visit the same corners, in the same order, once. The fourth
+                // component of each edge retains its painted material.
+                for (face, target) in faces.iter().zip(triangles) {
+                    let [ia, ib, ic] = face.indices;
+                    let a = point(points, ia)?;
+                    let b = point(points, ib)?;
+                    let c = point(points, ic)?;
+                    #[expect(
+                        clippy::arithmetic_side_effects,
+                        reason = "Finite vertex differences have no integer overflow or panic path"
+                    )]
+                    let (e0, e1) = (b - a, c - a);
+                    target.a_solid = [a.x, a.y, a.z, 1.0];
+                    target.edge0[..3].copy_from_slice(&e0.to_array());
+                    target.edge1[..3].copy_from_slice(&e1.to_array());
+                    min = min.min(a).min(b).min(c);
+                    max = max.max(a).max(b).max(c);
                 }
                 (min, max)
             };

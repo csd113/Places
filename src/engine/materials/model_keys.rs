@@ -3,8 +3,20 @@ use super::RawImage;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-#[derive(Clone, Default)]
-pub(super) struct ModelImageKeys(HashMap<usize, (Weak<RawImage>, String)>);
+/// Model families share exact pixels independently of resource path. Semantic,
+/// quality and wrapping remain separate `TextureKey` fields. A content key has
+/// no mutable logical revision prefix to evict a different family's atlas.
+pub fn model_image_key(image: &RawImage) -> String {
+    format!(
+        "model-image-v1:{}:{}:{}",
+        image.width,
+        image.height,
+        crate::engine::package::hash::sha256_hex(&image.rgba)
+    )
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelImageKeys(HashMap<usize, (Weak<RawImage>, String)>);
 impl ModelImageKeys {
     pub fn get(&self, image: &Arc<RawImage>) -> Option<String> {
         self.0
@@ -20,7 +32,7 @@ impl ModelImageKeys {
         if let Some(key) = self.get(image) {
             return key;
         }
-        let key = super::model_image_key(image);
+        let key = model_image_key(image);
         self.remember(Arc::downgrade(image), key.clone());
         key
     }

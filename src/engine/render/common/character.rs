@@ -481,6 +481,8 @@ struct Rig {
     nodes: Vec<PropNode>,
     /// Parents before children, so one forward pass composes every global.
     order: Vec<u16>,
+    /// Each node's contiguous interval in depth-first parent-before-child order.
+    subtrees: Vec<std::ops::Range<usize>>,
     parent: Vec<Option<u16>>,
     /// Node global transform in the rest pose.
     rest_global: Vec<Mat4>,
@@ -1040,7 +1042,7 @@ impl Rig {
             return None;
         }
         let parent: Vec<Option<u16>> = nodes.iter().map(|node| node.parent).collect();
-        let order = topological_order(&parent)?;
+        let (order, subtrees) = subtree_order(&parent)?;
         let mut rest_global: Vec<Mat4> = vec![Mat4::IDENTITY; node_count];
         for node in &order {
             let index = usize::from(*node);
@@ -1120,6 +1122,7 @@ impl Rig {
         Some(Self {
             nodes,
             order,
+            subtrees,
             parent,
             rest_global,
             joint_rest_inverse,
@@ -1141,39 +1144,34 @@ fn rest_rotation(global: Mat4) -> Quat {
     }
 }
 
-/// Parents-before-children order for the retained hierarchy.
-fn topological_order(parent: &[Option<u16>]) -> Option<Vec<u16>> {
-    let mut order: Vec<u16> = Vec::with_capacity(parent.len());
-    let mut emitted = vec![false; parent.len()];
-    // A node is ready when it has no parent or its parent is emitted.
-    loop {
-        let mut progressed = false;
-        for (index, parent_index) in parent.iter().enumerate() {
-            if emitted.get(index).copied().unwrap_or(true) {
-                continue;
-            }
-            let ready = parent_index.as_ref().is_none_or(|parent_node| {
-                emitted
-                    .get(usize::from(*parent_node))
-                    .copied()
-                    .unwrap_or(false)
-            });
-            if ready {
-                order.push(u16::try_from(index).ok()?);
-                if let Some(slot) = emitted.get_mut(index) {
-                    *slot = true;
-                }
-                progressed = true;
-            }
-        }
-        if order.len() == parent.len() {
-            return Some(order);
-        }
-        if !progressed {
-            // A cycle: the parser rejects these, so this is defensive.
-            return None;
+/// Traverse the parent relation used for composition. An invalid parent or
+/// unreachable cycle fails construction. Use an explicit stack for deep rigs.
+fn subtree_order(parent: &[Option<u16>]) -> Option<(Vec<u16>, Vec<std::ops::Range<usize>>)> {
+    let mut children = vec![Vec::new(); parent.len()];
+    let mut stack = Vec::new();
+    for (index, parent_node) in parent.iter().enumerate().rev() {
+        let node = u16::try_from(index).ok()?;
+        if let Some(owner) = parent_node {
+            children.get_mut(usize::from(*owner))?.push(node);
+        } else {
+            stack.push((node, false));
         }
     }
+    let mut order = Vec::with_capacity(parent.len());
+    let mut subtrees = vec![0..0; parent.len()];
+    while let Some((node, exiting)) = stack.pop() {
+        let index = usize::from(node);
+        let span = subtrees.get_mut(index)?;
+        if exiting {
+            span.end = order.len();
+        } else {
+            span.start = order.len();
+            order.push(node);
+            stack.push((node, true));
+            stack.extend(children.get(index)?.iter().map(|&child| (child, false)));
+        }
+    }
+    (order.len() == parent.len()).then_some((order, subtrees))
 }
 
 /// Classifies a joint by its name, case-insensitively.
@@ -4305,14 +4303,27 @@ impl CharacterAnimator {
     /// Changes one model-space joint transform, preserving parent ownership.
     /// Invalid or singular transforms leave the current pose intact.
     pub fn set_node_global(&mut self, name: &str, global: Mat4) -> bool {
-        if !self.replace_node_global(name, global) {
-            return false;
-        }
-        self.cue = None;
-        true
+        self.set_node_globals([(name, global)])
     }
 
-    fn replace_node_global(&mut self, name: &str, global: Mat4) -> bool {
+    /// Apply a solver chain in order. Children see the updated parent after
+    /// each edit. Only this method can observe the intermediate skin palette.
+    pub(crate) fn set_node_globals<'a>(
+        &mut self,
+        edits: impl IntoIterator<Item = (&'a str, Mat4)>,
+    ) -> bool {
+        let mut changed = false;
+        for (name, global) in edits {
+            changed |= self.edit_node_global(name, global);
+        }
+        if changed {
+            self.compute_deltas();
+            self.cue = None;
+        }
+        changed
+    }
+
+    fn edit_node_global(&mut self, name: &str, global: Mat4) -> bool {
         let Some(index) = self.rig.nodes.iter().position(|node| node.name == name) else {
             return false;
         };
@@ -4338,15 +4349,24 @@ impl CharacterAnimator {
         if !value.is_valid() {
             return false;
         }
-        if let Some(pose) = self.pose.get_mut(index) {
-            *pose = LocalTrs {
-                translation,
-                rotation,
-                scale,
-            };
-        }
-        self.compose_globals();
-        self.compute_deltas();
+        let Some(nodes) = self
+            .rig
+            .subtrees
+            .get(index)
+            .and_then(|span| self.rig.order.get(span.clone()))
+        else {
+            return false;
+        };
+        let Some(pose) = self.pose.get_mut(index) else {
+            return false;
+        };
+        *pose = LocalTrs {
+            translation,
+            rotation,
+            scale,
+        };
+        let _work = crate::engine::perf::workload::span("subtree", nodes.len());
+        Self::compose_nodes(&self.rig, &self.pose, &mut self.node_globals, nodes);
         self.revision = self.revision.wrapping_add(1);
         true
     }
@@ -4395,14 +4415,16 @@ impl CharacterAnimator {
                 scale: Vec3::ONE,
             },
         ); 6];
-        for (slot, (node, pose)) in base.iter_mut().zip(right_plan.into_iter().chain(left_plan)) {
+        let mut plan = right_plan.into_iter().chain(left_plan);
+        for (slot, (node, _)) in base.iter_mut().zip(plan.clone()) {
             let index = self.rig.nodes.iter().position(|joint| joint.name == node)?;
             *slot = (index, *self.pose.get(index)?);
-            if !self.replace_node_global(node, pose) {
-                return None;
-            }
         }
-        Some((base, right_error.max(left_error)))
+        // This visual overlay preserves the active clip. Even a rejected
+        // edit must leave earlier successful edits with a coherent palette.
+        let complete = plan.all(|(node, pose)| self.edit_node_global(node, pose));
+        self.compute_deltas();
+        complete.then_some((base, right_error.max(left_error)))
     }
 
     #[expect(
@@ -5224,14 +5246,16 @@ impl CharacterAnimator {
     /// Composes every node's local pose into a global transform, parents
     /// first.
     fn compose_globals(&mut self) {
+        let _work = crate::engine::perf::workload::span("globals", self.rig.order.len());
         Self::compose_pose(&self.rig, &self.pose, &mut self.node_globals);
     }
 
     fn compose_pose(rig: &Rig, pose: &[LocalTrs], node_globals: &mut [Mat4]) {
-        // `glam` matrix multiplication is per-element f32 arithmetic with no
-        // overflow or panic path; clippy cannot see that through the operator.
+        Self::compose_nodes(rig, pose, node_globals, &rig.order);
+    }
 
-        for node in &rig.order {
+    fn compose_nodes(rig: &Rig, pose: &[LocalTrs], node_globals: &mut [Mat4], nodes: &[u16]) {
+        for node in nodes {
             let index = usize::from(*node);
             let local = pose
                 .get(index)
@@ -5257,6 +5281,7 @@ impl CharacterAnimator {
 
     /// Computes each joint slot's model-space delta from the composed pose.
     fn compute_deltas(&mut self) {
+        let _work = crate::engine::perf::workload::span("deltas", self.rig.joint_nodes.len());
         Self::compute_skin_deltas(
             &self.rig,
             &self.node_globals,
@@ -5448,3 +5473,7 @@ fn swim_angles(pose: &NodePose, phase: f32, scale: f32) -> (f32, f32) {
 pub const fn character_vertex(albedo: [f32; 4], uv: [f32; 2], position: [f32; 3]) -> Vertex {
     Vertex::new(position, albedo, uv)
 }
+
+#[cfg(test)]
+#[path = "../../tests/pose_chain.rs"]
+mod pose_chain;

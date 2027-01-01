@@ -342,6 +342,41 @@ pub struct PreparedAudio {
     native: Option<native::PreparedLibrary>,
 }
 
+/// A single visit's selected recordings. This moves to the loader and back,
+/// never carrying a mixer, callback, playback cursor or SDL handle.
+pub(crate) struct RecordingPlan {
+    selection: Option<LevelAudio>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native: Option<native::Recordings>,
+}
+
+impl RecordingPlan {
+    pub(crate) fn matches(&self, scene: &acoustics::AcousticScene) -> bool {
+        self.selection == Some(scene.audio)
+    }
+
+    pub(in crate::engine) fn prepare(
+        &mut self,
+        selection: LevelAudio,
+        root: &Path,
+        verified: &crate::engine::package::dependencies::VerifiedInputs,
+    ) -> Result<(), String> {
+        if self.selection.is_some() {
+            return Err("Duplicate level audio preparation".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(clips) = self.native.as_mut() {
+            clips.read(selection, Some(verified))?;
+            self.selection = Some(selection);
+            return Ok(());
+        }
+        // A silent output still requires full provenance and sample checks.
+        selection.read(root, Some(verified), |_, _, _| Ok(()))?;
+        self.selection = Some(selection);
+        Ok(())
+    }
+}
+
 /// Reusable audio owner. Dropping it closes the stream before decoded data.
 pub struct AudioSystem {
     #[cfg(not(target_arch = "wasm32"))]
@@ -472,6 +507,30 @@ impl AudioSystem {
         #[cfg(target_arch = "wasm32")]
         let _ = &mut consume;
     }
+    pub(crate) fn recording_plan(&self) -> RecordingPlan {
+        RecordingPlan {
+            selection: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            native: self.native.as_ref().map(|audio| audio.recordings()),
+        }
+    }
+
+    pub(crate) fn install_prepared(
+        &mut self,
+        scene: acoustics::AcousticScene,
+        recordings: RecordingPlan,
+    ) -> Result<(), String> {
+        if !recordings.matches(&scene) {
+            return Err("Prepared recordings do not match the installed world".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(audio) = &mut self.native {
+            let clips = recordings.native.ok_or("Missing prepared audio")?;
+            return audio.install_prepared(scene, clips);
+        }
+        Ok(())
+    }
+
     /// Install scene geometry and only its selected recordings on the game thread.
     ///
     /// # Errors
@@ -604,11 +663,18 @@ impl AudioSystem {
     }
 
     /// Clears prior-run voices and queued starts while retaining map acoustics.
-    pub(crate) fn restart_world_playback(&mut self) {
+    pub(crate) fn restart_world_playback(
+        &mut self,
+        doors: &crate::engine::door::Doors,
+        elevators: &[crate::engine::elevator::Elevator],
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(audio) = &mut self.native {
             audio.restart_world_playback();
+            audio.reset_dynamic(doors, elevators);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (doors, elevators);
     }
 
     /// Closes playback and releases the decoded library. Safe to call repeatedly.

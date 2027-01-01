@@ -174,8 +174,12 @@ impl App {
         }
     }
     fn load(&mut self, path: &Path) -> Result<(), String> {
+        self.load_member(path, None)
+    }
+
+    fn load_member(&mut self, path: &Path, id: Option<&str>) -> Result<(), String> {
         let _selected = self.outside_package_work(path)?;
-        let document = Document::open_with_recovery(path)?;
+        let document = Document::open_with_recovery(path, id)?;
         self.install_document(document);
         Ok(())
     }
@@ -398,14 +402,13 @@ impl App {
         if let Some(path) = project {
             if new {
                 self.create_project(&path)?;
-            } else {
-                self.load(&path)?;
-            }
-            if let Some(selected_level) = level {
-                if let Some(document) = &mut self.document {
+                if let (Some(selected_level), Some(document)) = (level, &mut self.document) {
+                    // A new project has exactly one member, already queued.
                     document.select_level(&selected_level)?;
                 }
-                self.changed();
+            } else {
+                // Open only the requested source before installing the first preview.
+                self.load_member(&path, level.as_deref())?;
             }
         }
 

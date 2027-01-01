@@ -807,7 +807,7 @@ pub fn reconstruct_props(recipe: &PropsRecipe, segments: &[&[u8]]) -> Result<Vec
     }
     for (bytes, descriptor) in segments.iter().zip(&recipe.segments) {
         if u64_from_usize(bytes.len())? != descriptor.bytes
-            || hash::sha256_hex(bytes) != descriptor.sha256
+            || hash::sha256_checked(bytes)? != descriptor.sha256
         {
             return Err("shared prop segment length or SHA-256 mismatch".to_string());
         }
@@ -818,6 +818,7 @@ pub fn reconstruct_props(recipe: &PropsRecipe, segments: &[&[u8]]) -> Result<Vec
         .try_reserve_exact(length)
         .map_err(|error| format!("could not allocate bounded shared prop record: {error}"))?;
     for part in &recipe.parts {
+        crate::engine::progress::check_cancelled()?;
         match part {
             Part::Raw { bytes, chunks } => {
                 ChunkCursor::new(recipe, segments, chunks).append(&mut output, *bytes)?;
@@ -841,7 +842,10 @@ pub fn reconstruct_props(recipe: &PropsRecipe, segments: &[&[u8]]) -> Result<Vec
                         SHUFFLE_VERTICES,
                     )?;
                 } else {
-                    for _ in 0..*count {
+                    for index in 0..*count {
+                        if index.is_multiple_of(4096) {
+                            crate::engine::progress::check_cancelled()?;
+                        }
                         for (cursor, width) in cursors.iter_mut().zip(planes.widths) {
                             cursor.append(&mut output, width)?;
                         }
@@ -850,7 +854,7 @@ pub fn reconstruct_props(recipe: &PropsRecipe, segments: &[&[u8]]) -> Result<Vec
             }
         }
     }
-    if output.len() != length || hash::sha256_hex(&output) != recipe.sha256 {
+    if output.len() != length || hash::sha256_checked(&output)? != recipe.sha256 {
         return Err("shared props expanded record length or SHA-256 mismatch".to_string());
     }
     Ok(output)
@@ -867,6 +871,7 @@ fn restore_shuffled(
     let mut plane = Vec::new();
     let mut remaining = vertex_count;
     while remaining > 0 {
+        crate::engine::progress::check_cancelled()?;
         let count = remaining.min(tile_vertices);
         let start = output.len();
         let end = start

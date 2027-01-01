@@ -183,7 +183,14 @@ fn refuse_unsupported_occupants(items: &Items, frame: &CabinFrame) -> Result<(),
 }
 
 impl Ledger {
+    pub(super) const fn has_travellers(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     fn remove_travellers_from_source(&self, level: &mut LevelDef) {
+        if !self.has_travellers() {
+            return;
+        }
         let ids = level.prop_instance_ids();
         let has_departed_props = self
             .entries

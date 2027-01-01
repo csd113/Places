@@ -1,11 +1,12 @@
 //! One opt-in gameplay checkpoint per stable installed project/level/content.
 use super::Game;
 use super::campaign::{Installation, LockedReceipt};
+use super::save::{self, WriteOutcome};
 use crate::engine::loader::{LevelEntry, LoadedLevel};
 use crate::engine::package::hash::sha256_hex;
-use crate::engine::package::world::{OpenedPackage, PackageRevision};
+use crate::engine::package::world::PackageRevision;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 1;
@@ -70,13 +71,6 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub fn for_entry(entry: &LevelEntry) -> Result<Option<Self>, String> {
-        let canonical =
-            std::fs::canonicalize(&entry.path).map_err(|problem| problem.to_string())?;
-        let (target, opened) = Self::open(entry, canonical)?;
-        Ok(opened.level.saving.then_some(target))
-    }
-
     pub fn for_level(
         loaded: &LoadedLevel,
         installation: &Installation,
@@ -98,15 +92,7 @@ impl Target {
         Ok(target)
     }
 
-    fn open(entry: &LevelEntry, canonical: PathBuf) -> Result<(Self, OpenedPackage), String> {
-        let (revision, _) = PackageRevision::inspect_entry(entry)?;
-        let opened = revision.open_level(&canonical, &entry.id)?;
-        let target = Self::from_package(entry, canonical, opened.project_id.as_deref(), revision);
-        target.verify_current()?;
-        Ok((target, opened))
-    }
-
-    fn from_package(
+    pub(super) fn from_package(
         entry: &LevelEntry,
         canonical: PathBuf,
         project: Option<&str>,
@@ -351,47 +337,6 @@ pub fn read(identity: &Identity) -> Result<Option<Saved>, String> {
     read_at(&identity.path()?, identity)
 }
 
-fn atomic(
-    path: &Path,
-    bytes: &[u8],
-    check: &impl Fn() -> Result<(), String>,
-) -> Result<(), String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let parent = path.parent().ok_or("Checkpoint path has no parent")?;
-    std::fs::create_dir_all(parent).map_err(|problem| problem.to_string())?;
-    let temporary = parent.join(format!(
-        ".checkpoint-{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|problem| problem.to_string())?;
-    let result = (|| {
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|problem| problem.to_string())?;
-        drop(file);
-        check()?;
-        std::fs::rename(&temporary, path).map_err(|problem| problem.to_string())
-    })();
-    if result.is_err()
-        && let Err(problem) = std::fs::remove_file(&temporary)
-        && problem.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::engine::logging::warn(format!("Checkpoint temporary cleanup: {problem}"));
-    }
-    result
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum WriteOutcome {
-    Written,
-    WrittenUnconfirmed(String),
-}
-
 fn write_checked(
     path: &Path,
     identity: &Identity,
@@ -399,10 +344,11 @@ fn write_checked(
     snapshot: &Snapshot,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<WriteOutcome, String> {
+    let _work = crate::engine::perf::workload::span("checkpoint", 1);
     let parent = path.parent().ok_or("Checkpoint path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|problem| problem.to_string())?;
-    let directory = open_checkpoint_directory(parent)?;
-    let sync = || sync_checkpoint_directory(&directory);
+    let directory = save::open_directory(parent)?;
+    let sync = || save::sync_directory(&directory);
     if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
         return Err("Invalid checkpoint name".into());
     }
@@ -426,38 +372,18 @@ fn write_checked(
     if let Ok(previous) = bounded_read(path)
         && decode(&previous, identity).is_ok()
     {
-        atomic(&path.with_extension("previous"), &previous, &check)?;
+        save::atomic(
+            "checkpoint",
+            &path.with_extension("previous"),
+            &previous,
+            &check,
+        )?;
     }
-    atomic(path, &bytes, &check)?;
+    save::atomic("checkpoint", path, &bytes, &check)?;
     Ok(sync().map_or_else(WriteOutcome::WrittenUnconfirmed, |()| WriteOutcome::Written))
 }
 
-fn open_checkpoint_directory(parent: &Path) -> Result<std::fs::File, String> {
-    let mut options = std::fs::OpenOptions::new();
-    let _access = options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        // FlushFileBuffers requires write access; BACKUP_SEMANTICS permits
-        // opening a directory handle. A refusal is a checkpoint error.
-        let _directory_access = options.write(true).custom_flags(0x0200_0000);
-    }
-    options.open(parent).map_err(|problem| {
-        format!("Cannot open the checkpoint directory for synchronization: {problem}")
-    })
-}
-
-fn sync_checkpoint_directory(directory: &std::fs::File) -> Result<(), String> {
-    // macOS File::sync_all uses F_FULLFSYNC on ordinary files; fsync is the
-    // directory operation. Windows reports whether FlushFileBuffers succeeded.
-    #[cfg(unix)]
-    let result = rustix::fs::fsync(directory);
-    #[cfg(windows)]
-    let result = directory.sync_all();
-    result.map_err(|problem| format!("Cannot synchronize the checkpoint directory: {problem}"))
-}
-
-pub fn write(
+fn write(
     receipt: &LockedReceipt,
     identity: &Identity,
     name: &str,
@@ -471,4 +397,32 @@ pub fn write(
         snapshot,
         check,
     )
+}
+
+/// Immutable at the stable simulation boundary. Only the worker reconstructs
+/// the witness and pins the exact package while publishing this snapshot.
+pub(super) struct Captured {
+    pub target: Target,
+    pub loaded: std::sync::Arc<LoadedLevel>,
+    pub snapshot: Snapshot,
+}
+
+impl Captured {
+    pub fn publish(&self, name: &str, receipt: &LockedReceipt) -> Result<WriteOutcome, String> {
+        if !self.target.installation.same_owner(receipt.installation()) {
+            return Err("Checkpoint installation changed before publication".into());
+        }
+        let pin = crate::engine::perf::workload::span("checkpoint_pin", 1);
+        let _package = self.target.hold_package()?;
+        drop(pin);
+        let validate = crate::engine::perf::workload::span("checkpoint_restore", 1);
+        let mut witness = crate::engine::entities::EntityWorld::from_level(&self.loaded.level);
+        witness.restore_checkpoint(&self.snapshot.world)?;
+        drop(witness);
+        drop(validate);
+        self.target.verify_current()?;
+        write(receipt, &self.target.identity, name, &self.snapshot, || {
+            self.target.verify_current()
+        })
+    }
 }

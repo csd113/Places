@@ -186,6 +186,7 @@ pub struct PropUpload {
     props: WgpuProps,
     identities: Vec<PropMaterialIdentity>,
     skip_models: Vec<String>,
+    staged_sheets: std::collections::HashSet<super::texture::TextureKey>,
     image_keys: std::collections::HashMap<(String, usize), ImageIdentity>,
     level: TextureQuality,
     shared_plans: std::collections::HashMap<
@@ -264,6 +265,7 @@ impl PropUpload {
             },
             identities: Vec::new(),
             skip_models: skip_models.to_vec(),
+            staged_sheets: std::collections::HashSet::new(),
             image_keys: std::collections::HashMap::new(),
             level,
             shared_plans,

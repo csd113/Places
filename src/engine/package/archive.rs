@@ -110,6 +110,7 @@ impl<R: Read + Seek> PackageReader<R> {
         input: R,
         retain_index: bool,
     ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
+        let _work = crate::engine::perf::workload::span("archive", 1);
         let read_trace = std::env::var_os("PLACES_LOAD_TRACE")
             .map(|_| std::sync::Arc::new(read_trace::Counters::default()));
         let mut reader = read_trace::Reader::new(input, read_trace.clone());
@@ -245,6 +246,17 @@ impl<R: Read + Seek> PackageReader<R> {
     /// # Errors
     /// Returns an error when the input is malformed, out of bounds or unsupported.
     pub fn read_entry(&mut self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+        self.read_verified(name, limit, None)
+    }
+
+    /// Compare a single digest against both the physical project address
+    /// and the logical blob or manifest identity, whenever present.
+    pub(super) fn read_verified(
+        &mut self,
+        name: &str,
+        limit: u64,
+        expected: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         let timing = self.read_trace.as_ref().map(read_trace::Counters::start);
         let actual = self
             .view
@@ -303,10 +315,19 @@ impl<R: Read + Seek> PackageReader<R> {
                 "package entry '{name}' declares {declared} bytes but decompressed {read}"
             ));
         }
-        if actual != name
-            && hash::sha256_from_blob_name(actual) != Some(hash::sha256_checked(&bytes)?)
-        {
-            return Err(format!("project record hash mismatch: {actual}"));
+        if actual != name || expected.is_some() {
+            let _hash = crate::engine::perf::workload::span("payload_hash", read);
+            let digest = hash::sha256_checked(&bytes)?;
+            if actual != name && hash::sha256_from_blob_name(actual).as_deref() != Some(&digest) {
+                return Err(format!("project record hash mismatch: {actual}"));
+            }
+            if let Some(wanted) = expected
+                && digest != wanted
+            {
+                return Err(format!(
+                    "package entry '{name}' has hash {digest}, expected {wanted}"
+                ));
+            }
         }
         if let Some(observation) = timing {
             observation.report(name, bytes.len());
@@ -354,14 +375,7 @@ impl<R: Read + Seek> PackageReader<R> {
     pub fn read_blob(&mut self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
         let expected = hash::sha256_from_blob_name(name)
             .ok_or_else(|| format!("package blob '{name}' has no content hash in its name"))?;
-        let bytes = self.read_entry(name, limit)?;
-        let actual = hash::sha256_checked(&bytes)?;
-        if actual != expected {
-            return Err(format!(
-                "package blob '{name}' has hash {actual}, expected {expected}"
-            ));
-        }
-        Ok(bytes)
+        self.read_verified(name, limit, Some(&expected))
     }
 }
 

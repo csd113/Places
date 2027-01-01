@@ -716,6 +716,7 @@ impl Worker {
             started.elapsed().as_millis(),
             offer.bytes
         ));
+        crate::engine::perf::workload::report("join", 0);
         self.emit(SessionEvent::Package(Box::new(package)))?;
         match self.wait_command(&mut connection, PREPARE_TIMEOUT)? {
             Some(Command::Ready) => {}
@@ -731,11 +732,13 @@ impl Worker {
             preparing.elapsed().as_millis()
         ));
         connection.set_phase("handshake");
+        let mut timing = crate::engine::perf::loading::StageTimer::new("shared-join");
         self.emit(SessionEvent::Connected(read_host_profile(
             &mut connection,
             &map,
         )?))?;
         connection.set_phase("gameplay");
+        timing.step("host-response");
         self.active(&mut connection, Role::Guest, &map, invitation)
     }
 
@@ -745,7 +748,9 @@ impl Worker {
         offer: &PackageOffer,
         levels: &InstallRoot,
     ) -> Result<Option<ReadyPackage>, String> {
+        let mut timing = crate::engine::perf::loading::StageTimer::new("shared-join");
         let local = package::find_local(offer, levels)?;
+        timing.step("local-lookup");
         if let Some(package) = local.ready {
             crate::engine::logging::info(format!(
                 "[multiplayer] role=Guest phase=lookup reused={} sha256={}",
@@ -761,6 +766,7 @@ impl Worker {
             None => return Ok(None),
             Some(_) => return Err("The multiplayer download was not confirmed".into()),
         };
+        timing.step("consent");
         if retention == DownloadRetention::Keep
             && let Some(error) = local.retained_error
         {
@@ -793,14 +799,27 @@ impl Worker {
             if Instant::now() >= deadline {
                 return Err("The local multiplayer join timed out".into());
             }
-            if let Ok(action) = self.requests.try_recv() {
-                return Ok(Some(action));
-            }
             self.flush_events()?;
-            if connection.poll_control_until(deadline)?.is_some() {
-                return Err(
-                    "The other player changed or closed the join before it was ready".into(),
-                );
+            connection.check_waiting_peer()?;
+            // Consent and Ready are local commands. Wake on those commands
+            // while bounding the delay to observe peer closure or Leave.
+            match self
+                .requests
+                .recv_timeout(connection.command_wait(deadline))
+            {
+                Ok(action) => {
+                    connection.check_waiting_peer()?;
+                    if self.leave_requested.load(Ordering::Acquire) {
+                        connection.send(&Control::Leave)?;
+                        return Ok(None);
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("The local multiplayer join timed out".into());
+                    }
+                    return Ok(Some(action));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
             }
         }
     }

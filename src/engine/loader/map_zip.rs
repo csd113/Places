@@ -65,6 +65,13 @@ pub fn is_zip(path: &Path) -> bool {
 
 impl LevelManager {
     pub(crate) fn import_zip(&mut self, source: &Path) -> Result<ArchiveImport, String> {
+        let result = self.import_members(source);
+        // Earlier members may already be installed when a later read fails.
+        self.refresh();
+        result
+    }
+
+    fn import_members(&self, source: &Path) -> Result<ArchiveImport, String> {
         let file =
             archive::open_file(source).map_err(|error| format!("Cannot open ZIP: {error}"))?;
         let mut zip = archive::open_map_zip(file, MAX_MEMBERS)
@@ -108,7 +115,7 @@ impl LevelManager {
     }
 
     fn import_member(
-        &mut self,
+        &self,
         zip: &mut zip::ZipArchive<std::fs::File>,
         index: usize,
         name: &str,

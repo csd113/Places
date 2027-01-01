@@ -1,5 +1,6 @@
 //! Explicit room and water selections in the installed audio catalog. An
 //! author can choose a role, never a filename, a decoder or an arbitrary bus.
+use crate::engine::package::dependencies::VerifiedInputs;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -87,19 +88,35 @@ impl LevelAudio {
     /// # Errors
     /// Also rejects invalid identities, bad PCM, silent/clipped takes and bad seams.
     pub fn validate(&self, asset_root: &Path) -> Result<(), String> {
-        self.read(asset_root, |_, _, _| Ok(()))
+        self.read(asset_root, None, |_, _, _| Ok(()))
     }
 
     pub(super) fn read(
         self,
         asset_root: &Path,
-        mut consume: impl FnMut(&Cue, Vec<u8>, WavInfo) -> Result<(), String>,
+        verified: Option<&VerifiedInputs>,
+        mut consume: impl FnMut(&Cue, &[u8], WavInfo) -> Result<(), String>,
     ) -> Result<(), String> {
+        let _work = crate::engine::perf::workload::span("audio_read", 1);
         self.inspect(asset_root, |root, cue, record| {
             let limit = usize::try_from(MAX_AUDIO_FILE_BYTES).unwrap_or(usize::MAX);
-            let bytes = catalog::read(root, &record.file, limit)?;
+            crate::engine::resources::checkpoint()?;
+            let path = catalog::confined(root, &record.file)?;
+            let fetched;
+            let (bytes, digest) =
+                if let Some((data, hash)) = verified.and_then(|inputs| inputs.recording(&path)) {
+                    if data.len() > limit {
+                        return Err(format!("{}: recording too large", record.file));
+                    }
+                    let _reuse = crate::engine::perf::workload::span("audio_verified", data.len());
+                    (data, Some(hash))
+                } else {
+                    fetched = crate::engine::assets::read_live_asset_bytes(&path, limit)
+                        .map_err(|error| format!("{}: {error}", record.file))?;
+                    (fetched.as_slice(), None)
+                };
             let (info, rms) = record
-                .check(&bytes, cue)
+                .check(bytes, cue, digest)
                 .map_err(|e| format!("{}: {e}", record.file))?;
             consume(cue, bytes, info)?;
             Ok(Some(rms))
@@ -293,8 +310,17 @@ impl Record {
         Ok(())
     }
 
-    fn check(&self, bytes: &[u8], cue: &Cue) -> Result<(WavInfo, f64), String> {
-        if crate::engine::package::hash::sha256_hex(bytes) != self.sha256 {
+    fn check(
+        &self,
+        bytes: &[u8],
+        cue: &Cue,
+        digest: Option<&str>,
+    ) -> Result<(WavInfo, f64), String> {
+        let _work = crate::engine::perf::workload::span("audio_samples", bytes.len());
+        if digest.map_or_else(
+            || crate::engine::package::hash::sha256_hex(bytes) != self.sha256,
+            |hash| hash != self.sha256,
+        ) {
             return Err("installed recording SHA-256 mismatch".into());
         }
         let info = wav_info(bytes, cue.spatial)?;
@@ -326,7 +352,10 @@ impl Record {
             let mut peak = first.unsigned_abs();
             let mut steps = 0.0_f64;
             total = f64::from(first).mul_add(f64::from(first), total);
-            for value in values {
+            for (index, value) in values.enumerate() {
+                if index.is_multiple_of(65_536) {
+                    crate::engine::resources::checkpoint()?;
+                }
                 peak = peak.max(value.unsigned_abs());
                 let delta = f64::from(value) - f64::from(previous);
                 steps = delta.mul_add(delta, steps);

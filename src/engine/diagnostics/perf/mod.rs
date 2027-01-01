@@ -1,5 +1,6 @@
 pub(crate) mod loading;
 mod platform;
+pub(crate) mod workload;
 
 use std::fs;
 use std::path::Path;

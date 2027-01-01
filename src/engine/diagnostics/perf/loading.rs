@@ -2,9 +2,10 @@
 use std::io::{BufWriter, Write};
 use std::time::Instant;
 
+#[derive(Clone)]
 pub struct LoadTrace {
     started: Instant,
-    output: Option<BufWriter<std::fs::File>>,
+    output: Option<std::sync::Arc<std::sync::Mutex<BufWriter<std::fs::File>>>>,
 }
 
 impl LoadTrace {
@@ -26,7 +27,7 @@ impl LoadTrace {
         });
         Self {
             started: Instant::now(),
-            output,
+            output: output.map(|writer| std::sync::Arc::new(std::sync::Mutex::new(writer))),
         }
     }
 
@@ -66,22 +67,37 @@ impl LoadTrace {
         if Self::journaled(event) {
             super::super::journal::record(event, format_args!("request={request} {detail}"));
         }
-        let Some(output) = &mut self.output else {
-            return;
+        if self.output.is_some() && self.write(event, request, detail).is_err() {
+            self.output = None;
+            crate::engine::logging::warn("loading trace write failed; tracing disabled");
+        }
+    }
+
+    /// Workers borrow the native trace clock. The journal is frame-owned.
+    pub(crate) fn mark(&self, event: &str, request: u64) {
+        let _written = self.write(event, request, "");
+    }
+
+    fn write(&self, event: &str, request: u64, detail: &str) -> std::io::Result<()> {
+        let Some(sink) = &self.output else {
+            return Ok(());
         };
+        let mut output = sink
+            .lock()
+            .map_err(|poison| std::io::Error::other(poison.to_string()))?;
         let value = serde_json::json!({
             "event": event, "request": request, "detail": detail,
             "elapsed_ms": self.started.elapsed().as_secs_f64() * 1_000.0_f64,
         });
-        let failed = writeln!(output, "{value}").is_err()
-            || (!matches!(
-                event,
-                "event_pump" | "present" | "upload_step_begin" | "upload_step_end"
-            ) && output.flush().is_err());
-        if failed {
-            self.output = None;
-            crate::engine::logging::warn("loading trace write failed; tracing disabled");
+        writeln!(output, "{value}")?;
+        if !matches!(
+            event,
+            "event_pump" | "present" | "upload_step_begin" | "upload_step_end"
+        ) {
+            output.flush()?;
         }
+        drop(output);
+        Ok(())
     }
 }
 

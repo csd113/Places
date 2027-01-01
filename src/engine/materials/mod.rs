@@ -53,7 +53,10 @@ pub(crate) mod fixture_sheets;
 mod fluorescence;
 mod ground;
 mod image;
-pub(crate) use image::{DecodedBatch, MAX_ENCODED_IMAGE_BYTES, decode_batch, level_decode_workers};
+pub(crate) mod model_keys;
+pub(crate) use image::{
+    DecodedBatch, MAX_ENCODED_IMAGE_BYTES, decode_batch, decode_queue_size, level_decode_workers,
+};
 mod pack;
 mod reflection;
 mod resolve;

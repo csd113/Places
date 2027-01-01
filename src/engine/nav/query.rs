@@ -222,14 +222,20 @@ impl NavMesh {
     ///
     /// Returns the record validation error when the grid is malformed.
     pub fn from_record(grid: NavGrid) -> Result<Self, String> {
-        crate::engine::package::navigation::validate_navigation(&grid)?;
+        crate::engine::package::navigation::ValidatedGrid::new(grid).map(Self::from_validated)
+    }
+
+    pub(crate) fn from_validated(
+        checked: crate::engine::package::navigation::ValidatedGrid,
+    ) -> Self {
+        let grid = checked.into_grid();
         let regions = (0..grid.classes.len())
             .map(|class| region_stats(&grid, class))
             .collect();
-        Ok(Self {
+        Self {
             grid: std::sync::Arc::new(grid),
             regions: std::sync::Arc::new(regions),
-        })
+        }
     }
 
     /// Unique immutable navigation storage, charged once by its prepared owner.

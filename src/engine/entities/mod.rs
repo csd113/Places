@@ -690,6 +690,40 @@ fn ai_player_target(ctx: &WorldContext<'_>) -> AiTarget {
     }
 }
 
+/// Visit-specific live actors. Rig and motion inputs come from the same
+/// dependency-synchronized cache as the renderer. Never retain poses or
+/// audio epochs across installations.
+#[derive(Default)]
+pub(crate) struct PosedActors {
+    doors: Vec<crate::engine::animated_door::AnimatedDoor>,
+    guests: Vec<crate::engine::tall_guest::Guest>,
+    feltlings: Vec<crate::engine::feltling::Feltling>,
+}
+
+impl PosedActors {
+    pub(crate) fn prepare(
+        level: &LevelDef,
+        catalog: &crate::engine::loader::PropCatalog,
+        assets: &mut crate::engine::props::PropAssets,
+    ) -> Result<Self, String> {
+        if !level.props.iter().any(|prop| {
+            prop.animated_door.is_some() || prop.tall_guest.is_some() || prop.feltling.is_some()
+        }) {
+            return Ok(Self::default());
+        }
+        let surfaces = crate::engine::level::LevelSurfaces::new(level);
+        Ok(Self {
+            doors: crate::engine::animated_door::load_with_assets(
+                level, catalog, assets, &surfaces,
+            )?,
+            guests: crate::engine::tall_guest::load_with_assets(level, catalog, assets, &surfaces)?,
+            feltlings: crate::engine::feltling::load_with_assets(
+                level, catalog, assets, &surfaces,
+            )?,
+        })
+    }
+}
+
 impl EntityWorld {
     /// An empty world: nothing exists until a level is resolved into it.
     #[must_use]
@@ -814,7 +848,7 @@ impl EntityWorld {
         world
     }
 
-    fn resolve_posed_actors(&mut self, level: &LevelDef) {
+    fn resolve_posed_actors(&mut self, level: &LevelDef, prepared: Option<PosedActors>) {
         self.fixed_mechanisms.electrical_panels =
             crate::engine::electrical_panel::Panel::resolve(level);
         self.fixed_mechanisms.escalators = crate::engine::escalator::Escalator::resolve(
@@ -828,22 +862,29 @@ impl EntityWorld {
             .enumerate()
             .map(|(slot, escalator)| (escalator.id.clone(), slot))
             .collect();
-        self.fixed_mechanisms.animated_doors = crate::engine::animated_door::load(level)
-            .unwrap_or_else(|error| {
-                warn_once("animated-door-load", error);
+        if let Some(actors) = prepared {
+            self.fixed_mechanisms.animated_doors = actors.doors;
+            self.guests = actors.guests;
+            self.feltlings = actors.feltlings;
+            self.guest_error = None;
+        } else {
+            self.fixed_mechanisms.animated_doors = crate::engine::animated_door::load(level)
+                .unwrap_or_else(|error| {
+                    warn_once("animated-door-load", error);
+                    Vec::new()
+                });
+            self.guest_error = None;
+            self.guests = crate::engine::tall_guest::load(level).unwrap_or_else(|error| {
+                warn_once("tall-guest-load", error.clone());
+                self.guest_error = Some(error);
                 Vec::new()
             });
-        self.guest_error = None;
-        self.guests = crate::engine::tall_guest::load(level).unwrap_or_else(|error| {
-            warn_once("tall-guest-load", error.clone());
-            self.guest_error = Some(error);
-            Vec::new()
-        });
-        self.feltlings = crate::engine::feltling::load(level).unwrap_or_else(|error| {
-            warn_once("feltling-load", error.clone());
-            self.guest_error = Some(error);
-            Vec::new()
-        });
+            self.feltlings = crate::engine::feltling::load(level).unwrap_or_else(|error| {
+                warn_once("feltling-load", error.clone());
+                self.guest_error = Some(error);
+                Vec::new()
+            });
+        }
         self.guest_acoustics = if self.guests.is_empty() {
             guest_acoustics::Layout::default()
         } else {
@@ -853,15 +894,16 @@ impl EntityWorld {
 
     /// Rebuilds this world from a level, invalidating every previous handle.
     pub fn resolve(&mut self, level: &LevelDef) {
-        self.resolve_world(level, None);
+        self.resolve_world(level, None, None);
     }
 
     pub(crate) fn from_compiled(
         level: &LevelDef,
         statics: &crate::engine::package::collision::CompiledCollision,
+        actors: Option<PosedActors>,
     ) -> Self {
         let mut world = Self::new();
-        world.resolve_world(level, Some(statics));
+        world.resolve_world(level, Some(statics), actors);
         world
     }
 
@@ -889,6 +931,7 @@ impl EntityWorld {
         &mut self,
         level: &LevelDef,
         statics: Option<&crate::engine::package::collision::CompiledCollision>,
+        actors: Option<PosedActors>,
     ) {
         self.resolve_player_rules(level);
         self.transition_targets = level.transitions.iter().cloned().collect();
@@ -950,7 +993,7 @@ impl EntityWorld {
             .clone_from(&level.animated_emissions);
         self.doors = Doors::from_level(level);
         self.resolve_elevators(level);
-        self.resolve_posed_actors(level);
+        self.resolve_posed_actors(level, actors);
         self.timers = Timers::from_level(level);
         self.sequences = Sequences::from_level(level);
         self.spawn_groups = SpawnGroups::from_level(level);

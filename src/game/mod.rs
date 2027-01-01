@@ -25,6 +25,7 @@ pub mod presentation;
 mod prop_hunt;
 pub mod representation;
 mod representation_camera;
+mod save;
 pub mod settings;
 pub mod tools;
 pub mod ui;
@@ -271,6 +272,34 @@ pub struct CollisionWorld {
     playable_space: PlayableSpace,
 }
 
+/// Move the exact wall vector and its private query stamps together.
+/// No mutable view of the source walls exists between indexing and install.
+pub(crate) struct PreparedCollision {
+    source: CollisionWorld,
+    index: CollisionIndex,
+}
+
+impl PreparedCollision {
+    pub(crate) fn new(source: CollisionWorld) -> Self {
+        let _work = crate::engine::perf::workload::span("game_walls", source.walls.len());
+        let index = CollisionIndex::build(&source.walls);
+        Self { source, index }
+    }
+
+    pub(crate) const fn floor(&self) -> &WalkableFloor {
+        &self.source.floor
+    }
+}
+
+impl Default for PreparedCollision {
+    fn default() -> Self {
+        Self {
+            source: CollisionWorld::default(),
+            index: CollisionIndex::empty(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MovementPolicy {
     Normal,
@@ -324,12 +353,21 @@ impl CollisionWorld {
     #[must_use]
     pub fn from_compiled(
         level: &LevelDef,
+        statics: crate::engine::package::collision::CompiledCollision,
+        navigation: Option<crate::engine::nav::NavMesh>,
+    ) -> Self {
+        Self::install_compiled(level, statics, navigation, None)
+    }
+
+    fn install_compiled(
+        level: &LevelDef,
         mut statics: crate::engine::package::collision::CompiledCollision,
         navigation: Option<crate::engine::nav::NavMesh>,
+        actors: Option<crate::engine::entities::PosedActors>,
     ) -> Self {
         statics.floor.bind_supports(level);
         statics.water = statics.water.with_source_controls(level);
-        let world = EntityWorld::from_compiled(level, &statics);
+        let world = EntityWorld::from_compiled(level, &statics, actors);
         Self {
             ground_surfaces: GroundSurfaces::default(),
             walls: statics.walls,
@@ -345,13 +383,15 @@ impl CollisionWorld {
     }
 
     pub(crate) fn from_compiled_playable(
-        level: &LevelDef,
+        loaded: &crate::engine::loader::LoadedLevel,
         statics: crate::engine::package::collision::CompiledCollision,
         navigation: crate::engine::nav::NavMesh,
+        actors: crate::engine::entities::PosedActors,
     ) -> Result<Self, String> {
+        let level = &loaded.level;
         let approved =
             crate::engine::level::zombie_horde::resolve_routes(level, &statics, &navigation)?;
-        let mut world = Self::from_compiled(level, statics, Some(navigation));
+        let mut world = Self::install_compiled(level, statics, Some(navigation), Some(actors));
         world.world.configure_horde(level, approved)?;
         Ok(world)
     }
@@ -628,6 +668,18 @@ struct WalkSupport {
 impl Game {
     #[must_use]
     pub fn new(spawn_pos: Vec3, spawn_yaw: f32, world: CollisionWorld) -> Self {
+        Self::from_prepared(spawn_pos, spawn_yaw, PreparedCollision::new(world))
+    }
+
+    pub(crate) fn from_prepared(
+        spawn_pos: Vec3,
+        spawn_yaw: f32,
+        prepared: PreparedCollision,
+    ) -> Self {
+        let PreparedCollision {
+            source: world,
+            index,
+        } = prepared;
         let grounded = false;
         let mut game = Self {
             player_health: health::initial_player_health(world.world.health_settings()),
@@ -655,7 +707,7 @@ impl Game {
             step_eye_lag: 0.0,
             player_yaw: spawn_yaw.rem_euclid(TWO_PI),
             player_pitch: 0.0,
-            collision_index: CollisionIndex::build(&world.walls),
+            collision_index: index,
             walls: std::sync::Arc::new(world.walls),
             floor: world.floor,
             ceiling: world.ceiling,
@@ -822,8 +874,17 @@ impl Game {
     /// standing. A fresh level also starts the run's reset counter at zero and
     /// re-seeds every trigger volume from the spawn position.
     pub fn reset_level(&mut self, spawn_pos: Vec3, spawn_yaw: f32, world: CollisionWorld) {
+        self.install_collision(spawn_pos, spawn_yaw, PreparedCollision::new(world));
+    }
+
+    fn install_collision(&mut self, spawn_pos: Vec3, spawn_yaw: f32, prepared: PreparedCollision) {
+        let PreparedCollision {
+            source: world,
+            index,
+        } = prepared;
         self.ground_surfaces = world.ground_surfaces;
-        self.set_walls(world.walls);
+        self.walls = std::sync::Arc::new(world.walls);
+        self.collision_index = index;
         self.floor = world.floor;
         self.water = world.water;
         self.ceiling = world.ceiling;
@@ -2208,6 +2269,7 @@ impl Game {
     /// Use this when editing the collision world after construction to keep
     /// the index current.
     pub fn set_walls(&mut self, walls: Vec<WallAabb>) {
+        let _work = crate::engine::perf::workload::span("game_walls", walls.len());
         self.walls = std::sync::Arc::new(walls);
         self.collision_index = CollisionIndex::build(&self.walls);
     }

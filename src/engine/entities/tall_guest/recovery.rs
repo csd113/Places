@@ -105,7 +105,7 @@ impl Guest {
         }
         self.next_forward_probe = self.state.clock + 0.25;
         let live = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         let sounds = self.sounds.len();
         self.posing_candidate = true;
         self.candidate_events.clear();
@@ -113,7 +113,7 @@ impl Guest {
         for _ in 0_u8..48 {
             self.advance_motion(ctx, leaves, solids, 1.0 / 240.0);
             self.advance_pose_clocks(1.0 / 240.0);
-            if !self.clear(ctx, leaves, solids) {
+            if !self.trial_clear(ctx, leaves, solids, &mut trial) {
                 legal = false;
                 break;
             }
@@ -125,7 +125,7 @@ impl Guest {
         self.sounds.truncate(sounds);
         self.posing_candidate = false;
         self.candidate_events.clear();
-        let _restored = self.restore_physical(&physical);
+        drop(self.rollback_trial(trial));
         legal
     }
 
@@ -143,12 +143,12 @@ impl Guest {
             return false;
         };
         let live = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         target.apply(&mut self.state);
-        let _historical_restored = self.restore_physical(&target.joints);
-        if !self.pose_clear(ctx, leaves, solids) {
+        self.retain_body(&mut trial);
+        if !self.restore_physical(&target.joints) || !self.pose_clear(ctx, leaves, solids) {
             self.state = live;
-            let _restored = self.restore_physical(&physical);
+            drop(self.rollback_trial(trial));
             if self.forward_available(ctx, leaves, solids) {
                 self.recovery = Mode::Forward;
                 self.log("traversal_changed", &serde_json::json!({"phase":"ForwardRecovery","reason":"retreat occupied; forward trajectory reopened"}));
@@ -156,6 +156,7 @@ impl Guest {
             }
             return true;
         }
+        drop(self.finish_trial(trial));
         let _accepted = self.retreat_poses.pop_back();
         if self.state.transit.is_none() {
             self.retreat_poses.clear();

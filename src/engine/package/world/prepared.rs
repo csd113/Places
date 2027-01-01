@@ -6,7 +6,7 @@ use std::io::{Read, Seek};
 use crate::engine::level::LevelDef;
 use crate::engine::package::{
     self, MAX_BINARY_BYTES, MAX_COLLISION_BYTES, MAX_NAVIGATION_BYTES, Manifest, PackageReader,
-    collision::CompiledCollision, navigation::NavGrid,
+    collision::CompiledCollision, navigation::ValidatedGrid,
 };
 use crate::engine::perf::loading::StageTimer;
 use crate::engine::progress::check_cancelled;
@@ -25,7 +25,7 @@ pub fn inspect<R: Read + Seek>(
     let collision = reader.collision(level)?;
     if let Some(forms) = hunt {
         let original = level.ok_or("Prop Hunt inspection needs the bound level")?;
-        let mesh = crate::engine::nav::NavMesh::from_record(reader.navigation()?)?;
+        let mesh = crate::engine::nav::NavMesh::from_validated(reader.navigation()?);
         forms.validate_routes(original, &collision, &mesh)?;
     } else {
         drop(collision);
@@ -114,11 +114,11 @@ impl<'a, R: Read + Seek> Reader<'a, R> {
         Ok(collision)
     }
 
-    pub(super) fn navigation(&mut self) -> Result<NavGrid, String> {
+    pub(super) fn navigation(&mut self) -> Result<ValidatedGrid, String> {
         check_cancelled()?;
         let bytes = self
             .archive
             .read_blob(&self.manifest.world.navigation, MAX_NAVIGATION_BYTES)?;
-        package::navigation::read_navigation(&bytes)
+        package::navigation::read_validated(&bytes)
     }
 }

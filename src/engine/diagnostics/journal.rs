@@ -209,11 +209,13 @@ pub fn start() -> bool {
                     std::process::id()
                 ),
             );
+            let mut timer = crate::engine::perf::loading::StageTimer::new("journal");
             record(
                 "executable",
                 executable_identity()
                     .unwrap_or_else(|error| format!("identity unavailable: {error}")),
             );
+            timer.step("binary-identity");
             let previous_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |information| {
                 // A panic inside logging must never wait on its own mutex.

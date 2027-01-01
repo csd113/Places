@@ -98,17 +98,7 @@ impl TextureWrap {
     }
 }
 
-/// Model families share exact pixels independently of resource path. Semantic,
-/// quality and wrapping remain separate `TextureKey` fields. A content key has
-/// no mutable logical revision prefix to evict a different family's atlas.
-pub(super) fn model_image_key(image: &RawImage) -> String {
-    format!(
-        "model-image-v1:{}:{}:{}",
-        image.width,
-        image.height,
-        crate::engine::package::hash::sha256_hex(&image.rgba)
-    )
-}
+pub(super) use crate::engine::materials::model_keys::model_image_key;
 
 fn revision_source(key: &str) -> Option<&str> {
     key.rsplit_once("#image-v1-")
@@ -490,7 +480,7 @@ impl GpuTexture {
                 queue,
                 &texture.texture,
                 u32::try_from(level).unwrap_or(u32::MAX),
-                image,
+                image.as_ref(),
             );
         }
         texture
@@ -618,12 +608,26 @@ struct TextureUpload<'a> {
     fallback: bool,
 }
 
+/// Only fitted and downsampled levels require new pixel ownership.
+enum MipImage {
+    Source(Arc<RawImage>),
+    Owned(RawImage),
+}
+
+impl AsRef<RawImage> for MipImage {
+    fn as_ref(&self) -> &RawImage {
+        match self {
+            Self::Source(image) => image,
+            Self::Owned(image) => image,
+        }
+    }
+}
+
 /// One texture's CPU-side upload data.
 ///
 /// [`Self::prepare`] owns everything the upload needs before the device is
 /// touched — the quality fit and the full box-filtered mip chain — and the
-/// result is plain owned data, so a batch can prepare several sheets on worker
-/// threads without any `Arc` or GPU handle crossing a thread.
+/// result contains only immutable pixels, with no device handles.
 struct PreparedTexture {
     /// Level-0 width in texels, after the fit.
     width: u32,
@@ -637,8 +641,8 @@ struct PreparedTexture {
     fit_reason: &'static str,
     /// Mip levels in [`Self::levels`].
     mip_levels: u32,
-    /// Level 0 first, one owned image per allocated level.
-    levels: Vec<RawImage>,
+    /// Level zero can share the immutable source.
+    levels: Vec<MipImage>,
     /// Texel storage every level occupies, matching [`TextureMeta`].
     resident_bytes: u64,
 }
@@ -680,22 +684,51 @@ impl PreparedTexture {
         device_max_edge: u32,
     ) -> Self {
         let max_edge = level.edge().min(device_max_edge);
-        let fitted = if semantic == TextureSemantic::BaseColorDisplay {
-            image.downscaled_dimensions(max_edge).map_or(
-                std::borrow::Cow::Borrowed(image),
-                |(width, height)| {
-                    std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
-                        image, width, height,
-                    ))
-                },
-            )
+        let base = image.downscaled_dimensions(max_edge).map_or_else(
+            || image.clone(),
+            |(width, height)| {
+                if semantic == TextureSemantic::BaseColorDisplay {
+                    crate::engine::materials::color::resize_color(image, width, height)
+                } else {
+                    image
+                        .downscaled_to(max_edge)
+                        .unwrap_or_else(|| image.clone())
+                }
+            },
+        );
+        let mut output = Self::base(image, MipImage::Owned(base), level, max_edge);
+        output.generate(semantic, None);
+        output
+    }
+
+    fn staged(
+        image: &Arc<RawImage>,
+        level: TextureQuality,
+        semantic: TextureSemantic,
+        device_max_edge: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Option<Self> {
+        let max_edge = level.edge().min(device_max_edge);
+        let base = if let Some((width, height)) = image.downscaled_dimensions(max_edge) {
+            MipImage::Owned(if semantic == TextureSemantic::BaseColorDisplay {
+                crate::engine::materials::color::resize_color_checked(
+                    image, width, height, cancelled,
+                )?
+            } else {
+                image.downscaled_rows(max_edge, Some(cancelled))?
+            })
         } else {
-            image
-                .downscaled_to(max_edge)
-                .map_or(std::borrow::Cow::Borrowed(image), std::borrow::Cow::Owned)
+            let _work = crate::engine::perf::workload::span("mip_shared", image.rgba.len());
+            MipImage::Source(Arc::clone(image))
         };
-        let width = fitted.width;
-        let height = fitted.height;
+        let mut output = Self::base(image, base, level, max_edge);
+        output.generate(semantic, Some(cancelled));
+        (!cancelled.load(std::sync::atomic::Ordering::Acquire)).then_some(output)
+    }
+
+    fn base(image: &RawImage, fitted: MipImage, level: TextureQuality, max_edge: u32) -> Self {
+        let width = fitted.as_ref().width;
+        let height = fitted.as_ref().height;
         let fit_reason = if width == image.width && height == image.height {
             "source"
         } else if max_edge < level.edge() {
@@ -704,26 +737,8 @@ impl PreparedTexture {
             "quality-budget"
         };
         let mip_levels = mip_level_count(width, height);
-        let mut levels: Vec<RawImage> =
-            Vec::with_capacity(usize::try_from(mip_levels).unwrap_or(0));
-        let mut resident_bytes = level_bytes(width, height);
-        levels.push(fitted.into_owned());
-        for _ in 1..mip_levels {
-            let Some(parent) = levels.last() else {
-                break;
-            };
-            let half = if semantic == TextureSemantic::BaseColorDisplay {
-                crate::engine::materials::color::resize_color(
-                    parent,
-                    (parent.width / 2).max(1),
-                    (parent.height / 2).max(1),
-                )
-            } else {
-                halve_image(parent)
-            };
-            resident_bytes = resident_bytes.saturating_add(level_bytes(half.width, half.height));
-            levels.push(half);
-        }
+        let mut levels = Vec::with_capacity(usize::try_from(mip_levels).unwrap_or(0));
+        levels.push(fitted);
         Self {
             width,
             height,
@@ -732,7 +747,42 @@ impl PreparedTexture {
             fit_reason,
             mip_levels,
             levels,
-            resident_bytes,
+            resident_bytes: level_bytes(width, height),
+        }
+    }
+
+    fn generate(
+        &mut self,
+        semantic: TextureSemantic,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) {
+        for _ in 1..self.mip_levels {
+            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                return;
+            }
+            let Some(parent) = self.levels.last().map(AsRef::as_ref) else {
+                return;
+            };
+            let half = if semantic == TextureSemantic::BaseColorDisplay {
+                let width = (parent.width / 2).max(1);
+                let height = (parent.height / 2).max(1);
+                if let Some(flag) = cancelled {
+                    let Some(output) = crate::engine::materials::color::resize_color_checked(
+                        parent, width, height, flag,
+                    ) else {
+                        return;
+                    };
+                    output
+                } else {
+                    crate::engine::materials::color::resize_color(parent, width, height)
+                }
+            } else {
+                halve_image(parent, cancelled)
+            };
+            self.resident_bytes = self
+                .resident_bytes
+                .saturating_add(level_bytes(half.width, half.height));
+            self.levels.push(MipImage::Owned(half));
         }
     }
 
@@ -747,7 +797,7 @@ impl PreparedTexture {
             source_height: image.height,
             fit_reason: "source",
             mip_levels: 1,
-            levels: vec![image],
+            levels: vec![MipImage::Owned(image)],
             resident_bytes,
         }
     }
@@ -879,6 +929,7 @@ pub(super) const LATE_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Clone)]
 struct InstallTexturePolicy {
     planned: PlannedImages,
+    templates: std::collections::HashSet<TextureKey>,
     late_bytes: u64,
     runtime: bool,
     extra_limit: u64,
@@ -907,7 +958,7 @@ pub struct TextureCache {
     persistent: HashMap<TextureKey, Arc<GpuTexture>>,
     level: HashMap<TextureKey, Arc<GpuTexture>>,
     fallback: Arc<GpuTexture>,
-    strip_submitted: bool,
+    strip_submitted: u64,
     install_policy: Option<InstallTexturePolicy>,
 }
 
@@ -921,11 +972,23 @@ impl TextureCache {
     pub(super) fn begin_install_plan(&mut self, planned: PlannedImages) {
         self.install_policy = Some(InstallTexturePolicy {
             planned,
+            templates: std::collections::HashSet::new(),
             late_bytes: 0,
             runtime: false,
             extra_limit: 0,
             error: None,
         });
+    }
+
+    pub(super) fn retain_templates<'a>(
+        &mut self,
+        sources: impl Iterator<Item = &'a TextureSource>,
+    ) {
+        if let Some(policy) = &mut self.install_policy {
+            policy
+                .templates
+                .extend(sources.map(|source| source.key.clone()));
+        }
     }
 
     pub(super) fn allow_auxiliary(&mut self, key: &TextureKey, origin: TextureOrigin, bytes: u64) {
@@ -1015,7 +1078,7 @@ impl TextureCache {
         Ok(())
     }
 
-    pub(super) fn take_strip_submission(&mut self) -> bool {
+    pub(super) fn take_strip_submission(&mut self) -> u64 {
         std::mem::take(&mut self.strip_submitted)
     }
 
@@ -1174,7 +1237,7 @@ impl TextureCache {
             persistent: HashMap::new(),
             level: HashMap::new(),
             fallback,
-            strip_submitted: false,
+            strip_submitted: 0,
             install_policy: None,
         }
     }
@@ -1245,14 +1308,19 @@ impl TextureCache {
         }
     }
 
-    /// Drops every profile-fitted texture.
+    /// Release fitted cache entries. An active spawn template owns a
+    /// resident sheet until its install plan retires.
     ///
     /// The quality profile is part of a texture's identity, so a profile change
     /// releases the old fits; the fallback sheet and the layout survive. The
     /// loaded level's draws keep their `Arc`s alive until the rebuild replaces
     /// them, so no frame can bind a freed texture.
     pub fn release_profile_textures(&mut self) {
-        self.persistent.clear();
+        self.persistent.retain(|key, _| {
+            self.install_policy
+                .as_ref()
+                .is_some_and(|plan| plan.templates.contains(key))
+        });
         self.level.clear();
     }
 
@@ -1265,7 +1333,13 @@ impl TextureCache {
         let active = |image: &Arc<GpuTexture>| {
             Arc::strong_count(image) > references.get(&Arc::as_ptr(image)).copied().unwrap_or(0)
         };
-        self.persistent.retain(|_, image| active(image));
+        self.persistent.retain(|key, image| {
+            active(image)
+                || self
+                    .install_policy
+                    .as_ref()
+                    .is_some_and(|plan| plan.templates.contains(key))
+        });
         self.level.retain(|_, image| active(image));
     }
 
@@ -1316,18 +1390,22 @@ impl TextureCache {
         let mut retained = 0_u64;
         let mut idle = 0_u64;
         let mut idle_entries = 0_usize;
-        for image in self.persistent.values().chain(self.level.values()) {
+        for (key, image) in self.persistent.iter().chain(&self.level) {
             if seen.insert(Arc::as_ptr(image)) {
                 retained = retained.saturating_add(image.meta().resident_bytes);
                 if Arc::strong_count(image)
                     <= references.get(&Arc::as_ptr(image)).copied().unwrap_or(0)
+                    && !self
+                        .install_policy
+                        .as_ref()
+                        .is_some_and(|plan| plan.templates.contains(key))
                 {
                     idle = idle.saturating_add(image.meta().resident_bytes);
                     idle_entries = idle_entries.saturating_add(1);
                 }
             }
         }
-        serde_json::json!({"persistent_entries":self.persistent.len(),"persistent_texel_bytes":index_bytes(&self.persistent),"level_entries":self.level.len(),"level_texel_bytes":index_bytes(&self.level),"unique_texel_bytes":retained,"idle_unique_texel_bytes":idle,"idle_unique_entries":idle_entries,"scope":"Unique cache sheet handles across both indices. Active draw owners overlap these bytes and are not added again."})
+        serde_json::json!({"template_sheets":self.install_policy.as_ref().map_or(0,|plan|plan.templates.len()),"persistent_entries":self.persistent.len(),"persistent_texel_bytes":index_bytes(&self.persistent),"level_entries":self.level.len(),"level_texel_bytes":index_bytes(&self.level),"unique_texel_bytes":retained,"idle_unique_texel_bytes":idle,"idle_unique_entries":idle_entries,"scope":"Unique cache sheet handles across both indices. Active draw owners overlap these bytes and are not added again."})
     }
 
     /// Returns the cached GPU texture for one resolved texture, uploading it
@@ -1659,11 +1737,11 @@ fn level_bytes(width: u32, height: u32) -> u64 {
 /// dimensions integrate the entire source footprint with exact integer area
 /// weights; even dimensions retain the faster, bit-identical 2x2 path.
 #[must_use]
-fn halve_image(source: &RawImage) -> RawImage {
+fn halve_image(source: &RawImage, cancelled: Option<&std::sync::atomic::AtomicBool>) -> RawImage {
     if (source.width > 1 && !source.width.is_multiple_of(2))
         || (source.height > 1 && !source.height.is_multiple_of(2))
     {
-        return halve_odd_image(source);
+        return halve_odd_image(source, cancelled);
     }
     let width = (source.width / 2).max(1);
     let height = (source.height / 2).max(1);
@@ -1687,6 +1765,9 @@ fn halve_image(source: &RawImage) -> RawImage {
     let out_stride = out_width.saturating_mul(RGBA_CHANNELS);
 
     for out_y in 0..out_height {
+        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
         let out_start = out_y.saturating_mul(out_stride);
         let Some(out_row) = rgba.get_mut(out_start..out_start.saturating_add(out_stride)) else {
             continue;
@@ -1744,7 +1825,10 @@ fn halve_image(source: &RawImage) -> RawImage {
 
 /// Coordinates use output-edge units, so fractional source coverage has
 /// exact integer weights. At most 3x3 source texels feed a half-sized mip.
-fn halve_odd_image(source: &RawImage) -> RawImage {
+fn halve_odd_image(
+    source: &RawImage,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> RawImage {
     let width = (source.width / 2).max(1);
     let height = (source.height / 2).max(1);
     let Some(length) = buffer_len(width, height) else {
@@ -1752,6 +1836,9 @@ fn halve_odd_image(source: &RawImage) -> RawImage {
     };
     let mut rgba = vec![0; length];
     for y in 0..height {
+        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
         let (y0, y1) = mip_footprint(y, source.height, height);
         for x in 0..width {
             let (x0, x1) = mip_footprint(x, source.width, width);
@@ -1852,13 +1939,13 @@ fn upload_prepared_strip_group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
-    levels: &[RawImage],
+    levels: &[MipImage],
     level: &mut usize,
     y: &mut u32,
-) -> Result<bool, String> {
+) -> Result<(bool, u64), String> {
     let mut bytes = 0;
     let mut strips = Vec::new();
-    while let Some(image) = levels.get(*level) {
+    while let Some(image) = levels.get(*level).map(AsRef::as_ref) {
         let row = row_bytes(image.width);
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let pitch = row.div_ceil(alignment).saturating_mul(alignment);
@@ -1883,6 +1970,10 @@ fn upload_prepared_strip_group(
     if strips.is_empty() {
         return Err("Cannot fit a prepared image row into the copy buffer".into());
     }
+    let _work = crate::engine::perf::workload::span(
+        "image_copy",
+        usize::try_from(bytes).unwrap_or(usize::MAX),
+    );
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("places-prepared-image-copy"),
         size: bytes,
@@ -1946,7 +2037,7 @@ fn upload_prepared_strip_group(
     let _submission = queue
         .submit([encoder.finish()])
         .ok_or("Cannot submit the prepared image transfer")?;
-    Ok(*level == levels.len())
+    Ok((*level == levels.len(), bytes))
 }
 
 /// Writes one mip level through the queue.
@@ -2047,4 +2138,4 @@ pub use worker::{PreparedImage, TextureJob, TextureSource};
 #[cfg(feature = "visual-diagnostics")]
 pub use worker::is_preparing;
 
-mod model_keys;
+use crate::engine::materials::model_keys;

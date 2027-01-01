@@ -98,6 +98,7 @@ impl MemberPreparation {
             .name("places-lan-member".into())
             .spawn(move || {
                 let _budget = crate::engine::resources::enter(Some(budget));
+                let mut timing = crate::engine::perf::loading::StageTimer::new("shared-member");
                 let prepared = (|| {
                     crate::engine::resources::checkpoint()?;
                     let opened = source
@@ -109,12 +110,15 @@ impl MemberPreparation {
                         return Err("Join the host directly on the Zombie Horde map".into());
                     }
                     crate::engine::resources::checkpoint()?;
+                    timing.step("admission");
                     let (lighting, targets) =
                         crate::engine::entities::SharedLighting::inspect_interactions(
                             &opened.level,
                         );
                     let sight = MemberSight::prepare(&opened.level, &lighting, targets)?;
+                    timing.step("interaction-sight");
                     let layout = shared_world::MemberWorld::new(&opened.level, lighting)?;
+                    timing.step("layout");
                     Ok((Arc::new(sight), layout))
                 })();
                 drop(send.send(prepared));

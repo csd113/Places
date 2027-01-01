@@ -304,14 +304,104 @@ impl Guest {
         record
     }
     pub(super) fn restore_physical(&mut self, joints: &[crate::engine::entity::JointPose]) -> bool {
-        let restored = self.animator.restore_physical_pose(
-            &self.state.clip,
-            self.state.clip_time / super::duration(&self.state.clip),
-            joints,
-        );
+        let restored = self.restore_joints(joints);
         if restored {
             self.fill_vertices();
         }
         restored
+    }
+
+    fn restore_joints(&mut self, joints: &[crate::engine::entity::JointPose]) -> bool {
+        let _work = crate::engine::perf::workload::span("restore", 1);
+        self.animator.restore_physical_pose(
+            &self.state.clip,
+            self.state.clip_time / super::duration(&self.state.clip),
+            joints,
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyPose {
+    revision: u64,
+    root: [u32; 4],
+}
+
+/// Local to one candidate sequence. Deserialized and historical poses can
+/// never furnish an accepted skin. The first write borrows the spare buffer,
+/// so even a long passage sweep retains only one extra body.
+pub(super) struct Trial {
+    joints: Vec<crate::engine::entity::JointPose>,
+    pose: BodyPose,
+    vertices: Option<Vec<Vec3>>,
+    bounds: (Vec3, Vec3),
+    support: [f32; 3],
+    swing: [f32; 3],
+    normals: [Vec3; 3],
+    lifts: [f32; 3],
+}
+
+impl Guest {
+    pub(super) fn body_pose(&self) -> BodyPose {
+        let p = self.state.position;
+        BodyPose {
+            revision: self.animator.revision(),
+            root: [p.x, p.y, p.z, self.state.yaw].map(f32::to_bits),
+        }
+    }
+
+    pub(super) fn begin_trial(&self) -> Trial {
+        Trial {
+            joints: self.animator.joint_pose(),
+            pose: self.body_pose(),
+            vertices: None,
+            bounds: self.body_bounds,
+            support: self.support_heights,
+            swing: self.swing_heights,
+            normals: self.support_normals,
+            lifts: self.authored_lifts,
+        }
+    }
+
+    pub(super) fn retain_body(&mut self, trial: &mut Trial) {
+        if trial.vertices.is_none() && self.body_pose_key == Some(trial.pose) {
+            let mut spare = std::mem::take(&mut self.spare_vertices);
+            spare.resize(self.vertices.len(), Vec3::ZERO);
+            trial.vertices = Some(std::mem::replace(&mut self.vertices, spare));
+        }
+    }
+
+    pub(super) fn finish_trial(&mut self, trial: Trial) -> Vec<crate::engine::entity::JointPose> {
+        if let Some(spare) = trial.vertices {
+            self.spare_vertices = spare;
+        }
+        trial.joints
+    }
+
+    /// Restore the same local joint values through the usual animator path.
+    /// The skin depends only on these joints and the exact root, never on
+    /// elapsed time. Rebuild if the accepted body was already out of date.
+    pub(super) fn rollback_trial(
+        &mut self,
+        mut trial: Trial,
+    ) -> Vec<crate::engine::entity::JointPose> {
+        self.support_heights = trial.support;
+        self.swing_heights = trial.swing;
+        self.support_normals = trial.normals;
+        self.authored_lifts = trial.lifts;
+        if self.restore_joints(&trial.joints) {
+            if let Some(accepted) = trial.vertices.as_mut()
+                && trial.pose.root == self.body_pose().root
+            {
+                let _reuse = crate::engine::perf::workload::span("body_reuse", accepted.len());
+                std::mem::swap(&mut self.vertices, accepted);
+                self.body_bounds = trial.bounds;
+                self.body_pose_key = Some(self.body_pose());
+                self.body_clusters.invalidate();
+            } else {
+                self.fill_vertices();
+            }
+        }
+        self.finish_trial(trial)
     }
 }

@@ -168,9 +168,10 @@ Declare it in `extensionsUsed` and, without a core PNG or JPEG fallback, in
 PNG or JPEG fallback for older clients exists. JPEG-only imports remain unsupported.
 
 Level loading uses the [runtime workers](../src/engine/runtime/work.rs) for
-independent catalog images and selected embedded atlases. Each batch admits
-up to four images and 64 MiB of decoded RGBA8, subject to the existing memory
-and worker limits. Larger images use the ordinary checked decoder individually.
+independent catalog images and selected embedded atlases. Up to four workers
+decode images. When all pool workers can participate, the queue can hold
+three images per worker to balance large and small jobs. Each batch still
+fits within 64 MiB of decoded RGBA8. Larger images use the ordinary checked decoder individually.
 Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
 results in model order and the renderer retains ownership of GPU uploads.
 Movable props use the same batches before rigid bounds are resolved. Body
@@ -319,19 +320,30 @@ the lenses from orange to blue.
 
 [`LevelManager`](../src/engine/loader/manager.rs) discovers compiled packages in
 the bundled asset folder and the writable user levels folder. Discovery,
-importing and loading are separate steps.
+importing and loading are separate steps. A folder or
+[ZIP import](../src/engine/loader/map_zip.rs) refreshes the catalog once
+after the batch. Each candidate still goes through staging, validation
+and a live conflict check under the installation lock. A failed entry
+does not undo earlier successful installations.
 
-`LevelManager::menu_submission` shares successful metadata checks by path for
+`LevelManager::menu_cards` shares successful metadata checks by path for
 one Explore submission. The identity covers the manifest and complete project
 index, including thumbnail hashes. A thumbnail miss still validates the
-selected member's image. The next submission checks the package again.
+selected member's image. The game checks file stamps before showing cards.
 
-[`world::open`](../src/engine/package/world.rs) checks the manifest, reads
-`semantics.json` through the bounded level parser and validates capabilities,
-catalog provenance and installed dependencies. For Play, a
-`PackageRevision` binds the checked level and catalog to one request. The
-worker verifies the file identity and selected manifest again on
-reopen before synchronizing the asset cache.
+The [package reader](../src/engine/package/world.rs) checks the manifest,
+bounded semantics, capabilities, catalog provenance and installed dependencies.
+For Play, `PlayInputs` owns the selected archive and project index through
+admission and record decoding. Both expected digests must agree with each
+verified payload. A `PackageRevision` binds that data to the opened file and
+its current name. A repeat visit still has to validate the inputs.
+
+On Unix, admission can retain up to 64 MiB of verified loose model, audio and
+texture bytes when the [CPU budget](#graphics-budgets-and-residency) allows.
+The loader checks the names, resolved paths and file identities again. Under
+pressure it uses ordinary checked reads. Reservations for small successive
+growth share precharged capacity. A request near the ceiling can still try
+its exact size before allocating.
 
 ### Prepared package records
 
@@ -342,6 +354,10 @@ shared prop streams. The reader checks for cancellation and reserves space
 before decoding. Inspection can release mesh data before reading props. Play
 keeps the decoded world for installation together with the validated
 [`LoadedLevel`](../src/engine/loader/mod.rs) and resolved materials.
+A private validated grid passes from navigation decoding to its runtime
+constructor. Other inputs still go through the checked constructor. The
+record and material workers share cancellation and preserve the first
+failure while joining both branches.
 
 When a [preparation checkpoint](../src/engine/diagnostics/progress.rs)
 stops work, it notifies the active progress reporter. The
@@ -547,6 +563,12 @@ select its own ambient recording and score. These choices use physical
 ownership even where adjacent reverberation blends. Guest visibility uses
 `for_visibility` with the same static blockers and its own hearing rules.
 
+For a new visit the player [prepares playback](../src/game/app/audio_runtime.rs)
+on the loading worker. It binds the checked recordings and static scene
+only after commit, with the current listener. The device stays with the
+player. A reset within that world retains static acoustics and clips, clears
+old voices, cues and reverberation, and refreshes moving obstacles.
+
 [Room estimates](../src/engine/audio/acoustics/rooms.rs) use clipped wall
 slices, roof profile, floor finishes, curved segments and tunnel linings.
 Subsamples on each floor cell count the highest exposed water in place of
@@ -630,6 +652,25 @@ risers, exposed ramp edges, rails and posts, caps and arch reveals.
 The loader and editor require finite shine values in the closed range
 from zero to one. Surface materials also supply the acoustic identity
 used for room absorption and transmission.
+
+### Character movement and visibility
+
+The [leg solver](../src/engine/entities/tall_guest/terrain.rs) reuses a
+support window over the full correction range. It evaluates the original
+sole samples against candidates in world order, including moving decks.
+The [animator](../src/engine/render/common/character.rs) recomposes the
+affected descendants after each edit and computes the skin and normal
+palettes together at the end. A rejected movement can recover the accepted
+collision vertices and bounds from the matching trial. Other checkpoint
+restores reconstruct the geometry. [Steering](../src/engine/ai/movement.rs)
+can discard a blocked horizontal probe before sampling the surface. The
+height-aware sweep and escape from existing overlap still apply.
+
+[Pose refits](../src/engine/render/wgpu/posed_topology.rs) share work only
+for bit-identical bind positions, joint indices and weights. The renderer
+expands the transformed points back to mesh order before using the original
+triangles and ambient samples. Large sets of changed actors refit in the
+bounded worker pool with independent output ranges.
 
 ### Directed walls
 
@@ -1278,12 +1319,20 @@ escalator lanes because both plates can replace floor cells. Static prop
 eligibility includes magazine pickup rules. A panel with changed support
 requires a fresh conduit fit. Unchanged cabinet batches remain reusable.
 
-The player and editor preview use `Renderer::admit_prepared` to check whether a
-prepared world can overlap the displayed one. The returned `AdmittedWorld` owns
-the incoming build, assets, geometry and texture plan and borrows the renderer
-exclusively. Calling `install_precompiled` consumes it, so another device,
-quality setting or load cannot reuse the plan. Staging still accounts for
-retiring resources and dynamic geometry before the new world can replace the old one.
+The [renderer facade](../src/engine/render/facade.rs) accepts a shared
+loaded level from the player through `admit_shared`. The editor passes a
+borrowed level through `admit_prepared`. Both check whether incoming and
+displayed worlds can overlap. The returned `AdmittedWorld` owns the build,
+assets, geometry and texture plan. Its `install` method consumes that plan.
+No other device or request can reuse the admission.
+
+The plan resolves each surface and fixture slot in order while staging
+distinct missing images, including eligible prop and spawn template sheets.
+The [texture worker](../src/engine/render/wgpu/texture/worker.rs) borrows
+unchanged base pixels. Its batches account for fitted sizes and mip levels.
+The upload window charges outstanding transfers until the queue reports
+completion, including on cancellation. CPU conversion can proceed without
+issuing a queue fence. Publication still waits for all required GPU work.
 
 During staged installation, workers [filter large colour levels](../src/engine/materials/color.rs)
 in parallel rows. Each level completes before the next mip uses it. While a
@@ -1378,6 +1427,12 @@ checks current content once per successful catalog path or pack entry.
 Placements share pixels and a content key within that preparation. Each keeps
 its own fixture kind and material slot. A subsequent load or full editor
 preview checks the sources again.
+
+Compatible opaque movable props can instance with one-sided or two-sided
+state. Each view builds its own visible runs. Shared environment changes
+invalidate the relevant records. Movement updates the aligned placement
+range and the CPU mirror used for instancing. The lower binding limit
+keeps individual draws.
 
 The main eye's [transparent order](../src/engine/render/wgpu/world.rs) lives
 in frame scratch. The Blend receiver, colour and bloom emission passes

@@ -92,6 +92,11 @@ impl Guest {
         reason = "Finite inverse root transform and unit quaternion composition preserve the planted foot frame."
     )]
     pub(super) fn seat_terrain_soles(&mut self, ctx: &WorldContext<'_>) {
+        let world = self.transform();
+        let root = self.state.position;
+        let mut terrain = ctx.floor.support_window(glam::Vec2::new(root.x, root.z));
+        let max_y = 0.45_f32.mul_add(1.0, root.y);
+        let mut floor_at = |point: Vec3| terrain(point.x, point.z, max_y).unwrap_or(root.y);
         for (index, suffix) in ["front", "left", "right"].into_iter().enumerate() {
             let floor = self
                 .support_heights
@@ -111,7 +116,9 @@ impl Guest {
                 });
             // A heel can reach a tread sideways during a turn. Inspect the
             // actual skinned footprint, not only probes along body-forward.
-            let Some((mut clearance, footprint_uneven)) = self.sole_support(index, ctx) else {
+            let Some((mut clearance, footprint_uneven)) =
+                self.sole_support(index, &world, &mut floor_at)
+            else {
                 continue;
             };
             // A lowered or blended leg can cross even a flat plane while its
@@ -124,7 +131,7 @@ impl Guest {
             {
                 continue;
             }
-            let mut target = self.transform().inverse().transform_point3(position);
+            let mut target = world.inverse().transform_point3(position);
             let turn = Quat::from_rotation_y(-self.state.yaw) * rotation;
             // A tread can rise by more than the old four 4cm corrections.
             // Keep each solve small, but cover the bounded 45cm terrain query;
@@ -136,12 +143,13 @@ impl Guest {
                 }
                 target.y += change;
                 self.solve_leg(suffix, target, turn);
-                let Some((next_clearance, _)) = self.sole_support(index, ctx) else {
+                let Some((next_clearance, _)) = self.sole_support(index, &world, &mut floor_at)
+                else {
                     break;
                 };
                 clearance = next_clearance;
             }
-            let requested = self.transform().transform_point3(target);
+            let requested = world.transform_point3(target);
             if let Some(actual) = self
                 .socket(&format!("foot_{suffix}"))
                 .map(|matrix| matrix.transform_point3(Vec3::ZERO))
@@ -153,7 +161,16 @@ impl Guest {
         }
     }
 
-    fn sole_support(&self, index: usize, ctx: &WorldContext<'_>) -> Option<(f32, bool)> {
+    fn sole_support(
+        &self,
+        index: usize,
+        world: &glam::Mat4,
+        floor_at: &mut impl FnMut(Vec3) -> f32,
+    ) -> Option<(f32, bool)> {
+        let _work = crate::engine::perf::workload::span(
+            "sole",
+            self.sole_vertices.get(index).map_or(0, Vec::len),
+        );
         self.sole_vertices
             .get(index)?
             .iter()
@@ -161,10 +178,10 @@ impl Guest {
                 let vertex = self.asset.model.vertices.get(*slot)?;
                 let joints = self.asset.model.joints.get(*slot)?;
                 let weights = self.asset.model.weights.get(*slot)?;
-                let point = self.transform().transform_point3(Vec3::from(
+                let point = world.transform_point3(Vec3::from(
                     self.animator.skin_position(*joints, *weights, vertex.pos),
                 ));
-                let floor = height(ctx, point, self.state.position.y);
+                let floor = floor_at(point);
                 Some((
                     point.y - floor,
                     (floor - self.state.position.y).abs() >= 0.001,
@@ -199,7 +216,7 @@ impl Guest {
             return false;
         }
         let saved = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         if !matches!(self.state.clip.as_str(), "walk_slow" | "run_pursuit") {
             self.set_clip("run_pursuit");
             self.state.motion_rate = (self.state.base_speed / super::RUN_REFERENCE).min(7.0);
@@ -213,7 +230,8 @@ impl Guest {
         }
         let before = self.state.clip_time;
         self.advance_pose_clocks(sub);
-        if self.clear(ctx, leaves, solids) {
+        if self.trial_clear(ctx, leaves, solids, &mut trial) {
+            drop(self.finish_trial(trial));
             let after = if self.state.clip_time < before {
                 self.state.clip_time + super::duration(&self.state.clip)
             } else {
@@ -224,7 +242,7 @@ impl Guest {
             return true;
         }
         self.state = saved;
-        let _restored = self.restore_physical(&physical);
+        drop(self.rollback_trial(trial));
         false
     }
 }

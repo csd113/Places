@@ -11,7 +11,7 @@ use super::super::shared_world::{Aim, Intent, WorldPacket};
 use super::super::transport::PlayMessage;
 use super::super::wave::{Actor, Clock, Visits, Wave};
 use super::{Command, Connection, Control, EndReason, Role, SessionEvent, SourceMap, Worker};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -346,27 +346,18 @@ impl LinkJob {
                 let budget =
                     crate::engine::resources::DecodeBudget::new(Arc::clone(&worker_cancelled));
                 let _budget = crate::engine::resources::enter(Some(budget));
+                let mut timing = crate::engine::perf::loading::StageTimer::new("shared-links");
                 let prepared = (|| {
                     crate::engine::resources::checkpoint()?;
-                    let mut links = revision.linked_members(&path, &worker_member)?;
-                    progress.store(1, Ordering::Relaxed);
-                    links.sort_unstable();
-                    links.dedup();
-                    let mut verified = BTreeSet::new();
-                    for link in &links {
-                        crate::engine::resources::checkpoint()?;
-                        if revision.inspect_related(&path, link).is_ok() {
-                            let _inserted = verified.insert(link.clone());
-                        }
-                        let _prior_links = progress.fetch_add(1, Ordering::Relaxed);
-                    }
+                    let crate::engine::package::world::RelatedMembers {
+                        links,
+                        verified,
+                        members,
+                        title,
+                    } = revision.related_members(&path, &worker_member, || {
+                        let _prior = progress.fetch_add(1, Ordering::Relaxed);
+                    })?;
                     crate::engine::resources::checkpoint()?;
-                    let members = revision.member_ids(&path)?.into_iter().collect();
-                    let _prior_steps = progress.fetch_add(1, Ordering::Relaxed);
-                    crate::engine::resources::checkpoint()?;
-                    let title = revision
-                        .related_title(&path, &worker_member)
-                        .unwrap_or_else(|_| worker_member.clone());
                     Ok(VisitLinks::new(
                         worker_member,
                         epoch,
@@ -377,6 +368,8 @@ impl LinkJob {
                         title,
                     ))
                 })();
+                timing.step("related-members");
+                crate::engine::perf::workload::report("links", u64::from(epoch));
                 drop(send.send(prepared));
             })
             .map_err(|error| format!("Could not prepare shared map links: {error}"))?;

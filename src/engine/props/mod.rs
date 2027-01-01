@@ -208,7 +208,8 @@ pub struct PropAssets {
     elf_feltling: Option<Weak<LoadedPropAsset>>,
     /// Weak ownership permits inactive request images to disappear while
     /// equal family atlases share one decoded allocation across model paths.
-    textures: HashMap<(u32, u32, String), Weak<crate::engine::materials::RawImage>>,
+    textures: HashMap<String, Weak<crate::engine::materials::RawImage>>,
+    image_keys: crate::engine::materials::model_keys::ModelImageKeys,
     /// Model paths that already produced a fallback, so the renderer logs each
     /// broken asset exactly once instead of once per placement.
     reported_failures: Vec<String>,
@@ -217,7 +218,16 @@ pub struct PropAssets {
     reported_budget_warnings: Vec<String>,
 }
 
+const MAX_APPEARANCES: usize = 128;
+
 pub(crate) type ModelInput = Result<Arc<[u8]>, String>;
+
+/// Catalog-backed sources only. No path resolution is needed during upload.
+#[derive(Default)]
+pub(crate) struct SpawnAssets {
+    pub(crate) models: Vec<Arc<LoadedPropAsset>>,
+    pub(crate) appearances: Vec<Arc<crate::engine::materials::RawImage>>,
+}
 
 /// Decode a fitted albedo identically for the runtime and the editor picker.
 pub(crate) fn load_character_texture(
@@ -226,6 +236,13 @@ pub(crate) fn load_character_texture(
     id: &str,
 ) -> Result<crate::engine::materials::RawImage, String> {
     let decoded = crate::engine::materials::load_image_relative(root, path)?;
+    validate_appearance(decoded, id)
+}
+
+fn validate_appearance(
+    decoded: crate::engine::materials::RawImage,
+    id: &str,
+) -> Result<crate::engine::materials::RawImage, String> {
     if decoded.width != 1024
         || decoded.height != 1024
         || decoded
@@ -244,6 +261,7 @@ pub(crate) fn load_character_texture(
 
 impl PropAssets {
     fn read_input(&self, model_path: &str) -> ModelInput {
+        let _work = crate::engine::perf::workload::span("model_read", 1);
         let root = self
             .root
             .as_ref()
@@ -266,6 +284,7 @@ impl PropAssets {
             escalator_fits: HashMap::new(),
             elf_feltling: None,
             textures: HashMap::new(),
+            image_keys: crate::engine::materials::model_keys::ModelImageKeys::default(),
             inputs: HashMap::new(),
             atlases: AtlasCache::new(),
             character_textures: HashMap::new(),
@@ -283,6 +302,7 @@ impl PropAssets {
             escalator_fits: HashMap::new(),
             elf_feltling: None,
             textures: HashMap::new(),
+            image_keys: crate::engine::materials::model_keys::ModelImageKeys::default(),
             inputs: HashMap::new(),
             atlases: AtlasCache::new(),
             character_textures: HashMap::new(),
@@ -301,6 +321,15 @@ impl PropAssets {
         catalog: &crate::engine::assets::AssetCatalog,
         id: &str,
     ) -> Result<Arc<crate::engine::materials::RawImage>, String> {
+        self.resolve_appearance(catalog, id, None)
+    }
+
+    fn resolve_appearance(
+        &mut self,
+        catalog: &crate::engine::assets::AssetCatalog,
+        id: &str,
+        verified: Option<&[u8]>,
+    ) -> Result<Arc<crate::engine::materials::RawImage>, String> {
         if let Some(image) = self.character_textures.get(id) {
             return Ok(Arc::clone(image));
         }
@@ -311,8 +340,12 @@ impl PropAssets {
             .root
             .as_deref()
             .ok_or("Character texture requires the installed assets")?;
-        let decoded = load_character_texture(root, path, id)?;
-        if self.character_textures.len() >= 128 {
+        let decoded = if let Some(bytes) = verified {
+            validate_appearance(crate::engine::materials::decode_image(bytes)?, id)?
+        } else {
+            load_character_texture(root, path, id)?
+        };
+        if self.character_textures.len() >= MAX_APPEARANCES {
             return Err("Character texture budget exceeded (128 distinct appearances)".into());
         }
         let mut image = Arc::new(decoded);
@@ -322,6 +355,99 @@ impl PropAssets {
                 .insert(id.to_string(), Arc::clone(&image)),
         );
         Ok(image)
+    }
+
+    /// Any action can override a point's default template. Preload distinct
+    /// installed models and fitted appearances, but never interpret an
+    /// unrecognized template ID as a path during level preparation.
+    pub(crate) fn prepare_spawn_templates(
+        &mut self,
+        level: &crate::engine::level::LevelDef,
+        catalog: &crate::engine::assets::AssetCatalog,
+        mut verified: impl FnMut(&str) -> Option<Arc<[u8]>>,
+    ) -> Result<(), String> {
+        if level.spawn_points.is_empty() || level.spawn_templates.is_empty() {
+            return Ok(());
+        }
+        let _work = crate::engine::perf::workload::span("templates", level.spawn_templates.len());
+        self.prepare_textures(
+            level
+                .spawn_templates
+                .iter()
+                .filter_map(|template| catalog.placeable(&template.model)?.model.as_deref()),
+        )?;
+        // The appearance cache is a gameplay limit. Do not let optional
+        // templates displace a placed actor or select the order in which a
+        // level with more alternatives can use its slots.
+        if !self.appearances_fit(level) {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for id in level
+            .spawn_templates
+            .iter()
+            .filter_map(|template| template.character_texture.as_deref())
+        {
+            if !seen.insert(id) || self.character_textures.contains_key(id) {
+                continue;
+            }
+            crate::engine::resources::checkpoint()?;
+            let encoded = catalog.texture_path(id).and_then(&mut verified);
+            // Missing optional appearances still report their ordinary
+            // per-spawn error; cancellation and budget refusals propagate.
+            let _fit = self.resolve_appearance(catalog, id, encoded.as_deref());
+            crate::engine::resources::checkpoint()?;
+        }
+        Ok(())
+    }
+
+    fn appearances_fit(&self, level: &crate::engine::level::LevelDef) -> bool {
+        let appearances = level
+            .spawn_templates
+            .iter()
+            .filter_map(|template| template.character_texture.as_deref());
+        let required = level
+            .props
+            .iter()
+            .filter_map(|prop| prop.character_texture.as_deref());
+        let existing = self.character_textures.keys().map(String::as_str);
+        appearances
+            .chain(required)
+            .chain(existing)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            <= MAX_APPEARANCES
+    }
+
+    /// Only successful assets from this visit may be staged on the GPU.
+    pub(crate) fn spawn_assets(
+        &self,
+        level: &crate::engine::level::LevelDef,
+        catalog: &crate::engine::assets::AssetCatalog,
+    ) -> SpawnAssets {
+        let mut prepared = SpawnAssets::default();
+        if level.spawn_points.is_empty() {
+            return prepared;
+        }
+        let mut models = std::collections::HashSet::new();
+        let mut appearances = std::collections::HashSet::new();
+        for template in &level.spawn_templates {
+            if let Some(path) = catalog
+                .placeable(&template.model)
+                .and_then(|entry| entry.model.as_deref())
+                && models.insert(path)
+                && let Some(Ok(model)) = self.models.get(path)
+            {
+                prepared.models.push(Arc::clone(model));
+            }
+            if let Some(id) = template.character_texture.as_deref()
+                && appearances.insert(id)
+                && let Some(image) = self.character_textures.get(id)
+            {
+                prepared.appearances.push(Arc::clone(image));
+            }
+        }
+        prepared
     }
 
     /// Resolved asset root, if one exists on disk.
@@ -367,6 +493,7 @@ impl PropAssets {
         self.reported_budget_warnings
             .retain(|path| self.models.contains_key(path));
         self.textures.retain(|_, image| image.strong_count() > 0);
+        self.image_keys.retain_live();
         self.atlases.retain(|_, image| image.strong_count() > 0);
         self.model_identities = identities;
     }
@@ -391,6 +518,7 @@ impl PropAssets {
         self.reported_budget_warnings
             .retain(|path| paths.contains(path));
         self.textures.retain(|_, image| image.strong_count() > 0);
+        self.image_keys.retain_live();
         self.atlases.retain(|_, image| image.strong_count() > 0);
     }
 
@@ -442,31 +570,51 @@ impl PropAssets {
             return Ok(());
         }
         let workers = level_decode_workers();
-        for group in paths.chunks(workers) {
+        // Widen only the queue of already captured sources. Keep the
+        // original simultaneous-file bound for live and compiler reads.
+        let group_size = if paths.iter().all(|path| self.inputs.contains_key(*path)) {
+            crate::engine::materials::decode_queue_size(workers)
+        } else {
+            workers
+        };
+        for group in paths.chunks(group_size) {
             crate::engine::resources::checkpoint()?;
             let inputs: Vec<_> = group.iter().map(|path| self.model_input(path)).collect();
-            let models: Vec<_> = group
+            let mut models: std::collections::VecDeque<_> = group
                 .iter()
                 .zip(&inputs)
-                .map(|(path, input)| {
-                    let bytes = input.as_deref().map_err(Clone::clone)?;
-                    Self::prepare(path, bytes)
+                .map(|(&path, input)| {
+                    (
+                        path,
+                        input
+                            .as_deref()
+                            .map_err(Clone::clone)
+                            .and_then(|bytes| Self::prepare(path, bytes)),
+                    )
                 })
                 .collect();
-            let sources = models
-                .iter()
-                .flatten()
-                .flat_map(PendingModel::sources)
-                .filter(|(hash, _)| {
-                    self.atlases
-                        .get(*hash)
-                        .is_none_or(|image| image.strong_count() == 0)
-                });
-            let batch = decode_batch(sources, workers);
-            for (path, model) in group.iter().zip(models) {
+            while !models.is_empty() {
                 crate::engine::resources::checkpoint()?;
-                let result = model.and_then(|pending| self.finish(path, pending, &batch));
-                self.remember(path, &result);
+                let atlases = &self.atlases;
+                let sources = models.iter().map(|(_, model)| {
+                    model
+                        .iter()
+                        .flat_map(PendingModel::sources)
+                        .filter(|(hash, _)| {
+                            atlases
+                                .get(*hash)
+                                .is_none_or(|image| image.strong_count() == 0)
+                        })
+                });
+                let (count, batch) = {
+                    let _work = crate::engine::perf::workload::span("model_batch", 1);
+                    decode_batch(sources, workers, Some(&mut self.image_keys))
+                };
+                for (path, model) in models.drain(..count) {
+                    crate::engine::resources::checkpoint()?;
+                    let result = model.and_then(|pending| self.finish(path, pending, &batch));
+                    self.remember(path, &result);
+                }
             }
         }
         crate::engine::resources::checkpoint()
@@ -514,6 +662,19 @@ impl PropAssets {
         Ok(asset)
     }
 
+    pub(in crate::engine) fn use_verified_models<'a>(
+        &mut self,
+        models: impl Iterator<Item = (&'a str, Arc<[u8]>)>,
+    ) {
+        self.inputs.clear();
+        self.inputs
+            .extend(models.map(|(path, bytes)| (path.to_owned(), Ok(bytes))));
+    }
+
+    pub(in crate::engine) fn clear_verified_models(&mut self) {
+        self.inputs.clear();
+    }
+
     fn model_input(&self, model_path: &str) -> ModelInput {
         self.inputs
             .get(model_path)
@@ -522,6 +683,7 @@ impl PropAssets {
     }
 
     fn prepare<'a>(model_path: &str, bytes: &'a [u8]) -> Result<PendingModel<'a>, String> {
+        let _work = crate::engine::perf::workload::span("model_parse", bytes.len());
         let review = completed_model_review(model_path);
         if let Some(accepted) = review
             && crate::engine::package::hash::sha256_hex(bytes) != accepted.sha256
@@ -551,6 +713,7 @@ impl PropAssets {
         pending: PendingModel<'_>,
         batch: &DecodedBatch,
     ) -> Result<Arc<LoadedPropAsset>, String> {
+        let _work = crate::engine::perf::workload::span("model_finish", 1);
         let mut model = pending
             .finish(&mut self.atlases, batch)
             .map_err(|error| format!("prop model {model_path} is invalid: {error}"))?;
@@ -623,16 +786,34 @@ impl PropAssets {
     }
 
     fn intern_texture(&mut self, image: &mut Arc<crate::engine::materials::RawImage>) {
-        let key = (
-            image.width,
-            image.height,
-            crate::engine::package::hash::sha256_hex(&image.rgba),
-        );
+        // Immutable Arcs returned by the atlas cache have already paid the
+        // full RGBA hash. A new allocation must still prove content equality.
+        let key = self.image_keys.key(image);
         if let Some(shared) = self.textures.get(&key).and_then(Weak::upgrade) {
             *image = shared;
         } else {
             drop(self.textures.insert(key, Arc::downgrade(image)));
         }
+    }
+
+    /// Material-backed door and generated batch sheets also enter the
+    /// model cache. Record immutable keys before handing them to the GPU.
+    pub(crate) fn prepare_image_keys<'a>(
+        &mut self,
+        images: impl Iterator<Item = &'a Arc<crate::engine::materials::RawImage>>,
+    ) -> Result<(), String> {
+        for image in images {
+            crate::engine::resources::checkpoint()?;
+            let _key = self.image_keys.key(image);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cached_image_key(
+        &self,
+        image: &Arc<crate::engine::materials::RawImage>,
+    ) -> Option<String> {
+        self.image_keys.get(image)
     }
 
     /// Prints a one-time developer warning for a model that fell back.

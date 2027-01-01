@@ -19,9 +19,23 @@ pub fn load(level: &crate::engine::level::LevelDef) -> Result<Vec<AnimatedDoor>,
     if !level.props.iter().any(|prop| prop.animated_door.is_some()) {
         return Ok(Vec::new());
     }
-    let catalog = crate::engine::loader::PropCatalog::load_default();
-    let mut assets = crate::engine::props::PropAssets::load_default();
-    let surfaces = crate::engine::level::LevelSurfaces::new(level);
+    load_with_assets(
+        level,
+        &crate::engine::loader::PropCatalog::load_default(),
+        &mut crate::engine::props::PropAssets::load_default(),
+        &crate::engine::level::LevelSurfaces::new(level),
+    )
+}
+
+pub(crate) fn load_with_assets(
+    level: &crate::engine::level::LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+    surfaces: &crate::engine::level::LevelSurfaces,
+) -> Result<Vec<AnimatedDoor>, String> {
+    if !level.props.iter().any(|prop| prop.animated_door.is_some()) {
+        return Ok(Vec::new());
+    }
     let shutter_structure = level
         .props
         .iter()

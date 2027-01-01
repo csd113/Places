@@ -412,7 +412,27 @@ pub(super) fn surface_along(
     index: &CollisionIndex,
     walls: &[WallAabb],
 ) -> Option<f32> {
+    let _work = crate::engine::perf::workload::span("terrain_probe", 1);
     surface_along_checked(body, target, floor, ceiling, index, walls, |_, _| true)
+}
+
+/// Elevation can only widen the swept vertical interval in
+/// `AiTarget::clears_segment`. The horizontal sweep, including escape from
+/// initial overlap, is independent of elevation. Recheck a changed height.
+pub(super) fn steering_probe(
+    from: Vec3,
+    x: f32,
+    z: f32,
+    clear: impl Fn(Vec3) -> bool,
+    terrain: impl FnOnce() -> Option<f32>,
+    allowed: impl FnOnce(Vec3) -> bool,
+) -> Option<Vec3> {
+    if !clear(Vec3::new(x, from.y, z)) {
+        let _skip = crate::engine::perf::workload::span("blocked_probe", 1);
+        return None;
+    }
+    let point = Vec3::new(x, terrain()?, z);
+    (allowed(point) && (point.y.to_bits() == from.y.to_bits() || clear(point))).then_some(point)
 }
 
 /// Uses ordinary walking support and lets the caller reject each walked segment.

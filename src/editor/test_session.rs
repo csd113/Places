@@ -429,7 +429,7 @@ impl Session {
         self.flashlight = false;
         self.effective_camera = None;
         self.speech.clear();
-        self.audio.restart_playback(audio);
+        self.audio.restart_playback(audio, &self.game);
         self.status = "Horde restarted".into();
         Ok(())
     }

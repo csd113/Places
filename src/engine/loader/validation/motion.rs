@@ -657,6 +657,7 @@ fn validate_door_leaf_is_clear(
     level: &LevelDef,
     solids: &[crate::engine::collision::WallAabb],
 ) -> Result<(), String> {
+    let _work = crate::engine::perf::workload::span("door_validate", solids.len());
     let base = door.base_y(level);
     let (dx, dz) = door.closed_direction();
     if !level.wall_segments.is_empty() {

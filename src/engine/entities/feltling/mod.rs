@@ -142,9 +142,23 @@ pub fn load(level: &LevelDef) -> Result<Vec<Feltling>, String> {
     if !level.props.iter().any(|prop| prop.feltling.is_some()) {
         return Ok(Vec::new());
     }
-    let catalog = crate::engine::loader::PropCatalog::load_default();
-    let mut assets = crate::engine::props::PropAssets::load_default();
-    let surfaces = LevelSurfaces::new(level);
+    load_with_assets(
+        level,
+        &crate::engine::loader::PropCatalog::load_default(),
+        &mut crate::engine::props::PropAssets::load_default(),
+        &LevelSurfaces::new(level),
+    )
+}
+
+pub(crate) fn load_with_assets(
+    level: &LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+    surfaces: &LevelSurfaces,
+) -> Result<Vec<Feltling>, String> {
+    if !level.props.iter().any(|prop| prop.feltling.is_some()) {
+        return Ok(Vec::new());
+    }
     let floor = crate::engine::level::WalkableFloor::from_level(level);
     let mut result = Vec::new();
     for (prop, id) in level.props.iter().zip(level.prop_instance_ids()) {

@@ -138,18 +138,20 @@ fn open_matching(
     offer: &PackageOffer,
     source_type: LevelSourceType,
 ) -> Result<Option<ReadyPackage>, String> {
+    let mut timing = crate::engine::perf::loading::StageTimer::new("shared-match");
     let canonical = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let meta = fs::metadata(&canonical).map_err(|error| error.to_string())?;
     if !meta.is_file() || meta.len() != offer.bytes {
         return Ok(None);
     }
-    let (revision, _) = world::PackageRevision::inspect(&canonical, &offer.member)?;
-    let mut guard = revision.hold(&canonical, &offer.member)?;
-    if digest_file(&mut guard, offer.bytes)? != offer.digest {
+    let Some((revision, opened, guard)) =
+        world::PackageRevision::open_matching(&canonical, &offer.member, |file| {
+            digest_file(file, offer.bytes).map(|digest| digest == offer.digest)
+        })?
+    else {
         return Ok(None);
-    }
-    revision.check_named_file(&canonical)?;
-    let opened = revision.open_level(&canonical, &offer.member)?;
+    };
+    timing.step("named-file-and-member");
     Ok(Some(ReadyPackage {
         source: SourceMap {
             entry: make_entry(canonical, opened, source_type),
@@ -226,6 +228,7 @@ pub(super) fn receive_package(
     verifying: impl FnOnce() -> Result<(), String>,
 ) -> Result<ReadyPackage, String> {
     resources::checkpoint()?;
+    let mut timing = crate::engine::perf::loading::StageTimer::new("shared-receive");
     let nonce = getrandom::u64().map_err(|error| error.to_string())?;
     let name = file_name(offer);
     let token = format!("{nonce:016x}");
@@ -269,6 +272,7 @@ pub(super) fn receive_package(
         started.elapsed().as_millis(),
         hash::digest_hex(&offer.digest)
     ));
+    timing.step("stream");
     verifying()?;
     output
         .sync_all()
@@ -281,12 +285,12 @@ pub(super) fn receive_package(
         drop(world::open_level_file(file, &offer.member)?);
         Ok(())
     })?;
-    if connection.poll_control()?.is_some() {
-        return Err("The host ended the download before the package was saved".into());
-    }
+    timing.step("stage-sync-and-validation");
+    connection.check_waiting_peer()?;
     // Publication is the commit point. Once a validated package is saved,
     // cancelling the join preserves that complete file.
     let published = temporary.publish(resources::checkpoint)?;
+    timing.step("publication");
     let mut package = open_matching(&published.path, offer, LevelSourceType::Installed)?
         .ok_or("The multiplayer package destination contains different data")?;
     package.temporary = published.temporary.map(Arc::new);

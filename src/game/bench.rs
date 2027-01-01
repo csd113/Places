@@ -526,7 +526,7 @@ impl Bench {
             // Header row: column order must match `record_frame`.
             if let Err(error) = writeln!(
                 file,
-                "frame,update_ms,render_ms,swap_ms,frame_ms,loop_ms,total_vertices,visible_vertices,culled_vertices,total_batches,visible_batches,draw_calls,vbo_bytes,index_bytes,texture_binds,material_changes,reflection_passes,visible_indices,gpu_sample_id,gpu_sample_frame,gpu_render_ms,gpu_timing_status"
+                "frame,update_ms,render_ms,swap_ms,frame_ms,loop_ms,total_vertices,visible_vertices,culled_vertices,total_batches,visible_batches,draw_calls,vbo_bytes,index_bytes,texture_binds,material_changes,reflection_passes,visible_indices,gpu_sample_id,gpu_sample_frame,gpu_render_ms,gpu_timing_status,dynamic_draws"
             ) {
                 crate::engine::logging::warn(format!(
                     "[bench] could not write CSV header: {error}"
@@ -826,6 +826,7 @@ impl Bench {
         if !self.config.enabled {
             return;
         }
+        crate::engine::perf::workload::report("frame", self.recorded);
         // An unbounded run (`PLACES_BENCH=1` with no `PLACES_BENCH_FRAMES`)
         // keeps statistics for the whole session; stop retaining records once
         // the cap is reached so a long-running session cannot grow forever.
@@ -880,7 +881,7 @@ impl Bench {
         if let Some(file) = self.csv.as_mut()
             && let Err(error) = writeln!(
                 file,
-                "{},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 self.recorded,
                 timings.update_ms,
                 timings.render_ms,
@@ -903,6 +904,7 @@ impl Bench {
                 gpu_frame,
                 gpu_ms,
                 self.gpu_timing.status(),
+                stats.dynamic_draws,
             )
         {
             crate::engine::logging::warn(format!("[bench] could not write CSV frame: {error}"));

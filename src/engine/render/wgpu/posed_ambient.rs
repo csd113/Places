@@ -26,6 +26,7 @@ pub(super) struct Ambient {
     count_buffer: wgpu::Buffer,
     reset: bool,
     count: u32,
+    groups: [u32; 2],
     pipeline: Option<wgpu::ComputePipeline>,
     binding: Option<wgpu::BindGroup>,
     dirty: bool,
@@ -53,6 +54,7 @@ impl Ambient {
             }),
             reset: true,
             count: 0,
+            groups: [0, 0],
             pipeline: None,
             binding: None,
             dirty: false,
@@ -66,24 +68,29 @@ impl Ambient {
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         [nodes, triangles, materials]: [&wgpu::Buffer; 3],
-        vertices: &[Vertex],
-        reset: bool,
+        count: u32,
+        upload: impl FnOnce(&wgpu::Buffer, bool) -> Result<(), String>,
     ) -> Result<bool, String> {
         self.dirty = false;
-        let count = u32::try_from(vertices.len());
-        self.reset = ambient_needs_reset(self.reset, reset, self.count, count.unwrap_or(u32::MAX));
-        self.count = count.map_err(|error| error.to_string())?;
+        let layout_changed = self.count != count;
+        self.reset = ambient_needs_reset(self.reset, true, self.count, count);
+        self.count = count;
         if self.count == 0 {
             self.dirty = false;
             return Ok(false);
         }
-        if self.count > device.limits().max_compute_workgroups_per_dimension {
+        // A large crowd can exceed one dispatch dimension while remaining
+        // well within the admitted storage. Keep one group per vertex.
+        let limit_per_axis = device.limits().max_compute_workgroups_per_dimension;
+        let rows = self.count.div_ceil(limit_per_axis.max(1));
+        let columns = self.count.div_ceil(rows.max(1));
+        if rows > limit_per_axis || columns.checked_mul(rows).is_none() {
             return Err(
                 "Posed ambient dispatch exceeds the current device workgroup budget".into(),
             );
         }
+        self.groups = [columns, rows];
         let input_size = u64::from(self.count).saturating_mul(64);
         let output_size = u64::from(self.count).saturating_mul(16);
         let limits = device.limits();
@@ -107,9 +114,9 @@ impl Ambient {
             }
             changed
         };
-        let _input_changed = resize(&mut self.input, input_size);
+        let input_changed = resize(&mut self.input, input_size);
         let changed = resize(&mut self.output, output_size);
-        queue.write_buffer(&self.input, 0, bytemuck::cast_slice(vertices));
+        upload(&self.input, layout_changed || input_changed)?;
         let pipeline = self.pipeline.get_or_insert_with(|| Self::pipeline(device));
         self.binding = Some(super::compute::group(
             device,
@@ -218,7 +225,7 @@ impl Ambient {
         queue.write_buffer(
             &self.count_buffer,
             0,
-            bytemuck::cast_slice(&[self.count, u32::from(self.reset), 0_u32, 0]),
+            bytemuck::cast_slice(&[self.count, u32::from(self.reset), self.groups[0], 0]),
         );
         if let (Some(binding), Some(pipeline)) = (&self.binding, &self.pipeline) {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -227,7 +234,7 @@ impl Ambient {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, binding, &[]);
-            pass.dispatch_workgroups(self.count, 1, 1);
+            pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
         }
         self.dirty = false;
         self.reset = false;

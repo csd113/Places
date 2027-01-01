@@ -189,7 +189,7 @@ impl TransportScene {
             .iter()
             .map(|triangle| scale(add(add(triangle.p0, triangle.p1), triangle.p2), 1.0 / 3.0))
             .collect();
-        let (ray_nodes, ray_order) = bvh::build(&triangles, &centroids);
+        let (ray_nodes, ray_order) = bvh::build(&triangles, &centroids)?;
         let ray_triangles = ray_order
             .into_iter()
             .map(|index| {

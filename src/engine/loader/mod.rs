@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 mod manager;
 mod map_zip;
+pub(crate) use manager::MenuCards;
 pub use manager::{ImportCounts, ImportOutcome, ImportedPackage, LevelManager};
 pub(crate) use map_zip::is_zip as is_map_zip;
 mod validation;
 pub(super) use validation::props::validate_prop_physics;
+pub(super) use validation::validate_play_layout;
 pub(crate) use validation::{BindingRole, BindingTarget, binding_targets, named_spawn_ids};
 pub use validation::{MAX_LIFETIME_SECONDS, validate_level};
 pub(crate) use validation::{
-    authored_audio_references, point_buried_in_wall, script_calls, validate_installed_audio,
-    validate_installed_level, validate_live_level_assets,
+    authored_audio_references, point_buried_in_wall, script_calls, validate_admitted_visit,
+    validate_installed_audio, validate_installed_level, validate_live_level_assets,
 };
 pub(crate) use validation::{collect_sequence_owners, validation_has_checkpoints};
 

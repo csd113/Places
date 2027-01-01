@@ -298,6 +298,7 @@ fn prepare_update(
     let started = std::time::Instant::now();
     crate::engine::resources::checkpoint()?;
     let mut level = request.level;
+    reuse.test.retain_for(&level.id);
     let stamp = if let Preview::Edit { environment, kind } = request.preview {
         let stamp = Stamp::new(&level, environment, kind)?;
         crate::engine::resources::checkpoint()?;
@@ -350,6 +351,7 @@ fn prepare_test(
     preview.test = Some(crate::editor::test_prepare::PreparedTest::prepare(
         &preview.loaded,
         &mut preview.assets,
+        &mut reuse.test,
     )?);
     if let Some(metrics) = preview.metrics.as_object_mut() {
         drop(metrics.insert("quick_test".into(), serde_json::json!(true)));
@@ -511,14 +513,12 @@ fn prepare_scene(
     let caustics = crate::engine::render::PreparedCaustics::prepare(&level);
     let caustics_ms = caustics_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let template_started = std::time::Instant::now();
-    if matches!(
-        preview,
+    match preview {
         Preview::Edit {
             environment: _,
-            kind: _
-        }
-    ) {
-        prepare_template_models(&level, catalog, assets)?;
+            kind: _,
+        } => prepare_template_models(&level, catalog, assets)?,
+        Preview::Test => assets.prepare_spawn_templates(&level, catalog.assets(), |_| None)?,
     }
     let template_ms = template_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let picking_started = std::time::Instant::now();
@@ -555,7 +555,7 @@ fn prepare_scene(
     textures.begin_level();
     crate::engine::resources::checkpoint()?;
     let geometry_started = std::time::Instant::now();
-    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &build, true)?;
+    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &build, true, assets)?;
     let geometry_ms = geometry_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let stats = assets.stats();
     #[cfg(feature = "visual-diagnostics")]

@@ -23,7 +23,7 @@ var<workgroup> total_back:array<f32,64>;
 // current-pose side is prepared, including reflection and shared-vertex uses.
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32){
-    let index=group.x;
+    let index=group.y*ambient_count.z+group.x;
     if(index>=ambient_count.x){return;}
     let vertex=ambient_vertices[index];
     let normal=vertex.normal_scale.xyz;

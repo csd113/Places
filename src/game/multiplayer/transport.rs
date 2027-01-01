@@ -875,8 +875,29 @@ impl<'a> Connection<'a> {
         }
     }
 
-    pub(super) fn poll_control(&mut self) -> Result<Option<Control>, String> {
-        self.poll_message(false, None)
+    /// During local consent, preparation and final publication the peer
+    /// must wait. Any input, even a partial header, invalidates the join.
+    /// Peek on the nonblocking stream without spending a socket poll interval
+    /// or consuming a byte that belongs to another phase.
+    pub(super) fn check_waiting_peer(&self) -> Result<(), String> {
+        loop {
+            check_cancelled(self.cancelled)?;
+            match self.stream.peek(&mut [0]) {
+                Ok(_) => {
+                    return Err(
+                        "The other player changed or closed the join before it was ready".into(),
+                    );
+                }
+                Err(error) if retryable(&error) => return Ok(()),
+                Err(error) if interrupted(&error) => {}
+                Err(error) => return Err(format!("Could not check the waiting player: {error}")),
+            }
+        }
+    }
+
+    pub(super) fn command_wait(&self, until: Instant) -> Duration {
+        self.poll
+            .min(until.saturating_duration_since(Instant::now()))
     }
 
     pub(super) fn poll_control_until(

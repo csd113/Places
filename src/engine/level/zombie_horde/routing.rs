@@ -12,7 +12,7 @@ use crate::engine::{
     },
     door::Doors,
     nav::{NavBounds, NavDoorState, NavMesh, NavScratch, Path, PathQuery, reference_class},
-    package::{MAX_COLLISION_BOXES, collision::CompiledCollision, navigation::read_navigation},
+    package::{MAX_COLLISION_BOXES, collision::CompiledCollision, navigation::read_validated},
     progress::{cancellation_flag, check_cancelled},
 };
 
@@ -39,7 +39,7 @@ pub fn validate_navigation_bytes(
     bytes: &[u8],
 ) -> Result<(), String> {
     if enabled(level) {
-        let navigation = NavMesh::from_record(read_navigation(bytes)?)?;
+        let navigation = NavMesh::from_validated(read_validated(bytes)?);
         drop(resolve_routes(level, collision, &navigation)?);
     }
     Ok(())

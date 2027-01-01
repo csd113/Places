@@ -55,11 +55,11 @@ returns to the same Settings screen. License notices accompany the installation.
 
 ## Choosing and loading a place
 
-Explore lists installed menu entries. For each UI submission, `sync_menu_images`
-asks the [loader](ENGINE.md#loading-a-place) for a fresh package identity
-shared by visible cards from the same path. A selection change reads the
-member description and package version from one receipt. Thumbnails keep
-their individual member IDs and display order.
+Explore lists installed menu entries. The [catalog worker](../src/game/app/map_import.rs)
+refreshes the list and reads descriptions and visible thumbnails off the
+input thread. Sibling cards share a checked package reader. The frame loop
+discards stale results when the request or file identity changes. A selection
+during refresh waits for the matching entry in the new list.
 
 Starting a place issues a separate load request. The
 loader runs on a worker while the game keeps its event loop responsive. The
@@ -72,12 +72,20 @@ selected member and installed catalog once per request. On a cache miss,
 material resolution and the [prepared record reader](ENGINE.md#prepared-package-records)
 borrow those inputs in parallel. The worker moves the level into the
 loaded world after both finish. Canonical props and material overrides use
-the same checked inputs.
+the same checked inputs. For Explore, the worker probes the admitted
+checkpoint identity first. Without a prompt, the same preparation continues
+through both branches. A prompt releases the reader. Choosing Resume or
+Start new rechecks the installation, revision and checkpoint selection.
 
 A prepared cache hit still checks the level, catalog and dependencies.
 Reuse requires the same manifest and Unix file identity, including change
 time. Windows checks the open file ID and decodes the requested records
 again. Replacing the file at the same path invalidates an in-flight load.
+On Unix the cache can retain unrelated revisions within three entries and
+192 MiB. A weak reference can find larger records still owned by the
+displayed world. When the unchanged build, material coverage and owner order
+permit, a visit without cargo can also reuse immutable transport and
+occluders. Each visit owns its physics, scripts, actors and visibility state.
 
 The worker keeps each fixed light controller's original prop ID and slot
 with the decoded records. [Elevator cargo](../src/game/app/elevator_cargo.rs)
@@ -106,6 +114,34 @@ changes presentation and gameplay rules together.
 
 Loading is cancellable. A failed load keeps the previous world or returns to the
 menu with a bounded error; it does not leave a half-installed session running.
+
+### Saving and resuming
+
+The [checkpoint controller](../src/game/app/checkpoints.rs) takes a snapshot
+after simulation events settle. The [writer](../src/game/campaign/writer.rs)
+orders checkpoints and campaign receipts together, with at most four
+outstanding requests including uncollected replies. A full queue refuses
+a checkpoint visibly. Dirty campaign progress stays with its installation
+until acknowledged, even across travel.
+
+Before publication the writer takes the stable receipt lock, checks the
+collection generation and pins the selected checkpoint package. It tests
+entity restoration, validates the previous save before retaining a recovery
+copy and checks the named file again at replacement. Both save types sync
+the temporary file, replace the destination atomically and sync the parent
+directory. A failed final sync reports uncertain durability. Only a confirmed
+reset clears live progress. Later completions remain pending. Resume waits
+for outstanding writes, rechecks the checksum under the receipt lock and
+restores a candidate world before committing. Shutdown pumps events while
+the writer drains.
+
+For native attribution, set `PLACES_BENCH=1`, `PLACES_BENCH_WORK=1` and
+`PLACES_VERBOSE=1`. Each work entry records calls, units and elapsed
+nanoseconds on its reporting thread. Nested and concurrent spans overlap.
+Use a fresh `PLACES_LOAD_TRACE` file to correlate request generations,
+worker activity, upload, successful presentation and accepted input.
+Ordinary journal events keep compact context. Full state snapshots require
+an explicit trace.
 
 ### Named arrivals
 
@@ -403,6 +439,13 @@ blocks installation, turn off **Keep downloaded maps** and rejoin to use a
 session copy. After download the host allows up to 180 seconds to receive
 `Preparing`, then up to 180 seconds for `Ready` with the agreed digest and
 member. Reuse skips the download and proceeds directly to preparation.
+The [session worker](../src/game/multiplayer/session.rs) wakes on a local
+decision or readiness signal and checks for premature peer data or closure.
+The guest checks the published file and admits the offered member on the
+same open handle, which remains pinned through readiness. The
+[shared visit](../src/game/multiplayer/active.rs) resolves travel links
+against one checked project index and validates each target manifest.
+The layout and visit epoch still have to match before the players can interact.
 
 For linked travel, each side checks the settled member and its links against
 the agreed package revision in the background. A pending request gets one

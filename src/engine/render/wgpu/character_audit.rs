@@ -72,13 +72,7 @@ impl WgpuCharacters {
                 .ok_or("missing shared pose owner")?;
             let actual = read_vertices(device, queue, &owner.vertex_buffer)?;
             let mut expected = Vec::new();
-            let _bounds = Self::fill_posed_vertices(
-                &character.asset().model,
-                character.animator(),
-                character.albedo(),
-                None,
-                &mut expected,
-            );
+            let _bounds = Self::fill_posed_vertices(character, None, None, &mut expected, false);
             if actual.len() != expected.len() {
                 return Err("GPU skin vertex count differs".into());
             }

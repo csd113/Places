@@ -442,6 +442,27 @@ pub struct WalkableFloor {
     cabins: Vec<crate::engine::elevator::CabinFrame>,
 }
 
+fn deck_height(deck: &ArchitectureBox, x: f32, z: f32) -> Option<f32> {
+    ((deck.min[0]..=deck.max[0]).contains(&x) && (deck.min[2]..=deck.max[2]).contains(&z))
+        .then_some(deck.max[1])
+}
+
+enum Support<'a> {
+    Room(&'a WalkableRoom),
+    Overlay(&'a WalkableRamp),
+    Deck(&'a ArchitectureBox),
+}
+
+impl Support<'_> {
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        match self {
+            Self::Room(room) => WalkableFloor::room_height_at(room, x, z, StairSampling::Stepped),
+            Self::Overlay(ramp) => ramp.surface.contains(x, z).then(|| ramp.height_at(x, z)),
+            Self::Deck(deck) => deck_height(deck, x, z),
+        }
+    }
+}
+
 /// Which vertical surface a staircase answers with.
 ///
 /// The rendered treads and the controller's walking surface differ: the mesh,
@@ -626,10 +647,67 @@ impl WalkableFloor {
     }
 
     fn deck_heights(&self, x: f32, z: f32) -> impl Iterator<Item = f32> + '_ {
-        self.deck_tops.iter().filter_map(move |deck| {
-            ((deck.min[0]..=deck.max[0]).contains(&x) && (deck.min[2]..=deck.max[2]).contains(&z))
-                .then_some(deck.max[1])
-        })
+        self.deck_tops
+            .iter()
+            .filter_map(move |deck| deck_height(deck, x, z))
+    }
+
+    /// Gather candidates for a dense batch of exact stepped queries. The
+    /// borrow lasts only for this solve, so a moving deck or changed floor
+    /// cannot leave a stale candidate set. The window is a broad phase only.
+    pub(crate) fn support_window(
+        &self,
+        center: glam::Vec2,
+    ) -> impl FnMut(f32, f32, f32) -> Option<f32> + '_ {
+        let mut area = FloorRect::around(center, 2.0);
+        let mut surfaces = Vec::new();
+        self.gather_support(area, &mut surfaces);
+        move |x, z, max_y| {
+            if !(area.x0..=area.x1).contains(&x) || !(area.z0..=area.z1).contains(&z) {
+                area = FloorRect::around(glam::Vec2::new(x, z), 2.0);
+                self.gather_support(area, &mut surfaces);
+            }
+            surfaces
+                .iter()
+                .filter_map(|surface| surface.height(x, z))
+                .filter(|height| *height <= max_y)
+                .max_by(f32::total_cmp)
+        }
+    }
+
+    fn gather_support<'a>(&'a self, area: FloorRect, out: &mut Vec<Support<'a>>) {
+        let touches =
+            |(x0, x1, z0, z1)| x1 >= area.x0 && x0 <= area.x1 && z1 >= area.z0 && z0 <= area.z1;
+        out.clear();
+        // Room inclusion has an epsilon and samples clamp to that room.
+        // Keep its exact ramp, stair and region precedence in room_height_at.
+        out.extend(
+            self.rooms
+                .iter()
+                .filter(|room| {
+                    touches((
+                        room.x0 - ROOM_EDGE_EPS_M,
+                        room.x1 + ROOM_EDGE_EPS_M,
+                        room.z0 - ROOM_EDGE_EPS_M,
+                        room.z1 + ROOM_EDGE_EPS_M,
+                    ))
+                })
+                .map(Support::Room),
+        );
+        // Overlays can extend beyond the source room.
+        out.extend(
+            self.rooms
+                .iter()
+                .flat_map(|room| &room.ramps)
+                .filter(|ramp| ramp.overlay && touches(ramp.surface.bounds()))
+                .map(Support::Overlay),
+        );
+        out.extend(
+            self.deck_tops
+                .iter()
+                .filter(|deck| touches((deck.min[0], deck.max[0], deck.min[2], deck.max[2])))
+                .map(Support::Deck),
+        );
     }
 
     /// Reattaches lane identity to the certified floor surfaces after package
@@ -2751,3 +2829,7 @@ fn read_ladder(reader: &mut Reader<'_>) -> Result<Ladder, String> {
         facing_z,
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/support_window.rs"]
+mod support_window;

@@ -116,6 +116,7 @@ impl PoseMaterials {
 
 impl Builder {
     fn reserve(&mut self, count: usize) -> Result<u32, String> {
+        let _work = crate::engine::perf::workload::span("ray_rows", count);
         let first = self.rows.len();
         let end = first
             .checked_add(count)

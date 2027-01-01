@@ -237,6 +237,7 @@ impl AcousticScene {
     /// the ordinary blocker geometry. Gameplay visibility keeps its own path.
     #[must_use]
     pub fn for_playback(level: &LevelDef, assets: &AssetCatalog) -> Self {
+        let _work = crate::engine::perf::workload::span("acoustics", 1);
         Self::from_geometry(level, Some(assets), true)
     }
 
@@ -420,6 +421,18 @@ impl AcousticScene {
                 });
             }
         }
+    }
+
+    /// Adopt the exact restored poses, including changes smaller than
+    /// the movement threshold for an ongoing acoustic path.
+    pub(crate) fn reset_dynamic(
+        &mut self,
+        doors: &crate::engine::door::Doors,
+        elevators: &[crate::engine::elevator::Elevator],
+    ) {
+        self.doors.fill(None);
+        self.update_doors(doors);
+        self.update_elevators(elevators);
     }
 
     /// Updates exact oriented leaves and invalidates cached paths on a pose change.

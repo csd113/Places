@@ -571,6 +571,25 @@ impl FogRegionUniform {
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct EnvironmentUniform {
+    // Keep all receiver fields in one aligned prefix in both Rust and
+    // world.wgsl. The atmosphere starts at fog_color.
+    /// The reference's `u_model`: the object transform. The identity for the
+    /// static world and for props (whose vertices are already in world space);
+    /// the moving transform for a dynamic object.
+    pub model: [[f32; 4]; 4],
+    /// Padded columns of the inverse-transpose model matrix.
+    pub normal_model: [[f32; 4]; 3],
+    /// Current actor's visibility root, or zero for non-actors.
+    pub posed_root: f32,
+    /// One-based offset into current posed vertex accessibility.
+    pub posed_ambient_base: f32,
+    /// Per-instance opacity multiplier, `0..=1`. `1.0` for the static world and
+    /// for every draw without a fade; a character instance installs its
+    /// clamped fade opacity here, which the shader multiplies into the fragment
+    /// alpha. Straight-alpha scene and bloom blending apply that coverage once.
+    pub opacity: f32,
+    /// Rigid instances can change scale without rebuilding the material.
+    pub local_probes: u32,
     /// The reference's `u_fog_color`.
     pub fog_color: [f32; 3],
     /// The reference's `u_fog_density`.
@@ -579,40 +598,23 @@ pub struct EnvironmentUniform {
     pub fog_reference_y: f32,
     /// The reference's `u_fog_height_gain`.
     pub fog_height_gain: f32,
-    /// Current actor's visibility root, or zero for non-actors.
-    pub posed_root: f32,
-    /// One-based offset into current posed vertex accessibility.
-    pub posed_ambient_base: f32,
+    /// Number of valid entries in [`Self::fog_regions`], `0..=MAX_FOG_REGIONS`.
+    /// The quality preset decides how many authored regions are uploaded; the
+    /// shader loop is bounded by this word, so a preset change is a uniform
+    /// write with no rebuild.
+    pub fog_region_count: u32,
+    pub fog_region_padding: u32,
     /// The reference's `u_planar_matrix`: the mirrored view-projection, or the
     /// identity when no plane is active.
     pub planar_matrix: [[f32; 4]; 4],
     /// The reference's `u_planar_plane`: `xyz` the unit normal, `w` the offset.
     /// `[0, 0, 1, 0]` when no plane is active.
     pub planar_plane: [f32; 4],
-    /// The reference's `u_model`: the object transform. The identity for the
-    /// static world and for props (whose vertices are already in world space);
-    /// the moving transform for a dynamic object.
-    pub model: [[f32; 4]; 4],
-    /// Per-instance opacity multiplier, `0..=1`. `1.0` for the static world and
-    /// for every draw without a fade; a character instance installs its
-    /// clamped fade opacity here, which the shader multiplies into the fragment
-    /// alpha. Straight-alpha scene and bloom blending apply that coverage once.
-    pub opacity: f32,
-    /// Number of valid entries in [`Self::fog_regions`], `0..=MAX_FOG_REGIONS`.
-    /// The quality preset decides how many authored regions are uploaded; the
-    /// shader loop is bounded by this word, so a preset change is a uniform
-    /// write with no rebuild.
-    pub fog_region_count: u32,
-    /// Rigid instances can change scale without rebuilding the material.
-    pub local_probes: u32,
-    pub fog_region_padding: u32,
     /// The level's regional fog volumes, the live ones first in authoring
     /// order. Every unused slot is [`FogRegionUniform::ZERO`], so a shader that
     /// read past `fog_region_count` would add no fog.
     pub fog_regions: [FogRegionUniform; crate::engine::level::MAX_FOG_REGIONS],
     pub storm: crate::engine::render::common::storm::StormUniform,
-    /// Padded columns of the inverse-transpose model matrix.
-    pub normal_model: [[f32; 4]; 3],
 }
 
 impl EnvironmentUniform {
@@ -701,13 +703,17 @@ impl EnvironmentUniform {
     /// The same environment with an object transform installed (dynamic path).
     #[must_use]
     pub fn with_model(mut self, model: Mat4) -> Self {
+        self.set_model(model);
+        self
+    }
+
+    pub(super) fn set_model(&mut self, model: Mat4) {
         self.model = model.to_cols_array_2d();
         let inverse = crate::engine::render::common::normal::inverse_transpose(model)
             .unwrap_or(Mat4::IDENTITY);
         let columns = inverse.to_cols_array_2d();
         let [x, y, z, _translation] = columns;
         self.normal_model = [x, y, z];
-        self
     }
 
     /// The same environment with a per-instance opacity multiplier installed
@@ -718,12 +724,16 @@ impl EnvironmentUniform {
     /// `1.0` — the static world's value — leaves every shader term unchanged.
     #[must_use]
     pub const fn with_opacity(mut self, opacity: f32) -> Self {
-        self.opacity = if opacity.is_finite() {
+        self.opacity = Self::clamp_opacity(opacity);
+        self
+    }
+
+    pub(super) const fn clamp_opacity(opacity: f32) -> f32 {
+        if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
         } else {
             1.0
-        };
-        self
+        }
     }
 }
 
@@ -1325,10 +1335,17 @@ pub(in crate::engine::render) struct WorldUpload {
     world: WgpuWorldGeometry,
     cursor: usize,
     vertices: Vec<WorldVertex>,
+    wrote_upload: bool,
     water_hints: Option<Vec<u16>>,
     water: WaterSheets,
 }
 impl WorldUpload {
+    pub(in crate::engine::render) fn occluder_source(
+        &self,
+    ) -> crate::engine::render::common::occlusion::OccluderSource {
+        self.world.occluders.source()
+    }
+
     pub(super) const fn water_sheets(&self) -> &WaterSheets {
         &self.water
     }
@@ -1338,6 +1355,7 @@ impl WorldUpload {
         materials: &MaterialRenderState,
         editor_cutaway: bool,
         water: WaterSheets,
+        reuse: Option<crate::engine::render::common::occlusion::Occluders>,
     ) -> Self {
         let (packer, draws) = pack_world_ranges(mesh, materials, &water);
         crate::engine::perf::startup_mark("world geometry: pack");
@@ -1361,11 +1379,12 @@ impl WorldUpload {
                 .map(|chunk| index_buffer_bytes(chunk.indices.len()))
                 .fold(0, usize::saturating_add),
         };
-        let occluders = crate::engine::render::common::occlusion::Occluders::new(
-            mesh.ranges
-                .iter()
-                .filter(|range| {
-                    matches!(
+        let occluders = reuse.unwrap_or_else(|| {
+            crate::engine::render::common::occlusion::Occluders::new(
+                mesh.ranges
+                    .iter()
+                    .filter(|range| {
+                        matches!(
                         range.key.kind,
                         SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall
                     ) && range_pass(range, materials) == BatchPass::Opaque
@@ -1378,25 +1397,26 @@ impl WorldUpload {
                             .reflections
                             .get(usize::try_from(range.key.material).unwrap_or(usize::MAX))
                             .is_some_and(|reflection| reflection.mode.is_planar())
-                })
-                .flat_map(|range| {
-                    range
-                        .indices
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .filter_map(|&[a, b, c]| {
-                            Some((
-                                [
-                                    range.vertices.get(usize::from(a))?.pos,
-                                    range.vertices.get(usize::from(b))?.pos,
-                                    range.vertices.get(usize::from(c))?.pos,
-                                ],
-                                range.key.casts_shadow(),
-                            ))
-                        })
-                }),
-        );
+                    })
+                    .flat_map(|range| {
+                        range
+                            .indices
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .filter_map(|&[a, b, c]| {
+                                Some((
+                                    [
+                                        range.vertices.get(usize::from(a))?.pos,
+                                        range.vertices.get(usize::from(b))?.pos,
+                                        range.vertices.get(usize::from(c))?.pos,
+                                    ],
+                                    range.key.casts_shadow(),
+                                ))
+                            })
+                    }),
+            )
+        });
         let pass_indices = WorldPassIndices::new(&draws);
         let world = WgpuWorldGeometry {
             chunks,
@@ -1413,6 +1433,7 @@ impl WorldUpload {
             world,
             cursor: 0,
             vertices: Vec::new(),
+            wrote_upload: false,
             water_hints: None,
             water,
         }
@@ -1423,13 +1444,19 @@ impl WorldUpload {
         queue: &wgpu::Queue,
         water_source: Option<(&crate::engine::level::LevelDef, &MaterialTable)>,
     ) -> bool {
+        self.wrote_upload = false;
         if self.water_hints.is_none() {
+            let _work = crate::engine::perf::workload::span("water_hints", 1);
             self.water_hints = water_source.map(|(level, _)| super::caustics::surface_hints(level));
         }
         let began = std::time::Instant::now();
         let Some(chunk) = self.packer.chunks.get_mut(self.cursor) else {
             return true;
         };
+        let conversion = crate::engine::perf::workload::span(
+            "world_convert",
+            chunk.vertices.len().saturating_sub(self.vertices.len()),
+        );
         while self.vertices.len() < chunk.vertices.len() {
             let end = self
                 .vertices
@@ -1447,6 +1474,12 @@ impl WorldUpload {
                 return false;
             }
         }
+        drop(conversion);
+        self.wrote_upload = true;
+        let _work = crate::engine::perf::workload::span(
+            "world_copy",
+            self.vertices.len().saturating_mul(size_of::<WorldVertex>()),
+        );
         mark_water_surfaces(
             &mut self.vertices,
             chunk,
@@ -1493,6 +1526,10 @@ impl WorldUpload {
         self.cursor = self.cursor.saturating_add(1);
         self.cursor >= self.packer.chunks.len()
     }
+    pub(super) const fn wrote_upload(&self) -> bool {
+        self.wrote_upload
+    }
+
     pub const fn geometry_bytes(&self) -> usize {
         self.world
             .stats
@@ -2570,6 +2607,7 @@ fn build_world_variants(
 struct InstancePipelines {
     passes: [wgpu::RenderPipeline; 6],
     entities: [wgpu::RenderPipeline; 4],
+    rigid: TwoSidedPipelines,
 }
 
 fn build_prop_pipelines(
@@ -2622,25 +2660,62 @@ fn build_prop_pipelines(
         format,
         (front_face, raw_target, true),
     );
-    InstancePipelines { passes, entities }
+    let rigid = build_two_sided_pipelines(
+        device,
+        &instance_pipeline_layout,
+        shader,
+        format,
+        (front_face, raw_target),
+        true,
+    );
+    InstancePipelines {
+        passes,
+        entities,
+        rigid,
+    }
 }
 
-fn visible_rigid_instances(
-    dynamic: &super::dynamic::WgpuDynamic,
-    group: Option<&super::dynamic::RigidInstanceGroup>,
-    inputs: WorldEncodeInputs<'_>,
-) -> usize {
-    group.map_or(1, |instances| {
-        instances
-            .objects
-            .iter()
-            .filter(|index| {
-                dynamic
-                    .world_bounds(**index)
-                    .is_some_and(|bounds| inputs.visible(&bounds, |v| v.dynamic.get(**index)))
-            })
-            .count()
-    })
+/// One visible instance stream per group and view. Reuse its runs for all
+/// material primitives and for both receiver and colour passes.
+#[derive(Default)]
+struct VisibleInstances {
+    runs: Vec<std::ops::Range<u32>>,
+    count: usize,
+}
+
+impl VisibleInstances {
+    fn prepare(&mut self, objects: &[usize], visible: impl Fn(usize) -> bool) {
+        self.runs.clear();
+        self.count = 0;
+        for (index, &slot) in objects.iter().enumerate() {
+            if visible(slot) {
+                let first = u32::try_from(index).unwrap_or(u32::MAX);
+                let end = first.saturating_add(1);
+                if let Some(last) = self.runs.last_mut().filter(|run| run.end == first) {
+                    last.end = end;
+                } else {
+                    self.runs.push(first..end);
+                }
+                self.count = self.count.saturating_add(1);
+            }
+        }
+    }
+
+    fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: std::ops::Range<u32>,
+    ) -> WorldDrawTotals {
+        for run in &self.runs {
+            pass.draw_indexed(indices.clone(), 0, run.clone());
+        }
+        WorldDrawTotals {
+            draw_calls: self.runs.len(),
+            visible_batches: self.count,
+            visible_indices: indices.len().saturating_mul(self.count),
+            ..WorldDrawTotals::default()
+        }
+    }
 }
 
 fn bind_rigid_geometry<'a>(
@@ -2656,49 +2731,6 @@ fn bind_rigid_geometry<'a>(
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
     }
     Some(first..first.checked_add(count)?)
-}
-
-fn encode_rigid_runs(
-    pass: &mut wgpu::RenderPass<'_>,
-    inputs: WorldEncodeInputs<'_>,
-    dynamic: &super::dynamic::WgpuDynamic,
-    group: &super::dynamic::RigidInstanceGroup,
-    indices: std::ops::Range<u32>,
-) -> WorldDrawTotals {
-    let mut totals = WorldDrawTotals::default();
-    let visible = |slot: usize| {
-        group.objects.get(slot).is_some_and(|&object| {
-            dynamic
-                .world_bounds(object)
-                .is_some_and(|bounds| inputs.visible(&bounds, |v| v.dynamic.get(object)))
-        })
-    };
-    let mut cursor = 0;
-    while cursor < group.objects.len() {
-        if !visible(cursor) {
-            cursor = cursor.saturating_add(1);
-            continue;
-        }
-        let first = cursor;
-        cursor = cursor.saturating_add(1);
-        while cursor < group.objects.len() && visible(cursor) {
-            cursor = cursor.saturating_add(1);
-        }
-        pass.draw_indexed(
-            indices.clone(),
-            0,
-            u32::try_from(first).unwrap_or(u32::MAX)..u32::try_from(cursor).unwrap_or(u32::MAX),
-        );
-        let count = cursor.saturating_sub(first);
-        totals.draw_calls = totals.draw_calls.saturating_add(1);
-        totals.visible_batches = totals.visible_batches.saturating_add(count);
-        totals.visible_indices = totals.visible_indices.saturating_add(
-            usize::try_from(indices.end.saturating_sub(indices.start))
-                .unwrap_or(usize::MAX)
-                .saturating_mul(count),
-        );
-    }
-    totals
 }
 
 fn encode_prop_runs(
@@ -2785,13 +2817,17 @@ fn build_entity_pipelines(
     ]
 }
 
-struct ModelPipelines {
+struct TwoSidedPipelines {
     opaque: wgpu::RenderPipeline,
     resolved: Option<wgpu::RenderPipeline>,
+    emission: wgpu::RenderPipeline,
+}
+
+struct ModelPipelines {
+    two_sided: TwoSidedPipelines,
     local_atlas: Option<wgpu::RenderPipeline>,
     local_blend: Option<wgpu::RenderPipeline>,
     water_sheet: Option<wgpu::RenderPipeline>,
-    emission: wgpu::RenderPipeline,
     opaque_culled: wgpu::RenderPipeline,
     emission_culled: wgpu::RenderPipeline,
     opaque_culled_reflected: wgpu::RenderPipeline,
@@ -2800,14 +2836,19 @@ struct ModelPipelines {
 
 /// Two-sided opaque model programs retain all authored faces and material work,
 /// while architecture alone keeps the editor ceiling-cutaway discard.
-fn build_model_pipelines(
+fn build_two_sided_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     state: (wgpu::FrontFace, bool),
-) -> ModelPipelines {
-    let [mut opaque, _, blend, mut emission, _, _] = world_pipeline_variants(false);
+    rigid: bool,
+) -> TwoSidedPipelines {
+    let [mut opaque, _, _, mut emission, _, _] = world_pipeline_variants(false);
+    opaque.instanced = rigid;
+    opaque.rigid = rigid;
+    emission.instanced = rigid;
+    emission.rigid = rigid;
     opaque.shader_kind = WorldShaderKind::Model;
     emission.shader_kind = WorldShaderKind::Model;
     let build = |variant| {
@@ -2826,12 +2867,6 @@ fn build_model_pipelines(
     } else {
         build(emission)
     };
-    let [
-        opaque_culled,
-        emission_culled,
-        opaque_culled_reflected,
-        emission_culled_reflected,
-    ] = build_entity_pipelines(device, layout, shader, format, (state.0, state.1, false));
     // Gameplay geometry and two-sided models share this program. On
     // Apple GPUs the unused forward sampler spills registers even when
     // every pixel has a prepass answer. Reflections also bind their own
@@ -2844,6 +2879,39 @@ fn build_model_pipelines(
             ..opaque
         })
     });
+    TwoSidedPipelines {
+        opaque: scene,
+        resolved,
+        emission: bloom,
+    }
+}
+
+fn build_model_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    state: (wgpu::FrontFace, bool),
+) -> ModelPipelines {
+    let two_sided = build_two_sided_pipelines(device, layout, shader, format, state, false);
+    let [opaque, _, blend, _, _, _] = world_pipeline_variants(false);
+    let build = |variant| {
+        build_world_pipeline(
+            device,
+            layout,
+            shader,
+            (format, state.0, state.1),
+            state.0,
+            variant,
+        )
+    };
+    let [
+        opaque_culled,
+        emission_culled,
+        opaque_culled_reflected,
+        emission_culled_reflected,
+    ] = build_entity_pipelines(device, layout, shader, format, (state.0, state.1, false));
+    let scene_target = format == super::postprocess::SCENE_FORMAT && state.1;
     let main = scene_target && state.0 == wgpu::FrontFace::Ccw;
     let local_atlas = scene_target.then(|| {
         build(WorldPipelineVariant {
@@ -2869,12 +2937,10 @@ fn build_model_pipelines(
         })
     });
     ModelPipelines {
-        opaque: scene,
-        resolved,
+        two_sided,
         local_atlas,
         local_blend,
         water_sheet,
-        emission: bloom,
         opaque_culled,
         emission_culled,
         opaque_culled_reflected,
@@ -3473,6 +3539,12 @@ impl WorldPipeline {
             (EntityCullMode::Regular, true) => Some(1),
             (EntityCullMode::Reflected, false) => Some(2),
             (EntityCullMode::Reflected, true) => Some(3),
+            (EntityCullMode::TwoSided, _) if pass == BatchPass::Opaque => {
+                if let Some(pipelines) = &self.programs.instanced {
+                    return self.two_sided(&pipelines.rigid, emission);
+                }
+                None
+            }
             (EntityCullMode::TwoSided, _) => None,
         };
         index
@@ -3485,8 +3557,14 @@ impl WorldPipeline {
             .unwrap_or_else(|| self.prop_pipeline_for(pass, emission))
     }
 
-    fn opaque_model(&self) -> &wgpu::RenderPipeline {
-        let models = &self.programs.models;
+    fn two_sided<'a>(
+        &self,
+        models: &'a TwoSidedPipelines,
+        emission: bool,
+    ) -> &'a wgpu::RenderPipeline {
+        if emission {
+            return &models.emission;
+        }
         if self.path_views[0] != self.path_fallback
             && let Some(resolved) = &models.resolved
         {
@@ -3528,7 +3606,7 @@ impl WorldPipeline {
         }
         // Gameplay architecture shares the two-sided opaque model layout.
         if pass == BatchPass::Opaque {
-            self.opaque_model()
+            self.two_sided(&self.programs.models.two_sided, false)
         } else {
             self.pipeline_for(pass)
         }
@@ -3567,9 +3645,11 @@ impl WorldPipeline {
             }
             EntityCullMode::Reflected => &self.programs.models.opaque_culled_reflected,
             EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) && emission => {
-                &self.programs.models.emission
+                &self.programs.models.two_sided.emission
             }
-            EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) => self.opaque_model(),
+            EntityCullMode::TwoSided if matches!(pass, BatchPass::Opaque) => {
+                self.two_sided(&self.programs.models.two_sided, false)
+            }
             EntityCullMode::TwoSided if emission => self.emission_pipeline_for(pass),
             EntityCullMode::TwoSided => self.pipeline_for(pass),
         }
@@ -3726,6 +3806,7 @@ pub(super) struct ViewVisibility {
     world: Vec<bool>,
     props: Vec<bool>,
     dynamic: Vec<bool>,
+    rigid: Vec<VisibleInstances>,
     characters: Vec<bool>,
 }
 
@@ -3764,6 +3845,11 @@ impl ViewVisibility {
                     .world_bounds(i)
                     .is_some_and(|bounds| frame.visible(&bounds))
             }));
+            self.rigid
+                .resize_with(objects.groups().len(), VisibleInstances::default);
+            for (visible, group) in self.rigid.iter_mut().zip(objects.groups()) {
+                visible.prepare(&group.objects, |i| self.dynamic.get(i) == Some(&true));
+            }
         }
         if let Some(actors) = characters {
             self.characters
@@ -3816,6 +3902,27 @@ pub struct WorldEncodeInputs<'a> {
 }
 
 impl WorldEncodeInputs<'_> {
+    fn rigid_runs<'v>(
+        &'v self,
+        dynamic: &super::dynamic::WgpuDynamic,
+        index: usize,
+        objects: &[usize],
+        scratch: &'v mut VisibleInstances,
+    ) -> &'v VisibleInstances {
+        // Shadow and tool views do not share the eye's frustum.
+        self.visibility
+            .filter(|_| self.cull)
+            .and_then(|view| view.rigid.get(index))
+            .unwrap_or_else(|| {
+                scratch.prepare(objects, |slot| {
+                    dynamic
+                        .world_bounds(slot)
+                        .is_some_and(|bounds| !self.cull || self.frame.visible(&bounds))
+                });
+                scratch
+            })
+    }
+
     fn visible(
         &self,
         bounds: &Aabb,
@@ -4335,16 +4442,17 @@ impl WorldPipeline {
         wanted: BatchPass,
         selected: Option<&[TransparentEntry]>,
     ) -> WorldDrawTotals {
+        let _work = crate::engine::perf::workload::span("encode_dynamic", dynamic.object_count());
         let mut totals = WorldDrawTotals::default();
-        if emission_only {
-            pass.set_pipeline(self.emission_pipeline_for(wanted));
+        pass.set_pipeline(if emission_only {
+            self.emission_pipeline_for(wanted)
         } else {
-            pass.set_pipeline(self.pipeline_for(wanted));
-        }
+            self.pipeline_for(wanted)
+        });
         self.bind_camera(pass, inputs.refraction);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
-        let mut bound_texture = None;
-        let mut bound_material = None;
+        let (mut bound_texture, mut bound_material) = (None, None);
+        let mut scratch = VisibleInstances::default();
         for slot in selected_slots(selected, dynamic.object_count()) {
             let Some(submission) = dynamic.submission(slot) else {
                 continue;
@@ -4353,10 +4461,21 @@ impl WorldPipeline {
             if self.programs.format == DEPTH_FORMAT && !dynamic.occludes(object) {
                 continue;
             }
-            let group = submission.group;
-            if group.is_none() && !inputs.visible(&submission.bounds, |v| v.dynamic.get(object)) {
-                continue;
-            }
+            let visible = if let Some((index, group)) = submission.group {
+                if wanted != BatchPass::Opaque && specialized_instances() {
+                    continue;
+                }
+                let runs = inputs.rigid_runs(dynamic, index, &group.objects, &mut scratch);
+                if runs.count == 0 {
+                    continue;
+                }
+                Some(runs)
+            } else {
+                if !inputs.visible(&submission.bounds, |v| v.dynamic.get(object)) {
+                    continue;
+                }
+                None
+            };
             pass.set_bind_group(3, submission.environment, &[]);
             let mut geometry_bound = false;
             let before_draws = totals.draw_calls;
@@ -4375,7 +4494,7 @@ impl WorldPipeline {
                     dynamic,
                     (object, submesh),
                     (wanted, emission_only),
-                    group,
+                    submission.group.map(|(_, group)| group),
                 );
                 totals.emissive_visible |= dynamic.submesh_emissive(object, submesh);
                 let Some(material_slot) = dynamic.material_slot(object, submesh) else {
@@ -4404,19 +4523,16 @@ impl WorldPipeline {
                     continue;
                 };
                 geometry_bound = true;
-                let index_count = indices.end.saturating_sub(indices.start);
-                if let Some(instances) = group {
-                    totals.absorb(encode_rigid_runs(pass, inputs, dynamic, instances, indices));
+                if let Some(runs) = visible {
+                    totals.absorb(runs.encode(pass, indices));
                 } else {
+                    totals.visible_indices = totals.visible_indices.saturating_add(indices.len());
                     pass.draw_indexed(indices, 0, 0..1);
-                    totals.visible_indices = totals
-                        .visible_indices
-                        .saturating_add(usize::try_from(index_count).unwrap_or(usize::MAX));
                     totals.draw_calls = totals.draw_calls.saturating_add(1);
                     totals.visible_batches = totals.visible_batches.saturating_add(1);
                 }
             }
-            let visible_instances = visible_rigid_instances(dynamic, group, inputs);
+            let visible_instances = visible.map_or(1, |runs| runs.count);
             totals.record_object_vertices(
                 before_draws,
                 dynamic

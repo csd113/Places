@@ -3,9 +3,13 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use super::save::{self, WriteOutcome};
 use crate::engine::scripting::{CampaignProgress, SharedCampaign};
 
 mod receipt;
+mod writer;
+
+use writer::{Job, Reply, Writer};
 
 pub(super) use receipt::{Installation, LockedReceipt};
 use receipt::{Location, Stored};
@@ -22,6 +26,7 @@ pub(super) struct CampaignSave {
     active: CampaignSession,
     retained: Vec<CampaignSession>,
     visit_generation: u64,
+    writer: Writer,
 }
 
 #[derive(Default)]
@@ -38,7 +43,7 @@ struct CampaignSession {
     retry_after: Option<std::time::Instant>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum ReceiptHealth {
     #[default]
     Readable,
@@ -66,6 +71,11 @@ impl CampaignSave {
         installation: Installation,
         checkpoint_generation: Option<u64>,
     ) -> Result<Option<Binding>, String> {
+        // The writer may have released the lock before the game has applied
+        // the result. Keep the same owner attached until both have happened.
+        if self.writer.pending(&installation) {
+            return Ok(None);
+        }
         let locked = crate::engine::paths::user()
             .and_then(|paths| installation.location(&paths.saves()).try_lock());
         self.prepare_binding(installation, locked, checkpoint_generation)
@@ -154,30 +164,98 @@ impl CampaignSave {
             .find(|session| session.owns(installation))
     }
 
-    pub fn owns_current(&self, installation: &Installation) -> bool {
-        self.active.owns(installation)
+    pub fn installation(&self) -> Result<&Installation, String> {
+        self.active
+            .installation
+            .as_ref()
+            .ok_or_else(|| "No collection receipt is attached".into())
     }
 
-    pub fn lock_checkpoint(&self) -> Result<(LockedReceipt, u64), String> {
-        let location = self
-            .active
-            .location
-            .as_ref()
-            .ok_or("No collection receipt is attached")?;
-        let locked = location
-            .try_lock()?
-            .ok_or("Collection save is busy. Retry the checkpoint.")?;
-        let Stored::Valid(progress, _) = locked.read() else {
-            return Err("Collection save is unavailable; repair it or clear progress before saving a checkpoint".into());
-        };
-        let generation = progress.generation();
-        if self.active.retained_generation()? != generation || generation != self.visit_generation {
+    pub fn checkpoint_generation(&self) -> Result<u64, String> {
+        if self.active.retained_generation()? != self.visit_generation {
             return Err(
                 "Collection progress changed. Re-enter this level before saving a checkpoint."
                     .into(),
             );
         }
-        Ok((locked, generation))
+        if self.writer.full() {
+            return Err("Save queue is full. Try again shortly.".into());
+        }
+        Ok(self.visit_generation)
+    }
+
+    pub fn checkpoint(
+        &mut self,
+        generation: u64,
+        name: String,
+        save: super::checkpoint::Captured,
+    ) -> Result<(), String> {
+        let location = self
+            .active
+            .location
+            .as_ref()
+            .ok_or("No writable campaign save path")?;
+        self.writer.submit(
+            location,
+            Job::Checkpoint {
+                generation,
+                name,
+                save: Box::new(save),
+            },
+        )
+    }
+
+    pub const fn idle(&self) -> bool {
+        self.writer.idle()
+    }
+
+    pub fn poll(&mut self, draining: bool) -> Result<Option<Notice>, String> {
+        while let Some((installation, reply)) = self.writer.poll()? {
+            match reply {
+                Reply::Collection {
+                    requested,
+                    resetting,
+                    result,
+                } => {
+                    let owner = std::iter::once(&mut self.active)
+                        .chain(&mut self.retained)
+                        .find(|session| session.owns(&installation))
+                        .ok_or("Lost the owner of a campaign publication")?;
+                    let outcome = if draining && matches!(result, Ok(Published::Busy)) {
+                        Err("The collection receipt is busy during shutdown".into())
+                    } else {
+                        result
+                    };
+                    if let Some(message) = owner.acknowledge(requested, resetting, outcome) {
+                        return Ok(Some(Notice::Collection(message)));
+                    }
+                }
+                Reply::Checkpoint {
+                    generation,
+                    name,
+                    result,
+                } => {
+                    return Ok(Some(Notice::Checkpoint {
+                        generation,
+                        name,
+                        result,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Called after draining replies, including late completions that made
+    /// another snapshot necessary. No receipt is held across the join.
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.writer.finish()?;
+        if self.active.needs_retention()
+            || self.retained.iter().any(CampaignSession::needs_retention)
+        {
+            crate::engine::logging::warn("Collection progress could not be saved before shutdown");
+        }
+        Ok(())
     }
 
     /// Retry failed publications at most once per second, including departed
@@ -187,9 +265,9 @@ impl CampaignSave {
     }
 
     fn flush_at(&mut self, now: std::time::Instant) -> Option<String> {
-        let mut notice = self.active.flush_at(now);
+        let mut notice = self.active.flush_at(now, &mut self.writer);
         for session in &mut self.retained {
-            let problem = session.flush_at(now);
+            let problem = session.flush_at(now, &mut self.writer);
             if notice.is_none() {
                 notice = problem;
             }
@@ -197,6 +275,15 @@ impl CampaignSave {
         self.retained.retain(CampaignSession::needs_retention);
         notice
     }
+}
+
+pub(super) enum Notice {
+    Collection(String),
+    Checkpoint {
+        generation: u64,
+        name: String,
+        result: Result<WriteOutcome, String>,
+    },
 }
 
 impl Binding {
@@ -354,14 +441,14 @@ impl CampaignSession {
         }
     }
 
-    /// Returns a newly encountered failure for the player's visible notice.
-    fn flush_at(&mut self, now: std::time::Instant) -> Option<String> {
-        let Ok(mut progress) = self.progress.lock() else {
-            return None;
-        };
-        if self.stale || self.installation.is_none() {
+    /// A session stays dirty until its own reply arrives. Later completions
+    /// or CLEAR requests remain live even while an older snapshot is syncing.
+    fn flush_at(&mut self, now: std::time::Instant, writer: &mut Writer) -> Option<String> {
+        let installation = self.installation.as_ref()?;
+        if self.stale || writer.full() || writer.pending(installation) {
             return None;
         }
+        let mut progress = self.progress.lock().ok()?;
         let resetting = progress.reset_pending();
         let identity = (progress.generation(), progress.count());
         if !resetting && !self.epoch_known {
@@ -370,71 +457,124 @@ impl CampaignSession {
             }
             progress.mark_failed();
             self.failed_count = Some(identity);
-            let notice = "Collection receipt is unreadable; original data is preserved. Repair it and restart, or confirm CLEAR to replace an unchanged corrupt receipt.".to_string();
+            let notice = "Collection receipt is unreadable. Original data is preserved. Repair it and restart, or confirm CLEAR to replace an unchanged corrupt receipt.".to_string();
             crate::engine::logging::warn(&notice);
             return Some(notice);
         }
-        if !resetting
-            && (!self.pending_updates(&progress)
-                || self.retry_after.is_some_and(|deadline| now < deadline))
+        if !self.pending_updates(&progress)
+            || (!resetting && self.retry_after.is_some_and(|deadline| now < deadline))
         {
             return None;
         }
-        let acquisition = self
+        let _work = crate::engine::perf::workload::span("campaign_capture", 1);
+        let publication = Publication {
+            progress: progress.clone(),
+            epoch_known: self.epoch_known,
+            receipt_health: self.receipt_health.clone(),
+        };
+        drop(progress);
+        let result = self
             .location
             .as_ref()
             .ok_or_else(|| "No writable campaign save path".to_string())
-            .and_then(Location::try_lock);
-        let result = match &acquisition {
-            Ok(Some(receipt)) => self.publish(receipt, &progress, resetting),
-            Ok(None) => return None,
-            Err(problem) => Err(problem.clone()),
-        };
-        match result {
-            Ok(Some(published)) => {
-                *progress = published;
-                progress.mark_saved();
-                self.epoch_known = true;
-                self.receipt_health = ReceiptHealth::Readable;
-                self.saved_count = progress.count();
-                self.saved_generation = progress.generation();
-                self.failed_count = None;
-                self.retry_after = None;
-                None
-            }
-            Ok(None) => {
-                self.stale = true;
-                progress.mark_failed();
-                let notice = "Collection progress changed in another session. Re-enter this level before saving or clearing.".to_string();
-                crate::engine::logging::warn(&notice);
-                Some(notice)
-            }
-            Err(problem) => {
-                let newly_failed = resetting || self.failed_count != Some(identity);
-                self.retry_after = now.checked_add(std::time::Duration::from_secs(1));
-                self.failed_count = Some(identity);
-                progress.mark_failed();
-                let notice = if resetting {
-                    format!("Collection reset failed; progress was not cleared: {problem}")
-                } else {
-                    format!("Progress kept for this session; saving failed: {problem}")
-                };
-                if newly_failed {
-                    crate::engine::logging::warn(&notice);
-                    Some(notice)
-                } else {
-                    None
-                }
-            }
-        }
+            .and_then(|location| writer.submit(location, Job::Collection(publication)));
+        result
+            .err()
+            .and_then(|problem| self.acknowledge(identity, resetting, Err(problem)))
     }
 
-    fn publish(
-        &self,
-        receipt: &LockedReceipt,
-        progress: &CampaignProgress,
+    fn acknowledge(
+        &mut self,
+        requested: (u64, usize),
         resetting: bool,
-    ) -> Result<Option<CampaignProgress>, String> {
+        result: Result<Published, String>,
+    ) -> Option<String> {
+        let Ok(mut progress) = self.progress.lock() else {
+            self.stale = true;
+            return Some("Campaign state unavailable".into());
+        };
+        let problem = match result {
+            Ok(Published::Busy) => {
+                // The stable sidecar is owned by another process. Keep even
+                // a pending reset intact and retry on a later frame.
+                return None;
+            }
+            Ok(Published::Saved(published)) => {
+                let count = published.count();
+                let generation = published.generation();
+                let accepted = if resetting {
+                    progress.install_reset(published);
+                    Ok(())
+                } else {
+                    progress.merge_installed(&published)
+                };
+                if let Err(problem) = accepted {
+                    self.stale = true;
+                    progress.mark_failed();
+                    return Some(format!(
+                        "Collection changed while saving. Re-enter this level: {problem}"
+                    ));
+                }
+                self.epoch_known = true;
+                self.receipt_health = ReceiptHealth::Readable;
+                self.saved_count = count;
+                self.saved_generation = generation;
+                self.failed_count = None;
+                self.retry_after = None;
+                return None;
+            }
+            Ok(Published::Stale) => {
+                self.stale = true;
+                progress.mark_failed();
+                return Some("Collection progress changed in another session. Re-enter this level before saving or clearing.".into());
+            }
+            Ok(Published::Unconfirmed(problem)) => {
+                self.stale = true;
+                progress.mark_failed();
+                return Some(format!(
+                    "Collection written, durability not confirmed. Re-enter this level: {problem}"
+                ));
+            }
+            Err(problem) => problem,
+        };
+        let newly_failed = resetting || self.failed_count != Some(requested);
+        self.retry_after = std::time::Instant::now().checked_add(std::time::Duration::from_secs(1));
+        self.failed_count = Some(requested);
+        if resetting || !progress.reset_pending() {
+            progress.mark_failed();
+        }
+        newly_failed.then(|| {
+            if resetting {
+                format!("Collection reset failed. Progress was not cleared: {problem}")
+            } else {
+                format!("Progress kept for this session. Saving failed: {problem}")
+            }
+        })
+    }
+}
+
+enum Published {
+    Saved(CampaignProgress),
+    Busy,
+    Stale,
+    Unconfirmed(String),
+}
+
+struct Publication {
+    progress: CampaignProgress,
+    epoch_known: bool,
+    receipt_health: ReceiptHealth,
+}
+
+impl Publication {
+    fn publish(self, location: &Location) -> Result<Published, String> {
+        let _work = crate::engine::perf::workload::span("campaign_publish", 1);
+        location.installation.verify_path()?;
+        let Some(receipt) = location.try_lock()? else {
+            return Ok(Published::Busy);
+        };
+        let progress = self.progress;
+        let resetting = progress.reset_pending();
         let candidate = match receipt.read() {
             Stored::Valid(installed, _)
                 if self.epoch_known && installed.generation() == progress.generation() =>
@@ -445,12 +585,12 @@ impl CampaignSession {
                     }
                     CampaignProgress::empty_at(next_generation(progress.generation())?)
                 } else {
-                    let mut merged = progress.clone();
+                    let mut merged = progress;
                     merged.merge_installed(&installed)?;
                     merged
                 }
             }
-            Stored::Valid(_, _) => return Ok(None),
+            Stored::Valid(_, _) => return Ok(Published::Stale),
             Stored::Unreadable { problem, damaged }
                 if resetting
                     && damaged.is_some()
@@ -464,8 +604,10 @@ impl CampaignSession {
                 damaged: _,
             } => return Err(problem),
         };
-        receipt.write(&candidate)?;
-        Ok(Some(candidate))
+        Ok(match receipt.write(&candidate)? {
+            WriteOutcome::Written => Published::Saved(candidate),
+            WriteOutcome::WrittenUnconfirmed(problem) => Published::Unconfirmed(problem),
+        })
     }
 }
 
@@ -611,33 +753,25 @@ fn decode_progress(bytes: &[u8]) -> Result<CampaignProgress, String> {
     Ok(progress)
 }
 
-fn write(path: &Path, progress: &CampaignProgress) -> Result<(), String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let parent = path.parent().ok_or("Campaign save has no parent")?;
-    std::fs::create_dir_all(parent).map_err(|problem| problem.to_string())?;
-    let temporary = parent.join(format!(
-        ".campaign-{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+fn write(location: &Location, progress: &CampaignProgress) -> Result<WriteOutcome, String> {
+    let _work = crate::engine::perf::workload::span("campaign", 1);
+    let parent = location
+        .path
+        .parent()
+        .ok_or("Campaign save has no parent")?;
+    let directory = save::open_directory(parent)?;
     let bytes = serde_json::to_vec(progress).map_err(|problem| problem.to_string())?;
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|problem| problem.to_string())?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|problem| problem.to_string())?;
-        drop(file);
-        std::fs::rename(&temporary, path).map_err(|problem| problem.to_string())
-    })();
-    if result.is_err()
-        && let Err(problem) = std::fs::remove_file(&temporary)
-        && problem.kind() != std::io::ErrorKind::NotFound
-    {
-        crate::engine::logging::warn(format!("Campaign temporary cleanup: {problem}"));
+    if bytes.len() > 16_384 {
+        return Err("Campaign save exceeds 16 KiB".into());
     }
-    result
+    save::sync_directory(&directory)?;
+    save::atomic("campaign", &location.path, &bytes, &|| {
+        location.installation.verify_path()
+    })?;
+    Ok(save::sync_directory(&directory)
+        .map_or_else(WriteOutcome::WrittenUnconfirmed, |()| WriteOutcome::Written))
 }
+
+#[cfg(test)]
+#[path = "tests/campaign_writes.rs"]
+mod campaign_writes;

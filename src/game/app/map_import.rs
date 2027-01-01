@@ -1,11 +1,12 @@
-//! SDL file selection on the frame loop, installation on the bounded CPU worker.
+//! SDL input stays on the frame loop. One bounded worker owns Explore scans,
+//! visible card submissions and installation. Browsing cannot supersede a write.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use sdl3::dialog::DialogError;
 
-use super::{FrameLoop, loading::Worker};
+use super::{AppState, FrameLoop, loading::Worker};
 use crate::engine::loader::{self, LevelManager};
 
 type Selection = Result<Vec<PathBuf>, DialogError>;
@@ -15,11 +16,55 @@ struct Report {
     archive: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct View {
+    selected: usize,
+    rows: Vec<usize>,
+}
+
+enum Task {
+    Refresh,
+    Cards(View),
+    Install(Option<PathBuf>),
+}
+
+enum Response {
+    Catalog(Box<LevelManager>, Option<Result<Report, String>>),
+    Cards(View, loader::MenuCards),
+}
+
+fn install(owner: &mut LevelManager, source: Option<PathBuf>) -> Result<Report, String> {
+    let Some(path) = source else {
+        let counts = owner.import_available()?;
+        let message = if counts.installed_or_updated == 0 && counts.unchanged == 0 {
+            "No packages found in the import folders.".to_string()
+        } else {
+            counts.to_string()
+        };
+        return Ok(Report {
+            message,
+            archive: false,
+        });
+    };
+    let archive = loader::is_map_zip(&path);
+    let message = if archive {
+        owner.import_zip(&path)?.to_string()
+    } else {
+        let installed = owner.import_file(&path)?;
+        format!("{} - {}", installed.entry.name, installed.outcome.label())
+    };
+    Ok(Report { message, archive })
+}
+
 #[derive(Default)]
 pub(super) struct MapImport {
     dialog: Option<Receiver<Selection>>,
-    worker: Option<Worker<PathBuf, Report>>,
+    worker: Option<Worker<Task, Response>>,
     running: bool,
+    refreshing: bool,
+    deferred: Option<loader::LevelEntry>,
+    requested: Option<View>,
+    displayed: Option<(View, loader::MenuCards)>,
 }
 
 impl MapImport {
@@ -45,25 +90,80 @@ impl MapImport {
         Ok(())
     }
 
-    fn start(&mut self, path: PathBuf, manager: &LevelManager) -> Result<(), String> {
+    fn submit(&mut self, task: Task, manager: &LevelManager) -> Result<(), String> {
         if self.worker.is_none() {
             let mut owner = manager.fork_for_loading();
-            self.worker = Some(Worker::spawn(move |source: PathBuf, control| {
+            self.worker = Some(Worker::spawn(move |request: Task, control| {
                 let _budget = control.enter_budget();
-                let archive = loader::is_map_zip(&source);
-                let message = if archive {
-                    owner.import_zip(&source)?.to_string()
-                } else {
-                    let installed = owner.import_file(&source)?;
-                    format!("{} - {}", installed.entry.name, installed.outcome.label())
+                let report = match request {
+                    Task::Cards(view) => {
+                        let cards = owner.menu_cards(view.selected, &view.rows);
+                        return Ok(Some(Response::Cards(view, cards)));
+                    }
+                    Task::Refresh => {
+                        owner.refresh_checked()?;
+                        None
+                    }
+                    Task::Install(path) => Some(install(&mut owner, path)),
                 };
-                Ok(Some(Report { message, archive }))
+                Ok(Some(Response::Catalog(
+                    Box::new(owner.fork_for_loading()),
+                    report,
+                )))
             })?);
         }
-        let worker = self.worker.as_mut().ok_or("Missing import worker")?;
-        let _request = worker.request(path)?;
-        self.running = true;
+        let worker = self.worker.as_mut().ok_or("Missing catalog worker")?;
+        let installing = matches!(task, Task::Install(_));
+        let refreshing = matches!(task, Task::Refresh);
+        let _request = worker.request(task)?;
+        self.running = installing;
+        self.refreshing = refreshing;
+        self.displayed = None;
+        self.requested = None;
+        self.deferred = None;
         Ok(())
+    }
+
+    pub(super) fn cards(
+        &mut self,
+        manager: &LevelManager,
+        selected: usize,
+        rows: Vec<usize>,
+    ) -> Option<&loader::MenuCards> {
+        if self.busy() || self.refreshing {
+            return None;
+        }
+        let view = View { selected, rows };
+        if self
+            .displayed
+            .as_ref()
+            .is_none_or(|(shown, cards)| *shown != view || !cards.current())
+            && self.requested.as_ref() != Some(&view)
+        {
+            match self.submit(Task::Cards(view.clone()), manager) {
+                Ok(()) => self.requested = Some(view),
+                Err(problem) => crate::engine::logging::warn_once("explore-cards", problem),
+            }
+            return None;
+        }
+        self.displayed.as_ref().map(|(_, cards)| cards)
+    }
+
+    pub(super) fn defer_selection(&mut self, entry: &loader::LevelEntry) -> bool {
+        if self.refreshing {
+            self.deferred = Some(entry.clone());
+        }
+        self.refreshing
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.deferred = None;
+        self.displayed = None;
+        if self.requested.take().is_some()
+            && let Some(worker) = &mut self.worker
+        {
+            worker.cancel();
+        }
     }
 
     fn selection(&mut self) -> Option<Result<Option<PathBuf>, String>> {
@@ -80,6 +180,31 @@ impl MapImport {
 }
 
 impl FrameLoop<'_> {
+    pub(super) fn refresh_explore(&mut self) {
+        if !self.map_import.busy() {
+            self.trace
+                .record("explore_refresh", self.load_generation, "");
+            if let Err(error) = self.map_import.submit(Task::Refresh, self.level_manager) {
+                self.ui_state.set_status(error, true);
+            }
+        }
+    }
+
+    pub(super) fn import_levels(&mut self) {
+        if self.map_import.busy() {
+            return;
+        }
+        match self
+            .map_import
+            .submit(Task::Install(None), self.level_manager)
+        {
+            Ok(()) => self.ui_state.set_status("Importing packages...", false),
+            Err(error) => self
+                .ui_state
+                .set_status(format!("Import failed: {error}"), true),
+        }
+    }
+
     pub(super) fn choose_import_file(&mut self) {
         if self.map_import.busy() {
             return;
@@ -108,8 +233,11 @@ impl FrameLoop<'_> {
     pub(super) fn poll_map_import(&mut self) {
         if let Some(selection) = self.map_import.selection() {
             let started = selection.and_then(|path| {
-                path.map(|selected| self.map_import.start(selected, self.level_manager))
-                    .transpose()
+                path.map(|selected| {
+                    self.map_import
+                        .submit(Task::Install(Some(selected)), self.level_manager)
+                })
+                .transpose()
             });
             match started {
                 Ok(Some(())) => self
@@ -121,19 +249,56 @@ impl FrameLoop<'_> {
                     .set_status(format!("Import failed: {error}"), true),
             }
         }
-        let result = self.map_import.worker.as_mut().and_then(Worker::poll);
-        if let Some((_, outcome)) = result {
-            self.map_import.running = false;
-            self.level_manager.refresh();
-            self.refresh_level_entries();
-            match outcome {
-                Ok(report) if report.archive => self.ui_state.set_import_report(report.message),
-                Ok(report) => self.ui_state.set_status(report.message, false),
-                Err(error) => self
-                    .ui_state
-                    .set_status(format!("Import failed: {error}"), true),
+        let Some((_, outcome)) = self.map_import.worker.as_mut().and_then(Worker::poll) else {
+            return;
+        };
+        self.map_import.running = false;
+        self.map_import.refreshing = false;
+        self.map_import.requested = None;
+        match outcome {
+            Ok(Response::Cards(view, cards)) => {
+                if self.game.app_state() == AppState::LevelSelect && cards.current() {
+                    self.trace.record("explore_cards", self.load_generation, "");
+                    self.map_import.displayed = Some((view, cards));
+                }
             }
-            self.ui_state.pointer.invalidate();
+            Ok(Response::Catalog(manager, report)) => {
+                self.trace
+                    .record("explore_catalog", self.load_generation, "");
+                let selected = self.ui_state.level_select_idx;
+                let deferred = self.map_import.deferred.take().filter(|entry| {
+                    self.game.app_state() == AppState::LevelSelect
+                        && self.load_intent.is_none()
+                        && self.level_manager.get_menu_entry(selected) == Some(entry)
+                });
+                *self.level_manager = *manager;
+                self.refresh_level_entries();
+                self.ui_state.pointer.invalidate();
+                if let Some(result) = report {
+                    match result {
+                        Ok(status) if status.archive => {
+                            self.ui_state.set_import_report(status.message);
+                        }
+                        Ok(status) => self.ui_state.set_status(status.message, false),
+                        Err(error) => self
+                            .ui_state
+                            .set_status(format!("Import failed: {error}"), true),
+                    }
+                } else if let Some(entry) = deferred {
+                    // A scan can reorder or retire entries. Never activate
+                    // the new occupant of a user's previous row.
+                    if self.level_manager.get_menu_entry(selected) == Some(&entry) {
+                        self.offer_checkpoint(entry);
+                    } else {
+                        self.ui_state
+                            .set_status("Installed levels changed. Select the level again.", true);
+                    }
+                }
+            }
+            Err(error) => {
+                self.map_import.deferred = None;
+                self.ui_state.set_status(error, true);
+            }
         }
     }
 }

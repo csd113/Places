@@ -41,9 +41,6 @@ pub(super) struct BatchCursor {
     texture: usize,
     mask: bool,
     uploaded: bool,
-    waiting: bool,
-    job: Option<super::super::texture::TextureJob>,
-    prepared: Option<super::super::texture::PreparedImage>,
     pub chunk: Option<usize>,
     pub instances: std::ops::Range<u32>,
     vertex: usize,
@@ -59,6 +56,21 @@ pub(super) struct BatchCursor {
 }
 
 impl PropUpload {
+    pub(in crate::engine::render::wgpu) fn uses_batch(&self, batch: &PropMeshBatch) -> bool {
+        !batch.indices.is_empty()
+            && !self.skip_models.iter().any(|model| model == &batch.model)
+            && !super::super::diagnostic_model_hidden(&batch.model)
+    }
+
+    pub(in crate::engine::render::wgpu) fn stage_sheet(
+        &mut self,
+        key: &super::super::texture::TextureKey,
+    ) {
+        if key.semantic == super::super::texture::TextureSemantic::BaseColorDisplay {
+            let _first = self.staged_sheets.insert(key.clone());
+        }
+    }
+
     pub(crate) fn advance_staged_batch(
         &mut self,
         device: &wgpu::Device,
@@ -84,17 +96,13 @@ impl PropUpload {
         ctx: &mut Context<'_>,
         batch: &PropMeshBatch,
     ) -> Result<bool, String> {
-        if batch.indices.is_empty()
-            || self.skip_models.iter().any(|model| model == &batch.model)
-            || super::super::diagnostic_model_hidden(&batch.model)
-        {
+        if !self.uses_batch(batch) {
             return Ok(true);
         }
         let mut cursor = self.cursor.take().unwrap_or_default();
         if self.props.textures.is_empty() {
             self.props.textures.push(ctx.cache.fallback());
         }
-        cursor.waiting = false;
         let began = std::time::Instant::now();
         let deadline = self.deadline.unwrap_or_else(|| {
             began
@@ -105,8 +113,7 @@ impl PropUpload {
             if self.advance_unit(ctx, batch, &mut cursor)? {
                 return Ok(true);
             }
-            if cursor.waiting
-                || (ctx.staged && self.queued_bytes > PREPARED_COPY_BYTES.saturating_sub(MAX_STEP))
+            if (ctx.staged && self.queued_bytes > PREPARED_COPY_BYTES.saturating_sub(MAX_STEP))
                 || std::time::Instant::now() >= deadline
             {
                 self.cursor = Some(cursor);
@@ -122,21 +129,11 @@ impl PropUpload {
         cursor: &mut BatchCursor,
     ) -> Result<bool, String> {
         if cursor.texture < batch.textures.len() {
-            if ctx.staged && cursor.prepared.is_some() && self.queued_bytes > 0 {
-                cursor.waiting = true;
-                return Ok(false);
-            }
             self.advance_texture(ctx, batch, cursor)?;
-            // An installed sheet flushes alone; pending CPU mips can overlap
-            // independent bounded geometry/bounds work without another owner.
-            if cursor.job.is_none() {
-                return Ok(false);
-            }
+            return Ok(false);
         }
         if self.advance_independent(ctx, batch, cursor) {
-            cursor.waiting = false;
-        } else if cursor.texture < batch.textures.len() {
-            cursor.waiting = true;
+            return Ok(false);
         } else if let Some((bounds, vertices)) = cursor.prepared_bounds.get(cursor.part).copied() {
             self.append_part(ctx, batch, cursor, bounds, vertices);
             cursor.part = cursor.part.saturating_add(1);
@@ -261,7 +258,7 @@ impl PropUpload {
         batch: &PropMeshBatch,
         cursor: &mut BatchCursor,
     ) -> Result<(), String> {
-        use super::super::texture::{TextureKey, TextureSemantic, TextureSource, TextureWrap};
+        use super::super::texture::{TextureKey, TextureSemantic, TextureWrap};
         let Some(image) = batch.textures.get(cursor.texture) else {
             return Ok(());
         };
@@ -275,10 +272,8 @@ impl PropUpload {
                 image: Arc::clone(image),
                 key: source_image_key(ctx.cache, image, ctx.staged),
             });
-        if !Arc::ptr_eq(&identity.image, image) || identity.key.is_empty() {
+        if !Arc::ptr_eq(&identity.image, image) {
             identity.image = Arc::clone(image);
-            // The bounded mip worker supplies an uncached content key. Keep
-            // this cursor on cheap identity lookups while geometry advances.
             identity.key = source_image_key(ctx.cache, image, ctx.staged);
         }
         let key = TextureKey {
@@ -296,44 +291,10 @@ impl PropUpload {
             level: self.level,
             wrap: TextureWrap::Clamp,
         };
-        if let Some(mut prepared) = cursor.prepared.take() {
-            match ctx
-                .cache
-                .install_prepared_image(ctx.device, ctx.queue, &mut prepared)?
-            {
-                Some(CacheOutcome::Reused) => {}
-                Some(CacheOutcome::Uploaded) => {
-                    self.queued_bytes = PREPARED_COPY_BYTES;
-                    cursor.uploaded = !cursor.mask;
-                }
-                None => {
-                    self.queued_bytes = PREPARED_COPY_BYTES;
-                    cursor.prepared = Some(prepared);
-                }
-            }
-            cursor.waiting = true;
-            return Ok(());
-        }
-        if let Some(job) = &cursor.job {
-            if let Some(mut images) = job.poll()? {
-                cursor.prepared = images.pop();
-                cursor.job = None;
-            }
-            cursor.waiting = true;
-            return Ok(());
-        }
         if ctx.staged && !ctx.cache.upload_is_cached(&key, TextureOrigin::Catalog) {
-            cursor.job = super::super::texture::TextureJob::start(
-                vec![TextureSource {
-                    key,
-                    image: Arc::clone(image),
-                    origin: TextureOrigin::Catalog,
-                }],
-                ctx.device.limits().max_texture_dimension_2d,
-            )?;
-            cursor.waiting = true;
-            return Ok(());
+            return Err(format!("Missing admitted prop texture on {}", batch.model));
         }
+        cursor.uploaded = self.staged_sheets.remove(&key);
         let (outcome, texture) = ctx.cache.get_or_upload_with_key(
             ctx.device,
             ctx.queue,
@@ -545,12 +506,6 @@ impl PropUpload {
         );
         cursor.source_vertex = (end < shared.asset.model.vertices.len()).then_some(end);
         self.charge_copy(end.saturating_sub(start), WORLD_VERTEX_STRIDE);
-    }
-
-    pub(in crate::engine::render::wgpu) fn has_prepared_strip(&self) -> bool {
-        self.cursor
-            .as_ref()
-            .is_some_and(|cursor| cursor.prepared.is_some())
     }
 
     pub(crate) fn take_upload_work(&mut self) -> bool {

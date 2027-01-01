@@ -1,6 +1,6 @@
 //! The UI polls one process-wide mip preparation slot. Cancelled owners
-//! keep it until they stop. A batch of eight 1024² world chains or two
-//! overlapping single 2048² chains use at most about 43 MiB of fitted pixels.
+//! keep it until they stop. The render thread can drain one batch while
+//! preparing another. Each holds at most one 2048² RGBA8 chain by byte count.
 use super::{
     CacheOutcome, GpuTexture, PreparedTexture, RawImage, TextureCache, TextureKey, TextureOrigin,
     TextureUpload,
@@ -64,30 +64,61 @@ impl Drop for TextureJob {
     }
 }
 impl TextureJob {
-    pub fn start(
-        sources: Vec<TextureSource>,
+    /// Bound both fitted bytes and descriptor count. A full 2048² mip chain
+    /// is the largest single request admitted at Ultra quality.
+    pub(in crate::engine::render::wgpu) fn start_batch(
+        sources: &mut std::collections::VecDeque<TextureSource>,
+        cache: &TextureCache,
         device_max_edge: u32,
     ) -> Result<Option<Self>, String> {
+        const BATCH_BYTES: u64 = (2048 * 2048 * 4 * 4 - 4) / 3;
+        let mut remaining = BATCH_BYTES;
+        let mut batch = Vec::new();
+        for source in sources.iter().take(32) {
+            // Return to the caller for cached ownership and budget accounting.
+            if cache.upload_is_cached(&source.key, source.origin) {
+                break;
+            }
+            let edge = source.key.level.edge().min(device_max_edge);
+            let bytes = super::mip_chain_bytes(&source.image, edge);
+            let Some(next) = remaining.checked_sub(bytes) else {
+                break;
+            };
+            remaining = next;
+            batch.push(source.clone());
+        }
+        let count = batch.len();
+        if count == 0 {
+            return Err("Cannot fit a prepared texture in the mip batch".into());
+        }
+        let job = Self::start(batch, device_max_edge)?;
+        if job.is_some() {
+            drop(sources.drain(..count));
+        }
+        Ok(job)
+    }
+
+    fn start(sources: Vec<TextureSource>, device_max_edge: u32) -> Result<Option<Self>, String> {
         Self::start_with(move |flag| {
             let mut prepared = Vec::with_capacity(sources.len());
-            for mut source in sources {
+            for source in sources {
                 if flag.load(Ordering::Acquire) {
                     return prepared;
                 }
-                let model_source = if source.key.logical.is_empty() {
-                    source.key.logical = super::model_image_key(&source.image);
-                    Some(Arc::downgrade(&source.image))
-                } else if source.key.logical.starts_with("model-image-v1:") {
+                let model_source = if source.key.logical.starts_with("model-image-v1:") {
                     Some(Arc::downgrade(&source.image))
                 } else {
                     None
                 };
-                let pixels = PreparedTexture::prepare(
+                let Some(pixels) = PreparedTexture::staged(
                     &source.image,
                     source.key.level,
                     source.key.semantic,
                     device_max_edge,
-                );
+                    flag,
+                ) else {
+                    return Vec::new();
+                };
                 prepared.push(PreparedImage {
                     key: source.key,
                     origin: source.origin,
@@ -146,7 +177,11 @@ impl TextureJob {
                 level,
                 wrap: super::TextureWrap::Repeat,
             };
-            let pixels = PreparedTexture::prepare(&image, level, key.semantic, device_max_edge);
+            let Some(pixels) =
+                PreparedTexture::staged(&image, level, key.semantic, device_max_edge, flag)
+            else {
+                return Vec::new();
+            };
             vec![PreparedImage {
                 key,
                 origin: TextureOrigin::Catalog,
@@ -173,12 +208,15 @@ impl TextureJob {
             if flag.load(Ordering::Acquire) {
                 return Vec::new();
             }
-            let pixels = PreparedTexture::prepare(
-                &image,
+            let Some(pixels) = PreparedTexture::staged(
+                &Arc::new(image),
                 source.key.level,
                 source.key.semantic,
                 device_max_edge,
-            );
+                flag,
+            ) else {
+                return Vec::new();
+            };
             vec![PreparedImage {
                 key: source.key,
                 origin: TextureOrigin::Catalog,
@@ -193,6 +231,7 @@ impl TextureJob {
     fn start_with(
         prepare: impl FnOnce(&AtomicBool) -> Vec<PreparedImage> + Send + 'static,
     ) -> Result<Option<Self>, String> {
+        let _work = crate::engine::perf::workload::span("mip_start", 1);
         if PREPARING
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -204,17 +243,36 @@ impl TextureJob {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
         let asset_reads = crate::engine::assets::reads::current();
-        let _thread = std::thread::Builder::new()
-            .name("places-upload-mips".into())
-            .spawn(move || {
-                let _slot = slot;
-                let _asset_scope = crate::engine::assets::reads::enter(asset_reads);
-                let prepared = prepare(&flag);
-                if !flag.load(Ordering::Acquire) {
-                    let _delivered = send.send(prepared);
+        let run = move || {
+            let _slot = slot;
+            let _asset_scope = crate::engine::assets::reads::enter(asset_reads);
+            let job = crate::engine::perf::workload::span("mip_job", 1);
+            let prepared = prepare(&flag);
+            drop(job);
+            crate::engine::perf::workload::report("mip", 0);
+            if !flag.load(Ordering::Acquire) {
+                let _delivered = send.send(prepared);
+            }
+        };
+        // Keep a single admitted chain batch, even across supersession. The
+        // serial CPU configuration still needs one off-frame job.
+        if let Some(pool) = crate::engine::runtime_work::pool() {
+            pool.spawn(move || {
+                // A failed detached job must close the response channel,
+                // not abort the process or leave the slot occupied.
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                    crate::engine::logging::warn(format!(
+                        "Mip worker failed: {}",
+                        crate::engine::logging::panic_message(payload.as_ref())
+                    ));
                 }
-            })
-            .map_err(|error| format!("Cannot prepare upload mip chains: {error}"))?;
+            });
+        } else {
+            let _worker = std::thread::Builder::new()
+                .name("places-upload-mips".into())
+                .spawn(run)
+                .map_err(|error| format!("Cannot prepare upload mip chains: {error}"))?;
+        }
         Ok(Some(Self {
             response,
             cancelled,
@@ -274,7 +332,7 @@ impl TextureCache {
                 0,
             )
         });
-        let finished = super::upload_prepared_strip_group(
+        let (finished, submitted) = super::upload_prepared_strip_group(
             device,
             queue,
             &texture.texture,
@@ -282,7 +340,7 @@ impl TextureCache {
             mip,
             y,
         )?;
-        self.strip_submitted = true;
+        self.strip_submitted = self.strip_submitted.saturating_add(submitted);
         if !finished {
             return Ok(None);
         }

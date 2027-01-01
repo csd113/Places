@@ -12,7 +12,8 @@ use std::thread::JoinHandle;
 use super::elevator_cargo::VisitOwners;
 use crate::engine::loader::{LevelEntry, LevelManager, LevelSourceType, LoadedLevel};
 use crate::engine::package::collision::CompiledCollision;
-use crate::engine::package::world::PackageRevision;
+use crate::engine::package::world::{PackageFileIdentity, PackageRevision, PlayInputs};
+use crate::engine::perf::loading::LoadTrace;
 use crate::engine::props::PropAssets;
 use crate::engine::render::{CharacterScene, LevelBuild};
 use crate::game::CollisionWorld;
@@ -63,35 +64,42 @@ impl Phase {
 pub struct SourceIdentity {
     revision: Option<PackageRevision>,
     exact_path: Option<PathBuf>,
+    observed: Option<PackageFileIdentity>,
+    probe_checkpoint: bool,
 }
 
 impl SourceIdentity {
     fn capture(entry: &LevelEntry) -> Self {
         Self {
-            revision: PackageRevision::inspect_entry(entry)
-                .ok()
-                .map(|(revision, _)| revision),
+            revision: None,
             exact_path: None,
+            observed: PackageFileIdentity::capture(&entry.path).ok(),
+            probe_checkpoint: false,
         }
     }
 
     fn matches(&self, other: &Self) -> bool {
-        self.exact_path == other.exact_path
-            && self
-                .revision
-                .as_ref()
-                .zip(other.revision.as_ref())
-                .is_some_and(|(left, right)| {
-                    if self.exact_path.is_some() {
-                        left == right
-                    } else {
-                        left.allows_reuse(right)
-                    }
-                })
+        if self.probe_checkpoint != other.probe_checkpoint || self.exact_path != other.exact_path {
+            return false;
+        }
+        if self.exact_path.is_some() {
+            return self.revision.is_some() && self.revision == other.revision;
+        }
+        // Unix includes device, inode and nanosecond change time. Windows
+        // still does not promote ordinary requests from file metadata.
+        cfg!(unix) && self.observed.is_some() && self.observed == other.observed
     }
 
     fn check_revision(&self, revision: &PackageRevision) -> Result<(), String> {
-        if self.exact_path.is_some() && self.revision.as_ref() != Some(revision) {
+        if self
+            .revision
+            .as_ref()
+            .is_some_and(|expected| expected != revision)
+            || self
+                .observed
+                .as_ref()
+                .is_some_and(|file| !revision.matches_file(file))
+        {
             return Err("Map package changed before preparation; select the level again".into());
         }
         Ok(())
@@ -105,13 +113,19 @@ pub enum Source {
     /// request value was created.
     Entry(LevelEntry, SourceIdentity),
     /// The resident definition and materials for a change in texture budget.
-    Retained(Box<LoadedLevel>, SourceIdentity),
+    Retained(Arc<LoadedLevel>, SourceIdentity),
 }
 impl Source {
     /// A discovered-package request that snapshots the package identity now.
     #[must_use]
     pub fn entry(entry: LevelEntry) -> Self {
         let identity = SourceIdentity::capture(&entry);
+        Self::Entry(entry, identity)
+    }
+
+    pub(super) fn explore(entry: LevelEntry) -> Self {
+        let mut identity = SourceIdentity::capture(&entry);
+        identity.probe_checkpoint = true;
         Self::Entry(entry, identity)
     }
 
@@ -130,6 +144,8 @@ impl Source {
             SourceIdentity {
                 revision: Some(revision),
                 exact_path: Some(canonical),
+                observed: None,
+                probe_checkpoint: false,
             },
         )
     }
@@ -147,9 +163,9 @@ impl Source {
 
     /// A retained-world request that snapshots the package identity now.
     #[must_use]
-    pub fn retained(loaded: LoadedLevel) -> Self {
+    pub fn retained(loaded: Arc<LoadedLevel>) -> Self {
         let identity = SourceIdentity::capture(&loaded.entry);
-        Self::Retained(Box::new(loaded), identity)
+        Self::Retained(loaded, identity)
     }
 
     pub fn level_id(&self) -> &str {
@@ -182,7 +198,9 @@ impl Source {
 
 /// A package, member identity and current gameplay inputs.
 pub struct Request {
+    pub(super) recordings: Option<crate::engine::audio::RecordingPlan>,
     pub source: Source,
+    pub(super) previous: Option<Displayed>,
     pub cargo: super::elevator_cargo::Visit,
     /// Pins a session-owned package while any worker may open it.
     pub(super) temporary_archive: Option<Arc<crate::engine::package::archive::SessionArchive>>,
@@ -194,10 +212,28 @@ pub struct Request {
 pub struct PreparedLease {
     records: Arc<PreparedRecords>,
     visit_bytes: usize,
+    visibility: Option<crate::engine::render::VisibilitySource>,
     transport: Option<std::sync::Weak<crate::engine::lighting::transport::TransportScene>>,
 }
 
+pub(super) struct Displayed {
+    level: std::sync::Weak<LoadedLevel>,
+    scene: crate::engine::render::VisibilitySource,
+}
+
 impl PreparedLease {
+    pub(super) fn reusable(&self, level: &Arc<LoadedLevel>, request: &Source) -> Option<Displayed> {
+        if level.level.id != request.level_id()
+            || matches!(request, Source::Retained(source, _) if !Arc::ptr_eq(level, source))
+        {
+            return None;
+        }
+        Some(Displayed {
+            level: Arc::downgrade(level),
+            scene: self.visibility.clone()?,
+        })
+    }
+
     pub fn lifetime_probe(&self) -> LifetimeProbe {
         LifetimeProbe {
             records: Arc::downgrade(&self.records),
@@ -264,6 +300,7 @@ impl LifetimeProbe {
 /// One internally compatible decoded world. The caller installs this only while
 /// its generation is current.
 pub struct PreparedWorld {
+    pub(super) playback: Option<Box<super::audio_runtime::Playback>>,
     pub cargo: super::elevator_cargo::Ledger,
     pub geometry: crate::engine::render::PreparedGeometry,
     pub caustics: Option<crate::engine::render::PreparedCaustics>,
@@ -274,7 +311,7 @@ pub struct PreparedWorld {
     pub canonical: Option<PathBuf>,
     pub revision: PackageRevision,
     pub build: Arc<LevelBuild>,
-    pub collision: CollisionWorld,
+    pub collision: crate::game::PreparedCollision,
     pub physical: Option<super::item_runtime::PreparedItems>,
     pub characters: CharacterScene,
     pub assets: PropAssets,
@@ -283,6 +320,8 @@ pub struct PreparedWorld {
 
 #[derive(Clone)]
 pub(super) struct Control {
+    id: u64,
+    trace: Option<LoadTrace>,
     cancelled: Arc<AtomicBool>,
     phase: Arc<AtomicU8>,
     budget: Arc<crate::engine::resources::DecodeBudget>,
@@ -294,10 +333,21 @@ impl Control {
         crate::engine::resources::enter(Some(Arc::clone(&self.budget)))
     }
 
-    fn new() -> Self {
+    fn mark(&self, event: &str) {
+        if let Some(trace) = &self.trace {
+            trace.mark(event, self.id);
+        }
+    }
+
+    fn new(id: u64, trace: Option<LoadTrace>) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         Self {
-            budget: crate::engine::resources::DecodeBudget::new(Arc::clone(&cancelled)),
+            id,
+            trace,
+            // Worker supersession and stopping a sibling after a decode
+            // failure are different. Only the former suppresses publication
+            // of an error to the owner.
+            budget: crate::engine::resources::DecodeBudget::new(Arc::new(AtomicBool::new(false))),
             created: std::time::Instant::now(),
             cancelled_micros: Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),
             cancelled,
@@ -320,6 +370,7 @@ impl Control {
             Ordering::Relaxed,
         );
         self.cancelled.store(true, Ordering::Relaxed);
+        self.budget.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -367,7 +418,12 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
                     // The callback processes cache retirement before checking
                     // cancellation. Even an already canceled job must reach it:
                     // the replacement request may itself have been canceled.
+                    job.control.mark("worker_start");
+                    let task = crate::engine::perf::workload::span("prepare", 1);
                     let outcome = work(job.input, &job.control);
+                    drop(task);
+                    job.control.mark("worker_finish");
+                    crate::engine::perf::workload::report("loader", job.id);
                     // At most one request is dispatched until its result is received.
                     // Closing the result receiver releases this send during shutdown.
                     if results
@@ -393,6 +449,10 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
     }
 
     pub(super) fn request(&mut self, input: I) -> Result<u64, String> {
+        self.submit(input, None)
+    }
+
+    fn submit(&mut self, input: I, trace: Option<LoadTrace>) -> Result<u64, String> {
         if self.sender.is_none() {
             return Err("Level preparation is shutting down".to_string());
         }
@@ -402,16 +462,18 @@ impl<I: Send + 'static, O: Send + 'static> Worker<I, O> {
             .ok_or_else(|| "Level request counter exhausted".to_string())?;
         self.cancel();
         self.current = next;
+        let control = Control::new(next, trace);
+        control.mark("enqueue");
         self.pending = Some(Job {
             id: next,
             input,
-            control: Control::new(),
+            control,
         });
         self.dispatch()?;
         Ok(next)
     }
 
-    fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self) {
         self.pending = None;
         if let Some((_, control)) = &self.running {
             control.cancel();
@@ -554,11 +616,6 @@ struct PackageKey {
 }
 
 impl PackageKey {
-    fn for_entry(entry: &LevelEntry) -> Result<Self, String> {
-        let (revision, _) = PackageRevision::inspect_entry(entry)?;
-        Ok(Self { revision })
-    }
-
     fn check_loaded(&self, loaded: &LoadedLevel) -> Result<(), String> {
         if loaded.package_identity.as_deref() != Some(self.revision.manifest_sha256()) {
             return Err(
@@ -626,7 +683,7 @@ impl BuildCache {
         let position = self
             .entries
             .iter()
-            .position(|(stored, _, _)| stored == key)?;
+            .position(|(stored, _, _)| stored.revision.allows_reuse(&key.revision))?;
         let entry = self.entries.remove(position)?;
         let records = Arc::clone(&entry.1);
         self.entries.push_back(entry);
@@ -634,7 +691,9 @@ impl BuildCache {
     }
 
     fn insert(&mut self, key: PackageKey, records: Arc<PreparedRecords>) {
-        self.insert_with_limits(key, records, 3, 192 * 1024 * 1024);
+        if cfg!(unix) {
+            self.insert_with_limits(key, records, 3, 192 * 1024 * 1024);
+        }
     }
 
     fn insert_with_limits(
@@ -680,8 +739,13 @@ fn test_delay() -> Result<u64, String> {
     Ok(delay)
 }
 
+pub(super) enum Preparation {
+    World(Box<PreparedWorld>),
+    Offer(Box<super::checkpoints::Offer>),
+}
+
 pub struct Loader {
-    worker: Worker<Option<Request>, PreparedWorld>,
+    worker: Worker<Option<Request>, Preparation>,
     release_requested: Arc<AtomicBool>,
 }
 
@@ -713,7 +777,7 @@ fn reusable_records(
     identities.retain(|(_, records)| records.strong_count() != 0);
     builds
         .entries
-        .retain(|(previous, _, _)| previous.revision.allows_reuse(&key.revision));
+        .retain(|(previous, _, _)| previous.revision.retain_alongside(&key.revision));
     builds.get(key).or_else(|| {
         identities.iter().find_map(|(previous, records)| {
             previous
@@ -727,8 +791,8 @@ fn reusable_records(
 
 /// Propagates a worker-panic join failure as an ordinary preparation error.
 fn joined_world(
-    joined: std::thread::Result<Result<crate::engine::package::world::LoadedWorld, String>>,
-) -> Result<crate::engine::package::world::LoadedWorld, String> {
+    joined: std::thread::Result<Result<crate::engine::package::world::WorldRecords, String>>,
+) -> Result<crate::engine::package::world::WorldRecords, String> {
     joined.map_err(|payload| {
         format!(
             "level preparation worker panicked: {}",
@@ -750,9 +814,10 @@ fn prepare_world(
     builds: &mut BuildCache,
     identities: &mut std::collections::VecDeque<(PackageKey, std::sync::Weak<PreparedRecords>)>,
     delay: u64,
-) -> Result<Option<PreparedWorld>, String> {
+) -> Result<Option<Preparation>, String> {
     // The request's readers and scoped decode threads finish before this drops.
     let _temporary_archive = request.temporary_archive;
+    let mut recordings = request.recordings;
     let _decode_scope = crate::engine::resources::enter(Some(Arc::clone(&control.budget)));
     let started = std::time::Instant::now();
     // Retire optional prior owners before admitting new allocations. Displayed
@@ -772,9 +837,11 @@ fn prepare_world(
     // repeated load can skip the compiled-world read entirely.
     let mut planned: Option<(PackageKey, Option<Arc<PreparedRecords>>)> = None;
     // The world records, already read while the level's own assets resolved.
-    let mut prefetched_world: Option<crate::engine::package::world::LoadedWorld> = None;
+    let mut prefetched_world: Option<crate::engine::package::world::WorldRecords> = None;
     let fresh_entry = matches!(&request.source, Source::Entry(_, _));
     let mut installation = None;
+    let mut dependencies = None;
+    let mut posed = None;
     let mut loaded = match request.source {
         Source::Entry(mut entry, identity) => {
             let canonical =
@@ -790,41 +857,86 @@ fn prepare_world(
                 );
             }
             let original = std::mem::replace(&mut entry.path, canonical.clone());
-            installation = Some((original, canonical));
-            let key = PackageKey::for_entry(&entry)?;
-            identity.check_revision(&key.revision)?;
-            let reusable = reusable_records(&key, builds, identities);
-            // Validate semantics/catalog/dependencies once per request. Both
-            // consumers use this snapshot; the world reader still checks its
-            // freshly opened archive's manifest and every payload hash.
-            let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
-            let pixels = if reusable.is_some() {
-                manager.resolve_opened_level(&entry, &inputs)?
-            } else {
-                // The level's texture pixels and the compiled world come from
-                // different files and caches, so read them concurrently: a load
-                // pays the longer half instead of their sum. Phase::Reading
-                // spans both halves; the Geometry boundary follows the join.
-                let (resolution, world) = std::thread::scope(|scope| {
-                    let budget = crate::engine::resources::current();
-                    let reader = scope.spawn(|| {
-                        let _world_scope = crate::engine::resources::enter(budget);
-                        inputs.load_world(&entry.path, assets)
+            let mut offer = None;
+            let mut reusable = None;
+            control.mark("admission_begin");
+            let (inputs, actors, resolved) = PlayInputs::read(
+                &entry,
+                assets,
+                recordings.as_mut(),
+                |inputs, reader, models| {
+                    control.mark("admission_end");
+                    identity.check_revision(inputs.revision())?;
+                    if identity.probe_checkpoint && inputs.opened().level.saving {
+                        let mut selected = entry.clone();
+                        selected.path.clone_from(&original);
+                        offer =
+                            super::checkpoints::Offer::probe(selected, canonical.clone(), inputs)?;
+                        if offer.is_some() {
+                            return Ok(None);
+                        }
+                    }
+                    crate::engine::resources::checkpoint()?;
+                    let key = PackageKey {
+                        revision: inputs.revision().clone(),
+                    };
+                    reusable = reusable_records(&key, builds, identities);
+                    if reusable.is_some() {
+                        inputs.prepare_dynamic_models(models)?;
+                        control.mark("pixels_begin");
+                        let result = manager.resolve_opened_level(&entry, inputs).map(Some);
+                        control.mark("pixels_end");
+                        return result;
+                    }
+                    // The archive remains selected for this exact member until
+                    // both branches have joined and the named file is rechecked.
+                    let failure = std::sync::OnceLock::new();
+                    let stop_sibling = |message: &String| {
+                        if failure.set(message.clone()).is_ok() {
+                            control.budget.cancelled.store(true, Ordering::Release);
+                        }
+                    };
+                    let (resolution, world) = std::thread::scope(|scope| {
+                        let budget = crate::engine::resources::current();
+                        let records = scope.spawn(|| {
+                            let _world_scope = crate::engine::resources::enter(budget);
+                            control.mark("records_begin");
+                            let branch = crate::engine::perf::workload::span("records", 1);
+                            let result = reader.load(models).inspect_err(stop_sibling);
+                            drop(branch);
+                            control.mark("records_end");
+                            crate::engine::perf::workload::report("records", control.id);
+                            result
+                        });
+                        control.mark("pixels_begin");
+                        let pixels = manager
+                            .resolve_opened_level(&entry, inputs)
+                            .inspect_err(stop_sibling);
+                        control.mark("pixels_end");
+                        (pixels, records.join())
                     });
-                    let pixels = manager.resolve_opened_level(&entry, &inputs);
-                    (pixels, reader.join())
-                });
-                // A failed level keeps its own error; the world read reports
-                // only when the level itself was readable.
-                let resolved = resolution?;
-                prefetched_world = Some(joined_world(world)?);
-                resolved
-            };
-            let loaded = pixels.assemble(entry, inputs.into_opened())?;
-            planned = Some((key, reusable));
+                    control.mark("joined");
+                    if let Some(reason) = failure.into_inner() {
+                        return Err(reason);
+                    }
+                    let pixels = resolution?;
+                    prefetched_world = Some(joined_world(world)?);
+                    Ok(Some(pixels))
+                },
+            )?;
+            if let Some(prompt) = offer {
+                return Ok(Some(Preparation::Offer(Box::new(prompt))));
+            }
+            let pixels = resolved.ok_or("Missing level material resolution")?;
+            posed = Some(actors);
+            let (revision, opened, checked) = inputs.into_parts();
+            dependencies = Some(checked);
+            let loaded = pixels.assemble(entry, opened, revision.manifest_sha256().to_owned());
+            installation = Some((original, canonical));
+            planned = Some((PackageKey { revision }, reusable));
             loaded
         }
-        Source::Retained(loaded, _) => *loaded,
+        Source::Retained(loaded, _) => Arc::unwrap_or_clone(loaded),
     };
     // The injected delay runs on both sides of the read so a test script can
     // coordinate an in-place package edit *after* the worker has read the
@@ -845,8 +957,18 @@ fn prepare_world(
     let (key, reusable) = if let Some(planned_build) = planned {
         planned_build
     } else {
-        let key = PackageKey::for_entry(&loaded.entry)?;
+        let (revision, manifest) = PackageRevision::inspect_entry(&loaded.entry)?;
+        let key = PackageKey { revision };
         let reusable = reusable_records(&key, builds, identities);
+        if reusable.is_some() {
+            dependencies = Some(PlayInputs::check_retained(
+                &manifest,
+                &loaded.level,
+                recordings.as_mut(),
+            )?);
+            assets.synchronize_dependencies(&manifest.dependencies);
+            assets.prepare_spawn_templates(&loaded.level, loaded.catalog.assets(), |_| None)?;
+        }
         (key, reusable)
     };
     // Semantics, prepared records and the cache key must describe the same
@@ -860,13 +982,7 @@ fn prepare_world(
     ));
     // World decoding synchronizes model ownership on cache misses. Hits also
     // release unrelated models and retain only this request's dependency hashes.
-    if reusable.is_some() {
-        let (current, requested_manifest) = PackageRevision::inspect_entry(&loaded.entry)?;
-        if !key.revision.allows_reuse(&current) {
-            return Err("Map package changed during loading; select the map again".into());
-        }
-        assets.synchronize_dependencies(&requested_manifest.dependencies);
-    }
+    key.revision.check_named_file(&loaded.entry.path)?;
     let cache_hit = reusable.is_some();
     let records = if let Some(records) = reusable {
         crate::engine::logging::info(format_args!(
@@ -883,20 +999,28 @@ fn prepare_world(
         // miss, capture the owners from the same checked input as the world.
         let (world, owners) = match prefetched_world {
             Some(world) => (world, VisitOwners::capture(&loaded.level, &loaded.catalog)?),
-            None => load_entry_world(&loaded.entry, &key, assets, &loaded.catalog)?,
+            None => load_entry_world(
+                &loaded.entry,
+                &key,
+                assets,
+                &loaded.catalog,
+                recordings.as_mut(),
+                &mut dependencies,
+            )?,
         };
         let build = Arc::new(LevelBuild {
             mesh: Arc::new(world.mesh),
             batches: world.props,
-            placement: crate::engine::lighting::FixturePlacement::new(&loaded.level),
+            placement: world
+                .placement
+                .ok_or("Missing compiled world fixture placement")?,
             timings: crate::engine::render::BuildTimings::default(),
         });
         let records = Arc::new(PreparedRecords {
             owners,
             build,
             collision: world.collision,
-            navigation: crate::engine::nav::NavMesh::from_record(world.navigation)
-                .map_err(|error| format!("navigation record: {error}"))?,
+            navigation: crate::engine::nav::NavMesh::from_validated(world.navigation),
         });
         if control.cancelled.load(Ordering::Relaxed) {
             return Ok(None);
@@ -916,7 +1040,18 @@ fn prepare_world(
     } else {
         request.cargo.refresh(&mut loaded.level, &loaded.catalog)?
     };
-    crate::engine::loader::validate_installed_level(&loaded.level, &records.collision)?;
+    // Records include immutable geometry, owner order, water and lights.
+    // Reuse them only for the same Unix revision and an unmodified visit
+    // on both sides. Never seed a new lease from a retained cargo layout.
+    let previous = request
+        .previous
+        .filter(|old| !cargo.has_travellers() && old.scene.matches(&records.build));
+    let original_layout = !cargo.has_travellers() && (fresh_entry || previous.is_some());
+    if original_layout {
+        crate::engine::loader::validate_admitted_visit(&loaded.level, &records.collision)?;
+    } else {
+        crate::engine::loader::validate_installed_level(&loaded.level, &records.collision)?;
+    }
     let build = records
         .owners
         .visit_build(&loaded.level, &loaded.catalog, &records.build)?;
@@ -926,10 +1061,17 @@ fn prepare_world(
         build.metadata_bytes()
     };
     let navigation = records.navigation.clone();
+    let actors = match posed.filter(|_| original_layout) {
+        Some(checked) => checked,
+        None => {
+            crate::engine::entities::PosedActors::prepare(&loaded.level, &loaded.catalog, assets)?
+        }
+    };
     let collision = CollisionWorld::from_compiled_playable(
-        &loaded.level,
+        &loaded,
         records.collision.clone(),
         navigation,
+        actors,
     )?
     .with_ground_materials(&loaded.level, &loaded.materials);
     collision.world.validate_guest_capability()?;
@@ -946,6 +1088,16 @@ fn prepare_world(
         None
     };
     physical_timer.step("physical-items");
+    let indexed = if recordings.is_some() {
+        crate::game::PreparedCollision::new(collision)
+    } else {
+        // A pure graphics refresh never replaces live gameplay queries.
+        crate::game::PreparedCollision::default()
+    };
+    let playback = recordings
+        .map(|plan| super::audio_runtime::Playback::prepare(&loaded, plan))
+        .transpose()?;
+    physical_timer.step("audio");
     if !control.checkpoint(Phase::Characters) {
         return Ok(None);
     }
@@ -990,16 +1142,30 @@ fn prepare_world(
         return Ok(None);
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("prepare");
+    let canonical_build = original_layout && Arc::ptr_eq(&build, &records.build);
+    let displayed = previous
+        .as_ref()
+        .filter(|_| canonical_build)
+        .and_then(|old| Some((&old.scene, old.level.upgrade()?)));
     let geometry = crate::engine::render::PreparedGeometry::from_compiled(
         &loaded,
         &build,
         &records.collision.water,
+        displayed
+            .as_ref()
+            .map(|(scene, level)| (*scene, level.as_ref())),
+        assets,
     )?;
+    let visibility = canonical_build.then(|| geometry.source(&build));
     let transport = Some(Arc::clone(&geometry.transport));
     timer.step("world-pack-occlusion");
     let caustics = crate::engine::render::PreparedCaustics::prepare(&loaded.level);
     timer.step("caustics");
     crate::engine::resources::checkpoint()?;
+    if let Some(checked) = dependencies {
+        checked.check()?;
+    }
+    key.revision.check_named_file(&loaded.entry.path)?;
     let _ready_admission = crate::engine::resources::allocation(0)?;
     if !control.checkpoint(Phase::Ready) {
         return Ok(None);
@@ -1011,7 +1177,8 @@ fn prepare_world(
         loaded.entry.path = original;
         canonical
     });
-    Ok(Some(PreparedWorld {
+    Ok(Some(Preparation::World(Box::new(PreparedWorld {
+        playback,
         cargo,
         geometry,
         caustics,
@@ -1022,16 +1189,17 @@ fn prepare_world(
         canonical,
         revision: key.revision,
         build,
-        collision,
+        collision: indexed,
         physical,
         characters,
         assets: assets.clone(),
         lease: PreparedLease {
             records,
             visit_bytes,
+            visibility,
             transport: transport_probe,
         },
-    }))
+    }))))
 }
 
 fn clear_retained(
@@ -1155,8 +1323,13 @@ impl Loader {
             control.budget.decoded.load(Ordering::Relaxed)
         })
     }
-    pub fn request(&mut self, request: Request) -> Result<u64, String> {
-        self.worker.request(Some(request))
+    pub(super) fn request(&mut self, request: Request, trace: &LoadTrace) -> Result<u64, String> {
+        self.worker
+            .submit(Some(request), trace.is_recording().then(|| trace.clone()))
+    }
+
+    pub(super) const fn next_generation(&self) -> u64 {
+        self.worker.current.saturating_add(1)
     }
     /// Serial maintenance on the existing worker; a later request cannot lose it.
     pub fn release_retained(&mut self) -> Result<(), String> {
@@ -1174,7 +1347,7 @@ impl Loader {
             ));
         }
     }
-    pub fn poll(&mut self) -> Option<(u64, Result<PreparedWorld, String>)> {
+    pub(super) fn poll(&mut self) -> Option<(u64, Result<Preparation, String>)> {
         self.worker.poll()
     }
     pub fn phase(&self) -> Option<Phase> {
@@ -1200,12 +1373,21 @@ fn load_entry_world(
     key: &PackageKey,
     assets: &mut PropAssets,
     catalog: &crate::engine::loader::PropCatalog,
-) -> Result<(crate::engine::package::world::LoadedWorld, VisitOwners), String> {
+    recordings: Option<&mut crate::engine::audio::RecordingPlan>,
+    dependencies: &mut Option<crate::engine::package::dependencies::VerifiedInputs>,
+) -> Result<(crate::engine::package::world::WorldRecords, VisitOwners), String> {
     match entry.source_type {
         LevelSourceType::Bundled | LevelSourceType::Installed => {
-            let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
-            let owners = VisitOwners::capture(&inputs.opened().level, catalog)?;
-            Ok((inputs.load_world(&entry.path, assets)?, owners))
+            let (admitted, _, result) =
+                PlayInputs::read(entry, assets, recordings, |inputs, reader, models| {
+                    if inputs.revision() != &key.revision {
+                        return Err("Map package changed during graphics preparation".into());
+                    }
+                    let owners = VisitOwners::capture(&inputs.opened().level, catalog)?;
+                    Ok((reader.load(models)?, owners))
+                })?;
+            *dependencies = Some(admitted.into_parts().2);
+            Ok(result)
         }
     }
 }

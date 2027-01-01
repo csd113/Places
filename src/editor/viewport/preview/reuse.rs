@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Reuse {
     previous: Option<Entry>,
+    pub(super) test: crate::editor::test_prepare::TestCache,
     pub(super) inputs: String,
     pub(super) metrics: Value,
 }

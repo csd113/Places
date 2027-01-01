@@ -67,7 +67,8 @@ impl Bin {
 pub(super) fn build(
     triangles: &[TransportTriangle],
     centroids: &[[f32; 3]],
-) -> (Vec<BvhNode>, Vec<u32>) {
+) -> Option<(Vec<BvhNode>, Vec<u32>)> {
+    crate::engine::progress::check_cancelled().ok()?;
     let bounds: Vec<_> = triangles
         .iter()
         .map(|triangle| {
@@ -93,9 +94,9 @@ pub(super) fn build(
     let count = order.len();
     let mut nodes = Vec::with_capacity(count.saturating_mul(2));
     if !order.is_empty() {
-        let _len_status = build_node(&bounds, centroids, &mut order, &mut nodes, 0, count, 0);
+        let _root = build_node(&bounds, centroids, &mut order, &mut nodes, 0, count, 0)?;
     }
-    (nodes, order)
+    Some((nodes, order))
 }
 
 #[expect(
@@ -201,17 +202,26 @@ fn build_node(
     start: usize,
     end: usize,
     depth: u32,
-) -> u32 {
+) -> Option<u32> {
+    // Poll sparse leaves and both sides of the most expensive partitions.
+    if nodes.len().is_multiple_of(256) || end.saturating_sub(start) >= 4096 {
+        crate::engine::progress::check_cancelled().ok()?;
+    }
     let index = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
     let mut geometry = Bounds::EMPTY;
     let mut centres = Bounds::EMPTY;
-    for entry in &order[start..end] {
-        let triangle_index = usize::try_from(*entry).unwrap_or(usize::MAX);
-        geometry = geometry.include(bounds[triangle_index]);
-        centres = centres.include(Bounds {
-            min: centroids[triangle_index],
-            max: centroids[triangle_index],
-        });
+    for chunk in order[start..end].chunks(16_384) {
+        if chunk.len() == 16_384 {
+            crate::engine::progress::check_cancelled().ok()?;
+        }
+        for entry in chunk {
+            let triangle_index = usize::try_from(*entry).unwrap_or(usize::MAX);
+            geometry = geometry.include(bounds[triangle_index]);
+            centres = centres.include(Bounds {
+                min: centroids[triangle_index],
+                max: centroids[triangle_index],
+            });
+        }
     }
     let count = end.saturating_sub(start);
     nodes.push(BvhNode {
@@ -222,14 +232,14 @@ fn build_node(
         right: 0,
     });
     if count <= BVH_LEAF_TRIANGLES || depth >= BVH_MAX_DEPTH {
-        return index;
+        return Some(index);
     }
     let offset = split(bounds, centroids, &order[start..end], centres)
         .map_or(count / 2, |(axis, cut)| {
             partition(&mut order[start..end], centroids, centres, axis, cut)
         });
     if offset == 0 || offset >= count {
-        return index;
+        return Some(index);
     }
     let mid = start.saturating_add(offset);
     let left = build_node(
@@ -240,7 +250,7 @@ fn build_node(
         start,
         mid,
         depth.saturating_add(1),
-    );
+    )?;
     let right = build_node(
         bounds,
         centroids,
@@ -249,11 +259,11 @@ fn build_node(
         mid,
         end,
         depth.saturating_add(1),
-    );
+    )?;
     if let Some(node) = nodes.get_mut(usize::try_from(index).unwrap_or(usize::MAX)) {
         node.first = left;
         node.right = right;
         node.count = 0;
     }
-    index
+    Some(index)
 }

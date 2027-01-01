@@ -37,11 +37,13 @@ pub struct OpenedPackage {
 }
 
 /// The admitted member and its installed catalog live only for this request.
-/// Both CPU workers borrow this pair while the archive is checked on reopen.
-pub(crate) struct PlayInputs<'a> {
-    revision: &'a PackageRevision,
+/// The two CPU branches borrow this same snapshot, and the record branch
+/// alone owns the reader for the duration of the verified file borrow.
+pub(crate) struct PlayInputs {
+    revision: PackageRevision,
     opened: OpenedPackage,
     catalog: Arc<PropCatalog>,
+    verified: super::dependencies::VerifiedInputs,
 }
 
 /// Renderer-independent world decoded for installation.
@@ -55,6 +57,16 @@ pub struct LoadedWorld {
     pub collision: CompiledCollision,
     /// Prepared navigation grid.
     pub navigation: crate::engine::package::navigation::NavGrid,
+}
+
+/// Private decode result retains the navigation witness and the exact
+/// mounts used by canonical sharing. Detached readers can lack semantics.
+pub(crate) struct WorldRecords {
+    pub(crate) mesh: LevelMesh,
+    pub(crate) props: Vec<PropMeshBatch>,
+    pub(crate) collision: CompiledCollision,
+    pub(crate) navigation: super::navigation::ValidatedGrid,
+    pub(crate) placement: Option<crate::engine::lighting::FixturePlacement>,
 }
 
 /// Opens a package and reads its manifest and semantics.
@@ -81,8 +93,7 @@ pub(crate) type DiscoveredPackage = (
 );
 
 fn discover_reader(file: impl std::io::Read + std::io::Seek) -> Result<DiscoveredPackage, String> {
-    let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-    let project = super::project::read_index(&mut reader)?;
+    let (mut reader, project) = super::project::indexed_reader(file)?;
     if let Some(index) = &project {
         let _member = super::project::select_index(&mut reader, index, None)?;
     }
@@ -105,14 +116,40 @@ pub(crate) fn discover_retained(
 
 /// Fresh metadata identity; no path/size/timestamp validity assumption. The
 /// complete index includes thumbnail hashes and project/member descriptions.
-pub(crate) fn discovery_identity(path: &Path) -> Result<String, String> {
-    let mut reader =
-        PackageReader::new(super::archive::open_file(path)?).map_err(|error| error.to_string())?;
-    let project = super::project::read_index(&mut reader)?;
-    if let Some(index) = &project {
-        let _member = super::project::select_index(&mut reader, index, None)?;
-    }
-    metadata_identity(&read_manifest(&mut reader)?, project.as_ref())
+/// Read the default manifest and all visible cards from one checked
+/// namespace. The returned stamp covers both metadata and thumbnail bytes.
+pub(in crate::engine) fn read_cards<T>(
+    entry: &crate::engine::loader::LevelEntry,
+    known: Option<&str>,
+    read: impl FnOnce(&mut PackageReader<&mut File>, DiscoveredCard) -> T,
+) -> Result<(T, PackageFileIdentity), String> {
+    read_package_file(&entry.path, entry.retained_file.as_deref(), |file| {
+        let (mut reader, project) = super::project::indexed_reader(file)?;
+        if let Some(index) = &project {
+            let _member = super::project::select_index(&mut reader, index, None)?;
+        }
+        let manifest = read_manifest(&mut reader)?;
+        let identity = metadata_identity(&manifest, project.as_ref())?;
+        // Only reuse an already admitted receipt for this exact metadata.
+        if known != Some(identity.as_str()) {
+            let root = crate::engine::assets::resolve_asset_root();
+            let _admitted = open_reader_with_asset_root(&mut reader, root.as_deref())?;
+        }
+        Ok(read(
+            &mut reader,
+            DiscoveredCard {
+                identity,
+                project,
+                version: manifest.package_version,
+            },
+        ))
+    })
+}
+
+pub(in crate::engine) struct DiscoveredCard {
+    pub identity: String,
+    pub project: Option<super::project::ProjectPackage>,
+    pub version: super::release::ReleaseVersion,
 }
 
 fn metadata_identity(
@@ -153,8 +190,42 @@ fn open_selected_with_catalog<R: std::io::Read + std::io::Seek>(
     id: &str,
 ) -> Result<(OpenedPackage, AssetCatalog), String> {
     let project = super::project::read_index(&mut reader)?;
+    admit_selected(&mut reader, project, id, None)
+}
+
+struct PlayCapture<'a> {
+    verified: super::dependencies::VerifiedInputs,
+    recordings: Option<&'a mut crate::engine::audio::RecordingPlan>,
+}
+
+impl PlayCapture<'_> {
+    fn dependencies(
+        &mut self,
+        manifest: &Manifest,
+        root: Option<&Path>,
+        level: &LevelDef,
+    ) -> Result<(), String> {
+        check_dependencies(manifest, root, Some(&mut self.verified))?;
+        if let Some(assets) = root {
+            let selected = crate::engine::audio::LevelAudio::from(level);
+            if let Some(recordings) = self.recordings.as_mut() {
+                recordings.prepare(selected, assets, &self.verified)?;
+            } else {
+                selected.validate(assets)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn admit_selected<R: std::io::Read + std::io::Seek>(
+    reader: &mut PackageReader<R>,
+    project: Option<super::project::ProjectPackage>,
+    id: &str,
+    capture: Option<&mut PlayCapture<'_>>,
+) -> Result<(OpenedPackage, AssetCatalog), String> {
     if let Some(index) = &project {
-        let _member = super::project::select_index(&mut reader, index, Some(id))?;
+        let _member = super::project::select_index(reader, index, Some(id))?;
     }
     let project_map_name = project
         .as_ref()
@@ -162,7 +233,7 @@ fn open_selected_with_catalog<R: std::io::Read + std::io::Seek>(
         .map(str::to_owned);
     let project_id = project.map(|index| index.project.id);
     let root = crate::engine::assets::resolve_asset_root();
-    let (mut opened, catalog) = open_reader_with_asset_root(&mut reader, root.as_deref())?;
+    let (mut opened, catalog) = admit_reader(reader, root.as_deref(), capture)?;
     opened.project_id = project_id;
     opened.project_map_name = project_map_name;
     if opened.level.id != id {
@@ -249,15 +320,39 @@ fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     root: Option<&Path>,
 ) -> Result<(OpenedPackage, AssetCatalog), String> {
+    admit_reader(reader, root, None)
+}
+
+fn admit_reader<R: std::io::Read + std::io::Seek>(
+    reader: &mut PackageReader<R>,
+    root: Option<&Path>,
+    capture: Option<&mut PlayCapture<'_>>,
+) -> Result<(OpenedPackage, AssetCatalog), String> {
+    let _work = crate::engine::perf::workload::span("admission", 1);
     // CLI import and menu discovery need the same admission as worker loads.
     let _scope = crate::engine::resources::admission_scope();
     let manifest = read_manifest(reader)?;
     let level = read_semantic_level(reader, &manifest)?;
-    validate_semantics(reader, &manifest, &level)?;
+    if capture.is_some() {
+        // Only PlayInputs::read selects this path. Rigs need the catalog
+        // closure and verified dependencies below before they can be built.
+        validate_transitions(&level, |id| reader.permits_project_level(id))?;
+        validate_member_with(
+            &manifest,
+            &level,
+            crate::engine::loader::validate_play_layout,
+        )?;
+    } else {
+        validate_semantics(reader, &manifest, &level)?;
+    }
     let catalog = check_catalog_build_input(reader, &manifest, &level, root)?;
-    check_dependencies(&manifest, root)?;
-    if let Some(assets) = root {
-        crate::engine::audio::LevelAudio::from(&level).validate(assets)?;
+    if let Some(inputs) = capture {
+        inputs.dependencies(&manifest, root, &level)?;
+    } else {
+        check_dependencies(&manifest, root, None)?;
+        if let Some(assets) = root {
+            crate::engine::audio::LevelAudio::from(&level).validate(assets)?;
+        }
     }
     Ok((
         OpenedPackage {
@@ -298,6 +393,14 @@ pub(crate) fn validate_semantics_for_project(
     level: &LevelDef,
     permits_project_level: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
+    validate_transitions(level, permits_project_level)?;
+    validate_member_semantics(manifest, level)
+}
+
+fn validate_transitions(
+    level: &LevelDef,
+    permits_project_level: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     if level
         .transitions
         .iter()
@@ -305,7 +408,7 @@ pub(crate) fn validate_semantics_for_project(
     {
         return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export complete project".into());
     }
-    validate_member_semantics(manifest, level)
+    Ok(())
 }
 
 /// Compiler reuse also checks a detached member before its siblings are
@@ -313,6 +416,14 @@ pub(crate) fn validate_semantics_for_project(
 pub(crate) fn validate_member_semantics(
     manifest: &Manifest,
     level: &LevelDef,
+) -> Result<(), String> {
+    validate_member_with(manifest, level, crate::engine::loader::validate_level)
+}
+
+fn validate_member_with(
+    manifest: &Manifest,
+    level: &LevelDef,
+    validate: impl FnOnce(&LevelDef) -> Result<(), String>,
 ) -> Result<(), String> {
     use crate::engine::level::zombie_horde;
     if manifest.id != level.id {
@@ -332,7 +443,7 @@ pub(crate) fn validate_member_semantics(
     {
         return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
     }
-    crate::engine::loader::validate_level(level)?;
+    validate(level)?;
     super::dependencies::validate_audio(level, &manifest.dependencies)?;
     level.check_prepared_decals()?;
     zombie_horde::validate_playable(level)?;
@@ -493,7 +604,11 @@ fn installed_catalog(
 /// package-open pass; frame rendering never rehashes assets. A substituted or
 /// resized resource is a load error naming the dependency. Required external
 /// dependencies cannot be bypassed by running without an asset root.
-fn check_dependencies(manifest: &Manifest, root: Option<&Path>) -> Result<(), String> {
+fn check_dependencies(
+    manifest: &Manifest,
+    root: Option<&Path>,
+    mut capture: Option<&mut super::dependencies::VerifiedInputs>,
+) -> Result<(), String> {
     let Some(installed_root) = root else {
         return if manifest
             .dependencies
@@ -510,7 +625,7 @@ fn check_dependencies(manifest: &Manifest, root: Option<&Path>) -> Result<(), St
         if dependency.kind == crate::engine::package::DependencyKind::Embedded {
             continue;
         }
-        super::dependencies::validate(installed_root, dependency)?;
+        super::dependencies::validate_with(installed_root, dependency, capture.as_deref_mut())?;
     }
     Ok(())
 }
@@ -614,6 +729,32 @@ pub(crate) struct PackageFileIdentity {
 }
 
 impl PackageFileIdentity {
+    /// A cheap in-flight selection key. The worker still has to admit a
+    /// complete manifest and its payloads before any data can be used.
+    pub(crate) fn capture(path: &Path) -> Result<Self, String> {
+        Self::from_file(&super::archive::open_file(path)?)
+    }
+
+    /// Reject stale UI pixels without reading package data on the input
+    /// thread. Admission and all play decisions still use opened handles.
+    pub(in crate::engine) fn matches_named_metadata(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file()
+                    && self.bytes == metadata.len()
+                    && metadata.modified().ok() == Some(self.modified)
+                    && self.node == (metadata.dev(), metadata.ino())
+                    && self.changed == (metadata.ctime(), metadata.ctime_nsec())
+            })
+        }
+        #[cfg(windows)]
+        {
+            self.check_named(path).is_ok()
+        }
+    }
+
     pub(crate) fn from_file(file: &File) -> Result<Self, String> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
@@ -680,28 +821,56 @@ pub(super) fn read_package_file<T>(
     Ok((result, before))
 }
 
+/// Metadata from one fully checked origin and its declared project view.
+/// Other members are individually eligible only after their manifest passes.
+pub(crate) struct RelatedMembers {
+    pub links: Vec<String>,
+    pub verified: std::collections::BTreeSet<String>,
+    pub members: std::collections::BTreeSet<String>,
+    pub title: String,
+}
+
 impl PackageRevision {
-    pub(crate) fn inspect(path: &Path, id: &str) -> Result<(Self, Manifest), String> {
-        Self::inspect_file(path, id, None)
+    /// Verify the caller's transport identity and admit the selected member
+    /// on the same pinned file. The returned guard stays live through Ready.
+    pub(crate) fn open_matching(
+        path: &Path,
+        id: &str,
+        matches: impl FnOnce(&mut File) -> Result<bool, String>,
+    ) -> Result<Option<(Self, OpenedPackage, File)>, String> {
+        let mut guard = super::archive::open_for_checkpoint(path)?;
+        let file = PackageFileIdentity::from_file(&guard)?;
+        if !matches(&mut guard)? {
+            return Ok(None);
+        }
+        if file != PackageFileIdentity::from_file(&guard)? {
+            return Err(revision_changed());
+        }
+        file.check_named(path)?;
+        let (mut reader, project) = super::project::indexed_reader(&mut guard)?;
+        let (opened, _) = admit_selected(&mut reader, project, id, None)?;
+        drop(reader);
+        if file != PackageFileIdentity::from_file(&guard)? {
+            return Err(revision_changed());
+        }
+        file.check_named(path)?;
+        let revision = Self {
+            manifest_sha256: manifest_identity(&opened.manifest)?,
+            file,
+        };
+        Ok(Some((revision, opened, guard)))
     }
 
     pub(crate) fn inspect_entry(
         entry: &crate::engine::loader::LevelEntry,
     ) -> Result<(Self, Manifest), String> {
-        Self::inspect_file(&entry.path, &entry.id, entry.retained_file.as_deref())
-    }
-
-    fn inspect_file(
-        path: &Path,
-        id: &str,
-        expected: Option<&PackageFileIdentity>,
-    ) -> Result<(Self, Manifest), String> {
-        let (manifest, file) = read_package_file(path, expected, |file| {
-            inspect_selected(
-                PackageReader::new(file).map_err(|error| error.to_string())?,
-                id,
-            )
-        })?;
+        let (manifest, file) =
+            read_package_file(&entry.path, entry.retained_file.as_deref(), |file| {
+                inspect_selected(
+                    PackageReader::new(file).map_err(|error| error.to_string())?,
+                    &entry.id,
+                )
+            })?;
         Ok((
             Self {
                 manifest_sha256: manifest_identity(&manifest)?,
@@ -723,6 +892,10 @@ impl PackageRevision {
         self.file.check_named(path)
     }
 
+    pub(crate) fn matches_file(&self, file: &PackageFileIdentity) -> bool {
+        &self.file == file
+    }
+
     pub(crate) fn same_archive(&self, other: &Self) -> bool {
         self.file == other.file
     }
@@ -741,41 +914,65 @@ impl PackageRevision {
         })
     }
 
-    /// Reads the authored name from the same verified archive as this revision.
-    pub(crate) fn related_title(&self, path: &Path, id: &str) -> Result<String, String> {
-        read_package_file(path, Some(&self.file), |file| {
-            let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-            if let Some(index) = super::project::read_index(&mut reader)? {
-                let _member = super::project::select_index(&mut reader, &index, Some(id))?;
-                if let Some(title) = index.map_display_name(id) {
-                    return Ok(title.to_owned());
+    /// One opened revision covers the origin, links, regroup allowlist and
+    /// display name. Never accept an incomplete view after cancellation or
+    /// a named-file replacement, even when individual links were rejected.
+    pub(crate) fn related_members(
+        &self,
+        path: &Path,
+        id: &str,
+        mut advance: impl FnMut(),
+    ) -> Result<RelatedMembers, String> {
+        let (related, _) = read_package_file(path, Some(&self.file), |file| {
+            let (mut reader, index) = super::project::indexed_reader(file)?;
+            let Some(project) = index.as_ref() else {
+                let level = open_reader(reader)?.level;
+                if level.id != id {
+                    return Err(format!("Package does not contain requested level '{id}'"));
                 }
+                advance();
+                advance();
+                return Ok(RelatedMembers {
+                    links: level.transitions,
+                    verified: std::collections::BTreeSet::new(),
+                    members: std::collections::BTreeSet::from([level.id]),
+                    title: level.name,
+                });
+            };
+            let level = admit_project_member(&mut reader, project, id)?;
+            advance();
+            let mut links = level.transitions;
+            links.sort_unstable();
+            links.dedup();
+            let mut verified = std::collections::BTreeSet::new();
+            for link in &links {
+                crate::engine::resources::checkpoint()?;
+                let valid = reader.with_project_member(project, link, |member| {
+                    read_manifest(member).map(|manifest| manifest.id == *link)
+                });
+                if valid == Ok(true) {
+                    let _inserted = verified.insert(link.clone());
+                }
+                advance();
             }
-            let manifest = read_manifest(&mut reader)?;
-            let level = read_semantic_level(&mut reader, &manifest)?;
-            if manifest.id != id || level.id != id {
-                return Err(format!("Package does not contain requested level '{id}'"));
-            }
-            Ok(level.name)
-        })
-        .map(|(title, _)| title)
-    }
-
-    pub(crate) fn linked_members(&self, path: &Path, id: &str) -> Result<Vec<String>, String> {
-        Ok(self.open_related_level(path, id)?.level.transitions)
-    }
-
-    /// Every member id declared by this exact verified archive. A project
-    /// grants arbitrary regroup destinations only to declared members.
-    pub(crate) fn member_ids(&self, path: &Path) -> Result<Vec<String>, String> {
-        read_package_file(path, Some(&self.file), |file| {
-            let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-            if let Some(index) = super::project::read_index(&mut reader)? {
-                return Ok(index.levels.into_iter().map(|level| level.id).collect());
-            }
-            Ok(vec![read_manifest(&mut reader)?.id])
-        })
-        .map(|(ids, _)| ids)
+            crate::engine::resources::checkpoint()?;
+            let title = project
+                .map_display_name(id)
+                .map_or(level.name, str::to_owned);
+            let members = project
+                .levels
+                .iter()
+                .map(|member| member.id.clone())
+                .collect();
+            advance();
+            Ok(RelatedMembers {
+                links,
+                verified,
+                members,
+                title,
+            })
+        })?;
+        Ok(related)
     }
 
     pub(crate) fn open_related_level(
@@ -812,6 +1009,13 @@ impl PackageRevision {
         Ok(file)
     }
 
+    /// Retire stale versions of this file, keeping independent LRU entries
+    /// (including other members of the same unchanged project). This is
+    /// retention policy only. Lookup still requires exact revision equality.
+    pub(crate) fn retain_alongside(&self, selected: &Self) -> bool {
+        cfg!(unix) && (!self.file.same_file(&selected.file) || self.file == selected.file)
+    }
+
     pub(crate) fn allows_reuse(&self, other: &Self) -> bool {
         // Cache reuse also requires the Unix change time. Windows still decodes
         // the requested records even when the open file ID matches.
@@ -835,54 +1039,157 @@ impl PackageRevision {
         })
         .map(|(inputs, _)| inputs)
     }
+}
 
-    pub(crate) fn open_for_play(&self, path: &Path, id: &str) -> Result<PlayInputs<'_>, String> {
-        let (opened, checked) = self.open_checked(path, id)?;
-        let root = crate::engine::assets::resolve_asset_root();
-        let catalog = installed_catalog(checked, root.as_deref())?;
-        Ok(PlayInputs {
-            revision: self,
-            opened,
-            catalog: Arc::new(catalog),
-        })
+/// Only an in-progress admission can issue this reader. Independent callers
+/// of `load_world` still reselect and verify the manifest before decoding.
+pub(crate) struct PlayRecords<'a> {
+    reader: PackageReader<&'a mut File>,
+    inputs: &'a PlayInputs,
+}
+
+impl PlayRecords<'_> {
+    pub(crate) fn load(
+        mut self,
+        assets: &mut crate::engine::props::PropAssets,
+    ) -> Result<WorldRecords, String> {
+        let opened = &self.inputs.opened;
+        let records = decode_records(
+            &mut self.reader,
+            assets,
+            &opened.manifest,
+            Some((&opened.level, &self.inputs.catalog)),
+        )?;
+        self.inputs.prepare_dynamic_models(assets)?;
+        Ok(records)
     }
 }
 
-impl PlayInputs<'_> {
+impl PlayInputs {
+    pub(crate) fn prepare_dynamic_models(
+        &self,
+        assets: &mut crate::engine::props::PropAssets,
+    ) -> Result<(), String> {
+        let level = &self.opened.level;
+        let catalog = self.catalog.assets();
+        if !level.elevators.is_empty() {
+            assets.prepare_textures(
+                crate::engine::elevator::MODEL_IDS
+                    .into_iter()
+                    .filter_map(|id| catalog.get(id)?.model.as_deref()),
+            )?;
+        }
+        if crate::engine::electrical_panel::present(level) {
+            assets.prepare_textures(crate::engine::electrical_panel::MOVING_PARTS.into_iter())?;
+        }
+        assets.prepare_spawn_templates(level, catalog, |path| {
+            self.textures()
+                .find_map(|(name, bytes)| (name == path).then_some(bytes))
+        })
+    }
+
+    /// The before/after and named-file checks enclose admission and the join
+    /// of both consumers. No checked view can escape through the return value.
+    pub(crate) fn read<T>(
+        entry: &crate::engine::loader::LevelEntry,
+        assets: &mut crate::engine::props::PropAssets,
+        recordings: Option<&mut crate::engine::audio::RecordingPlan>,
+        prepare: impl FnOnce(
+            &Self,
+            PlayRecords<'_>,
+            &mut crate::engine::props::PropAssets,
+        ) -> Result<T, String>,
+    ) -> Result<(Self, crate::engine::entities::PosedActors, T), String> {
+        let result = read_package_file(&entry.path, entry.retained_file.as_deref(), |file| {
+            let stamp = PackageFileIdentity::from_file(file)?;
+            let (mut reader, index) = super::project::indexed_reader(file)?;
+            let mut capture = PlayCapture {
+                verified: super::dependencies::VerifiedInputs::default(),
+                recordings,
+            };
+            let (opened, checked) =
+                admit_selected(&mut reader, index, &entry.id, Some(&mut capture))?;
+            let verified = capture.verified;
+            let root = crate::engine::assets::resolve_asset_root();
+            let catalog = Arc::new(installed_catalog(checked, root.as_deref())?);
+            let revision = PackageRevision {
+                file: stamp,
+                manifest_sha256: manifest_identity(&opened.manifest)?,
+            };
+            revision.check_named_file(&entry.path)?;
+            assets.synchronize_dependencies(&opened.manifest.dependencies);
+            assets.use_verified_models(verified.inputs(super::DependencyKind::Model));
+            let actors =
+                crate::engine::entities::PosedActors::prepare(&opened.level, &catalog, assets)?;
+            let inputs = Self {
+                revision,
+                opened,
+                catalog,
+                verified,
+            };
+            let records = PlayRecords {
+                reader,
+                inputs: &inputs,
+            };
+            let output = prepare(&inputs, records, assets)?;
+            inputs.verified.check()?;
+            Ok((inputs, actors, output))
+        });
+        assets.clear_verified_models();
+        result.map(|(prepared, _)| prepared)
+    }
+
+    /// A graphics refresh uses retained semantics and pixels. Recheck the
+    /// current installed dependencies before trusting cached model handles.
+    pub(crate) fn check_retained(
+        manifest: &Manifest,
+        level: &LevelDef,
+        recordings: Option<&mut crate::engine::audio::RecordingPlan>,
+    ) -> Result<super::dependencies::VerifiedInputs, String> {
+        let root = crate::engine::assets::resolve_asset_root();
+        if recordings.is_none() {
+            // A retained graphics refresh keeps its installed samples.
+            // Verify the exact same dependencies without staging copies.
+            let mut verified = super::dependencies::VerifiedInputs::metadata_only();
+            check_dependencies(manifest, root.as_deref(), Some(&mut verified))?;
+            return Ok(verified);
+        }
+        let mut capture = PlayCapture {
+            verified: super::dependencies::VerifiedInputs::default(),
+            recordings,
+        };
+        capture.dependencies(manifest, root.as_deref(), level)?;
+        Ok(capture.verified.release_bytes())
+    }
+
+    pub(crate) const fn revision(&self) -> &PackageRevision {
+        &self.revision
+    }
     pub(crate) const fn opened(&self) -> &OpenedPackage {
         &self.opened
     }
-
     pub(in crate::engine) const fn catalog(&self) -> &Arc<PropCatalog> {
         &self.catalog
     }
-
-    pub(crate) fn into_opened(self) -> OpenedPackage {
-        self.opened
+    pub(in crate::engine) fn textures(&self) -> impl Iterator<Item = (&str, Arc<[u8]>)> {
+        self.verified.inputs(super::DependencyKind::Texture)
     }
 
-    pub(crate) fn load_world(
-        &self,
-        path: &Path,
-        assets: &mut crate::engine::props::PropAssets,
-    ) -> Result<LoadedWorld, String> {
-        read_package_file(path, Some(&self.revision.file), |file| {
-            let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-            decode_world(
-                &mut reader,
-                &self.opened.manifest,
-                assets,
-                Some((&self.opened.level, &self.catalog)),
-            )
-        })
-        .map(|(world, _)| world)
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        PackageRevision,
+        OpenedPackage,
+        super::dependencies::VerifiedInputs,
+    ) {
+        (self.revision, self.opened, self.verified.release_bytes())
     }
 }
 
-/// Reads the world and attaches its prop textures from the catalog.
+/// Reads a world independently of the original semantic admission.
 ///
 /// # Errors
-/// Returns an error if the package changed or a prepared record is invalid.
+/// Rejects a changed archive, invalid records or stale dependencies.
 pub fn load_world(
     path: &Path,
     manifest: &Manifest,
@@ -936,7 +1243,13 @@ fn decode_world<R: std::io::Read + std::io::Seek>(
     };
     let semantics = inputs.or_else(|| standalone.as_ref().map(|(level, catalog)| (level, catalog)));
     assets.synchronize_dependencies(&manifest.dependencies);
-    decode_records(reader, assets, manifest, semantics)
+    let records = decode_records(reader, assets, manifest, semantics)?;
+    Ok(LoadedWorld {
+        mesh: records.mesh,
+        props: records.props,
+        collision: records.collision,
+        navigation: records.navigation.into_grid(),
+    })
 }
 
 /// Reattaches texture allocations for compiled material variants. Only semantic
@@ -1051,7 +1364,7 @@ fn decode_records<R: std::io::Read + std::io::Seek>(
     assets: &mut crate::engine::props::PropAssets,
     manifest: &Manifest,
     semantics: Option<(&LevelDef, &PropCatalog)>,
-) -> Result<LoadedWorld, String> {
+) -> Result<WorldRecords, String> {
     let mut records = prepared::Reader::new(reader, manifest, "world")?;
     let mesh = records.mesh()?;
     let mut props = records.props()?;
@@ -1064,20 +1377,24 @@ fn decode_records<R: std::io::Read + std::io::Seek>(
     )?;
     attach_prop_textures(&mut props, assets, &variant_textures);
     records.timer.step("prop-textures");
-    if let Some((level, catalog)) = semantics {
+    let placement = if let Some((level, catalog)) = semantics {
         let mounts = crate::engine::lighting::FixturePlacement::new(level);
         crate::engine::render::share_canonical_props(&mut props, level, catalog, assets, &mounts)?;
-    }
+        Some(mounts)
+    } else {
+        None
+    };
     records.timer.step("prop-canonical-sharing");
     let collision = records.collision(semantics.map(|(level, _)| level))?;
     let navigation = records.navigation()?;
     records.timer.step("collision-nav");
     crate::engine::progress::check_cancelled()?;
-    Ok(LoadedWorld {
+    Ok(WorldRecords {
         mesh,
         props,
         collision,
         navigation,
+        placement,
     })
 }
 
@@ -1090,15 +1407,7 @@ fn read_named_entry<R: std::io::Read + std::io::Seek>(
     let entry = manifest
         .entry(name)
         .ok_or_else(|| format!("manifest does not declare '{name}'"))?;
-    let bytes = reader.read_entry(name, limit)?;
-    let actual = crate::engine::package::hash::sha256_hex(&bytes);
-    if actual != entry.sha256 {
-        return Err(format!(
-            "package entry '{name}' has hash {actual}, manifest says {}",
-            entry.sha256
-        ));
-    }
-    Ok(bytes)
+    reader.read_verified(name, limit, Some(&entry.sha256))
 }
 
 fn requires_compound_door_actions(level: &LevelDef) -> bool {

@@ -472,11 +472,30 @@ pub fn write_navigation(grid: &NavGrid) -> Result<Vec<u8>, String> {
 /// Returns a named error when the record exceeds the byte limit, has the wrong
 /// magic or version, is truncated, declares an out-of-range count, holds a
 /// non-finite or inconsistent value, or has trailing bytes.
+pub fn read_navigation(bytes: &[u8]) -> Result<NavGrid, String> {
+    read_validated(bytes).map(ValidatedGrid::into_grid)
+}
+
+/// An immutable, single-use witness. There is no unchecked constructor or
+/// mutable access between structural validation and computing region statistics.
+pub(crate) struct ValidatedGrid(NavGrid);
+
+impl ValidatedGrid {
+    pub(crate) fn new(grid: NavGrid) -> Result<Self, String> {
+        validate_navigation(&grid)?;
+        Ok(Self(grid))
+    }
+
+    pub(crate) fn into_grid(self) -> NavGrid {
+        self.0
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Decode and bound the ordered fields of one navigation record before accepting it."
 )]
-pub fn read_navigation(bytes: &[u8]) -> Result<NavGrid, String> {
+pub(crate) fn read_validated(bytes: &[u8]) -> Result<ValidatedGrid, String> {
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_NAVIGATION_BYTES {
         return Err(format!(
             "navigation record is {} bytes (limit {MAX_NAVIGATION_BYTES})",
@@ -643,8 +662,7 @@ pub fn read_navigation(bytes: &[u8]) -> Result<NavGrid, String> {
         walkable,
         region,
     };
-    validate_navigation(&grid)?;
-    Ok(grid)
+    ValidatedGrid::new(grid)
 }
 
 /// True when every structural invariant of the grid holds.

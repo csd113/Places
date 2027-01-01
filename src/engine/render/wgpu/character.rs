@@ -32,7 +32,7 @@ mod arms;
 pub(super) mod blend;
 
 use super::character_transparency::{BlendTriangle, CharacterSpan, CharacterTransparency};
-use super::environment::EnvironmentBindings;
+use super::environment::{EnvironmentBindings, FrameEnvironment, Receiver, SharedEnvironment};
 use super::material::{EmissionRecord, GpuMaterial};
 use super::skinning::{GpuPose, SkinPipeline, SkinSource};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
@@ -41,7 +41,7 @@ use crate::engine::lighting::character_cavity::CharacterCavity;
 use crate::engine::materials::TextureOrigin;
 use crate::engine::quality::{TextureClass, TextureQuality};
 use crate::engine::render::common::character::{
-    Character, CharacterAnimator, CharacterScene, SkinNormalCache, character_vertex,
+    Character, CharacterScene, SkinNormalCache, character_vertex,
 };
 use crate::engine::render::common::materials::BatchPass;
 use crate::engine::scene::ArmView;
@@ -213,8 +213,6 @@ struct CharacterGpu {
     uploaded_transform: Mat4,
     /// Current pose bounds transformed by the uploaded placement.
     world_bounds: Aabb,
-    /// The frame's CPU-prepared environment; queue writes follow the join.
-    pending_environment: EnvironmentUniform,
     visible: bool,
     arms: Option<ArmView>,
     casts_flashlight_shadow: bool,
@@ -224,6 +222,27 @@ struct CharacterGpu {
 impl CharacterGpu {
     const fn present(&self) -> bool {
         self.visible || self.casts_flashlight_shadow || self.arms.is_some()
+    }
+
+    fn sync_environment(
+        &mut self,
+        queue: &wgpu::Queue,
+        frame: FrameEnvironment<'_>,
+        character: &Character,
+        posed: &super::posed_visibility::PosedVisibility,
+    ) {
+        let _changed = self.environment.update_receiver(
+            queue,
+            frame,
+            Receiver {
+                model: character.transform(),
+                root: posed.root_for(character),
+                ambient: posed.ambient_for(character),
+                opacity: draw_opacity(character, self.arms),
+                local_probes: frame.base.local_probes,
+            },
+        );
+        self.uploaded_transform = character.transform();
     }
 
     fn sync_presence(&mut self, character: &Character) {
@@ -250,7 +269,7 @@ struct CharacterVertexState {
     albedo_revision: u64,
     bounds: Aabb,
     vertices: Vec<WorldVertex>,
-    pending_upload: bool,
+    pending_upload: std::ops::Range<usize>,
 }
 
 impl CharacterVertexState {
@@ -264,7 +283,7 @@ impl CharacterVertexState {
             albedo_revision: 0,
             bounds: Aabb::EMPTY,
             vertices: Vec::with_capacity(model.vertices.len()),
-            pending_upload: false,
+            pending_upload: 0..0,
         }
     }
 
@@ -276,13 +295,7 @@ impl CharacterVertexState {
         output: &wgpu::Buffer,
     ) -> Self {
         let mut pose = Self::new(&character.asset().model);
-        let _prepared = pose.prepare(
-            &character.asset().model,
-            character.animator(),
-            character.albedo(),
-            character.albedo_revision(),
-            true,
-        );
+        let _prepared = pose.prepare(character, true, None);
         ctx.queue
             .write_buffer(output, 0, bytemuck::cast_slice(&pose.vertices));
         if let (Some(source), Some(compute)) = (&mesh.skin_source, pipeline) {
@@ -304,12 +317,12 @@ impl CharacterVertexState {
 
     fn prepare(
         &mut self,
-        model: &crate::engine::gltf::PropModel,
-        animator: &CharacterAnimator,
-        albedo: &[[f32; 4]],
-        albedo_revision: u64,
+        character: &Character,
         present: bool,
+        posed: Option<&super::posed_visibility::PosedVisibility>,
     ) -> bool {
+        let animator = character.animator();
+        let albedo_revision = character.albedo_revision();
         // Colour changes (for example latex tint) need one full refresh. The
         // following pose can return to compute without rescanning colours per frame.
         let colour_changed = present && self.albedo_revision != albedo_revision;
@@ -326,21 +339,42 @@ impl CharacterVertexState {
         {
             self.bounds = bounds;
             self.revision = Some(animator.revision());
-            self.pending_upload = false;
+            self.pending_upload = 0..0;
             return true;
         }
-        self.pending_upload = colour_changed || self.needs_pose(animator.revision(), present);
-        if self.pending_upload {
-            self.bounds = WgpuCharacters::fill_posed_vertices(
-                model,
-                animator,
-                albedo,
+        self.pending_upload = 0..0;
+        let changed = colour_changed || self.needs_pose(animator.revision(), present);
+        if changed {
+            // Compute may have overwritten the buffer independently. Its
+            // CPU copy is never accepted as a dirty-range reference.
+            let cpu_owned = self.gpu.is_none() && self.revision.is_some();
+            (self.bounds, self.pending_upload) = WgpuCharacters::fill_posed_vertices(
+                character,
+                posed.and_then(|cache| cache.points_for(character)),
                 self.triangle_normals.as_mut(),
                 &mut self.vertices,
+                cpu_owned,
             );
             self.revision = Some(animator.revision());
         }
-        self.pending_upload
+        changed
+    }
+
+    fn upload(&self, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> bool {
+        let Some(vertices) = self
+            .vertices
+            .get(self.pending_upload.clone())
+            .filter(|data| !data.is_empty())
+        else {
+            return false;
+        };
+        let offset = u64::try_from(self.pending_upload.start)
+            .unwrap_or_default()
+            .saturating_mul(WORLD_VERTEX_STRIDE);
+        let _work =
+            crate::engine::perf::workload::span("fallback_write", std::mem::size_of_val(vertices));
+        queue.write_buffer(buffer, offset, bytemuck::cast_slice(vertices));
+        true
     }
 }
 
@@ -372,6 +406,7 @@ pub struct CharacterGpuStats {
 /// Every character the level draws.
 #[derive(Default)]
 pub struct WgpuCharacters {
+    environment: SharedEnvironment,
     // A new world starts counting again. The revision belongs to its uploaded actors.
     runtime_generation: u64,
     pose_owners: HashMap<(usize, u32), usize>,
@@ -551,6 +586,7 @@ impl WgpuCharacters {
             .collect();
         let mut old_materials: Vec<_> = old.materials.into_iter().map(Some).collect();
         value.blend_batches = old.blend_batches;
+        value.environment = old.environment;
         let mut mesh_slots = HashMap::new();
         let entries = scene
             .characters()
@@ -673,7 +709,6 @@ impl WgpuCharacters {
             pose,
             uploaded_transform: character.transform(),
             world_bounds,
-            pending_environment,
             visible: character.draw_body(),
             arms,
             casts_flashlight_shadow: character.casts_flashlight_shadow(),
@@ -879,14 +914,20 @@ impl WgpuCharacters {
     /// Keep the remaining wire fields intact; bounds still measure every exact
     /// submitted position. No allocation after the initial model-sized fill.
     fn fill_posed_vertices(
-        model: &crate::engine::gltf::PropModel,
-        animator: &CharacterAnimator,
-        albedo: &[[f32; 4]],
+        character: &Character,
+        shared: Option<&[glam::Vec3]>,
         mut triangle_normals: Option<
             &mut crate::engine::render::common::posed_normals::PosedNormals,
         >,
         out: &mut Vec<WorldVertex>,
-    ) -> Aabb {
+        cpu_owned: bool,
+    ) -> (Aabb, std::ops::Range<usize>) {
+        let model = &character.asset().model;
+        let animator = character.animator();
+        let albedo = character.albedo();
+        let compare = cpu_owned && out.len() == model.vertices.len();
+        let mut first = out.len();
+        let mut end = 0_usize;
         if out.len() != model.vertices.len() {
             out.clear();
             out.extend(model.vertices.iter().map(|vertex| {
@@ -895,13 +936,21 @@ impl WgpuCharacters {
         }
         let mut bounds = Aabb::EMPTY;
         if let Some(scratch) = triangle_normals.as_mut() {
-            scratch.update(model, animator);
+            scratch.update(model, animator, shared);
         }
         let mut normals = SkinNormalCache::new(animator);
         for (index, (vertex, posed)) in model.vertices.iter().zip(out.iter_mut()).enumerate() {
             let joints = model.joints.get(index).copied().unwrap_or([0; 4]);
             let weights = model.weights.get(index).copied().unwrap_or([0.0; 4]);
-            posed.position = animator.skin_position(joints, weights, vertex.pos);
+            let previous = (posed.position, posed.normal, posed.color);
+            posed.position = shared
+                .and_then(|points| points.get(index))
+                .copied()
+                .or_else(|| triangle_normals.as_ref()?.position(index))
+                .map_or_else(
+                    || animator.skin_position(joints, weights, vertex.pos),
+                    |point| point.to_array(),
+                );
             bounds.expand(posed.position);
             let colour = albedo.get(index).copied().unwrap_or([1.0; 4]);
             posed.color = colour;
@@ -913,8 +962,21 @@ impl WgpuCharacters {
                         normals.skin_normal(joints, weights, normal)
                     })
                 });
+            if compare
+                && (previous.0.map(f32::to_bits) != posed.position.map(f32::to_bits)
+                    || previous.1.map(f32::to_bits) != posed.normal.map(f32::to_bits)
+                    || previous.2.map(f32::to_bits) != posed.color.map(f32::to_bits))
+            {
+                first = first.min(index);
+                end = index.saturating_add(1);
+            }
         }
-        bounds
+        let range = if compare {
+            first.min(end)..end
+        } else {
+            0..out.len()
+        };
+        (bounds, range)
     }
 
     /// Fills the per-frame counters.
@@ -975,6 +1037,7 @@ impl WgpuCharacters {
         queue: &wgpu::Queue,
         storm: &crate::engine::render::common::storm::StormUniform,
     ) {
+        self.environment.set_storm(storm);
         for entry in &mut self.characters {
             entry.environment.update_storm(queue, storm);
         }
@@ -990,6 +1053,8 @@ impl WgpuCharacters {
         environment: &EnvironmentUniform,
         posed: &super::posed_visibility::PosedVisibility,
     ) -> usize {
+        let _sync = crate::engine::perf::workload::span("sync_character", self.characters.len());
+        let frame = self.environment.frame(environment);
         let changed_vertices = self
             .characters
             .iter()
@@ -1014,7 +1079,7 @@ impl WgpuCharacters {
         if self.characters.len() < min_characters
             || crate::engine::runtime_work::global().workers() == 1
         {
-            return self.sync_inline(queue, scene, environment, posed);
+            return self.sync_inline(queue, scene, frame, posed);
         }
         crate::engine::runtime_work::for_each_mut(&mut self.characters, min_characters, |gpu| {
             let Some(character) = gpu.key.resolve(scene) else {
@@ -1022,21 +1087,10 @@ impl WgpuCharacters {
             };
             gpu.sync_presence(character);
             let present = gpu.present();
-            let pose_changed = gpu.pose.prepare(
-                &character.asset().model,
-                character.animator(),
-                character.albedo(),
-                character.albedo_revision(),
-                present,
-            );
+            let pose_changed = gpu.pose.prepare(character, present, Some(posed));
             if !present {
                 return;
             }
-            gpu.pending_environment = environment
-                .with_model(character.transform())
-                .with_posed_visibility_root(posed.root_for(character))
-                .with_posed_ambient_base(posed.ambient_for(character))
-                .with_opacity(draw_opacity(character, gpu.arms));
             if character.transform() != gpu.uploaded_transform || pose_changed {
                 gpu.world_bounds = posed_world_bounds(&gpu.pose.bounds, &character.transform());
             }
@@ -1058,17 +1112,11 @@ impl WgpuCharacters {
             if let Some(skin) = &gpu.pose.gpu {
                 skin.upload(queue);
             }
-            if gpu.pose.pending_upload {
-                queue.write_buffer(
-                    &gpu.vertex_buffer,
-                    0,
-                    bytemuck::cast_slice(&gpu.pose.vertices),
-                );
+            if gpu.pose.upload(queue, &gpu.vertex_buffer) {
                 uploaded = uploaded.saturating_add(1);
             }
 
-            let _update_stats = gpu.environment.update(queue, &gpu.pending_environment);
-            gpu.uploaded_transform = scene_character.transform();
+            gpu.sync_environment(queue, frame, scene_character, posed);
         }
         self.share_exact_poses(scene);
         uploaded
@@ -1080,7 +1128,7 @@ impl WgpuCharacters {
         &mut self,
         queue: &wgpu::Queue,
         scene: &CharacterScene,
-        environment: &EnvironmentUniform,
+        frame: FrameEnvironment<'_>,
         posed: &super::posed_visibility::PosedVisibility,
     ) -> usize {
         let mut uploaded = 0_usize;
@@ -1091,13 +1139,7 @@ impl WgpuCharacters {
             gpu.sync_presence(character);
             let transform_changed = character.transform() != gpu.uploaded_transform;
             let present = gpu.present();
-            let pose_changed = gpu.pose.prepare(
-                &character.asset().model,
-                character.animator(),
-                character.albedo(),
-                character.albedo_revision(),
-                present,
-            );
+            let pose_changed = gpu.pose.prepare(character, present, Some(posed));
             // Keep the prepared revision, transform and receiver keys stale
             // while every draw pass is disabled. Restoration catches up in
             // this same sync; animation and socket clocks never stop.
@@ -1107,21 +1149,10 @@ impl WgpuCharacters {
             if let Some(skin) = &gpu.pose.gpu {
                 skin.upload(queue);
             }
-            if gpu.pose.pending_upload {
-                queue.write_buffer(
-                    &gpu.vertex_buffer,
-                    0,
-                    bytemuck::cast_slice(&gpu.pose.vertices),
-                );
+            if gpu.pose.upload(queue, &gpu.vertex_buffer) {
                 uploaded = uploaded.saturating_add(1);
             }
-            let uniform = environment
-                .with_model(character.transform())
-                .with_posed_visibility_root(posed.root_for(character))
-                .with_posed_ambient_base(posed.ambient_for(character))
-                .with_opacity(draw_opacity(character, gpu.arms));
-            let _update_stats = gpu.environment.update(queue, &uniform);
-            gpu.uploaded_transform = character.transform();
+            gpu.sync_environment(queue, frame, character, posed);
             if transform_changed || pose_changed {
                 gpu.world_bounds = posed_world_bounds(&gpu.pose.bounds, &gpu.uploaded_transform);
             }

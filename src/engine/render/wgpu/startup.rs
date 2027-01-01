@@ -30,44 +30,60 @@ pub(super) enum Backdrop {
     Menu,
 }
 
-pub(super) struct CharacterPipelines {
-    pub(super) skin: skinning::SkinPipeline,
+pub(super) struct InstallPipelines {
+    pub(super) skin: Option<skinning::SkinPipeline>,
+    pub(super) lighting: Option<super::super::lighting::Programs>,
     pub(super) blend: Vec<world::PreparedCharacterBlend>,
 }
 
-pub(super) struct CharacterPipelineWorker {
-    pub(super) receive: Receiver<CharacterPipelines>,
+pub(super) struct InstallPipelineWorker {
+    pub(super) receive: Receiver<Result<InstallPipelines, String>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl CharacterPipelineWorker {
+impl InstallPipelineWorker {
     pub(super) fn start(
         device: wgpu::Device,
-        skin: Option<skinning::SkinPipeline>,
+        skin: bool,
+        lighting: bool,
         blend: Vec<world::CharacterBlendPreparation>,
         textures: wgpu::BindGroupLayout,
         materials: wgpu::BindGroupLayout,
     ) -> Result<Self, String> {
         let (send, receive) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("places-character-pipeline".into())
+            .name("places-install-pipelines".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let prepared_skin = skin.unwrap_or_else(|| skinning::SkinPipeline::new(&device));
+                // Native scopes are thread-local. A failed compilation must
+                // reject installation before the renderer adopts any handles.
+                let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let prepared_light = lighting.then(|| super::super::lighting::Programs::new(&device));
+                let light_ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
+                let character_started = std::time::Instant::now();
+                let prepared_skin = skin.then(|| skinning::SkinPipeline::new(&device));
                 let prepared_blend = blend
                     .into_iter()
                     .map(|preparation| preparation.build(&device, &textures, &materials))
                     .collect();
                 crate::engine::logging::info(format!(
-                    "[loading-shader-worker] character_pipelines_ms={:.3}",
-                    started.elapsed().as_secs_f64() * 1_000.0_f64
+                    "[loading-shader-worker] character_pipelines_ms={:.3} lighting_pipelines_ms={light_ms:.3}",
+                    character_started.elapsed().as_secs_f64() * 1_000.0_f64
                 ));
-                let _delivered = send.send(CharacterPipelines {
-                    skin: prepared_skin,
-                    blend: prepared_blend,
-                });
+                let invalid = pollster::block_on(validation.pop());
+                let exhausted = pollster::block_on(memory.pop());
+                let result = invalid.or(exhausted).map_or_else(
+                    || Ok(InstallPipelines {
+                        lighting: prepared_light,
+                        skin: prepared_skin,
+                        blend: prepared_blend,
+                    }),
+                    |error| Err(format!("Cannot prepare level pipelines: {error}")),
+                );
+                let _delivered = send.send(result);
             })
-            .map_err(|error| format!("Cannot prepare character pipelines: {error}"))?;
+            .map_err(|error| format!("Cannot prepare level pipelines: {error}"))?;
         Ok(Self {
             receive,
             thread: Some(thread),
@@ -81,12 +97,12 @@ impl CharacterPipelineWorker {
     }
 }
 
-impl Drop for CharacterPipelineWorker {
+impl Drop for InstallPipelineWorker {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            crate::engine::logging::warn("Character pipeline worker stopped unexpectedly");
+            crate::engine::logging::warn("Install pipeline worker stopped unexpectedly");
         }
     }
 }
@@ -409,11 +425,11 @@ impl WgpuRenderer {
             drop(self.startup_pipelines.take());
         }
         let character_finished = self
-            .character_pipeline_job
+            .install_pipeline_job
             .as_ref()
-            .is_none_or(CharacterPipelineWorker::is_finished);
+            .is_none_or(InstallPipelineWorker::is_finished);
         if character_finished {
-            drop(self.character_pipeline_job.take());
+            drop(self.install_pipeline_job.take());
         }
         finished && character_finished
     }

@@ -3043,23 +3043,25 @@ fn local_move_step(
             );
             let x = steering.x.mul_add(horizon, agent.position.x);
             let z = steering.y.mul_add(horizon, agent.position.z);
-            let Some(y) = movement::surface_along(
-                &base,
-                glam::Vec2::new(x, z),
-                ctx.floor,
-                ctx.ceiling,
-                ctx.index,
-                ctx.walls,
+            let Some(probe) = movement::steering_probe(
+                agent.position,
+                x,
+                z,
+                |point| actor_segment_clear(agent, agent.position, point, ctx, actor_positions),
+                || {
+                    movement::surface_along(
+                        &base,
+                        glam::Vec2::new(x, z),
+                        ctx.floor,
+                        ctx.ceiling,
+                        ctx.index,
+                        ctx.walls,
+                    )
+                },
+                |point| agent.allows_position(point) && segment_clear(point),
             ) else {
                 continue;
             };
-            let probe = Vec3::new(x, y, z);
-            if !agent.allows_position(probe)
-                || !segment_clear(probe)
-                || !actor_segment_clear(agent, agent.position, probe, ctx, actor_positions)
-            {
-                continue;
-            }
             let mut mover = base;
             if agent.combat_facing.is_some() {
                 let heading = agent.yaw_degrees.to_radians();
@@ -3102,6 +3104,7 @@ fn actor_segment_clear(
     ctx: &AiTickContext<'_>,
     actor_positions: &HashMap<EntityHandle, Vec3>,
 ) -> bool {
+    let _work = crate::engine::perf::workload::span("body_tests", ctx.targets.len());
     ctx.targets.iter().all(|target| {
         let target_position = actor_positions
             .get(&target.handle)
@@ -3545,3 +3548,7 @@ fn set_state(agent: &mut AiAgent, state: AiState, out: &mut AiOutcome) {
         Some(agent.handle),
     ));
 }
+
+#[cfg(test)]
+#[path = "../tests/steering_sweep.rs"]
+mod steering_sweep;

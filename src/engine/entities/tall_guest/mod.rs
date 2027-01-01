@@ -353,6 +353,8 @@ pub struct Guest {
     asset: Arc<LoadedPropAsset>,
     animator: CharacterAnimator,
     vertices: Vec<Vec3>,
+    spare_vertices: Vec<Vec3>,
+    body_pose_key: Option<checkpoint::BodyPose>,
     body_bounds: (Vec3, Vec3),
     body_clusters: body_colliders::Clusters,
     ceiling: crate::engine::level::WalkableCeiling,
@@ -385,14 +387,28 @@ pub struct Guest {
 /// # Errors
 /// Refuses malformed capability data, conflicting owners and missing rig hooks.
 pub fn load(level: &LevelDef) -> Result<Vec<Guest>, String> {
+    if !level.props.iter().any(|p| p.tall_guest.is_some()) {
+        return Ok(Vec::new());
+    }
+    load_with_assets(
+        level,
+        &crate::engine::loader::PropCatalog::load_default(),
+        &mut crate::engine::props::PropAssets::load_default(),
+        &LevelSurfaces::new(level),
+    )
+}
+
+pub(crate) fn load_with_assets(
+    level: &LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+    surfaces: &LevelSurfaces,
+) -> Result<Vec<Guest>, String> {
     let mut result = Vec::new();
     if !level.props.iter().any(|p| p.tall_guest.is_some()) {
         return Ok(result);
     }
     let audio_epoch = audio_fence::allocate_epoch()?;
-    let catalog = crate::engine::loader::PropCatalog::load_default();
-    let mut assets = crate::engine::props::PropAssets::load_default();
-    let surfaces = LevelSurfaces::new(level);
     for (prop, id) in level.props.iter().zip(level.prop_instance_ids()) {
         let Some(definition) = prop.tall_guest.clone() else {
             continue;
@@ -599,6 +615,8 @@ impl Guest {
             state,
             audio_epoch: 0,
             vertices: vec![Vec3::ZERO; asset.model.vertices.len()],
+            spare_vertices: Vec::new(),
+            body_pose_key: None,
             body_bounds: (Vec3::ZERO, Vec3::ZERO),
             body_clusters: body_colliders::Clusters::new(&asset.model),
             ceiling,
@@ -879,6 +897,7 @@ impl Guest {
         reason = "Analytic two-bone IK uses finite metre-space vectors; denominators and limb lengths are checked before division."
     )]
     fn solve_leg(&mut self, suffix: &str, target: Vec3, orientation: Quat) {
+        let _work = crate::engine::perf::workload::span("solve_leg", 1);
         let upper_name = format!("leg_{suffix}_upper");
         let lower_name = format!("leg_{suffix}_lower");
         let foot_name = format!("foot_{suffix}");
@@ -921,22 +940,28 @@ impl Guest {
             (ankle - knee).normalize_or_zero(),
             (solved_target - solved_knee).normalize_or_zero(),
         );
-        let _upper = self.animator.set_node_global(
-            &upper_name,
-            Mat4::from_scale_rotation_translation(upper_scale, upper_delta * upper_rotation, hip),
-        );
-        let _lower = self.animator.set_node_global(
-            &lower_name,
-            Mat4::from_scale_rotation_translation(
-                lower_scale,
-                lower_delta * lower_rotation,
-                solved_knee,
+        let _changed = self.animator.set_node_globals([
+            (
+                upper_name.as_str(),
+                Mat4::from_scale_rotation_translation(
+                    upper_scale,
+                    upper_delta * upper_rotation,
+                    hip,
+                ),
             ),
-        );
-        let _foot = self.animator.set_node_global(
-            &foot_name,
-            Mat4::from_scale_rotation_translation(Vec3::ONE, orientation, solved_target),
-        );
+            (
+                lower_name.as_str(),
+                Mat4::from_scale_rotation_translation(
+                    lower_scale,
+                    lower_delta * lower_rotation,
+                    solved_knee,
+                ),
+            ),
+            (
+                foot_name.as_str(),
+                Mat4::from_scale_rotation_translation(Vec3::ONE, orientation, solved_target),
+            ),
+        ]);
     }
 
     fn transform(&self) -> Mat4 {
@@ -1775,7 +1800,7 @@ impl Guest {
             return;
         };
         let live = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         self.state = plan.sampled;
         self.posing_candidate = true;
         self.candidate_events.clear();
@@ -1788,7 +1813,7 @@ impl Guest {
             }
             self.passage_credit -= 1.0;
             self.state.yaw = plan.yaw;
-            if !self.clear(ctx, leaves, solids) {
+            if !self.trial_clear(ctx, leaves, solids, &mut trial) {
                 let wall = ctx
                     .walls
                     .iter()
@@ -1822,7 +1847,7 @@ impl Guest {
         self.candidate_events.clear();
         plan.sampled = self.state.clone();
         self.state = live;
-        let _restored = self.restore_physical(&physical);
+        let physical = self.rollback_trial(trial);
         if !legal {
             self.next_passage_check = self.state.clock + 0.5;
             self.log("sweep_rejected",&serde_json::json!({"passage":plan.id,"at":plan.next_sample,"class":"BlockedPassage","whole_trajectory":true,"failure":failure}));
@@ -1969,7 +1994,7 @@ impl Guest {
             return;
         }
         let saved = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         let saved_plan = self.passage_plan.clone();
         let saved_sound_count = self.sounds.len();
         self.candidate_events.clear();
@@ -1990,7 +2015,7 @@ impl Guest {
         let released = AIM_RATE.mul_add(-sub, saved.aim_weight).max(0.0);
         let retry = (self.state.aim_weight > released)
             .then(|| (self.state.plants.clone(), self.state.support_lowering));
-        let mut clear = self.clear(ctx, leaves, solids);
+        let mut clear = self.trial_clear(ctx, leaves, solids, &mut trial);
         if !clear
             && let Some((plants, lowering)) = retry
             && !self.player_proxy_clear(ctx)
@@ -1998,9 +2023,10 @@ impl Guest {
             self.state.plants = plants;
             self.state.support_lowering = lowering;
             self.state.aim_weight = released;
-            clear = self.clear(ctx, leaves, solids);
+            clear = self.trial_clear(ctx, leaves, solids, &mut trial);
         }
         if clear {
+            let physical = self.finish_trial(trial);
             self.posing_candidate = false;
             while let Some(event) = self.candidate_events.pop_front() {
                 self.store_event(event);
@@ -2027,7 +2053,7 @@ impl Guest {
         let now = self.state.clock;
         self.state = saved;
         self.state.clock = now;
-        let _restored = self.restore_physical(&physical);
+        drop(self.rollback_trial(trial));
         self.state.speed = 0.0;
         if self.release_aim_clearance(ctx, leaves, solids, sub)
             || self.step_in_place(ctx, leaves, solids, sub, scene)
@@ -2053,13 +2079,14 @@ impl Guest {
             return false;
         }
         let old = self.state.clone();
-        let physical = self.animator.joint_pose();
+        let mut trial = self.begin_trial();
         self.state.aim_weight = AIM_RATE.mul_add(-sub, self.state.aim_weight).max(0.0);
-        if self.clear(ctx, leaves, solids) {
+        if self.trial_clear(ctx, leaves, solids, &mut trial) {
+            drop(self.finish_trial(trial));
             return true;
         }
         self.state = old;
-        let _restored = self.restore_physical(&physical);
+        drop(self.rollback_trial(trial));
         false
     }
 
@@ -2531,7 +2558,9 @@ impl Guest {
     }
 
     fn fill_vertices(&mut self) {
+        let _work = crate::engine::perf::workload::span("body", self.vertices.len());
         self.body_clusters.invalidate();
+        self.body_pose_key = Some(self.body_pose());
         let transform = self.transform();
         self.body_bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         for (i, vertex) in self.asset.model.vertices.iter().enumerate() {
@@ -2727,6 +2756,17 @@ impl Guest {
             })
     }
 
+    fn trial_clear(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        leaves: &[DoorCollider],
+        solids: &[WallAabb],
+        trial: &mut checkpoint::Trial,
+    ) -> bool {
+        self.retain_body(trial);
+        self.clear(ctx, leaves, solids)
+    }
+
     fn clear(
         &mut self,
         ctx: &WorldContext<'_>,
@@ -2756,6 +2796,7 @@ impl Guest {
         leaves: &[DoorCollider],
         solids: &[WallAabb],
     ) -> bool {
+        let _work = crate::engine::perf::workload::span("clearance", 1);
         let feet = self.state.position.y;
         let surface_clear = MeshClearance {
             disc_radius: 0.002,

@@ -121,8 +121,8 @@ impl LockedReceipt {
         }
     }
 
-    pub(super) fn write(&self, progress: &CampaignProgress) -> Result<(), String> {
-        write(&self.location.path, progress)
+    pub(super) fn write(&self, progress: &CampaignProgress) -> Result<super::WriteOutcome, String> {
+        write(&self.location, progress)
     }
 }
 

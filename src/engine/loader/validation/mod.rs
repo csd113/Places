@@ -48,7 +48,23 @@ use props::validate_props;
 /// duplicate id, non-finite or out-of-range dimensions, a prop outside its
 /// budgets, or malformed openings and patches.
 pub fn validate_level(level: &LevelDef) -> Result<(), String> {
-    validate_using(level, &motion::Geometry::new(level))
+    validate_using(level, &motion::Geometry::new(level), RigCheck::Installed)
+}
+
+#[derive(Clone, Copy)]
+enum RigCheck {
+    Installed,
+    WithVerifiedInputs,
+}
+
+/// The package player completes the rig checks when constructing the actual
+/// actors from verified dependencies. No prompt or decoder sees them earlier.
+pub(in crate::engine) fn validate_play_layout(level: &LevelDef) -> Result<(), String> {
+    validate_using(
+        level,
+        &motion::Geometry::new(level),
+        RigCheck::WithVerifiedInputs,
+    )
 }
 
 /// Re-check visits against the collision that will be installed, including
@@ -57,10 +73,36 @@ pub fn validate_installed_level(
     level: &LevelDef,
     collision: &CompiledCollision,
 ) -> Result<(), String> {
-    validate_using(level, &motion::Geometry::Checked(collision))
+    validate_using(
+        level,
+        &motion::Geometry::Checked(collision),
+        RigCheck::Installed,
+    )
 }
 
-fn validate_using(level: &LevelDef, geometry: &motion::Geometry<'_>) -> Result<(), String> {
+/// Only for the unchanged semantics of a freshly admitted member. The
+/// installed collision can differ from the author's derived geometry. Live
+/// scripts, filters and sounds are rechecked here. Constructing the actual
+/// posed actors from synchronized inputs performs their rig checks.
+pub fn validate_admitted_visit(
+    level: &LevelDef,
+    collision: &CompiledCollision,
+) -> Result<(), String> {
+    let _work = crate::engine::perf::workload::span("validate_visit", 1);
+    let geometry = motion::Geometry::Checked(collision);
+    crate::engine::scripting::validate_sources(level)?;
+    validate_doors(level, &geometry)?;
+    entities::validate_installed_item_filters(level)?;
+    validate_audio_references(level)?;
+    validate_routes(level, &geometry)
+}
+
+fn validate_using(
+    level: &LevelDef,
+    geometry: &motion::Geometry<'_>,
+    rigs: RigCheck,
+) -> Result<(), String> {
+    let _work = crate::engine::perf::workload::span("validate", 1);
     let mut timing = crate::engine::perf::loading::StageTimer::new("level-validation");
     validate_general(level)?;
     timing.step("header-environment");
@@ -80,7 +122,7 @@ fn validate_using(level: &LevelDef, geometry: &motion::Geometry<'_>) -> Result<(
     timing.step("architecture");
     validate_ceiling_lights(level)?;
     timing.step("ceiling-lights");
-    validate_props(level)?;
+    validate_props(level, rigs)?;
     timing.step("props");
     validate_prop_physics(level)?;
     timing.step("prop-physics");

@@ -18,6 +18,24 @@ struct GeometryCache {
     key: GeometryKey,
     geometry: super::posed_topology::Geometry,
     bounds: Option<Aabb>,
+    ambient: Option<AmbientStamp>,
+}
+
+/// Compare to the placement actually staged. A pure translation can skip
+/// ambient computation until a different actor changes pose later.
+#[derive(PartialEq)]
+struct AmbientStamp {
+    key: GeometryKey,
+    transform: [u32; 16],
+    root: u32,
+    offset: u32,
+}
+
+struct AmbientInput<'a> {
+    character: &'a Character,
+    root: f32,
+    first: u32,
+    changed: bool,
 }
 
 /// A contiguous span of posed actors. A stationary actor between spans
@@ -26,29 +44,41 @@ struct GeometryCache {
 struct GeometryWrite {
     node_base: usize,
     triangle_base: usize,
-    nodes: Vec<Node>,
-    triangles: Vec<Triangle>,
+    nodes: usize,
+    triangles: usize,
+    actors: Vec<ActorWrite>,
+}
+
+struct ActorWrite {
+    identity: u64,
+    node_base: u32,
+    triangle_base: u32,
+    transform: Mat4,
+    opacity: f32,
 }
 
 #[derive(Default)]
-struct PreparedGeometry {
+struct PreparedGeometry<'a> {
     writes: Vec<GeometryWrite>,
     motion: Option<Aabb>,
     node_count: usize,
     triangle_count: usize,
     materials: Option<Vec<[u32; 4]>>,
-    ambient: Vec<super::posed_ambient::Vertex>,
+    ambient: Vec<AmbientInput<'a>>,
+    ambient_count: u32,
 }
 
 fn byte_offset<T>(index: usize) -> u64 {
     u64::try_from(index.saturating_mul(size_of::<T>())).unwrap_or(u64::MAX)
 }
 
-impl PreparedGeometry {
+impl PreparedGeometry<'_> {
     fn begin_write(&mut self) -> Result<&mut GeometryWrite, String> {
-        if self.writes.last().is_none_or(|write| {
-            write.node_base.saturating_add(write.nodes.len()) != self.node_count
-        }) {
+        if self
+            .writes
+            .last()
+            .is_none_or(|write| write.node_base.saturating_add(write.nodes) != self.node_count)
+        {
             self.writes.push(GeometryWrite {
                 node_base: self.node_count,
                 triangle_base: self.triangle_count,
@@ -131,6 +161,14 @@ impl PosedVisibility {
         }
     }
 
+    /// The CPU fallback and cavity-normal solver consume these exact local
+    /// positions only for the same actor, source asset and animation pose.
+    pub(super) fn points_for(&self, character: &Character) -> Option<&[Vec3]> {
+        let key = geometry_key(character);
+        let cached = self.geometry.get(&key.actor)?;
+        (self.error.is_none() && cached.key == key).then_some(cached.geometry.points.as_slice())
+    }
+
     pub fn root_for(&self, character: &crate::engine::render::common::character::Character) -> f32 {
         self.roots
             .get(&character.blood_identity())
@@ -156,7 +194,12 @@ impl PosedVisibility {
             .saturating_add(self.materials.size())
     }
 
-    fn admit(&self, frame: &PreparedGeometry, limit: u64, available: u64) -> Result<(), String> {
+    fn admit(
+        &self,
+        frame: &PreparedGeometry<'_>,
+        limit: u64,
+        available: u64,
+    ) -> Result<(), String> {
         use super::lighting_visibility::{bytes, capacity};
         if frame.materials.is_none()
             && (frame.node_count != self.node_count || frame.triangle_count != self.triangle_count)
@@ -178,7 +221,10 @@ impl PosedVisibility {
             frame.materials.as_deref().map_or(0, bytes),
             limit,
         )?;
-        let ambient = self.ambient.projected_bytes(frame.ambient.len(), limit)?;
+        let ambient = self.ambient.projected_bytes(
+            usize::try_from(frame.ambient_count).unwrap_or(usize::MAX),
+            limit,
+        )?;
         let needed = nodes
             .saturating_add(triangles)
             .saturating_add(materials)
@@ -199,6 +245,7 @@ impl PosedVisibility {
         scene: &CharacterScene,
         available: u64,
     ) {
+        let _total = crate::engine::perf::workload::span("pose_total", 1);
         if diagnostic_mode() == "disabled" {
             if self.node_count != 0 {
                 self.revision = self.revision.saturating_add(1);
@@ -294,15 +341,17 @@ impl PosedVisibility {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        frame: PreparedGeometry,
+        frame: PreparedGeometry<'_>,
         ambient_changed: bool,
     ) {
+        let _work = crate::engine::perf::workload::span("pose_publish", frame.writes.len());
         let PreparedGeometry {
             writes,
             node_count,
             triangle_count,
             motion: _,
-            ambient: ambient_vertices,
+            ambient: ambient_inputs,
+            ambient_count,
             materials,
         } = frame;
         self.node_count = node_count;
@@ -329,23 +378,17 @@ impl PosedVisibility {
         // Membership, asset or material changes repaint every actor in
         // one run. Partial writes always use the previous allocation.
         let mut replaced = false;
-        for write in writes {
-            replaced |= upload(
-                device,
-                queue,
-                &mut self.nodes,
-                byte_offset::<Node>(write.node_base),
-                bytemuck::cast_slice(&write.nodes),
-                limit,
-            );
-            replaced |= upload(
-                device,
-                queue,
-                &mut self.triangles,
-                byte_offset::<Triangle>(write.triangle_base),
-                bytemuck::cast_slice(&write.triangles),
-                limit,
-            );
+        for write in &writes {
+            match self.write_geometry(device, queue, write, limit) {
+                Ok(grew) => replaced |= grew,
+                Err(error) => {
+                    self.error = Some(error);
+                    self.ambient_bases.clear();
+                    self.ambient.clear();
+                    self.generation = self.generation.wrapping_add(1);
+                    return;
+                }
+            }
         }
         let changed_materials = materials.is_some_and(|data| {
             upload(
@@ -358,24 +401,90 @@ impl PosedVisibility {
             )
         });
         let changed_ambient =
-            ambient_changed && self.prepare_ambient(device, queue, &ambient_vertices);
+            ambient_changed && self.prepare_ambient(device, queue, ambient_count, &ambient_inputs);
         if replaced || changed_materials || changed_ambient {
             self.generation = self.generation.wrapping_add(1);
         }
+    }
+
+    /// Fill queue-owned staging directly after the whole layout passes
+    /// admission. Each view is consumed on drop and belongs to wgpu until
+    /// the submitted copy completes. No mapped memory survives this call.
+    fn write_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        write: &GeometryWrite,
+        limit: u64,
+    ) -> Result<bool, String> {
+        let (mut node_view, node_growth) = stage::<Node>(
+            device,
+            queue,
+            &mut self.nodes,
+            write.node_base,
+            write.nodes,
+            limit,
+        )?;
+        let (mut triangle_view, triangle_growth) = stage::<Triangle>(
+            device,
+            queue,
+            &mut self.triangles,
+            write.triangle_base,
+            write.triangles,
+            limit,
+        )?;
+        let mut nodes = node_view.slice(..);
+        let mut triangles = triangle_view.slice(..);
+        let _pack = crate::engine::perf::workload::span("pose_pack", write.triangles);
+        let mut jobs = Vec::with_capacity(write.actors.len());
+        for actor in &write.actors {
+            let topology = &self
+                .geometry
+                .get(&actor.identity)
+                .ok_or("Missing admitted character geometry")?
+                .geometry
+                .topology;
+            let tree = nodes
+                .split_off(..topology.nodes.len().saturating_mul(size_of::<Node>()))
+                .ok_or("Posed node upload exceeded its range")?;
+            let mesh = triangles
+                .split_off(
+                    ..topology
+                        .triangles
+                        .len()
+                        .saturating_mul(size_of::<Triangle>()),
+                )
+                .ok_or("Posed triangle upload exceeded its range")?;
+            jobs.push((actor, topology, tree, mesh, Ok(())));
+        }
+        crate::engine::runtime_work::for_each_mut(
+            &mut jobs,
+            pose_threshold(write.triangles, 3),
+            |(actor, topology, tree, mesh, result)| {
+                *result = pack_geometry(actor, topology, tree, mesh);
+            },
+        );
+        for (_, _, _, _, result) in jobs {
+            result?;
+        }
+        if !nodes.is_empty() || !triangles.is_empty() {
+            return Err("Posed upload did not fill its admitted range".into());
+        }
+        Ok(node_growth || triangle_growth)
     }
 
     fn prepare_ambient(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        vertices: &[super::posed_ambient::Vertex],
+        count: u32,
+        inputs: &[AmbientInput<'_>],
     ) -> bool {
         match self.ambient.prepare(
             device,
-            queue,
             [&self.nodes, &self.triangles, &self.materials],
-            vertices,
-            true,
+            count,
+            |buffer, full| stage_ambient(&self.geometry, inputs, queue, buffer, full),
         ) {
             Ok(changed_buffer) => changed_buffer,
             Err(error) => {
@@ -389,14 +498,14 @@ impl PosedVisibility {
 
     fn gather_geometry<'a>(
         &mut self,
-        characters: impl Iterator<Item = &'a crate::engine::render::common::character::Character>,
+        characters: impl Iterator<Item = &'a Character> + Clone,
         refresh_ambient: bool,
         paint_limit: Option<u64>,
         previous: &[PoseKey],
-    ) -> Result<PreparedGeometry, String> {
+    ) -> Result<PreparedGeometry<'a>, String> {
         let mut frame = PreparedGeometry::default();
         let mut materials = paint_limit.map(PoseMaterials::new).transpose()?;
-        let mut ambient_count = 0_u32;
+        self.refit_many(characters.clone())?;
         for (index, character) in characters.enumerate() {
             let dirty = materials.is_some() || self.keys.get(index) != previous.get(index);
             let identity = character.blood_identity();
@@ -409,13 +518,7 @@ impl PosedVisibility {
                 cached.geometry.paint(character, data)?;
             }
             let topology = &cached.geometry.topology;
-            let root = append_transformed(
-                topology,
-                character.opacity(),
-                character.transform(),
-                &mut frame,
-                dirty,
-            )?;
+            let root = plan_transform(topology, character, &mut frame, dirty)?;
             if dirty {
                 let new = topology.nodes.first().filter(|_| root > 0.0).map(|node| {
                     crate::engine::render::common::props::transform_bounds(
@@ -433,17 +536,29 @@ impl PosedVisibility {
             }
             let _previous_root = self.roots.insert(identity, root);
             if root > 0.0 && refresh_ambient {
-                let _previous_base = self
-                    .ambient_bases
-                    .insert(identity, exact_root(ambient_count));
-                ambient_count = ambient_count.saturating_add(
+                let first = frame.ambient_count;
+                let _previous_base = self.ambient_bases.insert(identity, exact_root(first));
+                frame.ambient_count = first.saturating_add(
                     u32::try_from(character.asset().model.vertices.len())
                         .map_err(|error| error.to_string())?,
                 );
-                if ambient_count >= 16_777_214 {
+                if frame.ambient_count >= 16_777_214 {
                     return Err("Posed ambient vertex range exceeds exact indexing".into());
                 }
-                append_ambient(character, &cached.geometry.points, root, &mut frame.ambient)?;
+                let stamp = AmbientStamp {
+                    key: cached.key,
+                    transform: character.transform().to_cols_array().map(f32::to_bits),
+                    root: root.to_bits(),
+                    offset: first,
+                };
+                let changed = materials.is_some() || cached.ambient.as_ref() != Some(&stamp);
+                cached.ambient = Some(stamp);
+                frame.ambient.push(AmbientInput {
+                    character,
+                    root,
+                    first,
+                    changed,
+                });
             }
         }
         if let Some(data) = materials {
@@ -451,6 +566,48 @@ impl PosedVisibility {
             frame.materials = Some(data.finish());
         }
         Ok(frame)
+    }
+
+    /// Refit only independent existing layouts on the bounded pool. Fresh
+    /// layouts, paint, GPU offsets, error selection and publication all remain
+    /// in scene order. Small scenes avoid both the pool and the work list.
+    fn refit_many<'a>(
+        &mut self,
+        characters: impl Iterator<Item = &'a Character>,
+    ) -> Result<(), String> {
+        const MIN_ACTORS: usize = 4;
+        if self.geometry.len() < MIN_ACTORS {
+            return Ok(());
+        }
+        let mut jobs = Vec::new();
+        let mut points = 0_usize;
+        for character in characters {
+            let key = geometry_key(character);
+            if self
+                .geometry
+                .get(&key.actor)
+                .is_some_and(|current| current.key != key && current.key.can_refit(&key))
+                && let Some(cache) = self.geometry.remove(&key.actor)
+            {
+                points = points.saturating_add(cache.geometry.points.len());
+                jobs.push((character, key, cache, Ok(())));
+            }
+        }
+        let _batch = crate::engine::perf::workload::span("refit_batch", points);
+        let threshold = pose_threshold(points, MIN_ACTORS);
+        crate::engine::runtime_work::for_each_mut(
+            &mut jobs,
+            threshold,
+            |(character, _, cache, result)| {
+                *result = cache.geometry.refit(character);
+            },
+        );
+        for (_, key, mut cache, result) in jobs {
+            result?;
+            cache.key = key;
+            drop(self.geometry.insert(key.actor, cache));
+        }
+        Ok(())
     }
 
     fn cache_geometry(&mut self, character: &Character) -> Result<(), String> {
@@ -475,7 +632,7 @@ impl PosedVisibility {
                     .geometry
                     .values()
                     .find(|cached| cached.key.asset == key.asset)
-                    .map(|cached| &cached.geometry.topology);
+                    .map(|cached| &cached.geometry);
                 let geometry = super::posed_topology::Geometry::new(character, layout)?;
                 drop(self.geometry.insert(
                     identity,
@@ -483,6 +640,7 @@ impl PosedVisibility {
                         key,
                         geometry,
                         bounds: None,
+                        ambient: None,
                     },
                 ));
             }
@@ -499,19 +657,143 @@ fn geometry_key(character: &Character) -> GeometryKey {
     }
 }
 
-fn append_ambient(
-    character: &crate::engine::render::common::character::Character,
+/// Split only sufficiently large, independent spans. Each job receives
+/// disjoint queue memory. Submission and error selection stay in scene order.
+const fn pose_threshold(size: usize, actors: usize) -> usize {
+    if size >= 12_000 { actors } else { usize::MAX }
+}
+
+fn pack_geometry(
+    actor: &ActorWrite,
+    topology: &Topology,
+    nodes: &mut wgpu::wgt::WriteOnly<'_, [u8]>,
+    triangles: &mut wgpu::wgt::WriteOnly<'_, [u8]>,
+) -> Result<(), String> {
+    let &ActorWrite {
+        node_base,
+        triangle_base,
+        transform,
+        opacity,
+        identity: _,
+    } = actor;
+    for source in &topology.nodes {
+        let mut node = *source;
+        let bounds = crate::engine::render::common::props::transform_bounds(
+            &Aabb {
+                min: node.minimum,
+                max: node.maximum,
+            },
+            &transform,
+        );
+        node.minimum = bounds.min;
+        node.maximum = bounds.max;
+        node.first = node.first.saturating_add(if node.count == 0 {
+            node_base
+        } else {
+            triangle_base
+        });
+        node.escape = node.escape.saturating_add(node_base);
+        nodes
+            .split_off(..size_of::<Node>())
+            .ok_or("Posed node upload exceeded its range")?
+            .copy_from_slice(bytemuck::bytes_of(&node));
+    }
+    for source in &topology.triangles {
+        let point = transform.transform_point3(Vec3::from_slice(&source.a_solid[..3]));
+        let edge0 = transform.transform_vector3(Vec3::from_slice(&source.edge0[..3]));
+        let edge1 = transform.transform_vector3(Vec3::from_slice(&source.edge1[..3]));
+        let triangle = Triangle {
+            a_solid: [point.x, point.y, point.z, opacity],
+            edge0: [edge0.x, edge0.y, edge0.z, source.edge0[3]],
+            edge1: [edge1.x, edge1.y, edge1.z, source.edge1[3]],
+        };
+        triangles
+            .split_off(..size_of::<Triangle>())
+            .ok_or("Posed triangle upload exceeded its range")?
+            .copy_from_slice(bytemuck::bytes_of(&triangle));
+    }
+    Ok(())
+}
+
+fn stage_ambient(
+    geometry: &HashMap<u64, GeometryCache>,
+    inputs: &[AmbientInput<'_>],
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    full: bool,
+) -> Result<(), String> {
+    use super::posed_ambient::Vertex;
+    // Keep actor order and per-vertex indexing. Skip only complete,
+    // unchanged inputs. The compute pass still evaluates every vertex.
+    for run in inputs.chunk_by(|a, b| full || a.changed == b.changed) {
+        let Some(first) = run.first().filter(|actor| full || actor.changed) else {
+            continue;
+        };
+        let offset = byte_offset::<Vertex>(usize::try_from(first.first).unwrap_or(usize::MAX));
+        let count = run.iter().fold(0_usize, |sum, actor| {
+            sum.saturating_add(actor.character.asset().model.vertices.len())
+        });
+        let size = wgpu::BufferSize::new(byte_offset::<Vertex>(count))
+            .ok_or("Empty posed ambient range")?;
+        let allocation = crate::engine::perf::workload::span(
+            "ambient_write",
+            count.saturating_mul(size_of::<Vertex>()),
+        );
+        let mut view = queue
+            .write_buffer_with(buffer, offset, size)
+            .ok_or("Cannot stage ambient inputs")?;
+        drop(allocation);
+        let _pack = crate::engine::perf::workload::span("ambient_pack", count);
+        let mut bytes = view.slice(..);
+        let mut jobs = Vec::with_capacity(run.len());
+        for actor in run {
+            let points = &geometry
+                .get(&actor.character.blood_identity())
+                .ok_or("Missing ambient geometry")?
+                .geometry
+                .points;
+            if points.len() != actor.character.asset().model.vertices.len() {
+                return Err("Current posed ambient positions are incomplete".into());
+            }
+            let out = bytes
+                .split_off(..points.len().saturating_mul(size_of::<Vertex>()))
+                .ok_or("Ambient range too small")?;
+            jobs.push((actor, points, out, Ok(())));
+        }
+        let minimum = pose_threshold(count, 3);
+        crate::engine::runtime_work::for_each_mut(
+            &mut jobs,
+            minimum,
+            |(actor, points, out, result)| {
+                *result = fill_ambient(actor.character, points, actor.root, out);
+            },
+        );
+        for (_, _, _, result) in jobs {
+            result?;
+        }
+    }
+    Ok(())
+}
+
+fn fill_ambient(
+    character: &Character,
     points: &[Vec3],
     root: f32,
-    output: &mut Vec<super::posed_ambient::Vertex>,
+    output: &mut wgpu::wgt::WriteOnly<'_, [u8]>,
 ) -> Result<(), String> {
+    use super::posed_ambient::Vertex;
     let model = &character.asset().model;
     let transform = character.transform();
     let normal_transform = transform.inverse().transpose();
     let (scale, rotation, _translation) = transform.to_scale_rotation_translation();
     let uniform_scale = scale.abs().max_element().max(1.0e-6);
-    let first = output.len();
+    // Queue-owned memory is write-only. Compute the exact world-space
+    // extent before writing each vertex once.
     let mut bounds = Aabb::EMPTY;
+    for &point in points {
+        bounds.expand(transform.transform_point3(point).to_array());
+    }
+    let reach = ambient_reach(&bounds);
     let mut normals =
         crate::engine::render::common::character::SkinNormalCache::new(character.animator());
     for (index, vertex) in model.vertices.iter().enumerate() {
@@ -522,31 +804,29 @@ fn append_ambient(
             .copied()
             .ok_or("Current posed ambient position is unavailable")?;
         let point = transform.transform_point3(local);
-        bounds.expand(point.to_array());
         let normal = normal_transform
             .transform_vector3(Vec3::from_array(vertex.normal.map_or([0.0; 3], |normal| {
                 normals.skin_normal(joints, weights, normal)
             })))
             .normalize_or_zero();
-        output.push(super::posed_ambient::Vertex {
+        let packed = Vertex {
             position_root: [point.x, point.y, point.z, root],
             normal_scale: [normal.x, normal.y, normal.z, uniform_scale],
             rotation: rotation.to_array(),
-            reach: [0.0; 4],
-        });
-    }
-    let reach = ambient_reach(&bounds);
-    for vertex in output.iter_mut().skip(first) {
-        vertex.reach[0] = reach;
+            reach: [reach, 0.0, 0.0, 0.0],
+        };
+        output
+            .split_off(..size_of::<Vertex>())
+            .ok_or("Truncated ambient input")?
+            .copy_from_slice(bytemuck::bytes_of(&packed));
     }
     Ok(())
 }
 
-fn append_transformed(
+fn plan_transform(
     topology: &Topology,
-    opacity: f32,
-    transform: Mat4,
-    frame: &mut PreparedGeometry,
+    character: &Character,
+    frame: &mut PreparedGeometry<'_>,
     dirty: bool,
 ) -> Result<f32, String> {
     if !topology
@@ -565,37 +845,15 @@ fn append_transformed(
     }
     if dirty {
         let write = frame.begin_write()?;
-        write.nodes.reserve(topology.nodes.len());
-        write.triangles.reserve(topology.triangles.len());
-        for source in &topology.nodes {
-            let mut node = *source;
-            let bounds = crate::engine::render::common::props::transform_bounds(
-                &Aabb {
-                    min: node.minimum,
-                    max: node.maximum,
-                },
-                &transform,
-            );
-            node.minimum = bounds.min;
-            node.maximum = bounds.max;
-            node.first = node.first.saturating_add(if node.count == 0 {
-                node_base
-            } else {
-                triangle_base
-            });
-            node.escape = node.escape.saturating_add(node_base);
-            write.nodes.push(node);
-        }
-        for source in &topology.triangles {
-            let point = transform.transform_point3(Vec3::from_slice(&source.a_solid[..3]));
-            let edge0 = transform.transform_vector3(Vec3::from_slice(&source.edge0[..3]));
-            let edge1 = transform.transform_vector3(Vec3::from_slice(&source.edge1[..3]));
-            write.triangles.push(Triangle {
-                a_solid: [point.x, point.y, point.z, opacity],
-                edge0: [edge0.x, edge0.y, edge0.z, source.edge0[3]],
-                edge1: [edge1.x, edge1.y, edge1.z, source.edge1[3]],
-            });
-        }
+        write.nodes = write.nodes.saturating_add(topology.nodes.len());
+        write.triangles = write.triangles.saturating_add(topology.triangles.len());
+        write.actors.push(ActorWrite {
+            identity: character.blood_identity(),
+            node_base,
+            triangle_base,
+            transform: character.transform(),
+            opacity: character.opacity(),
+        });
     }
     frame.node_count = frame.node_count.saturating_add(topology.nodes.len());
     frame.triangle_count = frame
@@ -621,7 +879,42 @@ fn upload(
     bytes: &[u8],
     limit: u64,
 ) -> bool {
+    let _work = crate::engine::perf::workload::span("pose_write", bytes.len());
     let size = offset.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+    let changed = ensure_capacity(device, buffer, size, limit);
+    queue.write_buffer(buffer, offset, bytes);
+    changed
+}
+
+fn stage<T>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &mut wgpu::Buffer,
+    first: usize,
+    count: usize,
+    limit: u64,
+) -> Result<(wgpu::QueueWriteBufferView, bool), String> {
+    let _work =
+        crate::engine::perf::workload::span("pose_write", count.saturating_mul(size_of::<T>()));
+    let offset = byte_offset::<T>(first);
+    let bytes = wgpu::BufferSize::new(byte_offset::<T>(count)).ok_or("Empty pose upload")?;
+    let size = offset
+        .checked_add(bytes.get())
+        .filter(|size| *size <= limit)
+        .ok_or("Posed buffer limit exceeded")?;
+    let changed = ensure_capacity(device, buffer, size, limit);
+    let view = queue
+        .write_buffer_with(buffer, offset, bytes)
+        .ok_or("Could not stage posed geometry")?;
+    Ok((view, changed))
+}
+
+fn ensure_capacity(
+    device: &wgpu::Device,
+    buffer: &mut wgpu::Buffer,
+    size: u64,
+    limit: u64,
+) -> bool {
     let changed = buffer.size() < size;
     if changed {
         *buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -631,7 +924,6 @@ fn upload(
             mapped_at_creation: false,
         });
     }
-    queue.write_buffer(buffer, offset, bytes);
     changed
 }
 

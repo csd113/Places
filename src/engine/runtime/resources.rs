@@ -1,8 +1,8 @@
 //! Cooperative load cancellation and aggregate process-memory admission.
 //! Operating budgets are separate from immutable package/decoder safety limits.
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MIB: u64 = 1024 * 1024;
@@ -114,7 +114,7 @@ pub struct DecodeBudget {
     pub cancelled: Arc<AtomicBool>,
     pub decoded: AtomicU64,
     refused: AtomicBool,
-    reserved: AtomicU64,
+    reserved: Mutex<Reservations>,
     limit: u64,
     scan_limits: Option<(Instant, Duration, u64)>,
 }
@@ -124,7 +124,7 @@ impl DecodeBudget {
             cancelled,
             decoded: AtomicU64::new(0),
             refused: AtomicBool::new(false),
-            reserved: AtomicU64::new(0),
+            reserved: Mutex::default(),
             limit: cpu_budget(),
             scan_limits: None,
         })
@@ -139,7 +139,7 @@ impl DecodeBudget {
             cancelled,
             decoded: AtomicU64::new(0),
             refused: AtomicBool::new(false),
-            reserved: AtomicU64::new(0),
+            reserved: Mutex::default(),
             limit: cpu_budget(),
             scan_limits: Some((Instant::now(), time, decoded)),
         })
@@ -210,7 +210,12 @@ pub struct Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(budget) = &self.budget {
-            let _previous = budget.reserved.fetch_sub(self.bytes, Ordering::AcqRel);
+            let mut charges = budget
+                .reserved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            charges.live = charges.live.saturating_sub(self.bytes);
+            charges.spare = 0;
         }
     }
 }
@@ -219,11 +224,32 @@ pub fn allocation(bytes: usize) -> Result<Reservation, String> {
     let budget = current();
     let requested_bytes = u64::try_from(bytes).map_err(|error| error.to_string())?;
     if let Some(state) = &budget {
-        state.reserve(requested_bytes)?;
+        state.reserve(requested_bytes, false)?;
     }
     Ok(Reservation {
         budget,
         bytes: requested_bytes,
+    })
+}
+
+/// Speculative reuse must never turn an otherwise admissible request into
+/// a sticky refusal. Keep the upper half of the budget for required work.
+pub fn optional_scratch(bytes: usize) -> Option<Reservation> {
+    checkpoint().ok()?;
+    let budget = current()?;
+    let requested = u64::try_from(bytes).ok()?;
+    {
+        let mut charges = budget.reserved.lock().ok()?;
+        charges
+            .charge(requested, false, budget.limit / 2, || {
+                let _work = crate::engine::perf::workload::span("memory", 1);
+                process_memory_bytes().unwrap_or(u64::MAX)
+            })
+            .ok()?;
+    }
+    Some(Reservation {
+        budget: Some(budget),
+        bytes: requested,
     })
 }
 
@@ -237,7 +263,7 @@ impl Reservation {
             .checked_add(additional)
             .ok_or("Semantic allocation overflow")?;
         if let Some(budget) = &self.budget {
-            budget.reserve(additional)?;
+            budget.reserve(additional, true)?;
         }
         self.bytes = total;
         Ok(())
@@ -307,24 +333,60 @@ pub fn decode<T>(bytes: &[u8], read: impl FnOnce(&[u8]) -> Result<T, String>) ->
     read(bytes)
 }
 
+/// At most one small precharged block is shared by all incremental readers
+/// of a request. Admission and release update both amounts atomically under
+/// the same lock. A competing or larger allocation discards spare headroom
+/// before checking its exact size. Spare bytes can never cause a refusal.
+#[derive(Default)]
+struct Reservations {
+    live: u64,
+    spare: u64,
+}
+
+impl Reservations {
+    fn charge(
+        &mut self,
+        bytes: u64,
+        incremental: bool,
+        limit: u64,
+        measure: impl FnOnce() -> u64,
+    ) -> Result<(), u64> {
+        const BLOCK: u64 = 64 * 1024;
+        if incremental && bytes <= self.spare {
+            self.spare = self.spare.saturating_sub(bytes);
+            self.live = self.live.saturating_add(bytes);
+            return Ok(());
+        }
+        self.spare = 0;
+        let used = measure();
+        let next = self.live.checked_add(bytes).ok_or(used)?;
+        let available = limit
+            .checked_sub(used)
+            .and_then(|left| left.checked_sub(next))
+            .ok_or(used)?;
+        self.live = next;
+        // Stay exact near the limit and never speculate on large allocations.
+        if incremental && bytes < BLOCK && available >= 2 * BLOCK {
+            self.spare = BLOCK.saturating_sub(bytes);
+        }
+        Ok(())
+    }
+}
+
 impl DecodeBudget {
-    fn reserve(&self, requested_bytes: u64) -> Result<(), String> {
-        let used = process_memory_bytes().unwrap_or(0);
-        let result = self
-            .reserved
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
-                let _total = used
-                    .checked_add(reserved)?
-                    .checked_add(requested_bytes)
-                    .filter(|total| *total <= self.limit)?;
-                reserved.checked_add(requested_bytes)
-            });
-        if result.is_err() {
+    fn reserve(&self, requested_bytes: u64, incremental: bool) -> Result<(), String> {
+        let mut charges = self.reserved.lock().map_err(|error| error.to_string())?;
+        let result = charges.charge(requested_bytes, incremental, self.limit, || {
+            let _work = crate::engine::perf::workload::span("memory", 1);
+            process_memory_bytes().unwrap_or(0)
+        });
+        let live = charges.live;
+        drop(charges);
+        if let Err(used) = result {
             self.refused.store(true, Ordering::Relaxed);
             return Err(format!(
                 "Map memory budget exceeded: process {used} + pending {} + allocation {requested_bytes} bytes, budget {}. The current map is preserved; close other applications or return to the menu before retrying.",
-                self.reserved.load(Ordering::Acquire),
-                self.limit
+                live, self.limit
             ));
         }
         Ok(())
@@ -391,3 +453,7 @@ pub fn heap_diagnostics() -> Option<serde_json::Value> {
 pub const fn heap_diagnostics() -> Option<serde_json::Value> {
     None
 }
+
+#[cfg(test)]
+#[path = "../tests/reservation_pressure.rs"]
+mod reservation_pressure;

@@ -54,7 +54,9 @@ The worker retains one scene. The [common builder](../src/engine/render/common/p
 checks which products it can carry into a changed scene.
 A fixture edit can [reuse the resident scene](../src/editor/viewport/preview/lighting.rs).
 Unloading a Test or Draft clears that permission before restoration.
-Test Map runs the unsaved map without writing a package.
+Test Map runs the unsaved map without writing a package. On an exact
+repeat, the [test worker](../src/editor/test_prepare.rs) can reuse static
+collision and navigation while rebuilding the simulation.
 The script checker and the test use the same [snapshot routine](../src/editor/document/scripts.rs).
 Once the renderer finishes reading the snapshot, the editor hands it to the
 test session. The editable document and undo history stay in the editor.
@@ -232,10 +234,17 @@ are installed. The [menu](GAME.md#starting-up) draws over a poster or silent loo
 the [native editor](EDITOR.md#what-belongs-to-the-editor) from the same
 [installation](INSTALLATION.md#0150-hosted-packaging). Both use the engine's
 desktop SDL startup and installed assets.
-[Explore](GAME.md#choosing-and-loading-a-place) shares a fresh package identity
-across sibling cards for one UI submission. The loader independently validates
-the selected member for play and assembles a
-[`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
+[Explore](GAME.md#choosing-and-loading-a-place) sends discovery and visible
+cards to the [catalog worker](../src/game/app/map_import.rs). Selection
+starts one cancellable preparation. [LAN play](GAME.md#lan-play) also
+binds related member checks to a single open package revision.
+The [engine reader](ENGINE.md#loading-a-place)
+admits the member, then the game checks for a checkpoint before borrowing
+the admitted inputs for material and record decoding. A decision at a
+prompt requires a new checked request. The worker prepares the collision
+index, actors, draw sources and [acoustics](ENGINE.md#room-acoustics-and-playback).
+The game owns the live [`LoadedLevel`](../src/engine/loader/mod.rs), audio
+device, input and campaign binding. The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#graphics-budgets-and-residency) for the incoming and
 displayed worlds together, including during live graphics changes. The game
 stages the admitted world across frames. Installing a new level resets the
@@ -250,7 +259,8 @@ installed for that visit.
 The [editor](EDITOR.md#what-belongs-to-the-editor) uses one control layout for
 input and drawing. Only the displayed frame needs UI vertices.
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
-the application state machine. The engine owns scene validation, collision,
+the application state machine. Its [save writer](GAME.md#saving-and-resuming)
+serializes immutable campaign and checkpoint requests. The engine owns scene validation, collision,
 navigation, entity components and rendering. Its
 [event dispatcher](ENGINE.md#runtime-systems) tracks the source of deferred
 interactions for player and editor feedback.

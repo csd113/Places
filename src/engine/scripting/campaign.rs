@@ -40,6 +40,10 @@ pub struct CampaignProgress {
     generation: u64,
     #[serde(skip)]
     reset_requested: bool,
+    // A completion can arrive while CLEAR is being synchronized. It belongs
+    // to the new generation only if that publication is confirmed.
+    #[serde(skip)]
+    after_reset: BTreeSet<String>,
     #[serde(skip)]
     status: SaveStatus,
     #[serde(skip)]
@@ -68,11 +72,15 @@ impl CampaignProgress {
     /// Rejects invalid identities and growth beyond the bounded destination set.
     pub fn complete(&mut self, id: &str) -> Result<(), String> {
         validate_id(id)?;
-        if self.completed(id) {
-            return Ok(());
-        }
-        if self.completed.len() >= MAX_OBJECTIVES {
+        let known = self.completed(id);
+        if !known && self.completed.len() >= MAX_OBJECTIVES {
             return Err("Campaign completion limit reached".into());
+        }
+        if self.reset_requested {
+            let _new = self.after_reset.insert(id.to_string());
+        }
+        if known {
+            return Ok(());
         }
         let completion = id.to_string();
         let _previous = self.unsaved.insert(completion.clone(), SaveStatus::Pending);
@@ -111,7 +119,20 @@ impl CampaignProgress {
         }
     }
 
-    pub(crate) fn mark_saved(&mut self) {
+    pub(crate) fn install_reset(&mut self, mut published: Self) {
+        let later = std::mem::take(&mut self.after_reset);
+        if !later.is_empty() {
+            published.unsaved = later
+                .iter()
+                .map(|id| (id.clone(), SaveStatus::Pending))
+                .collect();
+            published.completed = later;
+            published.status = SaveStatus::Pending;
+        }
+        *self = published;
+    }
+
+    fn mark_saved(&mut self) {
         self.unsaved.clear();
         self.status = SaveStatus::Saved;
     }
@@ -121,6 +142,7 @@ impl CampaignProgress {
             *status = SaveStatus::Failed;
         }
         self.reset_requested = false;
+        self.after_reset.clear();
         self.status = SaveStatus::Failed;
     }
 

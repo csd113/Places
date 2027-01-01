@@ -169,16 +169,25 @@ impl Tree {
     }
 
     /// Stable slots let a refit publish just the altered leaves and ancestors.
-    pub fn changed_runs(&self) -> impl Iterator<Item = (usize, &[Branch])> {
+    pub fn changed_runs(&self, max_gap: usize) -> impl Iterator<Item = (usize, &[Branch])> {
         let mut offset = 0_usize;
-        self.changed.chunk_by(|a, b| a == b).filter_map(move |run| {
-            let start = offset;
-            offset = offset.saturating_add(run.len());
-            if run.first() == Some(&true) {
-                Some((start, self.branches.get(start..offset)?))
-            } else {
-                None
+        let mut dirty = self
+            .changed
+            .chunk_by(|a, b| a == b)
+            .filter_map(move |run| {
+                let start = offset;
+                offset = offset.saturating_add(run.len());
+                (run.first() == Some(&true)).then_some(start..offset)
+            })
+            .peekable();
+        std::iter::from_fn(move || {
+            let mut range = dirty.next()?;
+            while let Some(next) =
+                dirty.next_if(|next| next.start.saturating_sub(range.end) <= max_gap)
+            {
+                range.end = next.end;
             }
+            Some((range.start, self.branches.get(range)?))
         })
     }
 
