@@ -79,7 +79,7 @@ fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -94,7 +94,12 @@ fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-pub fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+pub struct Pipelines {
+    compose: wgpu::RenderPipeline,
+    contact: wgpu::RenderPipeline,
+}
+
+pub fn pipeline(device: &wgpu::Device) -> Pipelines {
     let label = Some("screen-lighting");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label,
@@ -108,31 +113,46 @@ pub fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
         ],
         immediate_size: 0,
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label,
-        layout: Some(&resources),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("fullscreen"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("compose"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: SCENE_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    let instances = [Some(wgpu::VertexBufferLayout {
+        array_stride: super::lighting::entities::STRIDE,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x4],
+    })];
+    let create = |contact: bool| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label,
+            layout: Some(&resources),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(if contact { "footprint" } else { "fullscreen" }),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: if contact { &instances } else { &[] },
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(if contact { "contact_shadow" } else { "compose" }),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: contact.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: if contact {
+                        wgpu::ColorWrites::COLOR
+                    } else {
+                        wgpu::ColorWrites::ALL
+                    },
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    Pipelines {
+        compose: create(false),
+        contact: create(true),
+    }
 }
 
 pub struct Receivers {
@@ -192,7 +212,7 @@ impl Receivers {
 
     pub fn compose(
         &self,
-        pipeline: &wgpu::RenderPipeline,
+        pipeline: &Pipelines,
         output: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
         input: &Frame<'_>,
@@ -218,14 +238,23 @@ impl Receivers {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipeline.compose);
         pass.set_bind_group(0, &self.binding, &[]);
         pass.set_bind_group(1, input.environment, &[]);
         pass.draw(0..3, 0..1);
+        if let Some((instances, count)) = input.contacts
+            && count > 0
+            && input.view.budget[2] == 0
+        {
+            pass.set_pipeline(&pipeline.contact);
+            pass.set_vertex_buffer(0, instances.slice(..));
+            pass.draw(0..6, 0..count);
+        }
     }
 }
 
 pub struct Frame<'a> {
+    pub contacts: Option<(&'a wgpu::Buffer, u32)>,
     pub timer: Option<&'a GpuTimer>,
     pub queue: &'a wgpu::Queue,
     pub view: View,

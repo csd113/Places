@@ -382,6 +382,12 @@ fn validated_pose_rotation(translation: [f32; 3], orientation: [f32; 4]) -> Opti
     }
 }
 
+#[derive(Debug)]
+enum LightingRole {
+    Architecture,
+    Prop,
+}
+
 /// One live dynamic object: a shared model-space mesh plus its own transform,
 /// spin and material overrides.
 #[derive(Debug)]
@@ -391,6 +397,8 @@ pub struct DynamicObject {
     visible: bool,
     /// Retained independently of drawing, simulation and collision.
     pub(in crate::engine::render) occludes: bool,
+    /// Registered architecture (doors, panels and lifts) retains full world lighting.
+    lighting: LightingRole,
     /// Display-only attachments can cast shadows without intercepting shots.
     pub(in crate::engine::render) receives_impacts: bool,
     replica: grip::Replica,
@@ -474,6 +482,10 @@ impl FloatMotion {
 }
 
 impl DynamicObject {
+    pub(in crate::engine::render) const fn probe_lit(&self) -> bool {
+        matches!(self.lighting, LightingRole::Prop)
+    }
+
     /// This object's stable handle.
     #[must_use]
     pub const fn id(&self) -> DynamicId {
@@ -1183,6 +1195,7 @@ impl DynamicScene {
         self.objects.push(DynamicObject {
             id,
             visible: true,
+            lighting: LightingRole::Architecture,
             occludes: true,
             receives_impacts: true,
             replica: grip::Replica::Physical,
@@ -1371,6 +1384,7 @@ impl DynamicScene {
         DynamicObject {
             id: DynamicId(self.next_id),
             visible: true,
+            lighting: LightingRole::Prop,
             occludes: true,
             receives_impacts: true,
             replica: grip::Replica::Physical,

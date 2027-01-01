@@ -176,3 +176,34 @@ fn compose(@builtin(position) coord: vec4<f32>) -> @location(0) vec4<f32> {
     if mode == 10u { return vec4(specular, 1.0); }
     return vec4(raw.rgb * mix(1.0, access, saturate(raw.a)) + specular, 1.0);
 }
+
+// One instanced batch in the existing opaque resolve. Project onto the
+// supporting floor, then require that very surface in the current depth.
+struct Footprint {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) centre: vec3<f32>,
+    @location(1) shape: vec2<f32>,
+};
+
+@vertex
+fn footprint(@builtin(vertex_index) i: u32, @location(0) centre: vec3<f32>,
+             @location(2) span: vec4<f32>) -> Footprint {
+    let corners = array<vec2<f32>,6>(vec2(-1.,-1.),vec2(1.,-1.),vec2(-1.,1.),
+                                     vec2(-1.,1.),vec2(1.,-1.),vec2(1.,1.));
+    let step = corners[i]*span.z;
+    let p = centre+vec3<f32>(step.x,0.0,step.y);
+    return Footprint(view.clip_from_world*vec4(p,1.0),centre,span.zw);
+}
+
+@fragment
+fn contact_shadow(in: Footprint) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.clip.xy);
+    let depth = textureLoad(depths,pixel,0);
+    let n = receiver_normal(textureLoad(receivers,pixel,0).x);
+    let p = reconstruct(in.clip.xy,depth,vec2<f32>(textureDimensions(depths)));
+    let d = p-in.centre;
+    if depth>=1.0 || n.y<0.72 || abs(d.y)>0.024 {discard;}
+    let r2 = dot(d.xz,d.xz)/max(0.00001,in.shape.x*in.shape.x);
+    let coverage = saturate(1.0-r2);
+    return vec4(0.0,0.0,0.0,in.shape.y*coverage*coverage);
+}

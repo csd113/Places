@@ -64,6 +64,7 @@ impl Casters {
         let poses = uploaded
             .into_iter()
             .flat_map(|gpu| gpu.posed_characters(actors))
+            .filter(|(character, _)| actors.real_self_shadows() || character.shadow_only())
             .filter(|(character, _)| character.is_visible() || character.casts_flashlight_shadow())
             .map(|(character, bounds)| Pose {
                 actor: character.blood_identity(),

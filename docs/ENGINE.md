@@ -478,7 +478,7 @@ prop stays at its physical pose in front of the camera. Only the separate
 weapon, including the support hand during reload. It uses private depth
 and the installed rigid arm when the skin is unavailable.
 Visible bodies use the same skin in the world. Player tool parts and
-remote actor tool projections cast shadows but stay out of impact tests
+remote actor tool projections stay out of impact tests
 and gameplay flashlight visibility queries. An attached
 replica reuses the prop mesh and keeps a separate display transform
 only while carried. Local damage queries still read its physical pose.
@@ -744,8 +744,8 @@ source slots, reach, aperture extent and downward coverage. The view also
 includes water and ultraviolet contributions. Changes to colour or beam
 direction alone can reuse the lists when the same sources still cover
 the same cells. Dispatches cover only the words in use. Global sources
-apply across cells even when there are no local sources. Raster
-depth uses the current geometry, including posed actors and door leaves.
+apply across cells even when there are no local sources. Shadow
+depth uses the current caster geometry, including moving door leaves.
 The view grid tests the horizontal radius and vertical reach of ceiling
 lights separately. The probe light grid stays fixed on axes where the
 level fits. It evaluates up to four trailing attachments directly and
@@ -795,7 +795,7 @@ atlas layer when resident. Its ray fallback omits shadow-only actors,
 so changes to their coverage and transitions to or from that fallback
 refresh radiance inside the peer cone with the usual bounce margins.
 The local beam's dedicated depth target is used for direct lighting only.
-Newly drawable meshes invalidate depth on publication, and missing motion
+Newly drawable casters invalidate depth on publication, and missing motion
 history forces a refresh.
 
 [Shadow sampling](../src/engine/render/wgpu/lighting/emitter.wgsl) projects
@@ -870,7 +870,7 @@ The [fine sampler](../src/engine/lighting/probe_sampling.wgsl) uses the same
 weights for visibility requests and radiance in compute and fragment paths.
 Simple interpolates a tetrahedron inside each cell, with up to four contributing
 corners. Balanced and Full use that same filter on local receivers,
-including small props, water and reflection captures. Primary structural
+including small static props, water and reflection captures. Primary structural
 surfaces on these tiers smoothly drop very small trilinear weights.
 Maximum keeps the full interpolation and uses a finer 1.05 m near pitch.
 Missing support can still invoke the outer grid and a wider search through
@@ -1056,16 +1056,40 @@ silicon. Leaving it unset or setting it to `1` enables the Metal choices.
 Other values select the portable settings. Both configurations use the
 same visibility tests, probe samples and shadow settings.
 
-Characters and small props sample at most the eight neighbouring probes
-on each grid. They use the same visibility checks and interpolate the
-current light even when they pause. The local footprint keeps them from
-searching distant cells for a path through a small gap. A rigid model
-qualifies if the diagonal of its scaled local bounds is at most a metre,
-so rotating it or picking it up does not change the rule. A static prop
-batch must fit as a whole. Room surfaces and larger models such as door
-leaves retain the extended search in the main view. Below Maximum, water
-and reflected views use the same local footprint as small props. Direct
-light, contact and shadow casting use the same geometry for every receiver.
+**Entity lighting.** By default, characters and movable props read the
+same live field after probe publication. The [entity pass](../src/engine/render/wgpu/lighting/entities.rs)
+uses the current draw bounds to place three samples along the vertical
+centreline, near the feet, torso and head of an upright character. The
+[gather shader](../src/engine/lighting/entity_probes.wgsl) blends the eight
+neighbouring cells by distance along each axis. It checks cell tags,
+fades weights at stored blocker planes and blends toward the outer grid
+as fine coverage falls. The diffuse gain is multiplicative so an unlit
+sample stays black. Each view blends the directional coefficients by
+vertex height and evaluates them against the surface normal. Cutouts,
+opacity, emission, fog and the existing character cavity tint still apply.
+
+These draws retain depth and normal coverage but skip direct lights,
+shadow maps, traced visibility, specular reflections and the posed
+lighting tree. Motion alone leaves world probes, shadow depth and
+reflection captures intact. An independently scheduled capture sees
+the current pose. Moving or switching a light on that same actor still
+updates its old and new reach. Gameplay sight uses the physical blockers
+independently. Doors, electrical panels and lifts remain world casters.
+Flashlight-only actors keep their special beam coverage. Enabling real
+character self shadows restores the full posed path for characters.
+
+The [screen pass](../src/engine/lighting/screen.wgsl) draws soft contacts
+in one instanced batch using the same upload. The highest walkable floor
+under each centre sets the projection height. Lift widens and fades the
+footprint, while walls and pillars limit its radius. Only upward-facing
+pixels at the supporting depth accept the shadow. This approximation can
+lose coverage on slopes and stair edges. It does not project onto walls.
+
+Small static props and characters using the full posed path use a local
+footprint on each grid. A static prop batch must fit within a metre
+across its bounds. Room surfaces and larger models such as door leaves
+retain the extended search in the main view. Below Maximum, water and
+reflected views also use the local footprint.
 
 The main view caches
 [candidate triangles](../src/engine/lighting/probe_paths.wgsl) for
@@ -1132,7 +1156,8 @@ live sampling. Bindings follow the lifetime of the targets, world and
 lighting field. The renderer accounts for retired storage until the
 queue finishes the draws that used it.
 
-[Posed visibility](../src/engine/render/wgpu/posed_visibility.rs) follows
+With real character self shadows enabled,
+[posed visibility](../src/engine/render/wgpu/posed_visibility.rs) follows
 each actor's lifetime even if the runtime list moves. Instances of the
 same live asset share face order and vertex indices. Each retains its
 own material coverage, transformed vertices and refitted bounds.

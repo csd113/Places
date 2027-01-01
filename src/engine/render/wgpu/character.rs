@@ -187,6 +187,25 @@ fn same_appearance(
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Occlusion {
+    None,
+    Body,
+    FlashlightOnly,
+}
+
+impl Occlusion {
+    const fn for_actor(actor: &Character) -> Self {
+        if actor.shadow_only() {
+            Self::FlashlightOnly
+        } else if actor.occludes() {
+            Self::Body
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// One live character's GPU state.
 struct CharacterGpu {
     birth: u64,
@@ -216,7 +235,7 @@ struct CharacterGpu {
     visible: bool,
     arms: Option<ArmView>,
     casts_flashlight_shadow: bool,
-    occludes: bool,
+    occlusion: Occlusion,
 }
 
 impl CharacterGpu {
@@ -249,6 +268,7 @@ impl CharacterGpu {
         self.visible = character.draw_body();
         self.arms = character.first_person_arms();
         self.casts_flashlight_shadow = character.casts_flashlight_shadow();
+        self.occlusion = Occlusion::for_actor(character);
     }
 }
 
@@ -642,6 +662,12 @@ impl WgpuCharacters {
                 value.characters.push(created);
             }
         }
+        if !ctx.real_self_shadows {
+            for (index, gpu) in value.characters.iter_mut().enumerate() {
+                gpu.environment
+                    .set_entity_slot(ctx.queue, super::lighting::entities::character_slot(index));
+            }
+        }
         value.upload_blend_batches(ctx, scene);
         value.viewer = value.characters.iter().position(|gpu| gpu.arms.is_some());
         value.finish_stats();
@@ -712,7 +738,7 @@ impl WgpuCharacters {
             visible: character.draw_body(),
             arms,
             casts_flashlight_shadow: character.casts_flashlight_shadow(),
-            occludes: character.occludes(),
+            occlusion: Occlusion::for_actor(character),
         })
     }
 
@@ -1318,6 +1344,21 @@ impl WgpuCharacters {
         })
     }
 
+    pub(super) fn probe_receivers(&self) -> impl Iterator<Item = (u32, Aabb, f32)> + '_ {
+        self.characters.iter().filter_map(|entry| {
+            let uniform = entry.environment.uploaded_uniform();
+            (uniform.entity_slot != 0 && (entry.visible || entry.arms.is_some())).then_some((
+                uniform.entity_slot,
+                entry.world_bounds,
+                if entry.visible && entry.occlusion == Occlusion::Body {
+                    uniform.opacity
+                } else {
+                    0.0
+                },
+            ))
+        })
+    }
+
     /// One character's world bounds.
     #[must_use]
     pub fn world_bounds(&self, character: usize) -> Option<Aabb> {
@@ -1350,9 +1391,14 @@ impl WgpuCharacters {
         pass: CharacterPass,
     ) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32)> {
         let entry = self.characters.get(character)?;
+        // Replicas can change beam-only visibility without a mesh upload.
+        let full = entry.environment.uploaded_uniform().entity_slot == 0;
         let draw = match pass {
-            CharacterPass::FlashlightShadow => entry.casts_flashlight_shadow,
-            CharacterPass::Shadow => entry.visible && entry.occludes,
+            CharacterPass::FlashlightShadow => {
+                entry.casts_flashlight_shadow
+                    && (full || entry.occlusion == Occlusion::FlashlightOnly)
+            }
+            CharacterPass::Shadow => full && entry.visible && entry.occlusion == Occlusion::Body,
             CharacterPass::Surface | CharacterPass::Emission => entry.visible,
             CharacterPass::FirstPerson => !entry.visible && entry.arms.is_some(),
         };

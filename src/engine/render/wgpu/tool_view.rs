@@ -108,7 +108,7 @@ impl WgpuRenderer {
             let _magazine = view.scene.set_pose(magazine, down, rotation);
         }
         view.gpu
-            .sync_geometry(&self.queue, &view.scene, &self.level_environment(), |_| {});
+            .sync_geometry(&self.queue, &view.scene, &self.level_environment());
         view.visible = true;
         self.tool_view = Some(view);
         Ok(())
@@ -229,6 +229,7 @@ impl WgpuRenderer {
         let environment = self.level_environment();
         WgpuDynamic::upload(
             &mut DynamicUploadContext {
+                world_scene: false,
                 device: &self.device,
                 queue: &self.queue,
                 cache: &mut self.textures,

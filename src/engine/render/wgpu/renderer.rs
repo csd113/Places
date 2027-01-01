@@ -103,7 +103,7 @@ impl<'a> WorldVisibilityBatch<'a> {
             Self {
                 transport: renderer.world_surfaces.as_deref(),
                 dynamic: &renderer.dynamic,
-                visibility: &mut renderer.dynamic_visibility,
+                visibility: &mut renderer.gameplay_visibility,
                 error: &mut renderer.dynamic_visibility_error,
                 ready: None,
             },
@@ -1115,7 +1115,8 @@ pub struct WgpuRenderer {
     /// Exact prepared triangles and alpha for moving-source visibility; no solve.
     world_surfaces: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
     static_visibility: super::lighting_visibility::StaticVisibility,
-    dynamic_visibility: crate::engine::render::common::dynamic_visibility::DynamicVisibility,
+    dynamic_visibility: DynamicVisibility,
+    gameplay_visibility: DynamicVisibility,
     dynamic_visibility_error: Option<String>,
     /// The frame state of the last submitted `render_scene`, so the one-shot
     /// capture can re-encode the same view. `None` until a frame has been
@@ -1561,8 +1562,8 @@ impl WgpuRenderer {
             install_pipeline_job: None,
             world_surfaces: None,
             static_visibility,
-            dynamic_visibility:
-                crate::engine::render::common::dynamic_visibility::DynamicVisibility::new(),
+            dynamic_visibility: DynamicVisibility::world(),
+            gameplay_visibility: DynamicVisibility::new(),
             dynamic_visibility_error: None,
             last_frame: None,
             adapter_info,
@@ -1998,11 +1999,7 @@ impl WgpuRenderer {
         let upload_started = cpu_trace_start(self.animation_seconds);
         let environment = self.level_environment();
         if let Some(dynamic) = self.world_dynamic.as_mut() {
-            dynamic.sync_geometry(&self.queue, &self.dynamic, &environment, |bounds| {
-                if let Some(live) = &mut self.live {
-                    live.probes.reflection_changes.invalidate(Some(bounds));
-                }
-            });
+            dynamic.sync_geometry(&self.queue, &self.dynamic, &environment);
         }
         cpu_trace_finish("dynamic_upload", upload_started);
         update
@@ -3018,8 +3015,8 @@ impl WgpuRenderer {
         self.world_characters = None;
         self.world_effects = None;
         self.clear_actor_scenes();
-        self.dynamic_visibility =
-            crate::engine::render::common::dynamic_visibility::DynamicVisibility::new();
+        self.dynamic_visibility = DynamicVisibility::world();
+        self.gameplay_visibility = DynamicVisibility::new();
         self.dynamic_visibility_error = None;
         self.effects = EffectScene::new();
         self.prop_assets = crate::engine::props::PropAssets::load_default();
@@ -3402,19 +3399,6 @@ impl WgpuRenderer {
             return 0;
         }
         let before = self.dynamic.float_count();
-        if before != 0
-            && let Some(live) = &mut self.live
-        {
-            for object in
-                self.dynamic.objects().iter().filter(|object| {
-                    !object.occludes && object.visible() && object.float().is_some()
-                })
-            {
-                live.probes
-                    .reflection_changes
-                    .invalidate(Some(object.world_bounds()));
-            }
-        }
         self.dynamic.clear_floats();
         let spawned =
             self.dynamic
@@ -3762,6 +3746,7 @@ impl WgpuRenderer {
         let planar = &self.planar_fallback_view;
         let environment = self.level_environment();
         let mut ctx = DynamicUploadContext {
+            world_scene: true,
             device: &self.device,
             queue: &self.queue,
             cache: &mut self.textures,
@@ -3784,7 +3769,7 @@ impl WgpuRenderer {
                 .dynamic
                 .objects()
                 .iter()
-                .filter(|object| object.visible())
+                .filter(|object| object.visible() && !object.probe_lit())
                 .filter(|object| !partial || admitted.contains(&Arc::as_ptr(object.mesh()).addr()))
             {
                 if self
@@ -5463,7 +5448,7 @@ impl WgpuRenderer {
         }
         // Prepare every caster before committing any part of the incoming world.
         let _update = scene.update(0.0);
-        let mut visibility = DynamicVisibility::new();
+        let mut visibility = DynamicVisibility::world();
         let _prepared = visibility.sync(&scene)?;
         Ok(LevelDynamic {
             scene,
@@ -5772,6 +5757,7 @@ impl WgpuRenderer {
             self.elevator_draws = level.elevators;
             self.electrical_panel_draws = level.panels;
             self.dynamic_visibility = level.visibility;
+            self.gameplay_visibility = DynamicVisibility::new();
             self.dynamic_visibility_error = None;
             // A key spawned against the previous level must never resolve to
             // an object of the new one.
@@ -6588,7 +6574,25 @@ impl WgpuRenderer {
         self.bind_lighting_visibility();
         self.update_receiver_motion();
         self.prepare_receiver_history(&frame);
-        if shadow_work || probe_work || beam_work {
+        let gather_started = cpu_trace_start(self.animation_seconds);
+        let entity_work = self
+            .live
+            .as_mut()
+            .zip(self.installed_level.as_ref())
+            .is_some_and(|(live, level)| {
+                let actors = self
+                    .world_characters
+                    .iter()
+                    .flat_map(WgpuCharacters::probe_receivers);
+                let props = self
+                    .world_dynamic
+                    .iter()
+                    .flat_map(WgpuDynamic::probe_receivers);
+                live.entities
+                    .prepare(&self.queue, level, actors.chain(props))
+            });
+        cpu_trace_finish("entity_receivers", gather_started);
+        if shadow_work || probe_work || beam_work || entity_work {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -6603,6 +6607,9 @@ impl WgpuRenderer {
             if probe_work && let Some(live) = &self.live {
                 live.probes
                     .encode(&mut encoder, &self.gpu_timer, &live.bindings.volume);
+            }
+            if entity_work && let Some(live) = &self.live {
+                live.entities.encode(&mut encoder, &self.gpu_timer);
             }
             let _work = crate::engine::perf::workload::span("submit_light", 1);
             let _submission = self.queue.submit([encoder.finish()]);
@@ -7992,6 +7999,7 @@ impl WgpuRenderer {
             post.compose_lighting(
                 encoder,
                 &super::screen::Frame {
+                    contacts: self.live.as_ref().map(|live| live.entities.contacts()),
                     timer,
                     queue: &self.queue,
                     view: super::screen::View::new(

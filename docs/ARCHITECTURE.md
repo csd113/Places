@@ -324,11 +324,16 @@ dependency changes before resting a site. The [probe shader](../src/engine/light
 checks primary and bounce segments independently against accumulated
 rigid and posed motion. It sums installed lights in source order and
 can reuse the sum up to the first changing contribution.
-[Diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
-checks live geometry when a plane test is inconclusive. Characters and
-small props use the nearest probe neighbourhood on each grid. Below
-Maximum, those local receivers use up to four fine-grid probes. Structural
-surfaces can seek additional support through openings. The
+[Entity lighting](../src/engine/lighting/entity_probes.wgsl) reads three
+directional samples per character or movable prop from the published
+field. The [renderer](../src/engine/render/wgpu/lighting/entities.rs)
+shares those samples between views and batches floor contacts in the
+main screen pass. By default movement of these meshes leaves lighting
+and reflection caches alone. Their attached lights still report changes.
+[World diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
+checks live geometry when a plane test is inconclusive. Below Maximum,
+small static props use up to four fine-grid probes. Structural surfaces
+can seek additional support through openings. The
 [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs) share
 static triangle searches and track the [rigid tree slots](../src/engine/lighting/transport/tracing/bodies.rs)
 referenced by cached paths. The
@@ -380,8 +385,8 @@ groups faces by layer and draws only within the dirty tiles. A pending
 cube face uses live geometry while its clean neighbours retain depth.
 The scheduler reserves capacity for overdue motion so that vacated areas
 recover during continuous activity. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
-owns device admission, resources and pass execution. Doors and moving props
-use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
+owns device admission, resources and pass execution. Doors, panels and lifts
+retain their full caster geometry. [Pool reflections](ENGINE.md#pool-reflections)
 share the planar capture with mirrors. The [reflection scheduler](../src/engine/lighting/reflections/refresh.rs)
 limits reuse by motion and lighting tier. The stored projection and
 coverage let water fall back to local probes as new areas become visible.

@@ -401,7 +401,7 @@ impl PostLayouts {
 /// two forms: the *raw* form preserves encoded display values, while the sRGB
 /// *surface* form decodes them before the hardware encode.
 struct PostPipelines {
-    screen: wgpu::RenderPipeline,
+    screen: super::screen::Pipelines,
     resolve_raw: wgpu::RenderPipeline,
     present_raw: wgpu::RenderPipeline,
     linear_present_raw: wgpu::RenderPipeline,

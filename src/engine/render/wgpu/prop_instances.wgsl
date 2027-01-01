@@ -19,7 +19,7 @@ fn vs_prop_instance(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u3
         rigid.tangent = (instance.model * vec4<f32>(vertex.tangent, 0.0)).xyz;
         let determinant = dot(cross(instance.model[0].xyz, instance.model[1].xyz), instance.model[2].xyz);
         rigid.handedness *= select(1.0, -1.0, determinant < 0.0);
-        var output = world_vertex(rigid, vertex_index);
+        var output = placed_vertex(rigid,vertex_index,instance.rigid-1u);
         output.local_position = vertex.position;
         return output;
     }

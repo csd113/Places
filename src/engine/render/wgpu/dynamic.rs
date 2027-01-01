@@ -504,15 +504,21 @@ pub struct DynamicSubmission<'a> {
 }
 
 fn same_fragment_environment(a: &EnvironmentUniform, b: &EnvironmentUniform) -> bool {
-    // Only model and normal_model are fetched from instance storage.
+    // Instances supply their own transform and probe slot. All members
+    // must still agree on the fragment lighting path.
     let fragment = std::mem::offset_of!(EnvironmentUniform, posed_root);
-    bytemuck::bytes_of(a).get(fragment..) == bytemuck::bytes_of(b).get(fragment..)
+    let slot = std::mem::offset_of!(EnvironmentUniform, entity_slot);
+    let shared = std::mem::offset_of!(EnvironmentUniform, planar_matrix);
+    (a.entity_slot == 0) == (b.entity_slot == 0)
+        && bytemuck::bytes_of(a).get(fragment..slot) == bytemuck::bytes_of(b).get(fragment..slot)
+        && bytemuck::bytes_of(a).get(shared..) == bytemuck::bytes_of(b).get(shared..)
 }
 
 /// The renderer state a dynamic upload needs: the shared texture cache, the
 /// material and environment layouts, fog and the reflection views
 /// the environment binds.
 pub struct DynamicUploadContext<'a> {
+    pub world_scene: bool,
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub cache: &'a mut TextureCache,
@@ -690,12 +696,18 @@ impl WgpuDynamic {
             else {
                 continue;
             };
+            let entity_slot = if ctx.world_scene && object.probe_lit() {
+                super::lighting::entities::prop_slot(value.objects.len())
+            } else {
+                0
+            };
             if let Some(mut retained) = old_objects.remove(&object.id()).filter(|entry| {
                 entry.albedo_tint.map(f32::to_bits) == object.albedo_tint().map(f32::to_bits)
                     && entry.emission == object.emission()
                     && entry.emission_scale.to_bits() == object.emission_scale().to_bits()
             }) {
                 retained.mesh = mesh_index;
+                retained.environment.set_entity_slot(ctx.queue, entity_slot);
                 for slot in &mut retained.materials {
                     if let Some(material) = old_materials.get_mut(*slot).and_then(Option::take) {
                         *slot = value.materials.len();
@@ -706,7 +718,7 @@ impl WgpuDynamic {
                 continue;
             }
             value.stats.object_uploads = value.stats.object_uploads.saturating_add(1);
-            let environment = EnvironmentBindings::new(
+            let mut environment = EnvironmentBindings::new(
                 ctx.device,
                 ctx.queue,
                 ctx.environment_layout,
@@ -718,6 +730,7 @@ impl WgpuDynamic {
                 ctx.caustics,
                 &rigid_environment(&ctx.environment, object),
             );
+            environment.set_entity_slot(ctx.queue, entity_slot);
             let Some(mesh) = value.meshes.get(mesh_index) else {
                 continue;
             };
@@ -912,7 +925,9 @@ impl WgpuDynamic {
     }
 
     pub(super) fn occludes(&self, slot: usize) -> bool {
-        self.objects.get(slot).is_some_and(|object| object.occludes)
+        self.objects.get(slot).is_some_and(|object| {
+            object.occludes && object.environment.uploaded_uniform().entity_slot == 0
+        })
     }
 
     pub fn submission(&self, slot: usize) -> Option<DynamicSubmission<'_>> {
@@ -1067,13 +1082,23 @@ impl WgpuDynamic {
         }
     }
 
+    pub(super) fn probe_receivers(&self) -> impl Iterator<Item = (u32, Aabb, f32)> + '_ {
+        self.objects.iter().filter_map(|object| {
+            let slot = object.environment.uploaded_uniform().entity_slot;
+            (object.visible && slot != 0).then_some((
+                slot,
+                object.world_bounds,
+                f32::from(object.occludes),
+            ))
+        })
+    }
+
     /// Publishes changed transforms and atmosphere, and refreshes culling bounds.
     pub fn sync_geometry(
         &mut self,
         queue: &wgpu::Queue,
         scene: &DynamicScene,
         environment: &EnvironmentUniform,
-        mut reflected: impl FnMut(Aabb),
     ) {
         let _work = crate::engine::perf::workload::span("sync_dynamic", self.objects.len());
         let frame = self.environment.frame(environment);
@@ -1087,21 +1112,13 @@ impl WgpuDynamic {
                 // A staged replacement can leave an old draw in the table
                 // until the copy fence completes. Never apply a different
                 // object's pose to it, or draw a despawned object.
-                if object.visible && !object.occludes {
-                    reflected(object.world_bounds);
-                }
                 self.groups_dirty |= object.visible;
                 object.visible = false;
                 continue;
             };
-            // Shadow casters already report both extents through visibility.
-            // A decorative object can change a reflection without a shadow.
             let visible = live.visible() && !object.diagnostic_hidden;
             let moved = visible && object.environment.moved(live.transform());
             let changed = visible != object.visible || moved;
-            if changed && !object.occludes && object.visible {
-                reflected(object.world_bounds);
-            }
             self.groups_dirty |= changed;
             object.visible = visible;
             if !visible {
@@ -1110,9 +1127,6 @@ impl WgpuDynamic {
             if moved {
                 object.world_bounds = live.world_bounds();
                 object.culling_reflected = super::world::culling_reflected(live.transform());
-            }
-            if changed && !object.occludes {
-                reflected(object.world_bounds);
             }
             if !moved
                 && object.probe_scale.to_bits() == live.scale().to_bits()

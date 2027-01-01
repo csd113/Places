@@ -2,6 +2,7 @@
 //! source and shadow data. Each view computes its own frustum-cell assignment.
 
 mod clusters;
+pub(super) mod entities;
 mod plan;
 pub use plan::Plan;
 pub(super) mod probes;
@@ -30,6 +31,7 @@ pub struct Programs {
     pub(super) tile_clear: wgpu::RenderPipeline,
     pub(super) pool_visibility: Option<super::pool_visibility::Programs>,
     clusters: wgpu::ComputePipeline,
+    entities: wgpu::ComputePipeline,
     probes: probes::Programs,
     pub(super) receivers: receivers::Programs,
     pub(super) classify: wgpu::ComputePipeline,
@@ -47,6 +49,7 @@ impl Programs {
                 concat!(include_str!("lights.wgsl"), include_str!("clusters.wgsl")),
             ),
             probes: probes::Programs::new(device),
+            entities: entities::pipeline(device),
             receivers: receivers::Programs::new(device),
             classify: receiver_history::pipeline(device),
         }
@@ -58,6 +61,7 @@ impl Programs {
 #[derive(Clone)]
 pub struct Bindings {
     pub lights: wgpu::Buffer,
+    pub entity_lobes: wgpu::Buffer,
     pub clusters: wgpu::Buffer,
     cluster_camera: wgpu::Buffer,
     pub depth: wgpu::TextureView,
@@ -71,6 +75,7 @@ impl Bindings {
         light_bytes: u64,
         cluster_bytes: u64,
         volume: probes::Volume,
+        entity_bytes: u64,
     ) -> Self {
         let buffer = |label, bytes| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -82,6 +87,7 @@ impl Bindings {
         };
         Self {
             lights: buffer("lighting-sources", light_bytes),
+            entity_lobes: buffer("entity-lobes", entity_bytes),
             clusters: buffer("lighting-clusters", cluster_bytes),
             cluster_camera: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("lighting-cluster-camera"),
@@ -101,6 +107,7 @@ impl Bindings {
             MIN_BYTES,
             4,
             probes::Volume::new(device, [1, 1]),
+            160,
         )
     }
 }
@@ -116,6 +123,7 @@ pub struct Reuse {
 /// All GPU allocations can fail while the active sources still belong to
 /// their current map. Only publication transfers that mutable state.
 pub struct Staged {
+    entities: entities::Entities,
     bindings: Bindings,
     clusters: clusters::Clusters,
     atlas: shadows::Atlas,
@@ -153,6 +161,7 @@ impl Staged {
             reuse
                 .volume
                 .unwrap_or_else(|| probes::Volume::new(device, field.profile.texture_size())),
+            entities::OUTPUT_BYTES,
         );
         // Keep the level's probe and motion state off the renderer's stack.
         let probes = Box::new(probes::Probes::new(
@@ -187,6 +196,7 @@ impl Staged {
             plan.staging
         ));
         Self {
+            entities: entities::Entities::new(device, &programs.entities, &bindings),
             bindings,
             clusters,
             atlas,
@@ -199,6 +209,7 @@ impl Staged {
 
     pub fn publish(self, sources: Sources) -> Lighting {
         Lighting {
+            entities: self.entities,
             bindings: self.bindings,
             atlas: self.atlas,
             clusters: self.clusters,
@@ -225,6 +236,7 @@ struct Warmup {
 }
 
 pub struct Lighting {
+    pub entities: entities::Entities,
     pub plan: Plan,
     pub bindings: Bindings,
     pub clusters: clusters::Clusters,

@@ -136,7 +136,20 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         studio.color = base_linear * material.albedo_tint.rgb * tint * inspection_light(normal,view);
         return studio;
     }
+    if environment.entity_slot!=0u {
+        let incident = probe_lobe(in.entity_r,in.entity_g,in.entity_b,normal);
+        let diffuse = lit_linear(base_linear*material.albedo_tint.rgb,in.color.rgb,incident,material.emission_vertex);
+        let emission = surface_emission(in,base_linear);
+        let fog = atmosphere(in.world_position);
+        let weather = storm_transmission(camera.position,in.world_position);
+        var result: Shaded;
+        result.color = mix(storm_color(),mix(diffuse+emission,fog.rgb,fog.a),weather);
+        result.alpha = alpha;
+        result.receiver.x = pack2x16unorm(probe_oct(normal));
+        return result;
+    }
     var visibility_mask=256u;
+
     if water_blend_pass && resolved_indirect {
         receiver_answer = resolved_receiver(in.clip.xy);
     } else if water_blend_pass && textureDimensions(path_positions).x>1u {
@@ -257,7 +270,13 @@ fn probe_prepass(in: VsOut, front_facing: bool, cutout: bool, clip: bool) -> Pro
     if cutout && alpha < material.alpha_cutoff {discard;}
     if editor_ceiling_hidden(in) {discard;}
     let p = in.world_position;
+    // Preserve depth, cutout coverage and normal maps for the colour pass.
+    // Zero receiver normals skip both diffuse visibility and shadow classification.
+    if environment.entity_slot!=0u {
+        return ProbeOutput(vec4<u32>(0u),vec4<u32>(0u,0u,0u,max(1u,pack2x16unorm(probe_oct(normals.material)))));
+    }
     let local = local_probes();
+
     let mask = select(0u,LOCAL_PROBES,local_support(water))
         | select(0u,DENSE_PATHS,local && in.clip.w>2.0) | select(0u,WATER_RECEIVER,water) | select(0u,BLEND_RECEIVER,water_blend_pass);
     let data = vec4<u32>(bitcast<vec3<u32>>(p),mask);

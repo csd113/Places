@@ -246,7 +246,7 @@ impl PosedVisibility {
         available: u64,
     ) {
         let _total = crate::engine::perf::workload::span("pose_total", 1);
-        if diagnostic_mode() == "disabled" {
+        if !scene.real_self_shadows() || diagnostic_mode() == "disabled" {
             if self.node_count != 0 {
                 self.revision = self.revision.saturating_add(1);
             }

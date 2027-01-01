@@ -186,7 +186,7 @@ impl DynamicInstances {
                 model: uniform.model,
                 normal: [x, y, z, [0.0, 0.0, 0.0, 1.0]],
                 tint: [1.0; 3],
-                rigid: 1,
+                rigid: uniform.entity_slot.saturating_add(1),
             }
         }));
         if bytemuck::cast_slice::<Instance, u8>(&self.pending)

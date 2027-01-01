@@ -251,6 +251,19 @@ impl EnvironmentBindings {
             != bytemuck::bytes_of(&transform.to_cols_array_2d())
     }
 
+    /// GPU table order can change on admission or removal, independently of motion.
+    pub(super) fn set_entity_slot(&mut self, queue: &wgpu::Queue, slot: u32) {
+        if self.uploaded.entity_slot != slot {
+            self.uploaded.entity_slot = slot;
+            queue.write_buffer(
+                &self.buffer,
+                u64::try_from(std::mem::offset_of!(EnvironmentUniform, entity_slot))
+                    .unwrap_or_default(),
+                bytemuck::bytes_of(&slot),
+            );
+        }
+    }
+
     /// Publish only the aligned receiver prefix when the atmosphere is
     /// current. The CPU mirror is also used by blended and instanced draws.
     pub(super) fn update_receiver(
@@ -270,6 +283,7 @@ impl EnvironmentBindings {
                 .with_posed_ambient_base(receiver.ambient)
                 .with_opacity(receiver.opacity);
             full.local_probes = receiver.local_probes;
+            full.entity_slot = self.uploaded.entity_slot;
             return self.update(queue, &full);
         }
         let moved = self.moved(receiver.model);

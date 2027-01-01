@@ -603,7 +603,8 @@ pub struct EnvironmentUniform {
     /// shader loop is bounded by this word, so a preset change is a uniform
     /// write with no rebuild.
     pub fog_region_count: u32,
-    pub fog_region_padding: u32,
+    /// One-based index into the frame's entity lobes. Zero selects world lighting.
+    pub entity_slot: u32,
     /// The reference's `u_planar_matrix`: the mirrored view-projection, or the
     /// identity when no plane is active.
     pub planar_matrix: [[f32; 4]; 4],
@@ -638,7 +639,7 @@ impl EnvironmentUniform {
             opacity: 1.0,
             fog_region_count: 0,
             local_probes: 0,
-            fog_region_padding: 0,
+            entity_slot: 0,
             fog_regions: [FogRegionUniform::ZERO; crate::engine::level::MAX_FOG_REGIONS],
             storm: crate::engine::render::common::storm::StormUniform {
                 color_density: [0.0; 4],
@@ -921,6 +922,7 @@ pub fn dynamic_lights_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
             readonly_storage_entry(8, wgpu::ShaderStages::FRAGMENT, 96),
             readonly_storage_entry(9, wgpu::ShaderStages::FRAGMENT, 16),
             readonly_storage_entry(7, wgpu::ShaderStages::VERTEX, 16),
+            readonly_storage_entry(16, wgpu::ShaderStages::VERTEX, 160),
             readonly_storage_entry(10, wgpu::ShaderStages::FRAGMENT, super::lighting::MIN_BYTES),
             readonly_storage_entry(11, wgpu::ShaderStages::FRAGMENT, 4),
             wgpu::BindGroupLayoutEntry {
@@ -3769,6 +3771,10 @@ pub(super) fn dynamic_lights_binding(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: visibility.posed.ambient.output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: visibility.live.entity_lobes.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 10,

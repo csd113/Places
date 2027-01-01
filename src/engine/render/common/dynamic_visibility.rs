@@ -150,6 +150,7 @@ pub struct DynamicVisibilityStats {
 /// limits. There is no second caster count or name-dependent classification.
 #[derive(Default)]
 pub struct DynamicVisibility {
+    world_only: bool,
     meshes: HashMap<usize, CachedMesh>,
     casters: Vec<Caster>,
     pending_poses: Vec<(usize, CasterPose)>,
@@ -167,6 +168,14 @@ impl DynamicVisibility {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Gameplay sight retains movable blockers independently of the lighting tree.
+    pub(in crate::engine::render) fn world() -> Self {
+        Self {
+            world_only: true,
+            ..Self::default()
+        }
     }
 
     #[must_use]
@@ -253,10 +262,9 @@ impl DynamicVisibility {
         self.pending_poses.clear();
         let mut movement = false;
         let mut retinted = Aabb::EMPTY;
-        let mut objects = dynamic
-            .objects()
-            .iter()
-            .filter(|object| object.visible() && object.occludes);
+        let mut objects = dynamic.objects().iter().filter(|object| {
+            object.visible() && object.occludes && (!self.world_only || !object.probe_lit())
+        });
         for (slot, previous) in self.casters.iter().enumerate() {
             let Some(object) = objects.next() else {
                 return Ok(None);
@@ -319,11 +327,9 @@ impl DynamicVisibility {
             new: HashMap::new(),
             preparation_millis: self.preparation_millis,
         };
-        for object in dynamic
-            .objects()
-            .iter()
-            .filter(|object| object.visible() && object.occludes)
-        {
+        for object in dynamic.objects().iter().filter(|object| {
+            object.visible() && object.occludes && (!self.world_only || !object.probe_lit())
+        }) {
             let id = object.id();
             let mesh = mesh_identity(object.mesh());
             let transform = object.transform();

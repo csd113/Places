@@ -90,7 +90,7 @@ struct Environment {
     // The reference's `u_fog_height_gain`.
     fog_height_gain: f32,
     fog_region_count: u32,
-    _padding: u32,
+    entity_slot: u32,
     // The reference's `u_planar_matrix`: the mirrored view-projection.
     planar_matrix: mat4x4<f32>,
     // The reference's `u_planar_plane`: `xyz` the unit normal, `w` the offset.
@@ -173,6 +173,12 @@ struct WorldVertex {
     @location(10) water_surface: f32,
 };
 
+struct EntityLight {
+    span: vec4<f32>,
+    bands: array<vec4<f32>,9>,
+};
+@group(4) @binding(16) var<storage,read> entity_lighting: array<EntityLight>;
+
 struct VsOut {
     // The colour pass tests against the receiver pass's projected depth.
     @invariant @builtin(position) clip: vec4<f32>,
@@ -183,6 +189,9 @@ struct VsOut {
     @location(4) handedness: f32,
     // World-space fragment position, the reference's `v_world_pos`.
     @location(5) world_position: vec3<f32>,
+    @location(6) entity_r: vec4<f32>,
+    @location(7) entity_g: vec4<f32>,
+    @location(9) entity_b: vec4<f32>,
     @location(8) local_position: vec3<f32>,
     @location(11) water_surface: f32,
     @location(12) @interpolate(flat) water_node_hint: u32,
@@ -190,6 +199,10 @@ struct VsOut {
 };
 
 fn world_vertex(vertex: WorldVertex, vertex_index: u32) -> VsOut {
+    return placed_vertex(vertex,vertex_index,environment.entity_slot);
+}
+
+fn placed_vertex(vertex: WorldVertex, vertex_index: u32, slot: u32) -> VsOut {
     let world = environment.model * vec4<f32>(vertex.position, 1.0);
     var out: VsOut;
     out.clip = camera.view_projection * world;
@@ -209,6 +222,18 @@ fn world_vertex(vertex: WorldVertex, vertex_index: u32) -> VsOut {
     out.world_tangent = (environment.model * vec4<f32>(vertex.tangent, 0.0)).xyz;
     let determinant = dot(cross(environment.model[0].xyz, environment.model[1].xyz), environment.model[2].xyz);
     out.handedness = vertex.handedness * select(1.0, -1.0, determinant < 0.0);
+    // Keep the directional basis through rasterization so authored normal
+    // maps and the front/back choice still affect the final diffuse colour.
+    if slot!=0u {
+        let index = slot-1u;
+        let heights = entity_lighting[index].span.xy;
+        let t = 2.0*saturate((world.y-heights.x)/max(heights.y-heights.x,0.001));
+        let offset = min(u32(t),1u)*3u;
+        let f = t-min(floor(t),1.0);
+        out.entity_r = mix(entity_lighting[index].bands[offset],entity_lighting[index].bands[offset+3u],f);
+        out.entity_g = mix(entity_lighting[index].bands[offset+1u],entity_lighting[index].bands[offset+4u],f);
+        out.entity_b = mix(entity_lighting[index].bands[offset+2u],entity_lighting[index].bands[offset+5u],f);
+    }
     out.world_position = world.xyz;
     out.local_position = vertex.position;
     return out;

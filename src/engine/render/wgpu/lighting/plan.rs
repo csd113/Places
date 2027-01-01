@@ -1,6 +1,7 @@
 //! Physical allocations made for an admitted lighting profile. The current
 //! world stays alive until every replacement buffer and target is valid.
 
+use super::entities::{INPUT_BYTES, OUTPUT_BYTES};
 use super::{Cabin, Grid, HEADER, Header, LIGHT_BYTES, Sources, probes};
 use crate::engine::level::LevelDef;
 use crate::engine::lighting::{
@@ -97,6 +98,7 @@ impl Plan {
         let [near, far] = profile.cells();
         let first_view = u64::from(near.saturating_add(far)).saturating_mul(16);
         let largest = geometry
+            .max(OUTPUT_BYTES)
             .max(masks)
             .max(light_bytes)
             .max(grid.bytes)
@@ -132,13 +134,14 @@ impl Plan {
             grid.bytes,
             masks,
             volume_bytes,
+            INPUT_BYTES.saturating_add(OUTPUT_BYTES),
             pixels(probes::SCRATCH).saturating_mul(8),
             probes::INTERSECTION_BYTES,
         ]
         .into_iter()
         .fold(0_u64, u64::saturating_add);
         // Camera, controller and job uploads may overlap two in-flight frames.
-        let staging = [3 * 64_u64, cameras, light_bytes, jobs]
+        let staging = [3 * 64_u64, cameras, light_bytes, jobs, INPUT_BYTES]
             .into_iter()
             .fold(0_u64, u64::saturating_add)
             .saturating_mul(2)
