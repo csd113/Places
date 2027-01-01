@@ -797,9 +797,8 @@ The [shadow history](../src/engine/render/wgpu/lighting/receiver_history.rs)
 can use spare GPU memory after the scene targets fit. A stationary view
 fills interleaved rows over sixteen frames. Shadow and diffuse histories
 use the smaller of the device's negotiated storage binding and buffer
-limits, subject to the remaining scene budget. The required receiver queue still fits the
-portable plan. A missing history leaves the corresponding live lookup
-available. Each record holds an exact position, a cardinal
+limits, subject to the remaining scene budget. A missing history leaves
+the corresponding live lookup available. Each record holds an exact position, a cardinal
 normal and two masks for the first 64 installed lights. The
 [classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 reads the same cluster lists and projection as the direct pass. It can
@@ -960,8 +959,11 @@ weights cannot guarantee enough support, refinement reads radiance using
 the resolved visibility mask and blends in wider support as needed.
 Incomplete paths and weakly supported pixels use the same queue. The main
 view fills newly requested triangle lists between the passes, so many pixels can
-share a single search. The main target can reserve 1 MiB for a list of newly claimed
-slots. The GPU dispatches groups for the actual request count. Overflow
+share a single search. Admission and allocation use the same negotiated
+buffer, binding and dispatch limits for the eye and captures. The main
+target can keep the 1 MiB request list and its 512 KiB cell range even
+when two extra words per pixel for exact visibility would exceed the
+binding limit. The GPU dispatches groups for the actual request count. Overflow
 or a missing list selects a full scan. A separate occupancy bit per slot
 keeps the regular refresh focused on active keys and deferred claims.
 It expires untouched keys after twelve frames. Compatible compute
@@ -1073,6 +1075,12 @@ submitted steady view replaces its endpoint records before a later
 view can reuse them. World-space triangle lists remain available
 during movement.
 
+With 512 KiB of spare storage, Metal and Vulkan can keep four eight-bit
+masks per cell identifying valid probe sites for the current frame. Moving
+views and water can skip absent sites. Each lookup still uses the actual
+receiver, interpolation weights and current radiance. Without a current
+mask, the sampler reads each tag directly.
+
 On Apple silicon, the renderer can use spare memory to retain the
 [opaque indirect result](../src/engine/render/wgpu/lighting/receiver_visibility.wgsl)
 from the preceding frame. The position, cardinal surface normal, material
@@ -1080,11 +1088,7 @@ normal and sampling tier must match. The field must keep the same grid
 origins, support fades and geometry generation. The
 [refresh pass](../src/engine/render/wgpu/lighting/receiver_refresh.wgsl)
 marks central and extended neighbourhoods touched by scheduled writes or
-swept poses. Each record also holds four eight-bit masks identifying
-valid probe sites in the current frame. Moving views and water use
-these masks to skip absent sites. Each lookup still uses the actual
-receiver, interpolation weights and current radiance. Without a current
-mask, the sampler reads each tag directly.
+swept poses in the same table as the current validity masks.
 A guided lookup also records the fine cell it actually reached.
 Any possible change sends the pixel through the ordinary sampler. Missing
 storage, unsupported footprints and diagnostic views retain live sampling.
@@ -1419,9 +1423,20 @@ without anisotropic filtering.
 
 The [resource limits](../src/engine/runtime/resources.rs) cover the displayed
 world, incoming data, staging, auxiliary textures, attachments and retiring
-resources. On unload or replacement, retained pipelines switch to fallback
-or incoming lighting bindings before the retirement fence. The old world's
-charge remains until the queue signals completion. The renderer uses half
+resources. Draw and spawn-template sheets already belong to the world.
+Only idle cache allocations add to that charge. Replacement credits each
+shared catalog allocation once after trimming the incoming cache. The
+incoming world assumes its full cost at publication. Pack sheets stay
+local to one world.
+
+On unload or replacement, retained pipelines switch to fallback or
+incoming lighting bindings before the retirement fence. The old world's
+exclusive charge remains until the queue signals completion. A prepared
+request that fits after retirement waits in the upload queue and checks
+the live budget again before transfer. A mirror request releases receiver
+history only when doing so makes the target fit.
+
+The renderer uses half
 the selected Metal device's recommended working set by default. This
 is a pressure threshold on shared memory. No
 free VRAM estimate comes from process usage or system RAM. Without a device

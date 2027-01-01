@@ -248,7 +248,7 @@ fn valid_sites(base: vec3<i32>, outer: bool, group: u32, taps: u32) -> u32 {
 }
 
 fn mark_support(index: u32) {
-    if arrayLength(&diffuse_history)<=CELL_CAPACITY || index>=CELL_CAPACITY {return;}
+    if arrayLength(&diffuse_history)<CELL_CAPACITY || index>=CELL_CAPACITY {return;}
     let fine = fine_domains(field.view);
     let outer = index>=fine;
     let dims = vec3<u32>(probe_size(field.view,outer))+3u;
@@ -258,7 +258,7 @@ fn mark_support(index: u32) {
     let step = probe_step(field.view,outer);
     var changed = 0u;
     var affected = 0u;
-    if field.view.previous[0].w!=0 {
+    if arrayLength(&diffuse_history)>CELL_CAPACITY && field.view.previous[0].w!=0 {
         changed = updated_bands(base,outer);
         affected = changed | pose_bands(base,step,outer);
     }
@@ -340,7 +340,7 @@ fn refresh(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups
         // Only touch the 128-byte records owned by a live key or a
         // deferred claim. Expiry, departing poses and motion still see
         // every such record on every refresh, independent of cell count.
-        if field.view.previous[1].w>0 {mark_cell(id.x);}
+        if movement.amount.z!=0u && field.view.previous[1].w>0 {mark_cell(id.x);}
         let base = id.x*8u;
         if base>=arrayLength(&patches) {return;}
         var bits = (atomicLoad(&occupied[base>>5u])>>(base&31u))&255u;

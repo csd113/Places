@@ -42,7 +42,7 @@ fn support_cell(base: vec3<i32>, outer: bool) -> u32 {
 // diagnostic, verifies the tags at each tap. Never accept a wrapped stamp.
 fn support_taps(base: vec3<i32>, step: vec3<f32>, group: u32, outer: bool) -> u32 {
     let frame = probe_view.size_frame.w;
-    if arrayLength(&diffuse_history)>CELL_CAPACITY && probe_view.controls.x==0u && probe_view.previous[1].w>=0 &&
+    if arrayLength(&diffuse_history)>=CELL_CAPACITY && probe_view.controls.x==0u && probe_view.previous[1].w>=0 &&
             frame!=0u && frame<=0x07ffffffu {
         let index = support_cell(base,outer);
         if index<CELL_CAPACITY {
@@ -190,7 +190,7 @@ fn path_slot(point: vec3<f32>, n: vec3<f32>, cell: vec3<i32>, outer: bool) -> u3
                         // the list of indices for the second refresh.
                         let dims = textureDimensions(receivers);
                         let area = dims.x*dims.y;
-                        if has_history(arrayLength(&jobs.pixels),area) {
+                        if has_requests(arrayLength(&jobs.pixels),area) {
                             let slot = atomicAdd(&jobs.requests.size,1u);
                             if slot==0u {
                                 jobs.requests.height = 4u;

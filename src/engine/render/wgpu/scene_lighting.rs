@@ -28,12 +28,14 @@ pub(super) struct Setup {
     pub(super) plan: Plan,
     pub(super) routing: ReflectionRouting,
     sources: Sources,
+    capture_view: super::super::lighting::receivers::View,
     reflections: ReflectionQuality,
 }
 
 impl Setup {
     pub(super) fn measure(
         limits: &wgpu::Limits,
+        capture_view: super::super::lighting::receivers::View,
         graphics: GraphicsConfig,
         loaded: &LoadedLevel,
         build: &LevelBuild,
@@ -46,6 +48,7 @@ impl Setup {
         Ok(Self {
             plan,
             sources,
+            capture_view,
             reflections: graphics.reflections,
             routing: routing_for_world(&build.mesh, water, &loaded.materials),
         })
@@ -55,6 +58,7 @@ impl Setup {
         self.plan.resident().saturating_add(capture_bytes(
             self.reflections,
             self.routing.probe_points.len(),
+            self.capture_view,
         ))
     }
 }
@@ -244,13 +248,17 @@ impl WgpuRenderer {
         }
     }
 
-    pub(super) fn publish_lighting(&mut self, mut ready: Ready, preserve: bool) {
+    pub(super) fn publish_lighting(&mut self, mut ready: Ready, preserve: bool, shared: u64) {
         if preserve && let Some(previous) = &self.live {
             ready.lighting.inherit_controls(previous);
         }
         self.retiring_world_bytes = self
             .retiring_world_bytes
-            .saturating_add(self.map_gpu_charge)
+            .saturating_add(
+                self.map_gpu_charge
+                    .saturating_add(self.textures.runtime_extra_bytes())
+                    .saturating_sub(shared),
+            )
             .saturating_add(self.light_bytes());
         self.retire_planar();
         if let Some(shadow) = &mut self.flashlight_shadow {
@@ -316,7 +324,7 @@ impl WgpuRenderer {
             .map_or(0, cost)
             .saturating_sub(shared)
             .saturating_add(if reflections {
-                capture_bytes(request.reflections, points.len())
+                capture_bytes(request.reflections, points.len(), self.capture_view)
             } else {
                 0
             });
@@ -332,7 +340,7 @@ impl WgpuRenderer {
             0_u64
         }
         .saturating_add(if reflections {
-            capture_bytes(old.reflections, points.len())
+            capture_bytes(old.reflections, points.len(), self.capture_view)
         } else {
             0
         });
@@ -395,9 +403,12 @@ impl WgpuRenderer {
     ) {
         self.release_capture_receivers();
         if let Some(target) = self.reflection_targets.take_planar() {
-            self.retiring_planar_bytes = self
-                .retiring_planar_bytes
-                .saturating_add(super::super::reflections::planar_bytes(target.size));
+            self.retiring_planar_bytes =
+                self.retiring_planar_bytes
+                    .saturating_add(super::super::reflections::planar_bytes(
+                        target.size,
+                        self.capture_view,
+                    ));
         }
         self.reflection_targets = targets;
         self.environment = Some(environment);
@@ -414,7 +425,7 @@ impl WgpuRenderer {
                 .saturating_add(live.pending_bytes())
                 .saturating_add(live.idle_bytes())
                 .saturating_add(body_excess(self.body_bytes()))
-                .saturating_add(self.reflection_targets.device_bytes())
+                .saturating_add(self.reflection_targets.device_bytes(self.capture_view))
         })
     }
 }

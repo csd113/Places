@@ -413,6 +413,8 @@ pub(in crate::engine::render) struct MapGpuPlan {
     early_transfer_peak: u64,
     transfer: u64,
     images: super::texture::PlannedImages,
+    auxiliary: super::texture::AuxiliaryTextureBudget,
+    idle: u64,
     model_keys: ModelImageKeys,
     sources: std::collections::VecDeque<super::texture::TextureSource>,
 }
@@ -434,8 +436,10 @@ impl MapGpuPlan {
 
     fn peak(&self, drawable: u64) -> u64 {
         self.resident()
+            .saturating_sub(self.auxiliary.shared)
             .saturating_add(self.transfer)
             .max(self.early_transfer_peak)
+            .saturating_add(self.idle)
             .saturating_add(drawable)
     }
 }
@@ -853,6 +857,7 @@ pub struct WgpuRenderer {
     config: wgpu::SurfaceConfiguration,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
+    capture_view: super::lighting::receivers::View,
     queue: wgpu::Queue,
     instance: wgpu::Instance,
     depth: Option<DepthTarget>,
@@ -1407,6 +1412,7 @@ impl WgpuRenderer {
             capabilities,
             config,
             adapter,
+            capture_view: super::lighting::receivers::View::capture(&device),
             device,
             queue,
             instance,
@@ -1810,7 +1816,7 @@ impl WgpuRenderer {
             .reflections
             .planar_quality(self.lighting_quality)
             .map_or(0, |tier| {
-                super::reflections::planar_bytes(planar_size_for(size, tier))
+                super::reflections::planar_bytes(planar_size_for(size, tier), self.capture_view)
                     .saturating_sub(PLANAR_RESERVE)
                     .saturating_sub(current_mirror.saturating_sub(PLANAR_RESERVE))
             });
@@ -2984,6 +2990,7 @@ impl WgpuRenderer {
         self.retiring_world_bytes = self
             .retiring_world_bytes
             .saturating_add(self.map_gpu_charge)
+            .saturating_add(self.textures.runtime_extra_bytes())
             .saturating_add(self.light_bytes());
         self.map_gpu_charge = 0;
         self.world = None;
@@ -4463,7 +4470,7 @@ impl WgpuRenderer {
         build: &Arc<LevelBuild>,
         assets: &crate::engine::props::PropAssets,
         geometry: &crate::engine::render::PreparedGeometry,
-    ) -> Result<MapGpuPlan, crate::engine::resources::InstallError> {
+    ) -> Result<(MapGpuPlan, TextureCache), crate::engine::resources::InstallError> {
         use crate::engine::resources::InstallError;
         let _work = crate::engine::perf::workload::span("gpu_admission", 1);
         let _available = self
@@ -4471,6 +4478,7 @@ impl WgpuRenderer {
             .map_err(InstallError::Limit)?;
         let setup = scene_lighting::Setup::measure(
             &self.device.limits(),
+            self.capture_view,
             self.graphics_requested,
             loaded,
             build,
@@ -4490,22 +4498,39 @@ impl WgpuRenderer {
         plan.geometry = plan
             .geometry
             .saturating_add(geometry.decals.geometry_bytes());
-        self.release_receiver_history();
-        let attachments = self.transition_attachment_bytes(self.graphics_requested.scale);
-        let next = plan.peak(attachments);
-        // Prepared uploads cannot enter the transfer window until the
-        // retirement fence completes. This checks the subsequent peak.
-        let old = self
-            .resident_world_charge()
-            .saturating_sub(self.retiring_history_bytes);
         let limit = self.gpu_budget.limit;
-        let total = old.saturating_add(next);
-        let cached = self.textures.retained_texel_bytes();
-        if total.saturating_add(cached) > limit {
-            // Release cache ownership only. Draws still hold their textures,
-            // and submitted work retains its native dependencies.
-            self.textures.release_profile_textures();
+        // Transport cannot start until the queue callback. Project only the
+        // owners that survive it, then recheck actual charges in Transport.
+        let attachments = self
+            .transition_attachment_bytes(self.graphics_requested.scale)
+            .saturating_sub(self.retiring_frozen_bytes);
+        let mut cached = self.textures.idle_texel_bytes();
+        let old = self.settled_world_charge();
+        if old
+            .saturating_add(plan.peak(attachments))
+            .saturating_add(cached)
+            > limit
+            && cached != 0
+        {
+            self.textures.release_unreferenced();
+            cached = self.textures.idle_texel_bytes();
         }
+        let mut textures = self.textures.clone();
+        textures.finish_install_plan();
+        if self.graphics_requested.textures == self.installed_quality {
+            textures.begin_level();
+        } else {
+            textures.release_profile_textures();
+        }
+        plan.auxiliary = super::texture::AuxiliaryTextureBudget::new(
+            limit,
+            &self.textures,
+            &textures,
+            &plan.images,
+        );
+        plan.idle = cached;
+        let next = plan.peak(attachments);
+        let total = old.saturating_add(next);
         logging::info(format!(
             "[map-budget-plan] geometry={} surfaces={} fixtures={} models={} world_reserve={} lighting={} drawable={} staged_copy={} early_transfer_peak={} source_model_rgba={} total={total}",
             plan.geometry,
@@ -4520,13 +4545,14 @@ impl WgpuRenderer {
             assets.stats().texture_bytes,
         ));
         crate::engine::resources::admit_gpu(old, next, limit).map_err(InstallError::Budget)?;
+        self.release_receiver_history();
         logging::info(format!(
-            "[map-budget] gpu_displayed={old} gpu_incoming={next} gpu_cache={} gpu_limit={limit} cpu_process={:?} cpu_limit={}",
-            self.textures.retained_texel_bytes(),
+            "[map-budget] gpu_displayed={old} gpu_incoming={next} gpu_cache={cached} shared={} gpu_limit={limit} cpu_process={:?} cpu_limit={}",
+            plan.auxiliary.shared,
             crate::engine::resources::process_memory_bytes(),
             crate::engine::resources::cpu_budget()
         ));
-        Ok(plan)
+        Ok((plan, textures))
     }
 
     fn map_gpu_geometry(build: &LevelBuild, world_bytes: usize) -> usize {
@@ -4630,6 +4656,8 @@ impl WgpuRenderer {
                 .saturating_mul(2)
                 .max(setup.plan.geometry),
             setup,
+            auxiliary: super::texture::AuxiliaryTextureBudget::default(),
+            idle: 0,
             images,
             model_keys,
             sources,
@@ -4722,6 +4750,7 @@ impl WgpuRenderer {
         assets: crate::engine::props::PropAssets,
         characters: CharacterScene,
         preserve_playback: bool,
+        textures: TextureCache,
     ) {
         let _work = crate::engine::perf::workload::span("stage_install", 1);
         if self.check_device_lost() {
@@ -4729,13 +4758,6 @@ impl WgpuRenderer {
         }
         self.cancel_prepared_install();
         self.cancel_runtime_dynamic();
-        let mut textures = self.textures.clone();
-        textures.finish_install_plan();
-        if self.graphics_requested.textures == self.installed_quality {
-            textures.begin_level();
-        } else {
-            textures.release_profile_textures();
-        }
         self.prepared_install = Some(PreparedInstall {
             texture_sources: std::collections::VecDeque::new(),
             build,
@@ -4753,11 +4775,7 @@ impl WgpuRenderer {
             world: None,
             world_upload: None,
             draws: None,
-            auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget::new(
-                self.gpu_budget.limit,
-                self.resident_world_charge()
-                    .saturating_add(super::texture::PREPARED_COPY_BYTES),
-            ),
+            auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget::default(),
             incoming_peak: 0,
             transfer_limit: 0,
             dynamic: None,
@@ -4801,16 +4819,16 @@ impl WgpuRenderer {
         plan: MapGpuPlan,
         geometry: crate::engine::render::PreparedGeometry,
     ) {
-        let attachments = self.transition_attachment_bytes(self.graphics_requested.scale);
-        let resident = self
-            .resident_world_charge()
-            .saturating_sub(self.retiring_history_bytes);
         if let Some(pending) = &mut self.prepared_install {
             pending.incoming_peak = plan.peak(0);
             // Image staging and lighting geometry never overlap. Both use
             // the transfer window already charged against the incoming peak.
             pending.transfer_limit = plan.transfer;
-            pending.incoming_resident = Some(plan.resident().saturating_sub(plan.setup.resident()));
+            pending.incoming_resident = Some(
+                plan.resident()
+                    .saturating_sub(plan.setup.resident())
+                    .saturating_sub(plan.auxiliary.shared),
+            );
             pending.transport = Some(geometry.transport);
             pending.rays = Some(geometry.rays);
             pending.draws = Some(geometry.draws);
@@ -4825,9 +4843,7 @@ impl WgpuRenderer {
                     .textures
                     .upload_is_cached(&source.key, source.origin)
             });
-            pending.auxiliary_texture_budget.base = resident
-                .saturating_add(pending.incoming_peak)
-                .saturating_add(attachments);
+            pending.auxiliary_texture_budget = plan.auxiliary;
             pending.decal_upload = Some(geometry.decals);
             pending.world_upload = Some(geometry.upload);
         }
@@ -4867,7 +4883,7 @@ impl WgpuRenderer {
     }
 
     const fn retire_prepared(&mut self, pending: &PreparedInstall) {
-        if self.upload_complete.is_some() {
+        if self.upload_complete.is_some() && !matches!(pending.phase, UploadPhase::Transport) {
             // The cancelled owner drops now, but writes already submitted
             // can keep buffers, texture views and staging allocations alive.
             self.retiring_world_bytes = self.retiring_world_bytes.saturating_add(
@@ -5261,7 +5277,10 @@ impl WgpuRenderer {
     fn advance_texture_job(&self, pending: &mut PreparedInstall) -> bool {
         if let Some(mut image) = pending.texture_ready.pop_front() {
             if pending.auxiliary_images.contains(image.key()) {
-                if let Err(error) = pending.auxiliary_texture_budget.check(&image) {
+                if let Err(error) = pending
+                    .auxiliary_texture_budget
+                    .check(&pending.textures, &image)
+                {
                     pending.upload_error = Some(error);
                     return true;
                 }
@@ -5488,8 +5507,6 @@ impl WgpuRenderer {
         // The staged geometry phase shares the existing transfer window. No
         // texture/prop copy can overlap it, and its own batches are <= 2 MiB.
         pending.incoming_peak = pending.incoming_peak.saturating_add(excess);
-        pending.auxiliary_texture_budget.base =
-            pending.auxiliary_texture_budget.base.saturating_add(excess);
         let total = self
             .resident_world_charge()
             .saturating_add(pending.incoming_peak)
@@ -5508,6 +5525,7 @@ impl WgpuRenderer {
                 "Prepared dynamic geometry exceeds the map GPU budget ({total} > {limit} charged bytes); active world preserved"
             ));
         }
+        pending.auxiliary_texture_budget.base = total;
         Ok(PreparedDynamic {
             level: new_level,
             geometry,
@@ -5602,15 +5620,17 @@ impl WgpuRenderer {
             .ready_lighting
             .take()
             .ok_or("Missing live scene lighting resources")?;
-        self.publish_lighting(ready, self.retains_playback(&pending));
+        let shared = pending.auxiliary_texture_budget.shared;
+        self.publish_lighting(ready, self.retains_playback(&pending), shared);
         let inherit_playback = self.inherit_playback(
             &pending.loaded,
             pending.preserve_playback,
             &mut pending.characters,
         );
         let animation_seconds = self.animation_seconds;
-        self.map_gpu_charge =
-            resident_bytes.saturating_add(pending.auxiliary_texture_budget.resident);
+        self.map_gpu_charge = resident_bytes
+            .saturating_add(pending.auxiliary_texture_budget.resident)
+            .saturating_add(shared);
         self.prop_catalog = pending.loaded.catalog.as_ref().clone();
         self.prop_assets = pending.assets;
         self.textures = pending.textures;
@@ -7025,7 +7045,7 @@ impl WgpuRenderer {
         let used = self
             .resident_world_charge()
             .saturating_add(self.transition_attachment_bytes(self.graphics_applied.scale))
-            .saturating_add(self.textures.retained_texel_bytes());
+            .saturating_add(self.textures.idle_texel_bytes());
         let spare = self.gpu_budget.limit.saturating_sub(used);
         let previous = self.receiver_history.bytes();
         self.receiver_history.reserve(
@@ -7062,9 +7082,22 @@ impl WgpuRenderer {
     }
 
     fn live_planar_bytes(&self) -> u64 {
-        self.reflection_targets
-            .planar()
-            .map_or(0, |target| super::reflections::planar_bytes(target.size))
+        self.reflection_targets.planar().map_or(0, |target| {
+            super::reflections::planar_bytes(target.size, self.capture_view)
+        })
+    }
+
+    fn settled_world_charge(&self) -> u64 {
+        // Runtime uploads are cancelled on staging. Dynamic and planar
+        // reserves apply to the surviving allocations, not the retired sum.
+        let dynamic = self
+            .dynamic_resident_bytes()
+            .saturating_sub(self.retiring_dynamic_bytes);
+        self.map_gpu_charge
+            .saturating_add(self.light_bytes())
+            .saturating_add(self.textures.runtime_extra_bytes())
+            .saturating_add(self.charge_dynamic_bytes(dynamic))
+            .saturating_add(self.live_planar_bytes().saturating_sub(PLANAR_RESERVE))
     }
 
     fn resident_world_charge(&self) -> u64 {
@@ -7129,9 +7162,12 @@ impl WgpuRenderer {
         self.release_receiver_history();
         self.release_capture_receivers();
         if let Some(target) = self.reflection_targets.take_planar() {
-            self.retiring_planar_bytes = self
-                .retiring_planar_bytes
-                .saturating_add(super::reflections::planar_bytes(target.size));
+            self.retiring_planar_bytes =
+                self.retiring_planar_bytes
+                    .saturating_add(super::reflections::planar_bytes(
+                        target.size,
+                        self.capture_view,
+                    ));
             self.active_plane = None;
             self.refresh_environment(); // Detach the binding that owned the old colour view.
             drop(target);
@@ -7224,14 +7260,14 @@ impl WgpuRenderer {
         if self.prepared_install.is_some() {
             return false;
         }
-        self.release_receiver_history();
-        let bytes = super::reflections::planar_bytes(size);
+        let bytes = super::reflections::planar_bytes(size, self.capture_view);
         let total = self
             .resident_world_charge()
             .saturating_add(self.live_frame_bytes())
             .saturating_add(bytes.saturating_sub(PLANAR_RESERVE));
         if total > self.gpu_budget.limit {
-            if self.retiring_history_bytes != 0 {
+            if total.saturating_sub(self.receiver_history.bytes()) <= self.gpu_budget.limit {
+                self.release_receiver_history();
                 return false;
             }
             logging::warn_once(
@@ -9833,7 +9869,7 @@ impl WgpuRenderer {
                 "lighting_including_staging": self.light_bytes(),
                 "posed_bytes": self.static_visibility.posed.device_bytes(),
                 "rigid_bytes": self.live.as_ref().map_or(0, |live| live.probes.body_bytes()),
-                "reflection_capture_bytes": self.reflection_targets.device_bytes(),
+                "reflection_capture_bytes": self.reflection_targets.device_bytes(self.capture_view),
                 "flashlight_depth_bytes": self.flashlight_shadow.as_ref().map_or(0, |shadow| u64::from(shadow.edge).pow(2).saturating_mul(4)),
             },
             "planar_live_bytes": self.live_planar_bytes(),
@@ -10392,13 +10428,20 @@ impl WgpuRenderer {
         if let Some(plan) = pending.sky_plan.as_ref() {
             while let Some(source) = plan.sources.get(pending.sky_cursor) {
                 if let Some(texture) = pending.textures.prepared_texture(&source.key) {
-                    if let Err(error) = pending
-                        .auxiliary_texture_budget
-                        .charge(&source.key, texture.meta().resident_bytes)
-                    {
+                    if let Err(error) = pending.auxiliary_texture_budget.charge(
+                        &pending.textures,
+                        &source.key,
+                        crate::engine::materials::TextureOrigin::Catalog,
+                        texture.meta().resident_bytes,
+                    ) {
                         pending.upload_error = Some(error);
                         return true;
                     }
+                    pending.textures.allow_auxiliary(
+                        &source.key,
+                        crate::engine::materials::TextureOrigin::Catalog,
+                        texture.meta().resident_bytes,
+                    );
                     pending.sky_cursor = pending.sky_cursor.saturating_add(1);
                     continue;
                 }
@@ -10478,7 +10521,12 @@ impl WgpuRenderer {
                     .edge()
                     .min(self.device.limits().max_texture_dimension_2d);
                 let bytes = super::texture::mip_chain_bytes(&source.image, edge);
-                if let Err(error) = pending.auxiliary_texture_budget.charge(&source.key, bytes) {
+                if let Err(error) = pending.auxiliary_texture_budget.charge(
+                    &pending.textures,
+                    &source.key,
+                    source.origin,
+                    bytes,
+                ) {
                     pending.upload_error = Some(error);
                     return;
                 }

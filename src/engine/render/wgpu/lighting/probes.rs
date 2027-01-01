@@ -245,6 +245,11 @@ impl Motion {
             .reduce(|a, b| a.union(&b))
     }
 
+    pub(super) const fn for_receivers(mut self, endpoints: bool) -> Self {
+        self.header[2] = if endpoints { 1 } else { 0 };
+        self
+    }
+
     pub(super) fn bytes(&self) -> &[u8] {
         // Both unknown motion and an idle frame need only the header.
         let count = usize::try_from(self.header[0]).unwrap_or_default();

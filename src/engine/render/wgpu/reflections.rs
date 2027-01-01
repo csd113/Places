@@ -331,7 +331,7 @@ impl PlanarTarget {
             paths: receivers::Receivers::new(
                 device,
                 DrawableSize::new(width, height),
-                receivers::View::Capture,
+                receivers::View::capture(device),
             ),
         }
     }
@@ -364,7 +364,11 @@ pub struct ReflectionTargets {
 
 /// Persistent HDR cubes plus one reusable raw cube, one filtered chain,
 /// a shared face depth target, receiver scratch and filtering uniforms.
-pub(super) fn capture_bytes(quality: ReflectionQuality, points: usize) -> u64 {
+pub(super) fn capture_bytes(
+    quality: ReflectionQuality,
+    points: usize,
+    view: receivers::View,
+) -> u64 {
     let Some(edge) = probe_face_size(quality).filter(|_| points != 0) else {
         return 0;
     };
@@ -382,10 +386,7 @@ pub(super) fn capture_bytes(quality: ReflectionQuality, points: usize) -> u64 {
         .saturating_add(base)
         .saturating_mul(6 * 8)
         .saturating_add(base.saturating_mul(4))
-        .saturating_add(receivers::bytes(
-            DrawableSize::new(edge, edge),
-            receivers::View::Capture,
-        ))
+        .saturating_add(receivers::bytes(DrawableSize::new(edge, edge), view))
         .saturating_add(u64::from(levels).saturating_add(1).saturating_mul(16))
 }
 
@@ -421,7 +422,7 @@ impl ReflectionTargets {
                 receivers::Receivers::new(
                     device,
                     DrawableSize::new(p.face_size, p.face_size),
-                    receivers::View::Capture,
+                    receivers::View::capture(device),
                 )
             }),
             filter: filter::Filter::new(device, quality, &probes, cached),
@@ -430,10 +431,10 @@ impl ReflectionTargets {
         }
     }
 
-    pub(super) fn device_bytes(&self) -> u64 {
-        self.filter
-            .as_ref()
-            .map_or(0, |filter| capture_bytes(filter.quality, self.probes.len()))
+    pub(super) fn device_bytes(&self, view: receivers::View) -> u64 {
+        self.filter.as_ref().map_or(0, |filter| {
+            capture_bytes(filter.quality, self.probes.len(), view)
+        })
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -560,13 +561,13 @@ impl ReflectionTargets {
 }
 
 /// One HDR image, depth attachment and receiver scratch at the capture extent.
-pub(super) fn planar_bytes(size: DrawableSize) -> u64 {
+pub(super) fn planar_bytes(size: DrawableSize, view: receivers::View) -> u64 {
     super::postprocess::target_bytes(size, REFLECTION_FORMAT)
         .saturating_add(super::postprocess::target_bytes(
             size,
             REFLECTION_DEPTH_FORMAT,
         ))
-        .saturating_add(receivers::bytes(size, receivers::View::Capture))
+        .saturating_add(receivers::bytes(size, view))
 }
 
 /// Linear resolution per axis. Low pools have no planar allocation.

@@ -246,8 +246,12 @@ index, actors, draw sources and [acoustics](ENGINE.md#room-acoustics-and-playbac
 The game owns the live [`LoadedLevel`](../src/engine/loader/mod.rs), audio
 device, input and campaign binding. The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#graphics-budgets-and-residency) for the incoming and
-displayed worlds together, including during live graphics changes. The game
-stages the admitted world across frames. Installing a new level resets the
+displayed worlds together, including during live graphics changes. The
+renderer counts shared texture handles once and uses the same
+[receiver plan](../src/engine/render/wgpu/lighting/receivers.rs) for target
+sizing and allocation. Staged uploads wait for retiring work to finish
+before rechecking the live budget. The game stages the admitted world
+across frames. Installing a new level resets the
 player and entities. A graphics-only change preserves their state.
 The [loading worker](../src/game/app/loading.rs) checks the fixed prop
 owners after elevator travel. Draws and ray geometry use the same live

@@ -200,7 +200,7 @@ impl DecalUpload {
         }
         if let Some(mut image) = self.prepared.take() {
             let key = image.key().clone();
-            budget.check(&image)?;
+            budget.check(cache, &image)?;
             cache.allow_auxiliary(
                 image.key(),
                 crate::engine::materials::TextureOrigin::Catalog,

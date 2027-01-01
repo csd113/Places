@@ -1354,17 +1354,24 @@ impl TextureCache {
         )
     }
 
-    /// Cache-owned texel allocations, deduplicated by shared handle. Active
-    /// draws can also retain these allocations; admission charges overlap
-    /// conservatively instead of treating a cache reference as free memory.
-    pub fn retained_texel_bytes(&self) -> u64 {
-        let mut seen = std::collections::HashSet::new();
+    /// The world plan already pays for draw and spawn-template sheets.
+    /// Include aliases in the cache reference count before testing ownership.
+    pub(super) fn idle_texel_bytes(&self) -> u64 {
+        let mut references = self.cache_references();
+        let templates: std::collections::HashSet<_> = self
+            .install_policy
+            .iter()
+            .flat_map(|policy| &policy.templates)
+            .filter_map(|key| self.persistent.get(key).map(Arc::as_ptr))
+            .collect();
         self.persistent
             .values()
             .chain(self.level.values())
-            .fold(0_u64, |bytes, texture| {
-                if seen.insert(Arc::as_ptr(texture)) {
-                    bytes.saturating_add(texture.meta().resident_bytes)
+            .fold(0, |bytes, image| {
+                if !templates.contains(&Arc::as_ptr(image))
+                    && references.remove(&Arc::as_ptr(image)) == Some(Arc::strong_count(image))
+                {
+                    bytes.saturating_add(image.meta().resident_bytes)
                 } else {
                     bytes
                 }
@@ -2095,28 +2102,71 @@ pub(super) struct AuxiliaryTextureBudget {
     limit: u64,
     pub(super) base: u64,
     pub(super) resident: u64,
-    seen: std::collections::HashSet<TextureKey>,
+    pub(super) shared: u64,
+    seen: std::collections::HashSet<(TextureKey, bool)>,
+    reusable: std::collections::HashSet<usize>,
 }
 
 impl AuxiliaryTextureBudget {
-    pub(super) fn new(limit: u64, base: u64) -> Self {
-        Self {
+    pub(super) fn new(
+        limit: u64,
+        active: &TextureCache,
+        staged: &TextureCache,
+        images: &PlannedImages,
+    ) -> Self {
+        // The staged cache has already discarded pack sheets and trimmed its
+        // catalog. Only handles also owned by the active plan can overlap.
+        let reusable = active
+            .install_policy
+            .iter()
+            .flat_map(|policy| policy.planned.keys())
+            .filter(|(_, pack)| !pack)
+            .filter_map(|(key, _)| staged.persistent.get(key))
+            .map(|image| Arc::as_ptr(image).addr())
+            .collect();
+        let budget = Self {
             limit,
-            base,
+            reusable,
             ..Self::default()
-        }
-    }
-
-    pub(super) fn check(&mut self, image: &PreparedImage) -> Result<(), String> {
-        self.charge(image.key(), image.resident_bytes())
-    }
-
-    pub(super) fn charge(&mut self, key: &TextureKey, bytes: u64) -> Result<(), String> {
-        let resident = if self.seen.contains(key) {
-            self.resident
-        } else {
-            self.resident.saturating_add(bytes)
         };
+        images.iter().fold(budget, |mut plan, (identity, &bytes)| {
+            let _base = plan.claim(staged, identity, bytes);
+            plan
+        })
+    }
+
+    fn claim(&mut self, cache: &TextureCache, identity: &(TextureKey, bool), bytes: u64) -> u64 {
+        if !self.seen.insert(identity.clone()) {
+            return 0;
+        }
+        if !identity.1
+            && let Some(image) = cache.persistent.get(&identity.0)
+            && self.reusable.remove(&Arc::as_ptr(image).addr())
+        {
+            let shared = bytes.min(image.meta().resident_bytes);
+            self.shared = self.shared.saturating_add(shared);
+            return bytes.saturating_sub(shared);
+        }
+        bytes
+    }
+
+    pub(super) fn check(
+        &mut self,
+        cache: &TextureCache,
+        image: &PreparedImage,
+    ) -> Result<(), String> {
+        self.charge(cache, image.key(), image.origin(), image.resident_bytes())
+    }
+
+    pub(super) fn charge(
+        &mut self,
+        cache: &TextureCache,
+        key: &TextureKey,
+        origin: TextureOrigin,
+        bytes: u64,
+    ) -> Result<(), String> {
+        let additional = self.claim(cache, &(key.clone(), origin == TextureOrigin::Pack), bytes);
+        let resident = self.resident.saturating_add(additional);
         // The serialized copy window was reserved with the base plan.
         let total = self.base.saturating_add(resident);
         let limit = self.limit;
@@ -2127,7 +2177,6 @@ impl AuxiliaryTextureBudget {
             ));
         }
         self.resident = resident;
-        let _new = self.seen.insert(key.clone());
         Ok(())
     }
 }

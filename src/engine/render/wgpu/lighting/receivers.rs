@@ -153,6 +153,9 @@ const REQUEST_ARGS: u64 = 32 + 4;
 pub(super) const HEADER: u64 = 3 * 16;
 const SUPPORT_BYTES: u64 = 131_072 * 8;
 const CELL_CAPACITY: u32 = 65_536;
+fn cell_bytes() -> u64 {
+    u64::from(CELL_CAPACITY) * 8
+}
 
 pub(super) struct DiffuseHistory {
     pub buffer: wgpu::Buffer,
@@ -170,18 +173,23 @@ pub(super) fn diffuse_history(
     water: bool,
     mirror: Option<&Receivers>,
 ) -> Option<DiffuseHistory> {
-    if paths.jobs.size() <= work_bytes(paths.size) || !metal_tuning(device) {
+    let limits = device.limits();
+    let available = spare
+        .min(limits.max_storage_buffer_binding_size)
+        .min(limits.max_buffer_size);
+    if available < cell_bytes() {
         return None;
     }
     let pixels = u64::from(paths.size.width).saturating_mul(u64::from(paths.size.height));
-    let bytes = pixels
-        .saturating_mul(16)
-        .saturating_add(u64::from(CELL_CAPACITY) * 8);
-    let limits = device.limits();
-    let limit = limits
-        .max_storage_buffer_binding_size
-        .min(limits.max_buffer_size);
-    let available = spare.min(limit);
+    let bytes = pixels.saturating_mul(16).saturating_add(cell_bytes());
+    // A stamped validity table needs neither previous endpoints nor a
+    // stationary camera. Only the existing Metal path reuses pixel energy.
+    if bytes > available || !paths.endpoints || !metal_tuning(device) {
+        return Some(DiffuseHistory {
+            buffer: history(device, cell_bytes()),
+            mirror: None,
+        });
+    }
     let main = if water {
         bytes.saturating_add(pixels.saturating_mul(24))
     } else {
@@ -198,7 +206,7 @@ pub(super) fn diffuse_history(
         if main <= available { main } else { bytes },
         |(total, _)| total,
     );
-    (size <= available).then(|| DiffuseHistory {
+    Some(DiffuseHistory {
         buffer: history(device, size),
         mirror: paired.map(|(_, extent)| extent),
     })
@@ -221,23 +229,31 @@ fn work_bytes(size: DrawableSize) -> u64 {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum View {
-    Main,
-    ExpandedMain,
-    Capture,
+#[derive(Clone, Copy)]
+pub struct View {
+    limit: u64,
+    groups: u32,
+    metal: bool,
+    capture: bool,
 }
 
 impl View {
     pub fn main(device: &wgpu::Device) -> Self {
         let limits = device.limits();
-        let limit = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
-        if metal_tuning(device) && u64::from(EXPANDED_SLOTS) * SLOT_BYTES <= limit {
-            Self::ExpandedMain
-        } else {
-            Self::Main
+        Self {
+            limit: limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size),
+            groups: limits.max_compute_workgroups_per_dimension,
+            metal: metal_tuning(device),
+            capture: false,
+        }
+    }
+
+    pub fn capture(device: &wgpu::Device) -> Self {
+        Self {
+            capture: true,
+            ..Self::main(device)
         }
     }
 }
@@ -266,6 +282,7 @@ impl Dispatch<'_> {
 }
 
 struct Allocation {
+    endpoints: bool,
     slots: u32,
     queue: u64,
     motion: u64,
@@ -285,43 +302,59 @@ impl Allocation {
         // Reserve the worst-case work queue first. Oversize targets
         // use the same forward lookup as a single-texel fallback.
         let prefix = work_bytes(size);
-        let limits = wgpu::Limits::default();
-        let groups = limits.max_compute_workgroups_per_dimension;
-        let limit = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
+        let View {
+            limit,
+            groups,
+            metal,
+            capture,
+        } = view;
+        let edge = if metal { SMALL_EDGE } else { DEFAULT_EDGE };
         if size.width <= 1
             || size.height == 0
             || prefix > limit
-            || size.width.max(size.height).div_ceil(DEFAULT_EDGE) > groups
+            || size.width.max(size.height).div_ceil(edge) > groups
             || area.div_ceil(16_384) > u64::from(groups)
         {
             return None;
         }
-        let extended = match view {
-            // Both main indices use the same exact endpoints, shared
-            // request/support list and per-cell path masks.
-            View::Main | View::ExpandedMain => prefix
-                .saturating_add(area.saturating_mul(16))
-                .saturating_add(8 * u64::from(CELL_CAPACITY))
-                .saturating_add(SUPPORT_BYTES),
-            // Captures have no endpoint history or cell masks. Each
-            // primary job can emit at most one structural support job.
-            View::Capture => prefix.saturating_add(area.saturating_mul(8).min(SUPPORT_BYTES)),
+        // The request and support lists reuse one range. Keep the same
+        // tail offset with or without the two endpoint words per pixel.
+        let compact = prefix
+            .saturating_add(SUPPORT_BYTES)
+            .saturating_add(cell_bytes());
+        let exact = compact.saturating_add(area.saturating_mul(16));
+        let endpoints = !capture && exact <= limit;
+        let queue = if capture {
+            let support = prefix.saturating_add(area.saturating_mul(8).min(SUPPORT_BYTES));
+            if metal || support > limit {
+                prefix
+            } else {
+                support
+            }
+        } else if endpoints {
+            exact
+        } else if compact <= limit {
+            compact
+        } else {
+            prefix
         };
-        let queue = if extended <= limit { extended } else { prefix };
-        // During traversal old and newly exposed patches coexist. Grow
-        // the power-of-two index only above four pixels per normal slot.
-        let (slots, motion) = match view {
-            View::Capture => (1, 0),
-            View::ExpandedMain if area > 4 * u64::from(SLOTS) => (EXPANDED_SLOTS, MOTION_BYTES),
-            View::Main | View::ExpandedMain => (SLOTS, MOTION_BYTES),
+        let slots = if capture {
+            1
+        } else if metal
+            && area > 4 * u64::from(SLOTS)
+            && u64::from(EXPANDED_SLOTS) * SLOT_BYTES <= limit
+        {
+            EXPANDED_SLOTS
+        } else {
+            SLOTS
         };
-        Some(Self {
+        let plan = Self {
+            endpoints,
             slots,
             queue,
-            motion,
-        })
+            motion: if capture { 0 } else { MOTION_BYTES },
+        };
+        (plan.history_bytes() <= limit).then_some(plan)
     }
 }
 
@@ -381,6 +414,7 @@ struct Groups {
 }
 
 pub struct Receivers {
+    endpoints: bool,
     pub input: wgpu::TextureView,
     pub normals: wgpu::TextureView,
     pub answers: wgpu::TextureView,
@@ -401,22 +435,7 @@ pub struct Receivers {
 
 impl Receivers {
     pub fn new(device: &wgpu::Device, size: DrawableSize, view: View) -> Option<Self> {
-        let mut plan = Allocation::for_view(size, view)?;
-        // A downlevel adapter can advertise less than the portable
-        // binding size. Its admission estimate stays conservative.
-        let limits = device.limits();
-        let limit = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
-        if plan.queue > limit || (view == View::Capture && metal_tuning(device)) {
-            plan.queue = work_bytes(size);
-        }
-        if plan.queue.max(plan.history_bytes()) > limit
-            || size.width.max(size.height).div_ceil(primary_edge(device))
-                > limits.max_compute_workgroups_per_dimension
-        {
-            return None;
-        }
+        let plan = Allocation::for_view(size, view)?;
         let image = |format, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -451,6 +470,7 @@ impl Receivers {
             )
         };
         Some(Self {
+            endpoints: plan.endpoints,
             input: receiver(),
             normals: receiver(),
             answers: image(
@@ -479,7 +499,7 @@ impl Receivers {
             idle: std::cell::Cell::new(false),
             needs_refresh: std::cell::Cell::new(true),
             groups: <[_; 2]>::default(),
-            motion: (view != View::Capture).then(|| {
+            motion: (!view.capture).then(|| {
                 buffer(
                     "receiver-motion",
                     plan.motion,
@@ -537,7 +557,7 @@ impl Receivers {
             self.needs_refresh.set(true);
             let was_idle = self.idle.replace(movement.is_empty());
             if !was_idle || !movement.is_empty() {
-                queue.write_buffer(buffer, 0, movement.bytes());
+                queue.write_buffer(buffer, 0, movement.for_receivers(self.endpoints).bytes());
             }
         }
     }

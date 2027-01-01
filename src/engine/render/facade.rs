@@ -165,6 +165,7 @@ pub struct AdmittedWorld<'a> {
     assets: crate::engine::props::PropAssets,
     geometry: PreparedGeometry,
     plan: super::wgpu::renderer::MapGpuPlan,
+    textures: super::wgpu::texture::TextureCache,
 }
 
 impl AdmittedWorld<'_> {
@@ -176,6 +177,7 @@ impl AdmittedWorld<'_> {
             self.assets,
             characters,
             preserve_playback,
+            self.textures,
         );
         self.renderer
             .set_prepared_geometry(self.plan, self.geometry);
@@ -344,7 +346,7 @@ impl Renderer {
         assets: crate::engine::props::PropAssets,
         geometry: PreparedGeometry,
     ) -> Result<AdmittedWorld<'_>, crate::engine::resources::InstallError> {
-        let plan = self
+        let (plan, textures) = self
             .renderer
             .admit_prepared(&loaded, &build, &assets, &geometry)?;
         Ok(AdmittedWorld {
@@ -354,6 +356,7 @@ impl Renderer {
             assets,
             geometry,
             plan,
+            textures,
         })
     }
 

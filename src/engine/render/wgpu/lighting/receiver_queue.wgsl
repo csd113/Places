@@ -42,7 +42,13 @@ fn domain_origin(view: ProbeView, index: u32, outer: bool) -> vec3<i32> {
     return probe_minimum(view,outer)-2+vec3<i32>(local);
 }
 
-// On the main view, two history words per pixel separate the two queues.
+// Only a main queue with request scratch includes the cell-sized tail.
+// Captures and transparent bindings never publish compact requests.
+fn has_requests(capacity: u32, area: u32) -> bool {
+    return capacity>=area+SUPPORT_LIMIT+CELL_CAPACITY;
+}
+
+// On the main view, two optional history words per pixel separate the queues.
 // Captures append at most one job per pixel directly after the first queue.
 fn has_history(capacity: u32, area: u32) -> bool {
     // Captures may borrow the world-space index, never the pixel history.
