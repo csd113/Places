@@ -21,6 +21,15 @@ use crate::engine::quality::{
 };
 use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 
+/// A keyed physical draw at its resolved model origin, after any restoration.
+pub struct InitialItem {
+    pub key: u64,
+    pub model: String,
+    pub pose: crate::engine::physics::ItemPose,
+    pub scale: f32,
+    pub occludes: bool,
+}
+
 /// CPU-only packed world plan. Construction creates no GPU resources; worker
 /// ownership can be cancelled before any part is installed in the renderer.
 pub struct PreparedGeometry {
@@ -50,6 +59,10 @@ impl VisibilitySource {
 }
 
 impl PreparedGeometry {
+    pub(crate) fn set_initial_items(&mut self, items: Vec<InitialItem>) {
+        self.draws.items = Some(items);
+    }
+
     pub(crate) fn source(&self, build: &std::sync::Arc<super::LevelBuild>) -> VisibilitySource {
         VisibilitySource {
             build: std::sync::Arc::downgrade(build),
@@ -360,17 +373,16 @@ impl Renderer {
         })
     }
 
-    /// Protect staged item sheets until the atomic gameplay installation publishes them.
-    pub fn stage_item_sheets(&mut self) {
-        self.renderer.stage_item_sheets();
-    }
-
-    /// Advances bounded GPU preparation; true only once the whole world is installed.
+    /// Advances bounded GPU preparation. Run the caller's final admission check
+    /// once, after upload verification and before retiring the displayed world.
     ///
     /// # Errors
     /// Returns a rejected upload or a fatal device failure before commit.
-    pub fn advance_prepared_install(&mut self) -> Result<bool, String> {
-        self.renderer.advance_prepared_install()
+    pub fn advance_prepared_install(
+        &mut self,
+        before_commit: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.renderer.advance_prepared_install(before_commit)
     }
 
     /// Attaches CPU-only water receiver preparation to the just-queued scene.

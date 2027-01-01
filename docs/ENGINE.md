@@ -1391,6 +1391,17 @@ displayed worlds can overlap. The returned `AdmittedWorld` owns the build,
 assets, geometry and texture plan. Its `install` method consumes that plan.
 No other device or request can reuse the admission.
 
+For a new play session or level change, Game supplies keyed physical draws
+from the prepared bodies, including barricade boards. The
+[renderer](../src/engine/render/wgpu/renderer.rs) builds them into the same
+private dynamic scene as doors, elevators, panels and floating props.
+The scene supplies the meshes, visibility data and texture sources for
+upload. Shared meshes count once. The renderer checks the actual buffers
+against device limits and charges geometry beyond the dynamic reserve to
+the overlap budget. It installs the scene and its key bindings together
+after the upload fence and final validation. A graphics rebuild instead
+uses the displayed scene and keeps its bindings and animation playback.
+
 The plan resolves each surface and fixture slot in order while staging
 distinct missing images, including eligible prop and spawn template sheets.
 The [texture worker](../src/engine/render/wgpu/texture/worker.rs) borrows

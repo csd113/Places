@@ -68,7 +68,6 @@ pub struct PreparedItems {
     barricades: crate::game::zombie_horde::Barricades,
     pub(super) authored: Vec<(u64, String, String)>,
     carry: super::carry_runtime::CarryRuntime,
-    spawns: Vec<(u64, usize, [f32; 3])>,
 }
 impl PreparedItems {
     pub fn prepare(
@@ -89,7 +88,6 @@ impl PreparedItems {
             authored: Vec::new(),
             barricades: crate::game::zombie_horde::Barricades::default(),
             carry: super::carry_runtime::CarryRuntime::from_level(level, &loaded.materials),
-            spawns: Vec::new(),
         };
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         let ids = level.prop_instance_ids();
@@ -97,11 +95,11 @@ impl PreparedItems {
         prepared
             .world
             .install_level_fixed_props(level, &surfaces, catalog, assets)?;
-        let movable = level.props.iter().enumerate().filter(|(_, prop)| {
-            prop.physics
-                .as_ref()
-                .is_some_and(|definition| definition.motion.is_movable())
-        });
+        let movable = level
+            .props
+            .iter()
+            .enumerate()
+            .filter(|(_, prop)| prop.is_physics_movable());
         // Resolving rigid bounds loads the whole model, including embedded
         // images. Warm those through the same bounded batches as static props.
         // Bounds checks and body insertion below still run in authored order.
@@ -140,7 +138,6 @@ impl PreparedItems {
                 prop.scale,
             )?;
             prepared.world.install_breakable(key, prop);
-            prepared.spawns.push((key, index, position.to_array()));
             prepared
                 .authored
                 .push((key, id.clone(), prop.model.clone()));
@@ -153,6 +150,50 @@ impl PreparedItems {
         )?;
         crate::engine::resources::checkpoint()?;
         Ok(prepared)
+    }
+
+    /// Read the private bodies after cargo, checkpoint and shared state restoration.
+    pub(super) fn initial_draws(
+        &self,
+        level: &LevelDef,
+    ) -> Result<Vec<crate::engine::render::InitialItem>, String> {
+        let props = level
+            .props
+            .iter()
+            .enumerate()
+            .filter(|(_, prop)| prop.is_physics_movable())
+            .map(|(index, prop)| {
+                (
+                    crate::engine::physics::prop_fracture::authored_item_key(index),
+                    prop.model.as_str(),
+                    prop.scale,
+                    prop.occludes,
+                )
+            });
+        let boards = self.barricades.boards().map(|board| {
+            (
+                board.key,
+                crate::engine::level::zombie_horde::BOARD_MODEL,
+                board.installed_pose.scale,
+                true,
+            )
+        });
+        props
+            .chain(boards)
+            .map(|(key, model, scale, occludes)| {
+                let (pose, _) = self
+                    .world
+                    .body_pose_velocity(key)
+                    .ok_or_else(|| format!("Missing prepared body for {model} ({key})"))?;
+                Ok(crate::engine::render::InitialItem {
+                    key,
+                    model: model.to_owned(),
+                    pose,
+                    scale,
+                    occludes,
+                })
+            })
+            .collect()
     }
 }
 
@@ -744,24 +785,6 @@ impl FrameLoop<'_> {
         self.items.input = crate::game::app::item_input::CarryInput::default();
         self.restore_carry_visibility(level);
         self.items.pistol.install(level, self.renderer);
-        let render_spawns: Vec<_> = prepared
-            .spawns
-            .iter()
-            .filter_map(|(key, index, position)| Some((*key, level.props.get(*index)?, *position)))
-            .collect();
-        if let Err(index) = self.renderer.spawn_runtime_props(&render_spawns)
-            && let Some((key, prop, _)) = render_spawns.get(index)
-        {
-            let _removed = self.items.world.remove(*key);
-            self.fatal_error = Some(format!(
-                "Renderer refused physical prop `{}` within its resource budget",
-                prop.model
-            ));
-            self.game.stop();
-        } else if let Err(error) = self.game.barricades.install_visuals(self.renderer) {
-            self.fatal_error = Some(error);
-            self.game.stop();
-        }
     }
 
     fn sync_item_trigger_demand(&mut self) {
@@ -776,13 +799,18 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn update_item_triggers(&mut self, seed: bool) {
+        self.sample_item_triggers(seed, None);
+    }
+
+    pub(super) fn sample_item_triggers(&mut self, seed: bool, destination: Option<&str>) {
         if seed {
             self.sync_item_trigger_demand();
         }
-        let member = self
-            .current_level
-            .as_ref()
-            .map(|level| level.entry.id.as_str());
+        let member = destination.or_else(|| {
+            self.current_level
+                .as_ref()
+                .map(|level| level.entry.id.as_str())
+        });
         self.game
             .entities_mut()
             .observe_trigger_visitors(self.multiplayer.trigger_visitors(member));

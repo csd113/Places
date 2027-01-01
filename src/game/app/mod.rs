@@ -420,19 +420,6 @@ fn log_asset_catalog(level_manager: &loader::LevelManager) {
     ));
 }
 
-/// Spawns dynamic fixture parts and effects from the installed content.
-fn spawn_level_demonstration(renderer: &mut Renderer, loaded: &loader::LoadedLevel) {
-    let _dynamic_demo_changed = renderer.set_dynamic_demo(&loaded.level);
-    // Floating props are level content, not a demonstration: every level that
-    // authors `float` gets them, and the spawn is idempotent. It runs after
-    // the demo spawn because that one clears the whole dynamic scene first.
-    let _floating_props_changed = renderer.set_floating_props(&loaded.level);
-    // Ambient effects are level content too: the install already built the
-    // steam plumes from the resolved material table, and this idempotent call
-    // is the engine's explicit hand-off.
-    let _level_effects_changed = renderer.set_level_effects(&loaded.level);
-}
-
 /// Builds the renderer for the initial level and applies the persisted texture
 /// filtering plus the three benchmark submission switches.
 ///
@@ -1764,7 +1751,6 @@ impl FrameLoop<'_> {
             }
         }
         self.checkpoints.resume = None;
-        self.shared_before_departure();
         let accepted = self.try_request_load(destination, LoadIntent::Play);
         if accepted {
             if let LevelTransition::Linked(arrival) = transition {
@@ -4699,6 +4685,8 @@ impl FrameLoop<'_> {
                     self.load_return_state = self.game.app_state();
                 }
                 self.renderer.cancel_prepared_install();
+                self.multiplayer.presence.travel = None;
+                self.multiplayer.world.pending_layout = None;
                 self.pending_commit = None;
                 self.stop_menu_background();
                 self.load_generation = id;
@@ -4810,7 +4798,7 @@ impl FrameLoop<'_> {
             && self.checkpoints.resume.is_none()
             && self.multiplayer.pending_join.is_none()
             && self.multiplayer.active_temporary().is_none()
-            && self.multiplayer.presence.travel != Some(id)
+            && self.multiplayer.presence.travel.is_none()
             && self.elevator_arrival.is_none()
             && self.linked_arrival.is_none()
             && error.can_retry_after_unload())
@@ -4890,7 +4878,7 @@ impl FrameLoop<'_> {
         self.game.reset_timing();
         self.game.set_app_state(self.load_return_state);
         self.ui_state.clear_status();
-        self.finish_local_travel(self.load_generation);
+        self.multiplayer.presence.travel = None;
         self.trace.record("cancel", self.load_generation, "");
         self.trace_world("load_cancelled");
     }
@@ -4959,13 +4947,18 @@ impl FrameLoop<'_> {
                     };
                     self.trace
                         .record("cpu_ready", id, &prepared.loaded.level.id);
-                    let Some((resumed, checkpoint)) =
+                    let Some((mut resumed, checkpoint)) =
                         self.prepare_resume_or_report(id, &mut prepared)
                     else {
                         return;
                     };
                     self.trace_preparation_result(id, &prepared);
-                    if let Err(error) = self.check_prepared_admission(id, intent, &prepared) {
+                    if let Err(error) = self.check_prepared_admission(
+                        id,
+                        intent,
+                        &mut prepared,
+                        resumed.as_deref_mut(),
+                    ) {
                         self.recover_from_preparation_failure(id, &error);
                         return;
                     }
@@ -5012,9 +5005,6 @@ impl FrameLoop<'_> {
                         }
                     };
                     admitted.install(characters, matches!(intent, LoadIntent::Graphics));
-                    if physical.is_some() {
-                        self.renderer.stage_item_sheets();
-                    }
                     self.renderer.set_prepared_caustics(caustics);
                     let campaign = self.take_resume_binding();
                     self.pending_commit = Some(PendingCommit {
@@ -5050,14 +5040,28 @@ impl FrameLoop<'_> {
         &mut self,
         id: u64,
         intent: LoadIntent,
-        prepared: &loading::PreparedWorld,
+        prepared: &mut loading::PreparedWorld,
+        resumed: Option<&mut Game>,
     ) -> Result<(), String> {
-        self.check_shared_admission(
-            id,
-            intent,
-            &prepared.loaded.level,
-            prepared.characters.characters().len(),
-        )
+        if matches!(intent, LoadIntent::Play) {
+            let level = &prepared.loaded.level;
+            let items = prepared
+                .physical
+                .as_mut()
+                .ok_or("Missing prepared physical world")?;
+            let entities = resumed.map_or(&mut prepared.collision.source.world, Game::entities_mut);
+            self.check_shared_admission(
+                id,
+                level,
+                prepared.characters.characters().len(),
+                entities,
+                &mut items.world,
+            )?;
+            prepared
+                .geometry
+                .set_initial_items(items.initial_draws(level)?);
+        }
+        Ok(())
     }
 
     fn advance_prepared_upload(&mut self) {
@@ -5076,7 +5080,13 @@ impl FrameLoop<'_> {
         if ready {
             self.trace
                 .record("upload_step_begin", self.load_generation, "");
-            let upload = self.renderer.advance_prepared_install();
+            let upload = self.renderer.advance_prepared_install(|| {
+                let pending = self
+                    .pending_commit
+                    .as_mut()
+                    .ok_or("Missing game installation")?;
+                pending.refresh_shared_layout(&mut self.multiplayer.world)
+            });
             self.trace
                 .record("upload_step_end", self.load_generation, "");
             match upload {
@@ -5210,7 +5220,7 @@ impl FrameLoop<'_> {
         self.game.set_app_state(self.load_return_state);
         self.clear_loading_inputs(graphics);
         self.game.reset_timing();
-        self.finish_local_travel(id);
+        self.multiplayer.presence.travel = None;
     }
 
     fn notify_upload(&mut self) -> Result<(), String> {
@@ -5616,47 +5626,14 @@ impl FrameLoop<'_> {
         }
     }
 
-    fn apply_launch_overrides(&mut self, intent: LoadIntent, resuming_checkpoint: bool) {
+    fn apply_launch_overrides(&mut self, intent: LoadIntent, allow_spawn: bool) {
         if self.launch_overrides {
             self.launch_overrides = false;
             if matches!(intent, LoadIntent::Play)
-                && !resuming_checkpoint
-                && !self.prop_hunt_active()
+                && allow_spawn
+                && let Some(spawn) = spawn_override_from_env()
             {
-                if let Ok(value) = std::env::var("PLACES_PLAY_HERE") {
-                    let result = game::play_spawn::Pose::parse(&value)
-                        .ok_or_else(|| "Invalid Play here launch pose".to_string())
-                        .and_then(|pose| {
-                            self.game.apply_play_pose(pose)?;
-                            if !self
-                                .items
-                                .world
-                                .player_pose_clear(item_runtime::player_context(self.game))
-                            {
-                                return Err(
-                                    "Play here: a standing player overlaps a physical prop".into(),
-                                );
-                            }
-                            Ok(pose)
-                        });
-                    match result {
-                        Ok(pose) => {
-                            *self.spawn_pos = pose.eye;
-                            *self.spawn_yaw = pose.yaw;
-                            logging::event(format!(
-                                "[editor-play-here] eye={:?} yaw={} pitch={}",
-                                pose.eye, pose.yaw, pose.pitch
-                            ));
-                        }
-                        Err(error) => {
-                            self.fatal_error = Some(error);
-                            self.game.stop();
-                            return;
-                        }
-                    }
-                } else if let Some(spawn) = spawn_override_from_env() {
-                    apply_spawn_override(self.game, self.spawn_pos, self.spawn_yaw, spawn);
-                }
+                apply_spawn_override(self.game, self.spawn_pos, self.spawn_yaw, spawn);
             }
             if matches!(intent, LoadIntent::Play) && pause_requested() {
                 self.game.set_app_state(AppState::Paused);
@@ -5672,17 +5649,15 @@ impl FrameLoop<'_> {
         let generation = pending.id;
         self.trace.mark("renderer_commit", generation);
         if !matches!(pending.intent, LoadIntent::Graphics) {
+            if self.multiplayer.host.is_some() || self.multiplayer.presence.travel.is_some() {
+                self.shared_before_departure();
+            }
             self.prop_hunt_reset();
         }
         let guard = self.checkpoints.resume.take().map(|resume| resume.package);
         game::checkpoint::PackageGuard::through_commit(guard, || {
             self.install_loaded_world(pending);
         });
-        if let Err(error) = self.install_shared_layout(generation) {
-            self.multiplayer.pending_join = None;
-            self.local_gameplay_error(error);
-            return;
-        }
         self.local_world_committed(generation);
         self.finish_local_travel(generation);
     }
@@ -5714,12 +5689,11 @@ impl FrameLoop<'_> {
         collision: &game::PreparedCollision,
         resumed: Option<&Game>,
     ) {
-        if let Some(arrival) = resumed.filter(|_| self.linked_arrival.is_some()) {
-            *self.spawn_pos = arrival.spawn_position();
-            *self.spawn_yaw = arrival.player_yaw;
+        if let Some(candidate) = resumed {
+            *self.spawn_pos = candidate.spawn_position();
+            *self.spawn_yaw = candidate.spawn_yaw;
         } else {
-            let floor = resumed.map_or_else(|| collision.floor(), |candidate| &candidate.floor);
-            *self.spawn_pos = game::installed_spawn(level, floor);
+            *self.spawn_pos = game::installed_spawn(level, collision.floor());
             *self.spawn_yaw = level.spawn.yaw_degrees.to_radians();
         }
     }
@@ -5761,7 +5735,7 @@ impl FrameLoop<'_> {
         }
         self.renderer.end_transition();
         self.close_console();
-        let resuming_checkpoint = checkpoint.is_some();
+        let allow_spawn = resumed.is_none() && loaded.prop_hunt.is_none();
         let mut install_timer = perf::loading::StageTimer::new("game-install");
         self.trace.record("gpu_ready", id, &loaded.level.id);
         logging::info(format!("[loading] committed {}", loaded.level.id));
@@ -5770,10 +5744,6 @@ impl FrameLoop<'_> {
         if matches!(intent, LoadIntent::Graphics) {
             self.game.set_app_state(self.load_return_state);
         } else {
-            if loaded.prop_hunt.is_none() {
-                spawn_level_demonstration(self.renderer, &loaded);
-            }
-            install_timer.step("dynamic-content");
             self.set_installed_spawn(&loaded.level, &collision, resumed.as_deref());
             self.install_resumed_game(resumed, collision, transport.as_deref());
             self.sync_mechanisms();
@@ -5787,8 +5757,8 @@ impl FrameLoop<'_> {
                 self.install_physical_items(&loaded.level, prepared_items);
             }
             install_timer.step("physical-items");
+            self.install_shared_layout(id, &loaded.entry.id);
             if loaded.prop_hunt.is_none() {
-                self.update_item_triggers(true);
                 self.install_checkpoint_presentation(checkpoint);
             }
             if matches!(intent, LoadIntent::Play) {
@@ -5804,6 +5774,10 @@ impl FrameLoop<'_> {
         let light_states = self.game.light_states();
         if !light_states.is_empty() {
             self.renderer.apply_light_toggles(&light_states);
+        }
+        self.apply_launch_overrides(intent, allow_spawn);
+        if matches!(intent, LoadIntent::Play) && loaded.prop_hunt.is_none() {
+            self.sample_item_triggers(true, Some(&loaded.entry.id));
         }
         self.presentation
             .installed(intent, id, self.trace.is_recording());
@@ -5828,7 +5802,6 @@ impl FrameLoop<'_> {
         self.ui_state.clear_status();
         self.clear_loading_inputs(matches!(intent, LoadIntent::Graphics));
         self.game.reset_timing();
-        self.apply_launch_overrides(intent, resuming_checkpoint);
         self.ui_state.loading_step = ui::LOADING_STEPS;
         install_timer.step("finalize");
         self.trace.mark("game_installed", id);

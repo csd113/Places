@@ -1068,7 +1068,7 @@ impl Viewport {
     fn advance_upload(&mut self) {
         if self.uploading {
             let upload_started = Instant::now();
-            let finished = match self.renderer.advance_prepared_install() {
+            let finished = match self.renderer.advance_prepared_install(|| Ok(())) {
                 Ok(committed) => committed,
                 Err(error) => {
                     self.reject_preview(&error);

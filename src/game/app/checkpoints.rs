@@ -243,12 +243,27 @@ impl FrameLoop<'_> {
         if matches!(self.load_intent, Some(LoadIntent::Graphics)) {
             return Ok((None, None));
         }
-        if self.elevator_arrival.is_some()
+        let play_here = if self.launch_overrides
+            && self.checkpoints.resume.is_none()
+            && prepared.loaded.prop_hunt.is_none()
+        {
+            std::env::var("PLACES_PLAY_HERE")
+                .ok()
+                .map(|value| {
+                    crate::game::play_spawn::Pose::parse(&value)
+                        .ok_or("Invalid Play here launch pose")
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        if play_here.is_some()
+            || self.elevator_arrival.is_some()
             || self.linked_arrival.is_some()
             || prepared.cargo.has_host(&prepared.loaded.level.id)
                 && self.checkpoints.resume.is_none()
         {
-            return self.prepare_arrival(prepared);
+            return self.prepare_arrival(prepared, play_here);
         }
         let Some(resume) = self.checkpoints.resume.as_ref() else {
             return Ok((None, None));

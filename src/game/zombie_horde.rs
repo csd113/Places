@@ -213,7 +213,7 @@ impl Barricades {
         self.boards().map(|board| board.key)
     }
 
-    fn boards(&self) -> impl Iterator<Item = &MountedBoard> {
+    pub(crate) fn boards(&self) -> impl Iterator<Item = &MountedBoard> {
         self.entries.values().flatten()
     }
 }

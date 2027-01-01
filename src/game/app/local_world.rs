@@ -1,19 +1,45 @@
 //! Native item/fixture adapters for the host's per-member LAN state.
 
-use super::{FrameLoop, LoadIntent};
-use crate::engine::entities::{SharedLight, SharedLighting};
+use super::{FrameLoop, LoadIntent, PendingCommit};
+use crate::engine::entities::{EntityWorld, SharedLight, SharedLighting};
 use crate::engine::level::LevelDef;
-use crate::engine::physics::SharedBody;
+use crate::engine::physics::{ItemWorld, SharedBody};
+use crate::game::Game;
 use crate::game::audio::Handling;
 use crate::game::multiplayer::{
     Command, MemberPreparation, MemberSight, Role, Session,
     scene::{LevelScene, RemoteActor, RemoteScene},
-    shared_world::{Aim, Intent, MemberWorld, PendingSwitch, SharedItem, WorldFrame},
+    shared_world::{Aim, Intent, MemberWorld, PendingSwitch, SharedItem, SharedWorld, WorldFrame},
 };
 use glam::Vec3;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+impl PendingCommit {
+    /// Other players can settle or move items in the destination during upload.
+    /// Only refresh the private snapshot, never the live ledger, before commit.
+    pub(super) fn refresh_shared_layout(&mut self, shared: &mut SharedWorld) -> Result<(), String> {
+        if let Some((id, Role::Host, layout)) = &mut shared.pending_layout
+            && *id == self.id
+            && let Some(previous) = shared.members.get(&self.loaded.entry.id)
+            && (layout.items != previous.items
+                || layout.light_version != previous.light_version
+                || !layout.lights.states().eq(previous.lights.states()))
+        {
+            let entities = self
+                .resumed
+                .as_deref_mut()
+                .map_or(&mut self.collision.source.world, Game::entities_mut);
+            let items = self
+                .physical
+                .as_mut()
+                .ok_or("Missing shared physical world")?;
+            layout.restore_resident(previous, entities, &mut items.world)?;
+        }
+        Ok(())
+    }
+}
 
 impl FrameLoop<'_> {
     pub(super) fn shared_role(&self) -> Option<Role> {
@@ -34,7 +60,9 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_live_member(&self) -> Option<&str> {
-        if matches!(self.load_intent, None | Some(LoadIntent::Graphics)) {
+        if self.multiplayer.presence.travel.is_some()
+            || matches!(self.load_intent, None | Some(LoadIntent::Graphics))
+        {
             self.shared_member()
         } else {
             None
@@ -56,15 +84,15 @@ impl FrameLoop<'_> {
             level,
             SharedLighting::from_world(self.game.entities(), level),
         )?;
-        self.seed_shared_props(&mut layout)?;
+        Self::seed_shared_props(&self.items.world, &mut layout)?;
         Ok(layout)
     }
 
-    fn seed_shared_props(&self, layout: &mut MemberWorld) -> Result<(), String> {
-        let held = self.items.world.held();
+    fn seed_shared_props(items: &ItemWorld, layout: &mut MemberWorld) -> Result<(), String> {
+        let held = items.held();
         let mut initial_holder = None;
         for item in layout.items.values_mut() {
-            if let Some(body) = self.items.world.sample_shared_body(item.native_key) {
+            if let Some(body) = items.sample_shared_body(item.native_key) {
                 item.body = body;
             }
             if held == Some(item.native_key) {
@@ -82,14 +110,13 @@ impl FrameLoop<'_> {
     pub(super) fn check_shared_admission(
         &mut self,
         id: u64,
-        intent: LoadIntent,
         level: &LevelDef,
         placed_characters: usize,
+        entities: &mut EntityWorld,
+        items: &mut ItemWorld,
     ) -> Result<(), String> {
         self.multiplayer.world.pending_layout = None;
-        if matches!(intent, LoadIntent::Play)
-            && let Some(role) = self.shared_role()
-        {
+        if let Some(role) = self.shared_role() {
             let direct_join = role == Role::Guest
                 && self
                     .multiplayer
@@ -105,52 +132,47 @@ impl FrameLoop<'_> {
                 return Err("Join the host directly on the Zombie Horde map. Linked travel into LAN Horde is unavailable.".into());
             }
             crate::game::zombie_horde::validate_lan_character_capacity(level, placed_characters)?;
-            let layout = MemberWorld::new(level, SharedLighting::inspect(level))?;
-            if role == Role::Host
-                && let Some(previous) = self.multiplayer.world.members.get(&level.id)
-            {
-                previous.check_resident_layout(&layout)?;
+            let mut layout = MemberWorld::new(level, SharedLighting::from_world(entities, level))?;
+            if role == Role::Host {
+                if let Some(previous) = self.multiplayer.world.members.get(&level.id) {
+                    layout.restore_resident(previous, entities, items)?;
+                } else {
+                    Self::seed_shared_props(items, &mut layout)?;
+                }
             }
             self.multiplayer.world.pending_layout = Some((id, role, layout));
         }
         Ok(())
     }
 
-    pub(super) fn install_shared_layout(&mut self, generation: u64) -> Result<(), String> {
-        let Some((prepared, role, mut initial)) = self.multiplayer.world.pending_layout.take()
-        else {
-            return Ok(());
+    pub(super) fn install_shared_layout(&mut self, generation: u64, member_id: &str) {
+        let Some((prepared, role, initial)) = self.multiplayer.world.pending_layout.take() else {
+            return;
         };
         if prepared != generation || self.shared_role() != Some(role) {
-            return Ok(());
+            return;
         }
-        let member_id = self
-            .shared_member()
-            .ok_or("The shared map was not installed")?
-            .to_owned();
         self.game
             .set_replica_mechanisms(role == Role::Guest && !self.game.entities().has_horde());
         match role {
             Role::Host => {
-                if let Some(member) = self.multiplayer.world.members.get_mut(&member_id) {
-                    member.bind_resident(initial, self.game.entities_mut())?;
-                    for item in member.items.values().copied() {
-                        if item.driver == Role::Host && item.holder.is_none() {
-                            let _applied = self
-                                .items
-                                .world
-                                .restore_shared_release(item.native_key, item.body);
-                        } else {
-                            let _applied = self.items.world.apply_shared_body(
-                                item.native_key,
-                                item.body,
-                                item.driver != Role::Host,
-                            );
-                        }
-                    }
+                if let Some(member) = self.multiplayer.world.members.get_mut(member_id) {
+                    member.bind_resident(initial);
+                    // A peer may have moved since we built the mesh plan. Publish
+                    // those poses through the same keyed transform path as a tick.
+                    self.items.world.for_each_pose(|key, pose| {
+                        self.renderer.publish_physics_prop_pose(
+                            key,
+                            pose.position.to_array(),
+                            pose.rotation.to_array(),
+                        );
+                    });
                 } else {
-                    self.seed_shared_props(&mut initial)?;
-                    let _previous = self.multiplayer.world.members.insert(member_id, initial);
+                    let _previous = self
+                        .multiplayer
+                        .world
+                        .members
+                        .insert(member_id.to_owned(), initial);
                 }
                 self.multiplayer.world.replace_host_horde_world();
             }
@@ -160,7 +182,6 @@ impl FrameLoop<'_> {
                 self.multiplayer.world.reset_baseline();
             }
         }
-        Ok(())
     }
 
     pub(super) fn shared_departed_guest(&mut self) {

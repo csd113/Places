@@ -37,10 +37,6 @@ pub struct SharedLighting {
 }
 
 impl SharedLighting {
-    pub(crate) fn inspect(level: &LevelDef) -> Self {
-        Self::from_world(&authored_world(level), level)
-    }
-
     pub(crate) fn inspect_interactions(
         level: &LevelDef,
     ) -> (Self, Vec<crate::engine::interact::Interactable>) {

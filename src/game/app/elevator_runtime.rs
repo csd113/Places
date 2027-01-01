@@ -18,6 +18,7 @@ impl FrameLoop<'_> {
     pub(super) fn prepare_arrival(
         &self,
         prepared: &mut loading::PreparedWorld,
+        play_here: Option<crate::game::play_spawn::Pose>,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
         let collision = std::mem::take(&mut prepared.collision);
         let mut candidate = crate::game::Game::from_prepared(
@@ -58,6 +59,13 @@ impl FrameLoop<'_> {
             candidate.reset_spawn_point(pose.eye, pose.yaw);
             candidate.entities_mut().apply_arrival_flags(arrival)?;
         }
+        if let Some(pose) = play_here {
+            candidate.apply_play_pose(pose)?;
+            crate::engine::logging::event(format!(
+                "[editor-play-here] eye={:?} yaw={} pitch={}",
+                pose.eye, pose.yaw, pose.pitch
+            ));
+        }
         if let Some(items) = prepared.physical.as_mut() {
             items.world.sync_context(
                 super::item_runtime::player_context(&candidate),
@@ -70,6 +78,9 @@ impl FrameLoop<'_> {
                 .world
                 .player_pose_clear(super::item_runtime::player_context(&candidate))
             {
+                if play_here.is_some() {
+                    return Err("Play here: a standing player overlaps a physical prop".into());
+                }
                 return Err("Arrival is obstructed by a physical item; departure retained".into());
             }
         }

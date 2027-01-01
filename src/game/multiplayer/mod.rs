@@ -208,7 +208,7 @@ impl LocalMultiplayer {
             .filter_map(move |(connection, delivery)| {
                 let id = hosted?;
                 let session = connection.as_ref()?;
-                if session.stopping() || delivery.guest.as_deref() != Some(id) {
+                if session.stopping() {
                     return None;
                 }
                 let play::PeerVisit::Settled {
@@ -219,15 +219,12 @@ impl LocalMultiplayer {
                 else {
                     return None;
                 };
-                if here != id {
+                if here != id || delivery.here(id) != Some(epoch) {
                     return None;
                 }
                 let peer = session.peer_pose(id)?;
-                (peer.received.elapsed() < Duration::from_secs(1)).then_some((
-                    delivery.connection,
-                    epoch,
-                    peer.pose.feet(),
-                ))
+                (peer.actor.visit == epoch && peer.received.elapsed() < Duration::from_secs(1))
+                    .then_some((delivery.connection, epoch, peer.pose.feet()))
             })
     }
 

@@ -519,6 +519,7 @@ type DoorSources = Vec<(
 /// New-level models, placements and CPU emitters. Dynamic IDs stay on
 /// the renderer so the old and incoming scenes can never share an ID.
 pub(in crate::engine::render) struct PreparedDraws {
+    pub(in crate::engine::render) items: Option<Vec<crate::engine::render::InitialItem>>,
     spawns: crate::engine::props::SpawnAssets,
     doors: DoorSources,
     elevators: crate::engine::render::common::elevators::Draws,
@@ -559,6 +560,7 @@ impl PreparedDraws {
         );
         crate::engine::resources::checkpoint()?;
         Ok(Self {
+            items: None,
             spawns: assets.spawn_assets(level, loaded.catalog.assets()),
             doors,
             elevators,
@@ -570,6 +572,7 @@ impl PreparedDraws {
 }
 
 struct LevelDynamic {
+    runtime_objects: HashMap<u64, RuntimeObject>,
     scene: DynamicScene,
     visibility: DynamicVisibility,
     door_sources: DoorSources,
@@ -673,8 +676,6 @@ struct PreparedInstall {
     sky_plan: Option<super::sky::SkyPlan>,
     sky_cursor: usize,
     uploaded_sky: Option<WgpuSky>,
-    item_sheets: Option<Vec<Arc<super::texture::GpuTexture>>>,
-    item_image_ids: std::collections::HashSet<usize>,
     texture_outcome: super::texture::CacheOutcome,
     world_textures: Option<WorldTextures>,
     world_materials: Option<WorldMaterials>,
@@ -917,7 +918,6 @@ pub struct WgpuRenderer {
     /// Prop model cache used only to build the neutral level geometry.
     prop_catalog: crate::engine::loader::PropCatalog,
     prop_assets: crate::engine::props::PropAssets,
-    runtime_item_sheets: Vec<Arc<super::texture::GpuTexture>>,
     /// The graphics configuration the setters have recorded (requested).
     ///
     /// Resource preparation snapshots this configuration for its commit.
@@ -1053,7 +1053,6 @@ pub struct WgpuRenderer {
     runtime_dynamic: Option<GeometryUpload>,
     runtime_dynamic_dirty: bool,
     retiring_runtime_dynamic_copy: bool,
-    release_runtime_item_sheets: bool,
     retiring_dynamic_bytes: u64,
     tool_geometry_transfer_bytes: u64,
     tool_view: Option<tool_view::ToolView>,
@@ -1453,7 +1452,6 @@ impl WgpuRenderer {
             filtering: TextureFiltering::DEFAULT,
             prop_catalog: crate::engine::loader::PropCatalog::load_default(),
             prop_assets: crate::engine::props::PropAssets::load_default(),
-            runtime_item_sheets: Vec::new(),
             graphics_requested: GraphicsConfig::default(),
             graphics_applied: GraphicsConfig::default(),
             installed_quality: TextureQuality::default(),
@@ -1532,7 +1530,6 @@ impl WgpuRenderer {
             runtime_dynamic: None,
             runtime_dynamic_dirty: false,
             retiring_runtime_dynamic_copy: false,
-            release_runtime_item_sheets: false,
             retiring_dynamic_bytes: 0,
             tool_geometry_transfer_bytes: 0,
             tool_view: None,
@@ -2706,14 +2703,12 @@ impl WgpuRenderer {
                 }
             });
         timer.step("neutral-spawns");
-        self.release_runtime_item_sheets = true;
         if outcome
             .as_ref()
             .map_or_else(|index| *index > 0, |()| !props.is_empty())
         {
             self.upload_dynamic();
         }
-        self.release_item_sheets_after_dynamic_upload();
         timer.step("gpu-upload");
         outcome
     }
@@ -2977,13 +2972,11 @@ impl WgpuRenderer {
     ///
     /// Releases map ownership while retaining the device, UI and drawable targets.
     pub fn unload_level(&mut self) {
-        self.runtime_item_sheets.clear();
         self.invalidate_frame();
         self.cancel_prepared_install();
         self.cancel_runtime_dynamic();
         self.drop_dynamic_geometry();
         self.runtime_dynamic_dirty = false;
-        self.release_runtime_item_sheets = false;
         self.retiring_world_bytes = self
             .retiring_world_bytes
             .saturating_add(self.map_gpu_charge)
@@ -3659,7 +3652,6 @@ impl WgpuRenderer {
         }
         let Some(mut upload) = self.runtime_dynamic.take() else {
             self.runtime_dynamic_dirty = false;
-            self.release_item_sheets_after_dynamic_upload();
             return;
         };
         if upload.ready() {
@@ -3672,7 +3664,6 @@ impl WgpuRenderer {
                     "Dynamic geometry destinations are incomplete; retaining active geometry",
                 );
             }
-            self.release_item_sheets_after_dynamic_upload();
             return;
         }
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -3689,7 +3680,6 @@ impl WgpuRenderer {
             .or_else(|| copied.err().map(|error| error.to_string()))
         {
             self.runtime_dynamic_dirty = false;
-            self.release_item_sheets_after_dynamic_upload();
             self.retire_runtime_geometry(upload.allocated_bytes());
             logging::warn(format!(
                 "Cannot upload dynamic geometry: {error}; retaining active geometry"
@@ -3697,16 +3687,6 @@ impl WgpuRenderer {
             return;
         }
         self.runtime_dynamic = Some(upload);
-    }
-
-    fn release_item_sheets_after_dynamic_upload(&mut self) {
-        if self.release_runtime_item_sheets && !self.runtime_dynamic_dirty {
-            self.release_runtime_item_sheets = false;
-            self.runtime_item_sheets.clear();
-            if !keep_idle_texture_cache() {
-                self.textures.release_unreferenced();
-            }
-        }
     }
 
     fn publish_dynamic(&mut self, geometry: GeometryUpload, reuse_draws: bool) {
@@ -4785,8 +4765,6 @@ impl WgpuRenderer {
             loaded,
             sky_cursor: 0,
             uploaded_sky: None,
-            item_sheets: None,
-            item_image_ids: std::collections::HashSet::new(),
             texture_outcome: super::texture::CacheOutcome::Reused,
             world_textures: None,
             world_materials: None,
@@ -4838,12 +4816,6 @@ impl WgpuRenderer {
         }
     }
 
-    pub fn stage_item_sheets(&mut self) {
-        if let Some(pending) = self.prepared_install.as_mut() {
-            pending.item_sheets = Some(Vec::new());
-        }
-    }
-
     pub fn set_prepared_caustics(&mut self, prepared: Option<super::caustics::PreparedCaustics>) {
         if let Some(pending) = &mut self.prepared_install {
             pending.prepared_caustics = prepared;
@@ -4886,10 +4858,13 @@ impl WgpuRenderer {
     /// Spend a short CPU slice on ready upload work before presenting again.
     /// Every unit uses the serialized GPU transfer window; pending mip workers
     /// and fences yield immediately, and commit waits for all queued writes.
-    pub fn advance_prepared_install(&mut self) -> Result<bool, String> {
+    pub fn advance_prepared_install(
+        &mut self,
+        mut before_commit: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
         let started = std::time::Instant::now();
         for _ in 0..32_u8 {
-            match self.advance_prepared_unit()? {
+            match self.advance_prepared_unit(&mut before_commit)? {
                 UploadStep::Waiting => return Ok(false),
                 UploadStep::Committed => return Ok(true),
                 UploadStep::Advanced => {}
@@ -4973,7 +4948,10 @@ impl WgpuRenderer {
         self.upload_complete.is_none()
     }
 
-    fn advance_prepared_unit(&mut self) -> Result<UploadStep, String> {
+    fn advance_prepared_unit(
+        &mut self,
+        before_commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<UploadStep, String> {
         self.check_upload_device()?;
         let Some(mut pending) = self.prepared_install.take() else {
             return Ok(UploadStep::Waiting);
@@ -5019,7 +4997,10 @@ impl WgpuRenderer {
             return Ok(UploadStep::Waiting);
         }
         if matches!(pending.phase, UploadPhase::Commit) {
-            if let Err(error) = self.verify_prepared_install(&pending) {
+            if let Err(error) = self
+                .verify_prepared_install(&pending)
+                .and_then(|()| before_commit())
+            {
                 self.retire_prepared(&pending);
                 return Err(error);
             }
@@ -5279,12 +5260,6 @@ impl WgpuRenderer {
                     image.resident_bytes(),
                 );
             }
-            let hold_key = (matches!(pending.phase, UploadPhase::Auxiliary)
-                && pending.item_sheets.is_some()
-                && image
-                    .model_source_address()
-                    .is_some_and(|address| pending.item_image_ids.contains(&address)))
-            .then(|| image.key().clone());
             match pending
                 .textures
                 .install_prepared_image(&self.device, &self.queue, &mut image)
@@ -5299,13 +5274,6 @@ impl WgpuRenderer {
                     pending.upload_error = Some(error);
                     return true;
                 }
-            }
-            if let Some(holds) = pending.item_sheets.as_mut()
-                && let Some(texture) = hold_key
-                    .as_ref()
-                    .and_then(|key| pending.textures.prepared_texture(key))
-            {
-                holds.push(texture);
             }
             return true;
         }
@@ -5436,12 +5404,58 @@ impl WgpuRenderer {
         }
         let mut panels = crate::engine::render::common::electrical_panels::Draws::default();
         let _spawned = panels.sync(&mut scene, &mut pending.assets, &draws.panels);
+        let mut runtime_objects = HashMap::new();
+        if let Some(items) = draws.items.take() {
+            let catalog = &pending.loaded.catalog;
+            if pending.loaded.prop_hunt.is_none() {
+                if level
+                    .props
+                    .iter()
+                    .any(|prop| prop.model == crate::engine::render::DEMO_MACHINE_ID)
+                {
+                    let _drums = scene.spawn_washer_drum_demo(level, catalog, &mut pending.assets);
+                }
+                pending.prepared_float_count = level
+                    .props
+                    .iter()
+                    .filter(|prop| prop.float.is_some())
+                    .count();
+            }
+            for item in items {
+                let key = item.key;
+                let path = catalog
+                    .get(&item.model)
+                    .model
+                    .filter(|path| !path.is_empty());
+                let asset = pending
+                    .assets
+                    .resolve(path.as_deref().unwrap_or(&item.model))?;
+                let position = item.pose.position.to_array();
+                let rotation = item.pose.rotation.to_array();
+                let mut candidate = scene
+                    .prepare_model_spawn(&asset, None, position, 0.0, Some(rotation), item.scale)
+                    .ok_or_else(|| format!("Renderer refused initial {} ({key})", item.model))?;
+                candidate.occludes = item.occludes;
+                let slot = scene.len();
+                let id = scene.commit_model_spawn(candidate, None);
+                if runtime_objects
+                    .insert(key, RuntimeObject { id, slot })
+                    .is_some()
+                {
+                    return Err(format!("Duplicate initial item key {key}"));
+                }
+                if let Some(tint) = catalog.tint(&item.model) {
+                    let _applied = scene.set_albedo_tint(id, tint);
+                }
+                draws.effects.set_globe_pose(key, position, rotation);
+            }
+        }
         if pending.prepared_float_count != 0 {
             let spawned =
                 scene.spawn_floating_props(level, &pending.loaded.catalog, &mut pending.assets);
             if spawned != pending.prepared_float_count {
                 return Err(format!(
-                    "Could only place {spawned} of {} floating props in the preview",
+                    "Could only place {spawned} of {} floating props in the prepared world",
                     pending.prepared_float_count
                 ));
             }
@@ -5451,6 +5465,7 @@ impl WgpuRenderer {
         let mut visibility = DynamicVisibility::world();
         let _prepared = visibility.sync(&scene)?;
         Ok(LevelDynamic {
+            runtime_objects,
             scene,
             visibility,
             door_sources,
@@ -5471,6 +5486,9 @@ impl WgpuRenderer {
     ) -> Result<PreparedDynamic, String> {
         let _work = crate::engine::perf::workload::span("plan_dynamic", 1);
         let preserve = self.retains_playback(pending);
+        if pending.preserve_playback && !preserve {
+            return Err("Graphics rebuild no longer matches the displayed world".into());
+        }
         let new_level = (!preserve)
             .then(|| self.prepare_level_dynamic(pending))
             .transpose()?;
@@ -5655,8 +5673,6 @@ impl WgpuRenderer {
             self.animation_seconds = animation_seconds;
         }
         self.publishing_world = false;
-        self.release_runtime_item_sheets = false;
-        self.runtime_item_sheets = pending.item_sheets.unwrap_or_default();
         self.publish_prepared_graphics(installed_build, graphics);
         Ok(())
     }
@@ -5759,9 +5775,7 @@ impl WgpuRenderer {
             self.dynamic_visibility = level.visibility;
             self.gameplay_visibility = DynamicVisibility::new();
             self.dynamic_visibility_error = None;
-            // A key spawned against the previous level must never resolve to
-            // an object of the new one.
-            self.runtime_objects.clear();
+            self.runtime_objects = level.runtime_objects;
             self.effects.clear_all();
             self.world_effects = None;
             self.level_id = Some(loaded.level.id.clone());
@@ -9863,8 +9877,6 @@ impl WgpuRenderer {
             "memory_scope": "HAL-reported bytes where supported; Metal HAL memory counters unavailable. Texel budgets below exclude driver overhead and are partial, not summed allocations; active/pending caches may share sheets.",
             "model_cpu": {"geometry_and_skin_vertex_bytes":model_stats.geometry_and_skin_bytes,"encoded_glb_bytes":model_stats.encoded_input_bytes,"decoded_texture_bytes":model_stats.texture_bytes,"scope":"One shared model cache; decoded images overlap prop textures and are not added twice. Excludes animation metadata."},
             "texture_cache": self.textures.diagnostic_retention(),
-            "runtime_item_sheet_holds": self.runtime_item_sheets.len(),
-            "pending_item_sheet_holds": self.prepared_install.as_ref().and_then(|pending|pending.item_sheets.as_ref()).map_or(0,Vec::len),
             "pending_texture_cache": self.prepared_install.as_ref().map(|pending| pending.textures.diagnostic_retention()),
             "receiver_history_bytes": self.receiver_history.bytes(),
             "retiring_history_bytes": self.retiring_history_bytes,
@@ -10195,25 +10207,32 @@ impl WgpuRenderer {
     }
 
     fn append_runtime_item_sources(
+        &self,
         pending: &mut PreparedInstall,
         sources: &mut Vec<super::texture::TextureSource>,
     ) {
         let quality = pending.graphics.textures;
         let catalog = &pending.loaded.catalog;
-        let mut model_paths: Vec<String> = pending
-            .loaded
-            .level
-            .props
-            .iter()
-            .filter(|prop| prop.is_physics_movable())
-            .map(|prop| {
-                catalog
-                    .get(&prop.model)
-                    .model
-                    .filter(|path| !path.is_empty())
-                    .unwrap_or_else(|| prop.model.clone())
-            })
-            .collect();
+        // Test Map spawns its movable props after the editor preview is ready.
+        // The player gets their exact sheets from the staged scene instead.
+        let mut model_paths = Vec::new();
+        if self.editor_ui {
+            model_paths.extend(
+                pending
+                    .loaded
+                    .level
+                    .props
+                    .iter()
+                    .filter(|prop| prop.is_physics_movable())
+                    .map(|prop| {
+                        catalog
+                            .get(&prop.model)
+                            .model
+                            .filter(|path| !path.is_empty())
+                            .unwrap_or_else(|| prop.model.clone())
+                    }),
+            );
+        }
         if !pending.loaded.level.elevators.is_empty() {
             model_paths.extend(
                 crate::engine::elevator::MODEL_IDS
@@ -10236,12 +10255,6 @@ impl WgpuRenderer {
             if let Ok(asset) = pending.assets.resolve(&path) {
                 let sheets =
                     Self::model_texture_sources(&asset.model, quality, &mut pending.textures);
-                pending.item_image_ids.extend(
-                    sheets
-                        .iter()
-                        .filter(|source| source.key.class == TextureClass::Prop)
-                        .map(|source| Arc::as_ptr(&source.image).addr()),
-                );
                 sources.extend(sheets);
             }
         }
@@ -10306,7 +10319,7 @@ impl WgpuRenderer {
                 )
             }));
         }
-        Self::append_runtime_item_sources(pending, &mut sources);
+        self.append_runtime_item_sources(pending, &mut sources);
         if let Some(draws) = &pending.draws {
             let start = sources.len();
             for asset in &draws.spawns.models {
@@ -10545,14 +10558,6 @@ impl WgpuRenderer {
                 pending
                     .textures
                     .allow_auxiliary(&source.key, source.origin, bytes);
-            }
-            if pending
-                .item_image_ids
-                .contains(&Arc::as_ptr(&source.image).addr())
-                && let Some(holds) = pending.item_sheets.as_mut()
-                && let Some(texture) = pending.textures.prepared_texture(&source.key)
-            {
-                holds.push(texture);
             }
         }
         if sources.is_empty() {

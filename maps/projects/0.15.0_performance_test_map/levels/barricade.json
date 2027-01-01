@@ -1,0 +1,139 @@
+{
+  "ceiling_lights": [
+    {
+      "fixture": "core:fluorescent_panel_01",
+      "id": "editor_light",
+      "x": 3.0,
+      "z": 3.0
+    }
+  ],
+  "format_version": 1,
+  "game_mode": {
+    "name": "Custom mode",
+    "walk_speed": 3.75,
+    "zombie_horde": {}
+  },
+  "health": {
+    "enabled": true
+  },
+  "id": "barricade",
+  "name": "Barricade",
+  "props": [
+    {
+      "id": "editor_prop_1",
+      "model": "laboratory:weighted_cube",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.8600000143051147,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 8.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "restitution": 0.009999999776482582,
+        "shape": {
+          "half_extents": [
+            0.1899999976158142,
+            0.13500000536441803,
+            0.14000000059604645
+          ],
+          "kind": "cuboid"
+        }
+      },
+      "size": [
+        0.3799999952316284,
+        0.27000001072883606,
+        0.2800000011920929
+      ],
+      "solid": false,
+      "x": 3.0,
+      "y": 0.0020000000949949026,
+      "z": 3.25
+    }
+  ],
+  "rooms": [
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "material": "core:carpet_beige_01",
+      "width": 6.0,
+      "x": 0.0,
+      "z": 0.0
+    }
+  ],
+  "schema": "places-level",
+  "spawn": {
+    "x": 3.0,
+    "yaw_degrees": 0.0,
+    "z": 4.5
+  },
+  "walls": [
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "width": 0.19999980926513672,
+      "x": 5.800000190734863,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "width": 0.20000000298023224,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999980926513672,
+      "height": 2.700000047683716,
+      "width": 6.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 5.800000190734863
+    },
+    {
+      "depth": 0.20000000298023224,
+      "height": 2.700000047683716,
+      "width": 6.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999992847442627,
+      "openings": [
+        {
+          "height": 1.2,
+          "horde_entry": {
+            "boards": [
+              {
+                "bottom": 0.524571418762207
+              }
+            ],
+            "exterior": "min",
+            "id": "horde-window-1"
+          },
+          "kind": "window",
+          "offset": 1,
+          "sill": 0.6,
+          "width": 1.2
+        }
+      ],
+      "width": 5.800000190734863,
+      "x": 0.10000000149011612,
+      "y": 0.0,
+      "z": 1.899999976158142
+    }
+  ],
+  "zombie_horde_spawns": [
+    {
+      "entry": "horde-window-1",
+      "id": "horde-spawn-1",
+      "position": [
+        1.7499983310699463,
+        -4.8407144959128345e-9,
+        0.9999992847442627
+      ]
+    }
+  ]
+}

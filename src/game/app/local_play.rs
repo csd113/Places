@@ -391,35 +391,39 @@ impl FrameLoop<'_> {
                 .as_ref()
                 .is_some_and(|loaded| loaded.entry.id != member)
         {
-            self.retire_player_wave();
-            self.clear_remote_scene();
-            self.clear_local_horde_replica();
-            self.multiplayer.horde_actions.clear();
-            match self.session_request(Command::Travel {
-                member: member.into(),
-                regroup,
-            }) {
-                Ok(()) => self.multiplayer.presence.travel = Some(self.load_generation),
-                Err(error) => self.local_gameplay_error(error),
-            }
+            self.multiplayer.presence.travel = Some((self.load_generation, regroup));
         }
     }
 
     pub(super) fn finish_local_travel(&mut self, generation: u64) {
-        if self.multiplayer.presence.travel != Some(generation) {
+        let Some((request, regroup)) = self.multiplayer.presence.travel.take() else {
+            return;
+        };
+        if request != generation {
             return;
         }
-        self.multiplayer.presence.travel = None;
+        self.retire_player_wave();
+        // The renderer retired the previous visit's actors with its world.
+        self.multiplayer.remote_scene = None;
+        self.multiplayer.last_scene = None;
+        self.clear_local_horde_replica();
+        self.multiplayer.horde_actions.clear();
         if self.shared_role() == Some(crate::game::multiplayer::Role::Guest) {
             self.multiplayer.world.local_epoch =
                 self.multiplayer.world.local_epoch.saturating_add(1);
             self.multiplayer.world.reset_baseline();
-            self.clear_local_horde_replica();
         }
-        if let Some(loaded) = self.current_level.as_ref()
-            && let Err(error) = self.session_request(Command::Arrived(loaded.entry.id.clone()))
-        {
-            self.local_gameplay_error(error);
+        if let Some(loaded) = self.current_level.as_ref() {
+            let member = &loaded.entry.id;
+            let travel = self.session_request(Command::Travel {
+                member: member.clone(),
+                regroup,
+            });
+            if let Err(error) =
+                travel.and_then(|()| self.session_request(Command::Arrived(member.clone())))
+            {
+                self.local_gameplay_error(error);
+            }
         }
     }
 
@@ -484,7 +488,6 @@ impl FrameLoop<'_> {
             .exact_local_destination(target, true)?
             .ok_or("The shared package is unavailable")?;
         self.checkpoints.resume = None;
-        self.shared_before_departure();
         if self.try_request_load(source, LoadIntent::Play) {
             self.begin_local_travel(target, true);
             return Ok(true);

@@ -256,9 +256,10 @@ displayed worlds together, including during live graphics changes. The
 renderer counts shared texture handles once and uses the same
 [receiver plan](../src/engine/render/wgpu/lighting/receivers.rs) for target
 sizing and allocation. Staged uploads wait for retiring work to finish
-before rechecking the live budget. The game stages the admitted world
-across frames. Installing a new level resets the
-player and entities. A graphics-only change preserves their state.
+before rechecking the live budget. [Prepared world installation](ENGINE.md#prepared-world-installation)
+includes movable props and barricades at their restored poses. The game
+keeps the displayed world until the renderer accepts the complete scene.
+A graphics-only change preserves the running player and entities.
 The [loading worker](../src/game/app/loading.rs) checks the fixed prop
 owners after elevator travel. Draws and ray geometry use the same live
 controller indices while the prepared records remain unchanged. The
@@ -408,9 +409,10 @@ For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The
 [engine](ENGINE.md#runtime-systems) identifies reset bodies and routes
 interaction messages to the initiator. The game owns visit lifetimes,
-prop versions and linked travel deadlines. During package
-transfer the [transport](../src/game/multiplayer/transport.rs) bounds idle
-waits within the [package worker's](../src/game/multiplayer/package.rs)
+prop versions and linked travel deadlines. On arrival it seeds shared
+trigger occupancy from the accepted destination and fresh visits there.
+During package transfer the [transport](../src/game/multiplayer/transport.rs)
+bounds idle waits within the [package worker's](../src/game/multiplayer/package.rs)
 stream deadline. The game shares wave requests, stance and
 [interaction state](GAME.md#lan-play). The [character animator](ENGINE.md#runtime-systems)
 uses the [hold solver’s](../src/engine/physics/hold.rs) target orientation

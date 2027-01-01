@@ -41,11 +41,6 @@ impl PreparedImage {
     pub const fn key(&self) -> &TextureKey {
         &self.key
     }
-    pub fn model_source_address(&self) -> Option<usize> {
-        self.model_source
-            .as_ref()
-            .map(|source| source.as_ptr().addr())
-    }
     pub(in crate::engine::render::wgpu) const fn resident_bytes(&self) -> u64 {
         self.pixels.resident_bytes
     }

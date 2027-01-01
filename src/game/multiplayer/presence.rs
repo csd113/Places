@@ -38,7 +38,8 @@ pub(in crate::game) struct Presence {
     pub(super) relay_id: Option<u64>,
     pub(in crate::game) peer: Option<Peer>,
     pub(in crate::game) draft: Option<String>,
-    pub(in crate::game) travel: Option<u64>,
+    /// Load generation and regroup approval. The old visit stays settled until commit.
+    pub(in crate::game) travel: Option<(u64, bool)>,
     pub(in crate::game) regroup: RegroupRequest,
     pub(in crate::game) roster: Option<Keycode>,
     last_message: Option<Instant>,

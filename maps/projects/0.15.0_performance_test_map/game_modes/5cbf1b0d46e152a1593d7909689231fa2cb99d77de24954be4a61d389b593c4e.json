@@ -1,0 +1,34 @@
+{
+  "schema": "places-game-mode",
+  "format_version": 1,
+  "mode": {
+    "name": "Custom mode",
+    "walk_speed": 3.75,
+    "zombie_horde": {
+      "zombies_per_round": 20,
+      "initial_speed_mps": 1.0,
+      "speed_increase_per_round_mps": 0.1,
+      "speed_cap_mps": 5.0,
+      "initial_health_hp": 18,
+      "health_increase_per_round_hp": 2,
+      "health_cap_hp": 54
+    }
+  },
+  "health": {
+    "enabled": true,
+    "regeneration": false,
+    "health_kits": true,
+    "show_player_health": true,
+    "player_max_hp": 6,
+    "player_starting_hp": 6,
+    "regeneration_hp_per_second": 1.0,
+    "regeneration_delay_seconds": 5.0,
+    "damage_cooldown_seconds": 0.0
+  },
+  "tools": {
+    "crowbar": false,
+    "damage_hp": 2,
+    "reach_m": 1.75,
+    "swings_per_second": 1.8
+  }
+}

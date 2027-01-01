@@ -105,12 +105,15 @@ model path and complete decoded model still match. A physical passenger
 starts at its resolved entity transform. The installed floor and barriers
 then govern movement.
 
-A committed world gives the game a
-[`LoadedLevel`](../src/engine/loader/mod.rs). The game resets or resumes the
-player, installs physical props and entity state, applies the current map
-policy, and switches to gameplay. Linked maps use the same commit path with a
-different package member, which is why leaving one author's level for another
-changes presentation and gameplay rules together.
+Before [GPU installation](ENGINE.md#prepared-world-installation), the game
+applies checkpoint, passenger and host-owned shared state to the private
+candidate. The [item runtime](../src/game/app/item_runtime.rs) reads each
+movable prop and barricade board's final pose from its physical body.
+The displayed level, audio, held items and checkpoint binding stay live
+while the renderer stages those draws. The host checks for peer changes
+again before commit. On acceptance the game binds the matching bodies
+without respawning their visuals, applies the new map policy and publishes
+readiness. Linked travel uses the same commit path.
 
 Loading is cancellable. A failed load keeps the previous world or returns to the
 menu with a bounded error; it does not leave a half-installed session running.
@@ -418,8 +421,13 @@ or accepts an exact download. The host owns the shared world and the Horde
 and Prop Hunt rounds. Clients own input, audio and renderer settings.
 
 For co-resident players the host evaluates shared trigger and logic bindings.
-Fresh positions from a matching visit contribute to player volumes that
-drive signals, doors and lights. Local travel stays with the walking player.
+The host seeds occupancy after restoring the destination bodies and player.
+Only settled guests in that destination with a matching visit epoch, an
+active connection and a pose less than one second old count. Seeding
+records occupants without firing enter or exit actions. Later samples and
+same-level resets use the live member. Only shared signals, doors and lights
+use guest occupancy. Travel and checkpoints stay local to the walking player.
+A cancelled or refused transition keeps the source visit and its held item.
 A guest renders the host's animated mechanisms, including buttons, and
 uses the existing shared light state. The host's scene carries latch values
 in authored order so a guest exit can read them without replaying bindings.

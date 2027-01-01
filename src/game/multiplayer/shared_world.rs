@@ -298,24 +298,50 @@ impl MemberWorld {
         Ok(())
     }
 
-    pub(in crate::game) fn bind_resident(
+    /// Apply the authoritative visit to private bodies and fixture bindings.
+    /// The live ledger, its pending deltas and leases stay untouched on failure.
+    pub(in crate::game) fn restore_resident(
         &mut self,
-        mut resident: Self,
+        previous: &Self,
         world: &mut EntityWorld,
+        items: &mut crate::engine::physics::ItemWorld,
     ) -> Result<(), String> {
-        self.check_resident_layout(&resident)?;
+        previous.check_resident_layout(self)?;
+        for (slot, item) in &mut self.items {
+            let source = previous.items.get(slot).ok_or("Missing shared item")?;
+            let key = item.native_key;
+            // A pose cached earlier in the upload was never displayed.
+            // Start interpolation at the latest accepted position.
+            items.clear_shared_replica(key);
+            let applied = if source.driver == Role::Host && source.holder.is_none() {
+                items.restore_shared_release(key, source.body)
+            } else {
+                items.apply_shared_body(key, source.body, source.driver != Role::Host)
+            };
+            if !applied {
+                return Err(format!("Could not restore shared item {key}"));
+            }
+            *item = SharedItem {
+                native_key: key,
+                ..*source
+            };
+        }
+        for light in previous.lights.states() {
+            if !self.lights.apply(world, light) {
+                return Err("Could not restore a shared fixture state".into());
+            }
+        }
+        self.light_version = previous.light_version;
+        Ok(())
+    }
+
+    pub(in crate::game) fn bind_resident(&mut self, resident: Self) {
         for (slot, item) in &mut self.items {
             if let Some(binding) = resident.items.get(slot) {
                 item.native_key = binding.native_key;
             }
         }
-        for light in self.lights.states() {
-            if !resident.lights.apply(world, light) {
-                return Err("Could not restore a shared fixture state".into());
-            }
-        }
         self.lights = resident.lights;
-        Ok(())
     }
 
     pub(in crate::game) fn claim(

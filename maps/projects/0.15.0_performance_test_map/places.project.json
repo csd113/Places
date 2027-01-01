@@ -8,6 +8,24 @@
       "display_name": "Entity Lighting and Movement",
       "id": "entity_lighting_movement",
       "source": "levels/entity_lighting_movement.json"
+    },
+    {
+      "description": "Cross the far left square to toggle the light on entry and exit. The far right corner returns you to Transfer Room.",
+      "display_name": "Shared Crossing",
+      "id": "shared_crossing",
+      "source": "levels/shared_crossing.json"
+    },
+    {
+      "description": "Start here for linked play. Pick up the weight or save a checkpoint. Walk into the far right corner to travel to Shared Crossing.",
+      "display_name": "Transfer Room",
+      "id": "transfer_room",
+      "source": "levels/transfer_room.json"
+    },
+    {
+      "description": "One mounted board and one pickup. Check the window before the first wave and repair it after a breach.",
+      "display_name": "Barricade",
+      "id": "barricade",
+      "source": "levels/barricade.json"
     }
   ],
   "name": "0.15.0_performance_test_map",
