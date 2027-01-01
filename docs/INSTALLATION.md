@@ -54,15 +54,16 @@ gameplay video using that exact release candidate. Show the new features and
 standout features shipping in the release.
 
 On branch pushes and pull requests, [Rust verification](../.github/workflows/rust.yml)
-checks formatting and rejects tracked `.placesmap` files once on macOS. Both
-macOS ARM64 and Windows x64 MSVC check and lint the shared library, game and
-editor with the [pinned toolchain](../rust-toolchain.toml). These checks run
+checks formatting and rejects tracked `.placesmap` files once on Windows, so
+these platform-independent checks do not wait for macOS runner availability.
+Both macOS ARM64 and Windows x64 MSVC run one strict Clippy pass, which also
+type-checks the shared library, game and editor with the
+[pinned toolchain](../rust-toolchain.toml). These checks run
 without authored maps or test fixtures. Production builds leave
 `visual-diagnostics` and `parallel-physics` disabled.
 
 ```sh
 cargo fmt --all --check
-cargo check --locked --no-default-features --lib --bin places --bin places-editor
 cargo clippy --locked --no-default-features --lib --bin places --bin places-editor -- -D warnings
 git diff --check
 ```

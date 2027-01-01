@@ -13,6 +13,10 @@ concurrency:
   group: rust-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Ephemeral verification jobs do not reuse incremental compilation state.
+  CARGO_INCREMENTAL: '0'
+
 jobs:
   rust:
     name: ${{ matrix.check }}
@@ -52,7 +56,7 @@ jobs:
             /release/desktop-assets.json
             /docs/MAP_COMPILER.md
       - name: Require source-only map checkout
-        if: runner.os == 'macOS'
+        if: runner.os == 'Windows'
         run: |
           # Inspect the full index, including paths outside the sparse checkout.
           tracked_packages=$(git ls-files -- '*.placesmap')
@@ -65,7 +69,7 @@ jobs:
           rustup show active-toolchain
           rustc -Vv | grep -Fx 'host: ${{ matrix.host }}'
       - name: Check Rust formatting
-        if: runner.os == 'macOS'
+        if: runner.os == 'Windows'
         run: cargo fmt --all --check
       - name: Install Mac dependencies
         if: runner.os == 'macOS'
@@ -77,7 +81,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./release/windows-deps.ps1 -CheckOnly
-      - name: Check production targets
-        run: cargo check --locked --no-default-features --lib --bin places --bin places-editor
-      - name: Clippy
+      # Clippy performs the Rust type/compile check as well as the strict lints.
+      # Running cargo check first recompiles the production targets on each host.
+      - name: Check and lint production targets
         run: cargo clippy --locked --no-default-features --lib --bin places --bin places-editor -- -D warnings
