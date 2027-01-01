@@ -281,8 +281,9 @@ Press Enter on that row to restore the selected preset after a customization.
 Each selection applies all five unlocked choices together. Bloom, anti-aliasing,
 field of view, character self-shadows, visual style and VSync keep their own values.
 
-Characters and movable props use the [world's live diffuse field](ENGINE.md#real-time-lighting)
-and soft floor contacts by default. **Real character self shadows** restores
+Characters and movable props use the [world's live diffuse field](ENGINE.md#real-time-lighting),
+directional shading from nearby lights, material highlights and soft floor
+contacts by default. **Real character self shadows** restores per-pixel
 direct lighting, posed visibility and cast shadows for characters at a
 higher rendering cost. Movable props keep the lightweight path.
 

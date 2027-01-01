@@ -1,16 +1,30 @@
-//! Gather the current world's directional diffuse coefficients once per actor.
+//! Gather the current world's diffuse field and dominant light once per actor.
 //! The same compact upload supplies the screen pass with floor footprints.
 
 use super::super::{buffer_element_bytes, compute, gpu_timing::GpuTimer};
+use super::probes::Motion;
 use crate::engine::level::{LevelDef, LevelSurfaces, WallFrame};
+use crate::engine::lighting::sources::{LightId, LiveLight, Spotlight};
 use crate::engine::render::common::{character::MAX_CHARACTERS, dynamic::MAX_DYNAMIC_OBJECTS};
 use crate::engine::spatial::Aabb;
+use bytemuck::Zeroable;
 use glam::{Vec2, Vec3};
 
 const COUNT: usize = MAX_CHARACTERS + MAX_DYNAMIC_OBJECTS;
+// EntityLight in entity_light.wgsl has a span and three rows per RGB
+// sample, with separate fields for the fused result and the cached light.
+type EntityLight = [[f32; 4]; 1 + 3 * 3 + 3 * 3];
+pub(in crate::engine::render::wgpu) const LIGHT_BYTES: u64 = buffer_element_bytes::<EntityLight>();
 pub(super) const INPUT_BYTES: u64 = buffer_element_bytes::<[Receiver; COUNT]>();
-pub(super) const OUTPUT_BYTES: u64 = buffer_element_bytes::<[[[f32; 4]; 10]; COUNT]>();
+pub(super) const OUTPUT_BYTES: u64 = buffer_element_bytes::<[EntityLight; COUNT]>();
 pub(in crate::engine::render::wgpu) const STRIDE: u64 = buffer_element_bytes::<Receiver>();
+
+// The contact draw skips this word. Keep its vertex stride and upload unchanged.
+const REFRESH_LIGHT: u32 = 1 << 31;
+const _: () = assert!(
+    COUNT < 1 << 31,
+    "receiver indices must fit below the refresh bit"
+);
 
 pub(in crate::engine::render::wgpu) fn character_slot(index: usize) -> u32 {
     u32::try_from(index.saturating_add(1)).unwrap_or_default()
@@ -27,6 +41,24 @@ struct Receiver {
     index: u32,
     // Lowest and highest sample, radius and opacity of the contact.
     span: [f32; 4],
+}
+
+impl Receiver {
+    fn same_anchors(self, next: Self) -> bool {
+        self.index & !REFRESH_LIGHT == next.index
+            && self.centre[0].to_bits() == next.centre[0].to_bits()
+            && self.centre[2].to_bits() == next.centre[2].to_bits()
+            && self.span[..2] == next.span[..2]
+    }
+
+    const fn set_refresh(&mut self, refresh: bool) -> bool {
+        let previous = self.index;
+        self.index &= !REFRESH_LIGHT;
+        if refresh {
+            self.index |= REFRESH_LIGHT;
+        }
+        previous != self.index
+    }
 }
 
 // Limit the footprint to the near face, even if the other side of a thin
@@ -86,7 +118,11 @@ pub(super) fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
         device,
         "entity-probes",
         concat!(
+            include_str!("lights.wgsl"),
+            include_str!("../../../lighting/cabin.wgsl"),
+            include_str!("emitter.wgsl"),
             include_str!("../../../lighting/probe_grid.wgsl"),
+            include_str!("../../../lighting/entity_light.wgsl"),
             include_str!("../../../lighting/entity_probes.wgsl"),
         ),
     )
@@ -98,6 +134,7 @@ pub struct Entities {
     inputs: Vec<(u32, Aabb, f32)>,
     receivers: Vec<Receiver>,
     support: Option<([Vec3; 2], u32)>,
+    light_changes: Motion,
     input: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
@@ -108,6 +145,7 @@ impl Entities {
         device: &wgpu::Device,
         pipeline: &wgpu::ComputePipeline,
         bindings: &super::Bindings,
+        membership: &wgpu::Buffer,
     ) -> Self {
         let input = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("entity-receivers"),
@@ -127,15 +165,30 @@ impl Entities {
                 wgpu::BindingResource::Sampler(&volume.sampler),
                 input.as_entire_binding(),
                 bindings.entity_lobes.as_entire_binding(),
+                bindings.lights.as_entire_binding(),
+                membership.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&bindings.depth),
             ],
         );
         Self {
             inputs: Vec::new(),
             receivers: Vec::new(),
             support: None,
+            light_changes: Motion::zeroed(),
             input,
             pipeline: pipeline.clone(),
             group,
+        }
+    }
+
+    // Unlike the diffuse field, the source cache depends only on local light
+    // reach and its atlas visibility. A moving lamp reports both footprints.
+    pub(super) fn invalidate(&mut self, light: &LiveLight) {
+        if light.id != LightId::Beam(Spotlight::Local)
+            && light.active()
+            && let Some(bounds) = light.reflection_bounds()
+        {
+            self.light_changes.invalidate(Some(bounds));
         }
     }
 
@@ -149,7 +202,9 @@ impl Entities {
     ) -> bool {
         let mut count = 0;
         let mut changed = false;
+        let mut relight = false;
         for input @ (slot, bounds, alpha) in receivers {
+            let mut moved = false;
             if self.inputs.get(count) != Some(&input) {
                 let Some(sample) = receiver(level, slot, bounds, alpha) else {
                     continue;
@@ -159,16 +214,28 @@ impl Entities {
                     .get_mut(count)
                     .zip(self.receivers.get_mut(count))
                 {
+                    moved = !contact.same_anchors(sample);
                     *old = input;
                     *contact = sample;
                 } else {
+                    moved = true;
                     self.inputs.push(input);
                     self.receivers.push(sample);
                 }
                 changed = true;
             }
+            let refresh = moved
+                || self.light_changes.affects(|region| {
+                    Vec3::from(bounds.max).cmpge(region.min.into()).all()
+                        && Vec3::from(bounds.min).cmple(region.max.into()).all()
+                });
+            if let Some(sample) = self.receivers.get_mut(count) {
+                changed |= sample.set_refresh(refresh);
+            }
+            relight |= refresh;
             count = count.saturating_add(1);
         }
+        self.light_changes = Motion::zeroed();
         self.inputs.truncate(count);
         self.receivers.truncate(count);
         if changed {
@@ -178,7 +245,7 @@ impl Entities {
         // without a scroll or publication. The level fixes the spacing.
         let support = (probes.field.support[0], probes.mode);
         let shifted = self.support.replace(support) != Some(support);
-        count != 0 && (changed || published || shifted)
+        count != 0 && (relight || published || shifted)
     }
 
     pub fn contacts(&self) -> (&wgpu::Buffer, u32) {

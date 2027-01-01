@@ -325,14 +325,17 @@ dependency changes before resting a site. The [probe shader](../src/engine/light
 checks primary and bounce segments independently against accumulated
 rigid and posed motion. It sums installed lights in source order and
 can reuse the sum up to the first changing contribution.
-[Entity lighting](../src/engine/lighting/entity_probes.wgsl) reads three
-directional samples per character or movable prop from the published
-field. The [renderer](../src/engine/render/wgpu/lighting/entities.rs)
-shares those samples between views and batches floor contacts in the
-main screen pass. Stable draw bounds can reuse floor contacts while
-the field continues to update. By default movement of these meshes leaves
-lighting and reflection caches alone. Their attached lights still report
-changes. The [shadow classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
+[Entity lighting](../src/engine/lighting/entity_probes.wgsl) combines three
+directional probe samples per character or movable prop with the strongest
+visible local lighting. The [renderer](../src/engine/render/wgpu/lighting/entities.rs)
+caches the local contribution separately from probe updates and shares
+the combined RGB gradients across views. The [material shader](../src/engine/render/wgpu/world_fragment.wgsl)
+uses those gradients for diffuse shading and sheen. The main screen pass
+applies ambient occlusion and batches floor contacts. Stationary meshes
+can reuse floor contacts while the field updates. By default, moving a
+mesh leaves world lighting and reflection caches intact. Its attached
+lights still report changes.
+The [shadow classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 can reuse exact visibility for stationary point lights independently of
 changes to their radiance. With real character self shadows enabled,
 the [self-occlusion pass](../src/engine/render/wgpu/posed_ambient.rs)

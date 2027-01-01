@@ -173,10 +173,6 @@ struct WorldVertex {
     @location(10) water_surface: f32,
 };
 
-struct EntityLight {
-    span: vec4<f32>,
-    bands: array<vec4<f32>,9>,
-};
 @group(4) @binding(16) var<storage,read> entity_lighting: array<EntityLight>;
 
 struct VsOut {

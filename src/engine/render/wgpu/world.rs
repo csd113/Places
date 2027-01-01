@@ -66,6 +66,7 @@ pub const WORLD_SHADER_SRC: &str = concat!(
     include_str!("../../lighting/flashlight_caster.wgsl"),
     include_str!("../../lighting/cabin.wgsl"),
     "\n",
+    include_str!("../../lighting/entity_light.wgsl"),
     include_str!("world.wgsl"),
     include_str!("lighting/lights.wgsl"),
     include_str!("lighting/emitter.wgsl"),
@@ -922,7 +923,11 @@ pub fn dynamic_lights_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
             readonly_storage_entry(8, wgpu::ShaderStages::FRAGMENT, 96),
             readonly_storage_entry(9, wgpu::ShaderStages::FRAGMENT, 16),
             readonly_storage_entry(7, wgpu::ShaderStages::VERTEX, 16),
-            readonly_storage_entry(16, wgpu::ShaderStages::VERTEX, 160),
+            readonly_storage_entry(
+                16,
+                wgpu::ShaderStages::VERTEX,
+                super::lighting::entities::LIGHT_BYTES,
+            ),
             readonly_storage_entry(10, wgpu::ShaderStages::FRAGMENT, super::lighting::MIN_BYTES),
             readonly_storage_entry(11, wgpu::ShaderStages::FRAGMENT, 4),
             wgpu::BindGroupLayoutEntry {

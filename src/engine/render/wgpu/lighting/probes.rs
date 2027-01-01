@@ -473,7 +473,7 @@ pub struct Probes {
     albedo_revision: u64,
     pose_generation: Option<u64>,
     scratch: wgpu::TextureView,
-    masks: wgpu::Buffer,
+    pub(super) masks: wgpu::Buffer,
     visible_hits: wgpu::Buffer,
     region: Option<[f32; 4]>,
     assign: bool,
@@ -975,7 +975,13 @@ impl Probes {
                 FineFilter::Tetrahedral => 1,
                 FineFilter::Balanced => 2,
             },
-            region,
+            // A receiver can move on an idle probe frame. Only advertise the
+            // grid that was actually assigned, or a zero pitch if invalidated.
+            region: if self.field.jobs.is_empty() || self.mode == 1 {
+                self.region.unwrap_or_default()
+            } else {
+                region
+            },
             counts: [
                 count(self.tree.branches.len())?,
                 count(posed.node_count)?,

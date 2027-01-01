@@ -5,15 +5,75 @@ struct EntityReceiver {
     index: u32,
     span: vec4<f32>,
 };
-struct EntityLight {
-    span: vec4<f32>,
-    bands: array<vec4<f32>,9>,
-};
 @group(0) @binding(0) var<uniform> view: ProbeView;
 @group(0) @binding(1) var field: texture_2d<f32>;
-@group(0) @binding(2) var plane_sampler: sampler;
+@group(0) @binding(2) var probe_sampler: sampler;
 @group(0) @binding(3) var<storage,read> entities: array<EntityReceiver>;
 @group(0) @binding(4) var<storage,read_write> lighting: array<EntityLight>;
+@group(0) @binding(5) var<storage,read> sources: Lights;
+@group(0) @binding(6) var<storage,read> world_membership: array<u32>;
+@group(0) @binding(7) var shadow_maps: texture_depth_2d_array;
+
+fn consider_light(key: ptr<function,DominantLight>, slot: u32, p: vec3<f32>) {
+    let light = sources.items[slot];
+    // Never infer a clear path from proximity. Unavailable or pending depth
+    // leaves the receiver on the blocker-tested diffuse field alone.
+    if light.flags.x==0u || light.flags.w==0u {return;}
+    let lamp = emitter_sample(light,p,sources.cabin);
+    if lamp.attenuation<=0.0 {return;}
+    let tap = local_shadow(light,p,lamp.incoming,sources.counts.z);
+    if tap.layer<0 || tap.linear_z<SHADOW_NEAR || tap.linear_z>=light.direction_far.w
+        || any(abs(tap.uv-0.5)>=vec2<f32>(0.5)) {return;}
+    let edge = f32(light.flags.y);
+    let uv = clamp(tap.uv*edge,vec2<f32>(0.5),vec2<f32>(edge-0.5));
+    let visibility = shadow_visibility(shadow_quad(tap,uv,f32(sources.counts.z)),uv);
+    let rgb = light.radiance_extent.rgb*(lamp.attenuation*visibility);
+    // The strongest visible channel sets the budget. Weight unit colours
+    // by the cube of their score so similar lights trade places smoothly.
+    let score = max(rgb.r,max(rgb.g,rgb.b));
+    let squared = score*score;
+    let axis = lamp.incoming*squared;
+    (*key).peak = max((*key).peak,score);
+    (*key).weight += squared*score;
+    (*key).red += axis*rgb.r;
+    (*key).green += axis*rgb.g;
+    (*key).blue += axis*rgb.b;
+}
+
+fn dominant_light(p: vec3<f32>) -> DominantLight {
+    var key: DominantLight;
+    // Use the existing off-camera world list. Never scan the scene outside
+    // the grid. The short unclustered tail contains at most four attachments.
+    if view.clustered!=0u {
+        if view.region.w<=0.0 {return key;}
+        let cell = vec3<i32>(floor((p-view.region.xyz)/view.region.w));
+        let size = vec3<i32>(view.controls.yzw);
+        if any(cell<vec3<i32>(0)) || any(cell>=size) {return key;}
+        let index = u32(cell.x+size.x*(cell.y+size.y*cell.z));
+        let words = (view.clustered+31u)/32u;
+        for (var word=0u; word<words; word++) {
+            var mask = world_membership[index*words+word];
+            while mask!=0u {
+                consider_light(&key,word*32u+firstTrailingBit(mask),p);
+                mask &= mask-1u;
+            }
+        }
+    }
+    for (var slot=view.clustered; slot<sources.counts.x; slot++) {
+        consider_light(&key,slot,p);
+    }
+    key.valid = 1u;
+    return key;
+}
+
+// Use the probe's signed first moment for both the horizontal and vertical
+// gradient. Only the isotropic remainder needs an upward hemisphere bias.
+fn entity_band(probe: vec4<f32>, primary: vec3<f32>, share: f32) -> vec4<f32> {
+    let fill = probe.x*mix(1.8,1.25,share);
+    let slope = probe.yzw*mix(2.35,1.65,share);
+    let up = max(0.0,0.32*fill-length(slope))*(1.0-share);
+    return vec4<f32>(fill,slope+vec3<f32>(0.0,up,0.0)+primary);
+}
 
 struct Bands {
     r: vec4<f32>, g: vec4<f32>, b: vec4<f32>, weight: f32,
@@ -41,9 +101,9 @@ fn gather_entity(p: vec3<f32>, outer: bool) -> Bands {
             // Fade contributions near the first blocker. Ambiguous corners
             // lose weight instead of falling back to a segment trace.
             let uv = (vec2<f32>(tile+PLANE_START)+floor(probe_oct(d)*16.0-0.5)+1.0)/extent;
-            let x = textureGather(1,field,plane_sampler,uv);
-            let y = textureGather(2,field,plane_sampler,uv);
-            let z = textureGather(3,field,plane_sampler,uv);
+            let x = textureGather(1,field,probe_sampler,uv);
+            let y = textureGather(2,field,probe_sampler,uv);
+            let z = textureGather(3,field,probe_sampler,uv);
             let margin = (1.0-x*d.x-y*d.y-z*d.z)*inverseSqrt(max(x*x+y*y+z*z,vec4<f32>(0.00001)));
             weight *= smoothstep(-0.002,0.055,min(min(margin.x,margin.y),min(margin.z,margin.w)));
         }
@@ -58,7 +118,7 @@ fn gather_entity(p: vec3<f32>, outer: bool) -> Bands {
 @compute @workgroup_size(3)
 fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) anchor: u32) {
     let actor = entities[group.x];
-    let index = actor.index;
+    let index = actor.index & 0x7fffffffu;
     if anchor==0u {lighting[index].span = actor.span;}
     let h = mix(actor.span.x,actor.span.y,f32(anchor)*0.5);
     let p = vec3<f32>(actor.centre.x,h,actor.centre.z);
@@ -72,12 +132,24 @@ fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
         blend = smoothstep(0.56,2.0,min(border.x,min(border.y,border.z)))*smoothstep(0.0,0.18,fine.weight);
         if blend<1.0 {coarse = gather_entity(p,true);}
     }
-    // A diffuse-only receiver loses the primary term. Restore exposure
-    // proportionally, with no ambient floor in unlit or unsupported cells.
-    let near = 1.8*blend/max(fine.weight,0.08);
-    let far = 1.8*(1.0-blend)/max(coarse.weight,0.08);
+    var key = lighting[index].dominant[anchor];
+    if (actor.index & 0x80000000u)!=0u || key.valid==0u {
+        key = dominant_light(p);
+        lighting[index].dominant[anchor] = key;
+    }
+    let near = blend/max(fine.weight,0.08);
+    let far = (1.0-blend)/max(coarse.weight,0.08);
+    let r = fine.r*near+coarse.r*far;
+    let g = fine.g*near+coarse.g*far;
+    let b = fine.b*near+coarse.b*far;
+    // Fade with the very same plane-tested support as the diffuse field.
+    // Give back the old exposure compensation as the primary term takes over.
+    let peak = key.peak*(fine.weight*near+coarse.weight*far);
+    // Compress intense near-field glows with a common scale to preserve hue.
+    let scale = 0.9*peak/((1.0+0.35*peak)*max(key.weight,1e-12));
+    let share = peak/max(peak+max(r.x,max(g.x,b.x)),0.0001);
     let offset = anchor*3u;
-    lighting[index].bands[offset] = fine.r*near+coarse.r*far;
-    lighting[index].bands[offset+1u] = fine.g*near+coarse.g*far;
-    lighting[index].bands[offset+2u] = fine.b*near+coarse.b*far;
+    lighting[index].bands[offset] = entity_band(r,scale*key.red,share);
+    lighting[index].bands[offset+1u] = entity_band(g,scale*key.green,share);
+    lighting[index].bands[offset+2u] = entity_band(b,scale*key.blue,share);
 }

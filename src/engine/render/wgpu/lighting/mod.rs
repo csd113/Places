@@ -107,7 +107,7 @@ impl Bindings {
             MIN_BYTES,
             4,
             probes::Volume::new(device, [1, 1]),
-            160,
+            entities::LIGHT_BYTES,
         )
     }
 }
@@ -196,7 +196,7 @@ impl Staged {
             plan.staging
         ));
         Self {
-            entities: entities::Entities::new(device, &programs.entities, &bindings),
+            entities: entities::Entities::new(device, &programs.entities, &bindings, &probes.masks),
             bindings,
             clusters,
             atlas,
@@ -417,6 +417,7 @@ impl Lighting {
 
     pub fn relight(&mut self, replacement: Sources) -> Result<bool, String> {
         let edited = self.sources.relight(replacement, |light| {
+            self.entities.invalidate(light);
             self.probes.light_changed(light);
         })?;
         self.changed |= edited;
@@ -432,6 +433,7 @@ impl Lighting {
         // regions separate and invalidate the shared lists only once.
         let mut located = false;
         self.changed |= self.sources.set_enabled(owner, enabled, |light| {
+            self.entities.invalidate(light);
             self.probes.light_changed(light);
             located = true;
         });
@@ -483,6 +485,7 @@ impl Lighting {
             .filter_map(|item| Some((item.float()?.prop_index, item.transform(), item.visible())));
         for (index, pose, present) in animated.chain(floating) {
             self.changed |= self.sources.place_prop(index, pose, present, |light| {
+                self.entities.invalidate(light);
                 self.probes.light_changed(light);
             })?;
         }
@@ -511,6 +514,7 @@ impl Lighting {
                             return;
                         }
                     }
+                    self.entities.invalidate(light);
                     self.probes.light_changed(light);
                 })?;
         // A replacement can finish shadow prefill after the last membership
@@ -619,6 +623,7 @@ impl Lighting {
         // The cast shadow may move outside the caster's own bounds.
         for update in &self.cache.updates {
             if let Some(light) = self.sources.lights.get(update.source) {
+                self.entities.invalidate(light);
                 if update.source >= fixed && matches!(light.emitter, Emitter::Attachment(_)) {
                     moving.exclude(update.source);
                 }
@@ -686,14 +691,19 @@ impl Lighting {
             inputs,
             |index, previous, next| {
                 self.probes.wake();
+                let shadow_changed = !previous.same_shadow(next);
                 if index < fixed {
-                    self.probes.lamps_changed(!previous.same_shadow(next));
-                } else if index < locals && !previous.same_shadow(next) {
+                    self.probes.lamps_changed(shadow_changed);
+                } else if index < locals && shadow_changed {
                     // A different resident can occupy this slot without
                     // drawing, for example after another actor departs.
                     moving.exclude(index);
                 }
                 if index < locals {
+                    // Losing a face or an atlas slot need not issue a depth draw.
+                    if shadow_changed && let Some(light) = self.sources.lights.get(index) {
+                        self.entities.invalidate(light);
+                    }
                     if previous.screen_bounds() != next.screen_bounds() {
                         self.clusters.invalidate(words);
                     }

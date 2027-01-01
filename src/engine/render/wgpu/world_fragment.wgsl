@@ -88,6 +88,50 @@ fn surface_finish(in: VsOut, front: bool, water: u32, normal: vec3<f32>) -> vec3
     return normal;
 }
 
+// The three RGB gradients already include the visible key. Evaluate their
+// signed projection once, keeping a little bounce on the unlit side.
+fn shade_entity(in: VsOut, base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, screen: bool) -> Shaded {
+    let fill = vec3<f32>(in.entity_r.x,in.entity_g.x,in.entity_b.x);
+    let slopes = mat3x3<f32>(in.entity_r.yzw,in.entity_g.yzw,in.entity_b.yzw);
+    let projected = normal*slopes;
+    // Scale the shaded hemisphere by the length of each (fill, slope)
+    // vector. A strong backlight keeps its full angular gradient, while
+    // weak gradients fade into the fill. At least 16% of the fill remains.
+    let norm_sq = vec3<f32>(dot(in.entity_r,in.entity_r),dot(in.entity_g,in.entity_g),dot(in.entity_b,in.entity_b));
+    let shaded_side = min(projected,vec3<f32>(0.0))*inverseSqrt(max(norm_sq,vec3<f32>(1e-10)));
+    let ambient = fill*(1.0+0.84*shaded_side);
+    let facing = max(projected,vec3<f32>(0.0));
+    let pigment = lit_linear(base*material.albedo_tint.rgb,in.color.rgb,vec3<f32>(1.0),material.emission_vertex);
+    let diffuse = pigment*(ambient+facing);
+    let emission = surface_emission(in,base);
+    let luma = vec3<f32>(0.2126,0.7152,0.0722);
+    var sheen = vec3<f32>(0.0);
+    let optics = direct_optics();
+    if any(optics.rgb>vec3<f32>(0.0)) {
+        // A broad and a tight reflection lobe share the same axis. Opposing
+        // moments cancel without normalizing a vanishing light direction.
+        let axis = slopes*luma;
+        let alignment = saturate(dot(reflect(-view,normal),axis)*inverseSqrt(max(dot(axis,axis),1e-6)));
+        let broad = alignment*alignment;
+        let fourth = broad*broad;
+        let eighth = fourth*fourth;
+        let gloss = 1.0-optics.w;
+        sheen = facing*optics.rgb*(mix(broad,eighth*eighth,gloss)*(2.0+6.0*gloss));
+    }
+    let fog = atmosphere(in.world_position);
+    let weather = storm_transmission(camera.position,in.world_position);
+    var result: Shaded;
+    result.color = mix(storm_color(),mix(diffuse+sheen+emission,fog.rgb,fog.a),weather);
+    if screen {
+        // Reuse the preset's existing accessibility taps for joints and
+        // creases. The primary, sheen, emission and fog get no extra shadow.
+        let scattered = dot(luma,pigment*ambient)*weather*(1.0-fog.a);
+        result.ambient_fraction = saturate(scattered/max(dot(luma,result.color),0.00001));
+        result.receiver.x = pack2x16unorm(probe_oct(normal));
+    }
+    return result;
+}
+
 fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     // Derivatives stay outside volume-dependent flow control. Transform fluid
     // metres into this material's actual world UV frame, preserving its tiling.
@@ -137,15 +181,8 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
         return studio;
     }
     if environment.entity_slot!=0u {
-        let incident = probe_lobe(in.entity_r,in.entity_g,in.entity_b,normal);
-        let diffuse = lit_linear(base_linear*material.albedo_tint.rgb,in.color.rgb,incident,material.emission_vertex);
-        let emission = surface_emission(in,base_linear);
-        let fog = atmosphere(in.world_position);
-        let weather = storm_transmission(camera.position,in.world_position);
-        var result: Shaded;
-        result.color = mix(storm_color(),mix(diffuse+emission,fog.rgb,fog.a),weather);
+        var result = shade_entity(in,base_linear,normal,view,screen);
         result.alpha = alpha;
-        result.receiver.x = pack2x16unorm(probe_oct(normal));
         return result;
     }
     var visibility_mask=256u;

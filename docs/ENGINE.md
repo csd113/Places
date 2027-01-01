@@ -1068,19 +1068,46 @@ centreline, near the feet, torso and head of an upright character. The
 [gather shader](../src/engine/lighting/entity_probes.wgsl) blends the eight
 neighbouring cells by distance along each axis. It checks cell tags,
 fades weights at stored blocker planes and blends toward the outer grid
-as fine coverage falls. The diffuse gain is multiplicative so an unlit
-sample stays black. Each view blends the directional coefficients by
-vertex height and evaluates them against the surface normal. Cutouts,
-opacity, emission, fog and the existing character cavity tint still apply.
+as fine coverage falls.
+
+At each sample, the same pass looks up nearby sources in the world light
+grid and checks the short list of unclustered attachments. It uses the
+world's [emitter falloff and depth projection](../src/engine/render/wgpu/lighting/emitter.wgsl)
+and a filtered comparison against existing atlas depth. An unavailable
+grid or missing shadow face contributes no direct estimate. Global lights
+and the local flashlight still reach these draws through the probe field.
+The strongest visible colour channel sets the local intensity. Cubic
+weights blend the directions of competing lamps separately for red, green
+and blue, so crossing between them preserves the colour on each side.
+
+The [receiver record](../src/engine/lighting/entity_light.wgsl) keeps these
+local contributions across probe publications and camera movement. The
+renderer refreshes a receiver when its samples move or a nearby light
+changes power, colour, reach or shadow depth. It checks both the old and
+new bounds of a moving light. Invalid bounds or an overflowing change
+list trigger a refresh for all receivers. The vertex shader reads only
+the sample heights and combined coefficients.
+
+The directional probe terms supply the horizontal and vertical gradients.
+A weakly directional sample favours upward normals. As local light takes
+over, the gather reduces this bias and the diffuse exposure gain. Both
+terms fade with probe support and an unlit sample stays black. Each view
+blends the coefficients by vertex height. The [material shader](../src/engine/render/wgpu/world_fragment.wgsl)
+evaluates them against the visible surface normal. On the shaded side it
+scales each channel by the length of its coefficient vector so a strong
+backlight preserves the gradient across a curved surface. Facing surfaces
+use the same directions for a roughness-dependent highlight. Opaque and cutout draws
+send only their ambient share to the existing screen occlusion filter.
+Opacity, emission, fog and the reviewed character cavity tint still apply.
 
 Within one installed level the renderer reuses floor contacts for
 unchanged slots, bounds and opacity. Probe publication, a grid scroll,
 a change in interpolation support or a change in lighting mode refreshes
 the directional samples even when every actor stays still.
 
-These draws retain depth and normal coverage but skip direct lights,
-shadow maps, traced visibility, specular reflections and the posed
-lighting tree. Motion alone leaves world probes, shadow depth and
+These draws retain depth and normal coverage. They skip the per-pixel
+light loop, shadow queries, traced visibility, reflection sampling and
+the posed lighting tree. Motion alone leaves world probes, shadow depth and
 reflection captures intact. An independently scheduled capture sees
 the current pose. Moving or switching a light on that same actor still
 updates its old and new reach. Gameplay sight uses the physical blockers
