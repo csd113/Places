@@ -21,7 +21,7 @@ fn lookup_shadows(pixel: vec2<f32>, p: vec3<f32>, n: vec3<f32>) -> ShadowMask {
     let size = textureDimensions(path_positions);
     let spatial = local_atlas && !reflection_capture && probe_view.previous[1].w==0;
     let index = shadow_index(vec2<u32>(pixel),size,water_blend_pass,spatial);
-    let key = shadow_key(n,probe_view.lamp_version);
+    let key = shadow_key(n,probe_view.shadow_version);
     if key!=0u && size.x>1u && index<arrayLength(&saved_shadows) {
         let prior = saved_shadows[index];
         if prior.epoch_axis==key {

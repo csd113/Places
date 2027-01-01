@@ -29,12 +29,14 @@ struct AmbientStamp {
     transform: [u32; 16],
     root: u32,
     offset: u32,
+    opacity: u32,
 }
 
 struct AmbientInput<'a> {
     character: &'a Character,
     root: f32,
     first: u32,
+    end: u32,
     changed: bool,
 }
 
@@ -484,6 +486,9 @@ impl PosedVisibility {
             device,
             [&self.nodes, &self.triangles, &self.materials],
             count,
+            inputs
+                .iter()
+                .map(|actor| (actor.first..actor.end, actor.changed)),
             |buffer, full| stage_ambient(&self.geometry, inputs, queue, buffer, full),
         ) {
             Ok(changed_buffer) => changed_buffer,
@@ -550,6 +555,7 @@ impl PosedVisibility {
                     transform: character.transform().to_cols_array().map(f32::to_bits),
                     root: root.to_bits(),
                     offset: first,
+                    opacity: character.opacity().to_bits(),
                 };
                 let changed = materials.is_some() || cached.ambient.as_ref() != Some(&stamp);
                 cached.ambient = Some(stamp);
@@ -557,6 +563,7 @@ impl PosedVisibility {
                     character,
                     root,
                     first,
+                    end: frame.ambient_count,
                     changed,
                 });
             }
@@ -723,8 +730,8 @@ fn stage_ambient(
     full: bool,
 ) -> Result<(), String> {
     use super::posed_ambient::Vertex;
-    // Keep actor order and per-vertex indexing. Skip only complete,
-    // unchanged inputs. The compute pass still evaluates every vertex.
+    // Keep stable vertex addresses so unchanged actors can retain both
+    // their input and their last completed self-occlusion result.
     for run in inputs.chunk_by(|a, b| full || a.changed == b.changed) {
         let Some(first) = run.first().filter(|actor| full || actor.changed) else {
             continue;
@@ -867,7 +874,7 @@ fn plan_transform(
     clippy::as_conversions,
     reason = "Validated node roots are integers strictly below 2^24 and therefore exactly representable as f32"
 )]
-const fn exact_root(base: u32) -> f32 {
+pub(super) const fn exact_root(base: u32) -> f32 {
     base.saturating_add(1) as f32
 }
 

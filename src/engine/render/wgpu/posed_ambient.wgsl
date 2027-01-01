@@ -3,7 +3,12 @@ struct AmbientVertex { position_root: vec4<f32>, normal_scale: vec4<f32>, rotati
 @group(0) @binding(1) var<storage,read> posed_faces:array<VisibilityTriangle>;
 @group(0) @binding(2) var<storage,read> ambient_vertices:array<AmbientVertex>;
 @group(0) @binding(3) var<storage,read_write> ambient_results:array<vec4<f32>>;
-@group(0) @binding(4) var<uniform> ambient_count:vec4<u32>;
+struct AmbientWork {
+    count: vec4<u32>,
+    // The first workgroup and destination vertex of each submitted run.
+    runs: array<vec4<u32>,128>,
+};
+@group(0) @binding(4) var<uniform> ambient_work: AmbientWork;
 
 @group(0) @binding(5) var<storage,read> posed_materials:array<vec4<u32>>;
 
@@ -23,19 +28,33 @@ var<workgroup> total_back:array<f32,64>;
 // current-pose side is prepared, including reflection and shared-vertex uses.
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32){
-    let index=group.y*ambient_count.z+group.x;
-    if(index>=ambient_count.x){return;}
+    let rank=group.y*ambient_work.count.z+group.x;
+    if rank>=ambient_work.count.x {return;}
+    var base=0u;
+    var end=ambient_work.count.y;
+    while end>base+1u {
+        let mid=(base+end)>>1u;
+        if ambient_work.runs[mid].x<=rank {base=mid;} else {end=mid;}
+    }
+    let run=ambient_work.runs[base];
+    let index=run.y+(rank-run.x);
     let vertex=ambient_vertices[index];
     let normal=vertex.normal_scale.xyz;
-    let direction=posed_rotate(vertex.rotation,POSED_DIRECTIONS[lane]);
+    // Adjacent directions are antipodal. Give each half of the group
+    // a hemisphere to keep neighbouring rays on similar tree paths.
+    // Scatter back to the original indices before the ordered reduction.
+    let pair=(lane&31u)*2u;
+    let first=posed_rotate(vertex.rotation,POSED_DIRECTIONS[pair]);
+    let sample=pair+u32((dot(normal,first)<0.0)!=(lane>=32u));
+    let direction=posed_rotate(vertex.rotation,POSED_DIRECTIONS[sample]);
     let cosine=dot(normal,direction);
     let front=max(cosine,0.0);let back=max(-cosine,0.0);
     var visible=false;
     if(abs(cosine)>0.0){
         visible=posed_character_visible(vertex.position_root.xyz,select(normal,-normal,cosine<0.0),vertex.position_root.xyz+direction*vertex.reach.x,vertex.position_root.w,vertex.normal_scale.w);
     }
-    visible_front[lane]=select(0.0,front,visible);visible_back[lane]=select(0.0,back,visible);
-    total_front[lane]=front;total_back[lane]=back;
+    visible_front[sample]=select(0.0,front,visible);visible_back[sample]=select(0.0,back,visible);
+    total_front[sample]=front;total_back[sample]=back;
     workgroupBarrier();
     for(var stride=32u;stride>0u;stride/=2u){
         if(lane<stride){

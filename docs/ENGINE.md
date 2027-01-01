@@ -826,17 +826,22 @@ can use spare GPU memory after the scene targets fit. A stationary view
 fills interleaved rows over sixteen frames. Shadow and diffuse histories
 use the smaller of the device's negotiated storage binding and buffer
 limits, subject to the remaining scene budget. A missing history leaves
-the corresponding live lookup available. Each record holds an exact position, a cardinal
-normal and two masks for the first 64 installed lights. The
+the corresponding live lookup available. Each record holds an exact
+position, a cardinal normal and two masks for the first 64 local lights. The
 [classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 reads the same cluster lists and projection as the direct pass. It can
 rule out a lamp or certify full visibility using the live filter.
 A soft edge, a contact correction, a nonresident face or a face being
-redrawn still needs the live path. A new lamp record or a change to the
-set of redrawn faces invalidates the masks. Projection changes suspend
-temporal reuse. The main eye keeps separate records for opaque and
-translucent receivers. Only opaque receivers use this history in a
-planar capture.
+redrawn still needs the live path. A stationary, unenclosed point light
+attached to an actor can use an exact pixel match once its full cube is
+resident. Moving attachments, cabin lights and beams use live depth.
+Changes to the light list, shadow projection, atlas assignment or set of
+volatile faces retire old masks. Colour and intensity changes alone can
+preserve visibility while the probe pass updates radiance. Reflected
+images still track the lamp colours and power.
+Camera motion suspends temporal reuse. The main eye keeps separate
+records for opaque and translucent receivers. Only opaque receivers
+use this history in a planar capture.
 
 During camera motion the main view can classify one point per 4 × 4
 block in the current frame. One blocker search per eligible lamp
@@ -1068,6 +1073,11 @@ sample stays black. Each view blends the directional coefficients by
 vertex height and evaluates them against the surface normal. Cutouts,
 opacity, emission, fog and the existing character cavity tint still apply.
 
+Within one installed level the renderer reuses floor contacts for
+unchanged slots, bounds and opacity. Probe publication, a grid scroll,
+a change in interpolation support or a change in lighting mode refreshes
+the directional samples even when every actor stays still.
+
 These draws retain depth and normal coverage but skip direct lights,
 shadow maps, traced visibility, specular reflections and the posed
 lighting tree. Motion alone leaves world probes, shadow depth and
@@ -1168,10 +1178,22 @@ animation state still agree. Caster invalidation includes both the
 previous and current bounds of each changed actor. Translation alone keeps
 settled self-occlusion. Pending self-occlusion uses the latest placement.
 
+The [self-occlusion pass](../src/engine/render/wgpu/posed_ambient.rs)
+keeps the same vertex addresses across views. Each actor traces only its
+own tree, so a new pose leaves other actors' results valid. The renderer
+tracks pending ranges through changes to pose, opacity, materials and
+layout. The eye submits the ranges it can draw. A reflection or explicit
+capture consumes all pending ranges, including actors outside the eye.
+Each half of the workgroup traces one hemisphere. All 64 directions
+return to their original order before the reduction, preserving the
+front and back accessibility values.
+
 [Moving sources](../src/engine/lighting/sources/moving.rs) match attachments
 by stable ID. Insertion, removal and motion report the old and new powered
 footprints separately, so a turn or a jump leaves the space between them
-alone. For local and peer spotlights, the grids search the bounds of the
+alone. Repeated changes at an identical point and radius can share one
+scan of the probe grid. The lights still contribute independently.
+For local and peer spotlights, the grids search the bounds of the
 outer cone clipped to the range sphere. Each site then tests its distance
 to that solid, including the apex and rim. Attached glows and prop bulbs
 use spheres that include the emitter extent.

@@ -60,6 +60,7 @@ struct View {
     lamp_version: u32,
     binary_mobile: u32,
     switch_pages: u32,
+    shadows: ShadowEpoch,
     pose_sweep: [[f32; 4]; 2],
     dirty_faces: [[u32; 4]; 4],
     spacing: [f32; 4],
@@ -291,12 +292,36 @@ enum Endpoints {
     Ready,
 }
 
+// Screen visibility depends on projection and depth. Probe-hit sums
+// additionally depend on radiance, so they retain their own lamp version.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct ShadowEpoch {
+    version: u32,
+    padding: u32,
+    moving: MovingLights,
+}
+
+// ShadowMask stores exactly two words. Later lights always query live depth.
+#[repr(transparent)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable)]
+pub(super) struct MovingLights([u32; 2]);
+
+impl MovingLights {
+    pub(super) fn exclude(&mut self, slot: usize) {
+        if let Some(word) = self.0.get_mut(slot / 32) {
+            *word |= 1 << (slot % 32);
+        }
+    }
+}
+
 // Zero is invalid. After overflow a generation stays disabled until
 // the field, its textures and all intersection pages are replaced.
 #[derive(Default)]
 struct Generations {
     geometry: u32,
     lamps: u32,
+    shadows: ShadowEpoch,
     last_geometry: u32,
     projection: Option<glam::Mat4>,
     endpoints: Endpoints,
@@ -399,6 +424,7 @@ impl Generations {
         if self.dirty_faces != faces {
             self.dirty_faces = faces;
             Self::advance(&mut self.lamps);
+            Self::advance(&mut self.shadows.version);
         }
     }
 
@@ -593,6 +619,10 @@ impl Probes {
             generations: Generations {
                 geometry: 1,
                 lamps: 1,
+                shadows: ShadowEpoch {
+                    version: 1,
+                    ..ShadowEpoch::default()
+                },
                 inputs_changed: true,
                 ..Generations::default()
             },
@@ -767,6 +797,8 @@ impl Probes {
     }
 
     pub(super) const fn sync_locals(&mut self, locals: u32) {
+        // Retire masks before the header can remove or recycle a slot.
+        Generations::advance(&mut self.generations.shadows.version);
         let clustered = clustered_count(self.fixed_locals, locals);
         if self.clustered != clustered {
             self.clustered = clustered;
@@ -784,7 +816,9 @@ impl Probes {
         self.generations.sync_depth(updated);
     }
 
-    pub(in crate::engine::render::wgpu) const fn receiver_epoch(&self) -> u32 {
+    // A reflected image contains radiance, even where a receiver can
+    // keep its visibility masks across a change of lamp colour.
+    pub(in crate::engine::render::wgpu) const fn lamp_epoch(&self) -> u32 {
         if self.mode == 0 {
             self.generations.lamps
         } else {
@@ -792,8 +826,30 @@ impl Probes {
         }
     }
 
-    pub(super) const fn lamps_changed(&mut self) {
+    pub(in crate::engine::render::wgpu) const fn shadow_epoch(&self) -> u32 {
+        if self.mode == 0 {
+            self.generations.shadows.version
+        } else {
+            0
+        }
+    }
+
+    pub(super) const fn lamps_changed(&mut self, shadow_changed: bool) {
         Generations::advance(&mut self.generations.lamps);
+        if shadow_changed {
+            Generations::advance(&mut self.generations.shadows.version);
+        }
+    }
+
+    // An attached light can move continuously without discarding the
+    // masks of its stationary neighbours. A transition in either direction
+    // retires all records that could still refer to its former projection.
+    pub(super) fn sync_moving_lights(&mut self, moving: MovingLights) {
+        let shadows = &mut self.generations.shadows;
+        if shadows.moving != moving {
+            shadows.moving = moving;
+            Generations::advance(&mut shadows.version);
+        }
     }
 
     fn wake_dependents(&mut self, queue: &wgpu::Queue) {
@@ -841,6 +897,20 @@ impl Probes {
         }
     }
 
+    // The job list covers both publications of a switched site. During
+    // priming, scrolls, support fades or geometry changes it cannot prove
+    // that an old receiver answer is still current.
+    const fn can_reuse_receivers(&self) -> bool {
+        !self.moving_view()
+            && !self.scrolled
+            && self.motion.is_empty()
+            && self.mode == 0
+            && !self.generations.exhausted
+            && self.generations.geometry != 0
+            && self.generations.geometry == self.generations.last_geometry
+            && self.field.jobs.len() <= MAX_UPDATES
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -873,20 +943,9 @@ impl Probes {
         let [switched, phases] = self.field.switch_groups();
         self.assign = self.region != Some(region);
         self.wake_dependents(queue);
-        // The job list covers both publications of a switched site. During
-        // priming, scrolls, support fades or geometry changes it cannot prove
-        // that an old receiver answer is still current.
         self.generations.sync_projection(frame.view_projection);
-        let stable = !self.moving_view()
-            && initialized
-            && !self.scrolled
-            && self.motion.is_empty()
-            && self.mode == 0
-            && !self.generations.exhausted
-            && previous_support == self.field.support
-            && self.generations.geometry != 0
-            && self.generations.geometry == self.generations.last_geometry
-            && self.field.jobs.len() <= MAX_UPDATES;
+        let stable =
+            initialized && previous_support == self.field.support && self.can_reuse_receivers();
         self.generations.last_geometry = self.generations.geometry;
         let view = View {
             size_frame: near.extend(self.field.frame).to_array(),
@@ -906,6 +965,7 @@ impl Probes {
                 !self.tree.has_blend && (posed.node_count == 0 || !posed.has_blend),
             ),
             switch_pages: switched.saturating_mul(phases),
+            shadows: self.generations.shadows,
             pose_sweep: self.generations.pose_bounds(),
             dirty_faces: self.generations.dirty_faces,
             spacing: self.field.profile.spacing,

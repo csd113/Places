@@ -496,9 +496,21 @@ impl Lighting {
         local: Option<Flashlight>,
         peer: Option<Flashlight>,
     ) -> Result<(), String> {
+        // A fade can report the same powered sphere for both states,
+        // or for several emitters sharing a mount. Mark its probe cells
+        // once. Distinct positions, ranges and beam cones stay separate.
+        let mut last_sphere = None;
         self.changed |=
             self.sources
                 .update_attachments(lights, local, peer, self.capacity, |light| {
+                    if let Emitter::Attachment(point) = light.emitter
+                        && light.active()
+                    {
+                        let sphere = point.position.extend(point.radius);
+                        if last_sphere.replace(sphere) == Some(sphere) {
+                            return;
+                        }
+                    }
                     self.probes.light_changed(light);
                 })?;
         // A replacement can finish shadow prefill after the last membership
@@ -597,15 +609,24 @@ impl Lighting {
             }
         }
         self.atlas.prepare(queue, &self.cache);
+        self.sync_shadows(queue, scheduled);
+        prefilling || !self.cache.updates.is_empty()
+    }
+
+    fn sync_shadows(&mut self, queue: &wgpu::Queue, scheduled: bool) {
+        let fixed = self.sources.installed_counts().0;
+        let mut moving = probes::MovingLights::default();
         // The cast shadow may move outside the caster's own bounds.
         for update in &self.cache.updates {
             if let Some(light) = self.sources.lights.get(update.source) {
+                if update.source >= fixed && matches!(light.emitter, Emitter::Attachment(_)) {
+                    moving.exclude(update.source);
+                }
                 self.probes
                     .reflection_changes
                     .invalidate(light.reflection_bounds());
             }
         }
-        let fixed = self.sources.installed_counts().0;
         self.probes.sync_depth(
             self.cache
                 .updates
@@ -618,17 +639,17 @@ impl Lighting {
         }
         let bytes = if scheduled || self.changed {
             self.changed = false;
-            self.upload_records(queue)
+            self.upload_records(queue, &mut moving)
         } else {
             0
         };
+        self.probes.sync_moving_lights(moving);
         #[cfg(feature = "visual-diagnostics")]
         {
             self.last_upload = bytes;
         }
         #[cfg(not(feature = "visual-diagnostics"))]
         let _ = bytes;
-        prefilling || !self.cache.updates.is_empty()
     }
 
     /// Only complete, guarded local cubes cover every architectural receiver.
@@ -647,7 +668,7 @@ impl Lighting {
                 })
     }
 
-    fn upload_records(&mut self, queue: &wgpu::Queue) -> u64 {
+    fn upload_records(&mut self, queue: &wgpu::Queue, moving: &mut probes::MovingLights) -> u64 {
         let locals = self.sources.local_count();
         let fixed = self.sources.installed_counts().0;
         let words = self.header.grid[3];
@@ -666,7 +687,11 @@ impl Lighting {
             |index, previous, next| {
                 self.probes.wake();
                 if index < fixed {
-                    self.probes.lamps_changed();
+                    self.probes.lamps_changed(!previous.same_shadow(next));
+                } else if index < locals && !previous.same_shadow(next) {
+                    // A different resident can occupy this slot without
+                    // drawing, for example after another actor departs.
+                    moving.exclude(index);
                 }
                 if index < locals {
                     if previous.screen_bounds() != next.screen_bounds() {

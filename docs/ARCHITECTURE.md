@@ -329,8 +329,14 @@ can reuse the sum up to the first changing contribution.
 directional samples per character or movable prop from the published
 field. The [renderer](../src/engine/render/wgpu/lighting/entities.rs)
 shares those samples between views and batches floor contacts in the
-main screen pass. By default movement of these meshes leaves lighting
-and reflection caches alone. Their attached lights still report changes.
+main screen pass. Stable draw bounds can reuse floor contacts while
+the field continues to update. By default movement of these meshes leaves
+lighting and reflection caches alone. Their attached lights still report
+changes. The [shadow classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
+can reuse exact visibility for stationary point lights independently of
+changes to their radiance. With real character self shadows enabled,
+the [self-occlusion pass](../src/engine/render/wgpu/posed_ambient.rs)
+tracks pending vertex ranges per actor and resolves them before use.
 [World diffuse sampling](../src/engine/lighting/probe_sampling.wgsl)
 checks live geometry when a plane test is inconclusive. Below Maximum,
 small static props use up to four fine-grid probes. Structural surfaces

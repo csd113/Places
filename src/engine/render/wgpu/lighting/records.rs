@@ -104,6 +104,17 @@ impl Light {
         (self.flags[3] != 0).then(|| self.bounds())
     }
 
+    // Only local apertures and unenclosed point sources participate in
+    // receiver shadow history. Colour, power and focus don't change its
+    // depth test. Include the atlas assignment and pending faces in flags.
+    pub(super) fn same_shadow(&self, other: &Self) -> bool {
+        self.flags == other.flags
+            && self.bounds() == other.bounds()
+            && self.axis_u[..3] == other.axis_u[..3]
+            && self.axis_v[..3] == other.axis_v[..3]
+            && self.direction_far[3].to_bits() == other.direction_far[3].to_bits()
+    }
+
     fn attachment(source: Attachment, layer: u32, edge: u32) -> Self {
         let mut record = Self {
             position_range: source.position.extend(source.radius).to_array(),

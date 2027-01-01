@@ -3,7 +3,7 @@
 
 use glam::{Mat4, Vec3};
 
-use super::super::character::WgpuCharacters;
+use super::super::character::{CharacterPass, WgpuCharacters};
 use super::super::gpu_timing::GpuTimer;
 use super::super::world::{
     CameraUniform, WorldEncodeInputs, WorldFrame, WorldPipeline, clip_correction, projected_region,
@@ -483,6 +483,11 @@ impl Atlas {
         let camera_group = self
             .camera_group
             .get_or_init(|| pipeline.shadow_cameras(device, &self.cameras));
+        // Probe-lit actors have no atlas draws. Check once for the
+        // entire batch, retaining beam-only silhouettes for spot views.
+        let casters = inputs
+            .characters
+            .filter(|actors| actors.has_draws(CharacterPass::Shadow));
         let mut face_index = 0_usize;
         // The scheduler emits consecutive faces of each layer in tile
         // order. Only the first tile can request an attachment clear.
@@ -555,6 +560,11 @@ impl Atlas {
                     WorldEncodeInputs {
                         frame: &face.frame,
                         handheld: face.handheld,
+                        characters: if face.handheld {
+                            inputs.characters
+                        } else {
+                            casters
+                        },
                         ..inputs
                     },
                     camera_group,

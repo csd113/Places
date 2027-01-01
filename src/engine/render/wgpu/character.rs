@@ -243,6 +243,20 @@ impl CharacterGpu {
         self.visible || self.casts_flashlight_shadow || self.arms.is_some()
     }
 
+    fn draws(&self, pass: CharacterPass) -> bool {
+        // Replicas can change beam-only visibility without a mesh upload.
+        let full = self.environment.uploaded_uniform().entity_slot == 0;
+        match pass {
+            CharacterPass::FlashlightShadow => {
+                self.casts_flashlight_shadow
+                    && (full || self.occlusion == Occlusion::FlashlightOnly)
+            }
+            CharacterPass::Shadow => full && self.visible && self.occlusion == Occlusion::Body,
+            CharacterPass::Surface | CharacterPass::Emission => self.visible,
+            CharacterPass::FirstPerson => !self.visible && self.arms.is_some(),
+        }
+    }
+
     fn sync_environment(
         &mut self,
         queue: &wgpu::Queue,
@@ -1336,11 +1350,21 @@ impl WgpuCharacters {
     /// Self-lighting is consumed only by a drawn receiving character. Use the
     /// same current posed bounds as the draw list; shadow-only geometry does
     /// not sample these receiver resources.
-    pub fn posed_visibility_needed(&self, frame: &super::world::WorldFrame, cull: bool) -> bool {
+    pub fn posed_visibility_needed(
+        &self,
+        base: f32,
+        frame: &super::world::WorldFrame,
+        cull: bool,
+    ) -> bool {
         self.characters.iter().any(|entry| {
-            entry.visible
-                && entry.environment.uploaded_uniform().posed_root != 0.0
-                && (!cull || frame.visible(&entry.world_bounds))
+            entry
+                .environment
+                .uploaded_uniform()
+                .posed_ambient_base
+                .to_bits()
+                == base.to_bits()
+                && (entry.arms.is_some()
+                    || (entry.visible && (!cull || frame.visible(&entry.world_bounds))))
         })
     }
 
@@ -1381,6 +1405,10 @@ impl WgpuCharacters {
         })
     }
 
+    pub(super) fn has_draws(&self, pass: CharacterPass) -> bool {
+        self.characters.iter().any(|entry| entry.draws(pass))
+    }
+
     /// One character's geometry: its own vertex buffer, the shared index
     /// buffer and one submesh's index range.
     #[must_use]
@@ -1391,18 +1419,7 @@ impl WgpuCharacters {
         pass: CharacterPass,
     ) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32)> {
         let entry = self.characters.get(character)?;
-        // Replicas can change beam-only visibility without a mesh upload.
-        let full = entry.environment.uploaded_uniform().entity_slot == 0;
-        let draw = match pass {
-            CharacterPass::FlashlightShadow => {
-                entry.casts_flashlight_shadow
-                    && (full || entry.occlusion == Occlusion::FlashlightOnly)
-            }
-            CharacterPass::Shadow => full && entry.visible && entry.occlusion == Occlusion::Body,
-            CharacterPass::Surface | CharacterPass::Emission => entry.visible,
-            CharacterPass::FirstPerson => !entry.visible && entry.arms.is_some(),
-        };
-        if !draw {
+        if !entry.draws(pass) {
             return None;
         }
         let mesh = self.meshes.get(entry.mesh)?;

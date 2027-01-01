@@ -1,7 +1,8 @@
 //! Pose-owned scalar accessibility. Direct and residual-direction rays retain
 //! fragment precision; front/back samples never share a sharp vertex seam.
 use crate::engine::lighting::posed_visibility::ambient_needs_reset;
-use wgpu::util::DeviceExt;
+use bytemuck::Zeroable;
+use std::ops::Range;
 
 pub(super) const SOURCE: &str = concat!(
     include_str!("../../lighting/posed_directions.wgsl"),
@@ -20,16 +21,24 @@ pub(super) struct Vertex {
     pub reach: [f32; 4],
 }
 
+// Match AmbientWork. Dispatch only the selected vertex runs, retaining
+// each actor's ordinary base in the shared input and result arrays.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, Zeroable)]
+pub(super) struct Work {
+    count: [u32; 4],
+    runs: [[u32; 4]; 128],
+}
+
 pub(super) struct Ambient {
     pub output: wgpu::Buffer,
     input: wgpu::Buffer,
-    count_buffer: wgpu::Buffer,
-    reset: bool,
+    work_buffer: wgpu::Buffer,
+    pending: Vec<Option<Range<u32>>>,
     count: u32,
-    groups: [u32; 2],
+    width: u32,
     pipeline: Option<wgpu::ComputePipeline>,
     binding: Option<wgpu::BindGroup>,
-    dirty: bool,
 }
 
 impl Ambient {
@@ -47,17 +56,17 @@ impl Ambient {
         Self {
             output: buffer("posed-ambient-output", 16),
             input: buffer("posed-ambient-input", 64),
-            count_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("posed-ambient-count"),
-                contents: &[0_u8; 16],
+            work_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("posed-ambient-work"),
+                size: super::buffer_element_bytes::<Work>(),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             }),
-            reset: true,
+            pending: Vec::new(),
             count: 0,
-            groups: [0, 0],
+            width: 0,
             pipeline: None,
             binding: None,
-            dirty: false,
         }
     }
 
@@ -70,14 +79,12 @@ impl Ambient {
         device: &wgpu::Device,
         [nodes, triangles, materials]: [&wgpu::Buffer; 3],
         count: u32,
+        actors: impl ExactSizeIterator<Item = (Range<u32>, bool)>,
         upload: impl FnOnce(&wgpu::Buffer, bool) -> Result<(), String>,
     ) -> Result<bool, String> {
-        self.dirty = false;
-        let layout_changed = self.count != count;
-        self.reset = ambient_needs_reset(self.reset, true, self.count, count);
-        self.count = count;
-        if self.count == 0 {
-            self.dirty = false;
+        let previous = std::mem::replace(&mut self.count, count);
+        if count == 0 {
+            self.pending.clear();
             return Ok(false);
         }
         // A large crowd can exceed one dispatch dimension while remaining
@@ -90,7 +97,7 @@ impl Ambient {
                 "Posed ambient dispatch exceeds the current device workgroup budget".into(),
             );
         }
-        self.groups = [columns, rows];
+        self.width = columns;
         let input_size = u64::from(self.count).saturating_mul(64);
         let output_size = u64::from(self.count).saturating_mul(16);
         let limits = device.limits();
@@ -115,8 +122,16 @@ impl Ambient {
             changed
         };
         let input_changed = resize(&mut self.input, input_size);
-        let changed = resize(&mut self.output, output_size);
-        upload(&self.input, layout_changed || input_changed)?;
+        let output_changed = resize(&mut self.output, output_size);
+        upload(&self.input, previous != count || input_changed)?;
+        // A skipped view can leave an earlier pose pending. Keep the
+        // obligation, using only the latest packed range and geometry.
+        self.pending.resize(actors.len(), None);
+        for (job, (range, changed)) in self.pending.iter_mut().zip(actors) {
+            if ambient_needs_reset(job.is_some(), changed || input_changed, previous, count) {
+                *job = Some(range);
+            }
+        }
         let pipeline = self.pipeline.get_or_insert_with(|| Self::pipeline(device));
         self.binding = Some(super::compute::group(
             device,
@@ -126,18 +141,16 @@ impl Ambient {
                 triangles.as_entire_binding(),
                 self.input.as_entire_binding(),
                 self.output.as_entire_binding(),
-                self.count_buffer.as_entire_binding(),
+                self.work_buffer.as_entire_binding(),
                 materials.as_entire_binding(),
             ],
         ));
-        self.dirty = self.reset;
-        Ok(changed)
+        Ok(output_changed)
     }
 
-    pub const fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.count = 0;
-        self.dirty = false;
-        self.reset = true;
+        self.pending.clear();
     }
 
     /// Explicit BENCH capture readback; normal rendering never synchronizes here.
@@ -199,44 +212,64 @@ impl Ambient {
         let output = capacity(self.output.size(), count.saturating_mul(16), limit)?;
         Ok(input
             .saturating_add(output)
-            .saturating_add(self.count_buffer.size()))
+            .saturating_add(self.work_buffer.size()))
     }
 
     pub fn device_bytes(&self) -> u64 {
         self.input
             .size()
             .saturating_add(self.output.size())
-            .saturating_add(self.count_buffer.size())
+            .saturating_add(self.work_buffer.size())
     }
 
-    pub const fn pending(&self) -> bool {
-        self.dirty && self.count > 0
+    pub fn pending(&self) -> bool {
+        self.pending.iter().any(Option::is_some)
+    }
+
+    pub fn take_work(&mut self, needed: impl Fn(u32) -> bool) -> Option<Work> {
+        if !self.pending() {
+            return None;
+        }
+        let mut work = Work::zeroed();
+        let mut rows = work.runs.iter_mut();
+        for job in &mut self.pending {
+            let Some(run) = job.as_ref().filter(|run| needed(run.start)) else {
+                continue;
+            };
+            let Some(row) = rows.next() else {
+                // A larger cast than the range table can describe still
+                // fits the validated full dispatch.
+                self.pending.fill(None);
+                work.runs[0] = [0; 4];
+                work.count = [self.count, 1, self.width, 0];
+                return Some(work);
+            };
+            *row = [work.count[0], run.start, 0, 0];
+            work.count[0] = work.count[0].saturating_add(run.end.saturating_sub(run.start));
+            work.count[1] = work.count[1].saturating_add(1);
+            *job = None;
+        }
+        work.count[2] = self.width.min(work.count[0]);
+        (work.count[0] != 0).then_some(work)
     }
 
     pub fn encode(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
+        work: &Work,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        if !self.dirty || self.count == 0 {
-            return;
-        }
-        queue.write_buffer(
-            &self.count_buffer,
-            0,
-            bytemuck::cast_slice(&[self.count, u32::from(self.reset), self.groups[0], 0]),
-        );
         if let (Some(binding), Some(pipeline)) = (&self.binding, &self.pipeline) {
+            queue.write_buffer(&self.work_buffer, 0, bytemuck::bytes_of(work));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("posed-ambient"),
                 timestamp_writes,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, binding, &[]);
-            pass.dispatch_workgroups(self.groups[0], self.groups[1], 1);
+            let [vertices, _, width, _] = work.count;
+            pass.dispatch_workgroups(width, vertices.div_ceil(width.max(1)), 1);
         }
-        self.dirty = false;
-        self.reset = false;
     }
 }

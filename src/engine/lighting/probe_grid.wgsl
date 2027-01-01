@@ -1,6 +1,6 @@
 const BLEND_RECEIVER = 1u<<27u;
 
-// CPU alignment: twenty-six 16-byte rows followed by a bounded list of updates.
+// CPU alignment: twenty-seven 16-byte rows followed by a bounded list of updates.
 struct ProbeView {
     size_frame: vec4<u32>,
     outer_size: vec4<u32>,
@@ -14,6 +14,9 @@ struct ProbeView {
     lamp_version: u32,
     binary_mobile: u32,
     switch_pages: u32,
+    shadow_version: u32,
+    shadow_padding: u32,
+    moving_lights: vec2<u32>,
     pose_sweep: array<vec4<f32>,2>,
     dirty_faces: array<vec4<u32>,4>,
     spacing: vec4<f32>,

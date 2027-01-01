@@ -18,7 +18,7 @@ fn penumbra_filter(sample: ShadowReceiver, uv: vec2<f32>, edge: f32, atlas_edge:
 // Only certify solid footprints. Each pixel still uses its own cluster,
 // so a light missing from the anchor's list gets evaluated in the fragment.
 fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32) -> vec4<u32> {
-    var remaining = bits;
+    var remaining = bits & ~probe_view.moving_lights[base>>5u];
     var dark = 0u;
     var clear = 0u;
     var medium = 0xffffffffu;
@@ -27,11 +27,16 @@ fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32)
         let lane = firstTrailingBit(remaining);
         remaining &= remaining-1u;
         let i = base+lane;
-        if i>=probe_view.fixed_locals {break;}
+        if i>=live_lights.counts.x {break;}
         let bit = 1u<<lane;
         let light = live_lights.items[i];
         let kind = light.flags.z&255u;
-        if kind>1u {continue;}
+        // Only certify stationary, fully resident point sources at the
+        // exact pixel. Spot cones and cabin portals stay on the live path.
+        let point = kind==3u;
+        if point {
+            if moving || light.flags.x==0u || (light.flags.z>>16u)!=0u {continue;}
+        } else if kind>1u {continue;}
         let delta = light.position_range.xyz-p;
         // A block can be wholly behind the receiver plane or outside
         // the lamp's conservative radius. Keep the boundary per pixel.
@@ -41,7 +46,7 @@ fn classify_word(p: vec3<f32>, n: vec3<f32>, moving: bool, base: u32, bits: u32)
             dark |= bit;
             continue;
         }
-        if dot(n,delta)<=0.0 || aperture_sample(light,delta).attenuation<=0.0 {
+        if dot(n,delta)<=0.0 || (!point && aperture_sample(light,delta).attenuation<=0.0) {
             if !moving {dark |= bit;}
             continue;
         }
@@ -85,7 +90,7 @@ fn classify_shadows(@builtin(global_invocation_id) id: vec3<u32>) {
     let blend = (receiver.w&BLEND_RECEIVER)!=0u || receiver.w==0x00800000u;
     let index = shadow_index(at,size,blend,moving);
     if index>=arrayLength(&saved_shadows) || (moving && size.x<6u) {return;}
-    let key = shadow_key(n,probe_view.lamp_version);
+    let key = shadow_key(n,probe_view.shadow_version);
     if key==0u {
         if moving {saved_shadows[index] = ShadowRecord();}
         return;

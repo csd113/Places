@@ -6554,7 +6554,7 @@ impl WgpuRenderer {
                 lamps: self
                     .live
                     .as_ref()
-                    .map_or(0, |live| live.probes.receiver_epoch()),
+                    .map_or(0, |live| live.probes.lamp_epoch()),
                 projection: frame.view_projection,
                 eye: frame.eye,
             });
@@ -6602,8 +6602,13 @@ impl WgpuRenderer {
                     .world_dynamic
                     .iter()
                     .flat_map(WgpuDynamic::probe_receivers);
-                live.entities
-                    .prepare(&self.queue, level, actors.chain(props))
+                live.entities.prepare(
+                    &self.queue,
+                    level,
+                    actors.chain(props),
+                    &live.probes,
+                    probe_work,
+                )
             });
         cpu_trace_finish("entity_receivers", gather_started);
         if shadow_work || probe_work || beam_work || entity_work {
@@ -6634,15 +6639,8 @@ impl WgpuRenderer {
         );
         // Pending receiver work survives skipped views. Only an actual
         // capture or visible actor needs the latest pose before drawing.
-        if refresh.is_some()
-            || face.is_some()
-            || self
-                .world_characters
-                .as_ref()
-                .is_some_and(|characters| characters.posed_visibility_needed(&frame, self.culling))
-        {
-            self.flush_posed_ambient(true);
-        }
+        let eye_only = refresh.is_none() && face.is_none();
+        self.flush_posed_ambient(eye_only.then_some(&frame), true);
         let lights = BeamUniform::new(self.flashlight, self.flashlight_shadow.as_ref());
         if refresh.is_some() || face.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
@@ -6895,7 +6893,7 @@ impl WgpuRenderer {
                 self.receiver_history.set_spatial(
                     world.local_atlas
                         && self.live.as_ref().is_some_and(|live| {
-                            live.probes.moving_view() && live.probes.receiver_epoch() != 0
+                            live.probes.moving_view() && live.probes.shadow_epoch() != 0
                         }),
                 );
                 world.bind_receivers(&self.device, paths, self.receiver_history.eye());
@@ -7058,7 +7056,7 @@ impl WgpuRenderer {
             )
             || !self.receiver_history.begin(
                 frame.view_projection,
-                live.probes.receiver_epoch(),
+                live.probes.shadow_epoch(),
                 self.active_plane,
             )
         {
@@ -9287,24 +9285,32 @@ impl WgpuRenderer {
     ///
     /// Returns a message when the drawable is empty, no frame has been
     /// rendered, or the world pipeline/depth target has not been built.
-    fn flush_posed_ambient(&mut self, timed: bool) {
-        if !self.static_visibility.posed.ambient.pending() {
+    fn flush_posed_ambient(&mut self, eye: Option<&super::world::WorldFrame>, timed: bool) {
+        let ambient = &mut self.static_visibility.posed.ambient;
+        let Some(work) = ambient.take_work(|first| {
+            eye.is_none_or(|frame| {
+                self.world_characters.as_ref().is_some_and(|actors| {
+                    actors.posed_visibility_needed(
+                        super::posed_visibility::exact_root(first),
+                        frame,
+                        self.culling,
+                    )
+                })
+            })
+        }) else {
             return;
-        }
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("places-posed-ambient"),
             });
-        let writes = if timed && self.static_visibility.posed.ambient.pending() {
+        let writes = if timed {
             self.gpu_timer.compute_writes("posed-ambient")
         } else {
             None
         };
-        self.static_visibility
-            .posed
-            .ambient
-            .encode(&mut encoder, &self.queue, writes);
+        ambient.encode(&mut encoder, &self.queue, &work, writes);
         let _work = crate::engine::perf::workload::span("submit_ambient", 1);
         let _submission = self.queue.submit([encoder.finish()]);
     }
@@ -9333,7 +9339,7 @@ impl WgpuRenderer {
     }
 
     fn prepare_capture_ambient(&mut self) {
-        self.flush_posed_ambient(false);
+        self.flush_posed_ambient(None, false);
         self.trace_posed_ambient();
     }
 

@@ -93,7 +93,11 @@ pub(super) fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
 }
 
 pub struct Entities {
+    // These arrays belong to the installed level. Keep the last compact
+    // draw order so a removal or slot reuse cannot inherit another contact.
+    inputs: Vec<(u32, Aabb, f32)>,
     receivers: Vec<Receiver>,
+    support: Option<([Vec3; 2], u32)>,
     input: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
@@ -126,7 +130,9 @@ impl Entities {
             ],
         );
         Self {
+            inputs: Vec::new(),
             receivers: Vec::new(),
+            support: None,
             input,
             pipeline: pipeline.clone(),
             group,
@@ -138,16 +144,41 @@ impl Entities {
         queue: &wgpu::Queue,
         level: &LevelDef,
         receivers: impl Iterator<Item = (u32, Aabb, f32)>,
+        probes: &super::probes::Probes,
+        published: bool,
     ) -> bool {
-        self.receivers.clear();
-        self.receivers.extend(
-            receivers.filter_map(|(slot, bounds, alpha)| receiver(level, slot, bounds, alpha)),
-        );
-        if self.receivers.is_empty() {
-            return false;
+        let mut count = 0;
+        let mut changed = false;
+        for input @ (slot, bounds, alpha) in receivers {
+            if self.inputs.get(count) != Some(&input) {
+                let Some(sample) = receiver(level, slot, bounds, alpha) else {
+                    continue;
+                };
+                if let Some((old, contact)) = self
+                    .inputs
+                    .get_mut(count)
+                    .zip(self.receivers.get_mut(count))
+                {
+                    *old = input;
+                    *contact = sample;
+                } else {
+                    self.inputs.push(input);
+                    self.receivers.push(sample);
+                }
+                changed = true;
+            }
+            count = count.saturating_add(1);
         }
-        queue.write_buffer(&self.input, 0, bytemuck::cast_slice(&self.receivers));
-        true
+        self.inputs.truncate(count);
+        self.receivers.truncate(count);
+        if changed {
+            queue.write_buffer(&self.input, 0, bytemuck::cast_slice(&self.receivers));
+        }
+        // The fine/coarse blend can change as the camera moves even
+        // without a scroll or publication. The level fixes the spacing.
+        let support = (probes.field.support[0], probes.mode);
+        let shifted = self.support.replace(support) != Some(support);
+        count != 0 && (changed || published || shifted)
     }
 
     pub fn contacts(&self) -> (&wgpu::Buffer, u32) {
