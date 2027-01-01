@@ -18,6 +18,15 @@ fn available(prop: &PropDef) -> bool {
 }
 
 pub(super) fn open_index(app: &App, level: &LevelDef) -> usize {
+    if let Some(ObjectId::SpawnPoint(i)) = app.selected
+        && let Some(point) = level.spawn_points.get(i)
+    {
+        return level
+            .routes
+            .iter()
+            .position(|route| route.id == point.id)
+            .unwrap_or(level.routes.len());
+    }
     let Some(ObjectId::Prop(index)) = app.selected else {
         return 0;
     };
@@ -33,8 +42,18 @@ pub(super) fn open_index(app: &App, level: &LevelDef) -> usize {
 }
 
 pub(super) fn start(app: &App, level: &LevelDef) -> Result<Value, String> {
+    if let Some(ObjectId::SpawnPoint(i)) = app.selected
+        && let Some(point) = level.spawn_points.get(i)
+    {
+        if level.routes.iter().any(|route| route.id == point.id) {
+            return Err("Edit the existing spawn route".into());
+        }
+        return Ok(
+            json!({"id":point.id, "loop":false, "steps":[{"step":"move_to","x":point.x,"z":point.z,"speed":0.5_f32}]}),
+        );
+    }
     let Some(ObjectId::Prop(index)) = app.selected else {
-        return Err("Select a non-solid actor before creating a route".into());
+        return Err("Select a non-solid actor or spawn point before creating a route".into());
     };
     let prop = level.props.get(index).ok_or("Select a placed actor")?;
     if !available(prop) {
@@ -50,22 +69,26 @@ pub(super) fn start(app: &App, level: &LevelDef) -> Result<Value, String> {
     )
 }
 
-fn placed_actor<'a>(level: &'a LevelDef, id: &str) -> Result<&'a PropDef, String> {
-    level
-        .props
-        .iter()
-        .zip(level.prop_instance_ids())
-        .find_map(|(prop, name)| (name == id).then_some(prop))
-        .ok_or_else(|| "Choose a placed actor".to_owned())
+fn placed_actor<'a>(
+    level: &'a LevelDef,
+    id: &str,
+) -> Result<crate::engine::entity::RouteOwner<'a>, String> {
+    crate::engine::entity::RouteOwner::resolve(
+        level,
+        &crate::engine::level::LevelSurfaces::new(level),
+        &level.prop_instance_ids(),
+        id,
+    )
+    .ok_or_else(|| "Choose an actor or spawn point".to_owned())
 }
 
 fn animation_choices(
     viewport: &Viewport,
     catalog: &AssetCatalog,
-    actor: &PropDef,
+    actor: &crate::engine::entity::RouteOwner<'_>,
 ) -> Result<Vec<String>, String> {
     let path = catalog
-        .placeable(&actor.model)
+        .placeable(actor.model)
         .and_then(|entry| entry.model.as_deref())
         .ok_or("This actor has no installed model")?;
     let model = viewport
@@ -111,7 +134,7 @@ pub(super) fn check_actor_change(
     {
         return Ok(());
     }
-    let clips = animation_choices(viewport, catalog, placed_actor(level, owner)?)?;
+    let clips = animation_choices(viewport, catalog, &placed_actor(level, owner)?)?;
     if let Some((_, missing)) = draft
         .fields
         .iter()
@@ -151,6 +174,13 @@ pub(super) fn choose(
             .zip(level.prop_instance_ids())
             .filter(|(prop, id)| available(prop) && !used.contains(id.as_str()))
             .map(|(_, id)| id)
+            .chain(
+                level
+                    .spawn_points
+                    .iter()
+                    .filter(|point| !used.contains(point.id.as_str()))
+                    .map(|point| point.id.clone()),
+            )
             .collect()
     } else if field.path.ends_with("/clip") {
         let owner = draft
@@ -159,7 +189,7 @@ pub(super) fn choose(
             .find(|(key, _)| key.path == "/id")
             .map(|(_, id)| id)
             .ok_or("Choose a route owner")?;
-        animation_choices(viewport, catalog, placed_actor(level, owner)?)?
+        animation_choices(viewport, catalog, &placed_actor(level, owner)?)?
     } else {
         return Ok(false);
     };
@@ -221,7 +251,7 @@ fn edit_step(steps: &mut Vec<Value>, index: usize, operation: &str) -> Result<us
 fn append_step(
     steps: &mut Vec<Value>,
     operation: &str,
-    actor: &PropDef,
+    actor: &crate::engine::entity::RouteOwner<'_>,
     viewport: &Viewport,
     catalog: &AssetCatalog,
 ) -> Result<usize, String> {
@@ -239,10 +269,10 @@ fn append_step(
                     .cloned()
                     .unwrap_or_else(|| Value::from(default))
             };
-            json!({"step":"move_to","x":coordinate("x",actor.x),"z":coordinate("z",actor.z),"speed":0.5_f32})
+            json!({"step":"move_to","x":coordinate("x",actor.position.x),"z":coordinate("z",actor.position.z),"speed":0.5_f32})
         }
         "wait" => json!({"step":"wait","seconds":1_f32}),
-        "face" => json!({"step":"face","yaw_degrees":actor.rotation_degrees}),
+        "face" => json!({"step":"face","yaw_degrees":actor.yaw}),
         "play" => {
             let clips = animation_choices(viewport, catalog, actor)?;
             let clip = clips.first().ok_or("No available animations")?;
@@ -284,7 +314,7 @@ impl App {
                 operation,
             )?
         } else {
-            append_step(steps, operation, actor, &self.viewport, &self.catalog)?
+            append_step(steps, operation, &actor, &self.viewport, &self.catalog)?
         };
         draft.replace_record(record);
         let prefix = format!("/steps/{focus}/");

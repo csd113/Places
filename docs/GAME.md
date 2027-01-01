@@ -165,6 +165,12 @@ navigation, entity commands, camera math and rendering; the game supplies the
 player controller, interaction rules, menus, checkpoints, console and session
 policy.
 
+The game and Test Map consume actor membership changes from the
+[entity world](ENGINE.md#actor-lifecycle-and-route-ownership). They retire
+any live ragdoll before removing or rebuilding the character. A scoped
+reset keeps the player's location, camera and unrelated interactions.
+Reset to Start still restores the player and reloads the scripts.
+
 The [world label layout](../src/game/world_labels.rs) projects visible
 interaction names onto the same viewport as the camera. A name that
 would cover another keeps its horizontal anchor and moves up to clear

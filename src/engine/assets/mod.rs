@@ -2012,6 +2012,12 @@ impl AssetCatalog {
         }
     }
 
+    /// Shared installed definitions for systems without a session catalog.
+    pub(crate) fn installed() -> &'static Self {
+        static CATALOG: std::sync::OnceLock<AssetCatalog> = std::sync::OnceLock::new();
+        CATALOG.get_or_init(Self::load_default)
+    }
+
     /// Loads the shipped catalog, falling back to an empty catalog with a
     /// developer-facing message when no catalog can be found.
     ///

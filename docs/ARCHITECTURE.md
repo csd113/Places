@@ -10,6 +10,12 @@ Places is a first-person sandbox engine. One Rust crate supplies two application
 - the **editor**, which lets an author change the editable source; and
 - the **Map Compiler**, which turns that source into the package the game loads.
 
+The editor authors [actor lifetimes and encounter scopes](EDITOR.md#actor-lifetimes-and-encounter-scopes).
+The compiler records the [required capability](MAP_COMPILER.md#gameplay-capabilities).
+The engine owns [live membership and route progress](ENGINE.md#actor-lifecycle-and-route-ownership).
+The [play loop](GAME.md#the-play-loop) and Test Map apply those changes to
+physics and rendering.
+
 A **package** is the compiled `.placesmap` file. It is a ZIP archive carrying
 the validated level, prepared geometry, collision and navigation. The player
 and editor use the same [real-time lighting](ENGINE.md#real-time-lighting)

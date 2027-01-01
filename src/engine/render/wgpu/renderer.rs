@@ -4220,6 +4220,10 @@ impl WgpuRenderer {
             .map(crate::engine::render::common::dynamic::DynamicObject::world_bounds)
     }
 
+    pub(crate) fn set_actor_membership(&mut self, id: &str, active: bool) -> bool {
+        self.characters.set_actor_membership(id, active)
+    }
+
     /// Hides every mesh/shadow pass for an authored or spawned character.
     pub fn set_character_visible(&mut self, id: &str, visible: bool) -> bool {
         if !self.characters.set_character_visible(id, visible) {

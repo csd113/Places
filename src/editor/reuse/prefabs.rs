@@ -388,6 +388,15 @@ fn check_references(item: &Item, captured: &BTreeSet<&str>) -> Result<(), String
                     name: _,
                     group: _
                 } | ActionDef::DespawnEntity { target: _ }
+                    | ActionDef::SetActive {
+                        targets: _,
+                        active: _
+                    }
+                    | ActionDef::ResetScope { targets: _ }
+                    | ActionDef::ActorRoute {
+                        target: _,
+                        control: _
+                    }
                     | ActionDef::StartSequence {
                         target: _,
                         sequence: _

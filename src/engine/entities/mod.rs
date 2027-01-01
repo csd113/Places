@@ -47,6 +47,7 @@ mod guest_sensing;
 mod health;
 pub(crate) mod horde;
 pub mod id;
+mod lifecycle;
 mod light_power;
 pub mod logic;
 mod shared_lights;
@@ -173,6 +174,11 @@ impl LevelTransition {
 /// One renderer/audio command produced by the world.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldCommand {
+    /// Recreate or withdraw a placed actor, including its native body.
+    ActorMembership {
+        id: String,
+        active: bool,
+    },
     /// Presentation for the one committed simulation shot.
     NpcPistolShot {
         source: String,
@@ -549,6 +555,7 @@ pub struct EntityWorld {
     guest_collider_start: usize,
     physics_actors: std::collections::BTreeMap<String, ragdoll::ActorController>,
     authored_transforms: Vec<(EntityHandle, components::Transform)>,
+    lifecycle: lifecycle::Lifecycle,
     routes: EntityRoutes,
     route_states: Vec<RouteState>,
     animation_overrides: Vec<(String, PoseCue)>,
@@ -774,6 +781,7 @@ impl EntityWorld {
             retired_guest_frames: Vec::new(),
             physics_actors: std::collections::BTreeMap::new(),
             authored_transforms: Vec::new(),
+            lifecycle: lifecycle::Lifecycle::default(),
             routes: EntityRoutes::new(),
             route_states: Vec::new(),
             animation_overrides: Vec::new(),
@@ -939,6 +947,7 @@ impl EntityWorld {
         self.campaign_level.clone_from(&level.id);
         self.script_event = None;
         self.script_sight.clear();
+        self.lifecycle = lifecycle::Lifecycle::default();
         self.store.clear();
         self.retired_guest_frames.clear();
         self.retired_feltling_frames.clear();
@@ -1028,6 +1037,7 @@ impl EntityWorld {
             .map(|(handle, component)| (handle, component.prompt.clone(), component.enabled))
             .collect();
         self.rebuild_interactables(level);
+        self.resolve_lifecycle(level);
         self.rebuild_door_colliders();
         self.rebuild_entity_frames();
         self.queue_initial_audio();
@@ -1137,6 +1147,7 @@ impl EntityWorld {
         self.cancel_pending_events();
         self.stimuli.clear();
         self.sim_time = 0.0;
+        self.reset_membership();
         self.reset_ai_controllers();
         self.reset_npc_pistols();
         self.reset_carry_ownership();
@@ -1720,7 +1731,14 @@ impl EntityWorld {
     }
 
     fn resolve_routes(&mut self, level: &LevelDef) {
-        self.routes = EntityRoutes::from_level(level);
+        self.lifecycle.paths = EntityRoutes::from_level(level);
+        self.routes = self.lifecycle.paths.clone();
+        self.routes.routes.retain(|route| {
+            !self
+                .spawn_points
+                .iter()
+                .any(|point| point.id == route.instance_id)
+        });
         self.route_states = self
             .routes
             .routes()
@@ -2219,6 +2237,15 @@ impl EntityWorld {
             let Some(id) = self.id_of(handle).map(str::to_string) else {
                 continue;
             };
+            if let Some(item) = self
+                .lifecycle
+                .actors
+                .get(&handle)
+                .and_then(|actor| actor.aim.as_ref())
+            {
+                items.push(item.clone());
+                continue;
+            }
             let position = self
                 .components
                 .transforms
@@ -2585,15 +2612,15 @@ impl EntityWorld {
     /// The handle bound to an authored id, if the entity is alive.
     #[must_use]
     pub fn handle_of(&self, id: &str) -> Option<EntityHandle> {
-        self.names
-            .get(id)
-            .filter(|handle| self.store.contains(*handle))
+        self.names.get(id).filter(|handle| {
+            self.store.contains(*handle) && !self.lifecycle.inactive.contains(handle)
+        })
     }
 
     /// The authored id of a live handle.
     #[must_use]
     pub fn id_of(&self, handle: EntityHandle) -> Option<&str> {
-        if !self.store.contains(handle) {
+        if !self.store.contains(handle) || self.lifecycle.inactive.contains(&handle) {
             return None;
         }
         self.names.id_of(handle).map(EntityId::as_str)
@@ -3686,6 +3713,17 @@ impl EntityWorld {
                     );
                 }
             },
+            ActionDef::SetActive { targets, active } => {
+                self.dispatch_scope(targets, Some(*active), report);
+            }
+            ActionDef::ResetScope { targets } => self.dispatch_scope(targets, None, report),
+            ActionDef::ActorRoute { target, control } => {
+                if self.control_route(target, control) {
+                    report.actions_run = report.actions_run.saturating_add(1);
+                } else {
+                    report.unsupported = report.unsupported.saturating_add(1);
+                }
+            }
             ActionDef::DespawnEntity { target } => {
                 if self.despawn_target(target.trim()) {
                     report.actions_run = report.actions_run.saturating_add(1);
@@ -3715,7 +3753,7 @@ impl EntityWorld {
                     .get(handle)
                     .is_some_and(|renderable| renderable.dynamic)
                     && self.doors.index_of(&id).is_none();
-                if !dynamic || !x.is_finite() || !z.is_finite() {
+                if !dynamic || self.routes.get(&id).is_some() || !x.is_finite() || !z.is_finite() {
                     report.unsupported = report.unsupported.saturating_add(1);
                     warn_once(
                         "move-unsupported",
@@ -4463,13 +4501,7 @@ impl EntityWorld {
             .map(str::trim)
             .filter(|candidate_name| !candidate_name.is_empty())
             .map_or_else(
-                || {
-                    format!(
-                        "{}#{}",
-                        authored_point.id,
-                        self.live_spawns.len().saturating_add(1)
-                    )
-                },
+                || format!("{}#{}", authored_point.id, self.next_dynamic_key),
                 str::to_string,
             );
         if self.names.contains(&runtime_name) {
@@ -4543,6 +4575,9 @@ impl EntityWorld {
         if let Some(transform) = self.components.transforms.get(handle) {
             self.authored_transforms.push((handle, *transform));
         }
+        if self.lifecycle.paths.get(&authored_point.id).is_some() {
+            let _started = self.assign_route(handle, &runtime_name, &authored_point.id);
+        }
         self.note_stimulus(
             Vec3::new(authored_point.x, base_y, authored_point.z),
             7.0,
@@ -4573,6 +4608,13 @@ impl EntityWorld {
             return false;
         }
         let id = self.id_of(handle).map(str::to_string);
+        if self.lifecycle.actors.contains_key(&handle) {
+            if let Some(target) = id {
+                self.dispatch_scope(&[target], Some(false), &mut DispatchReport::default());
+                return true;
+            }
+            return false;
+        }
         if self.retire_guest(handle) || self.retire_feltling(handle) {
             if let Some(target) = id.filter(|candidate| self.physics_actors.contains_key(candidate))
             {
@@ -4650,6 +4692,8 @@ impl EntityWorld {
         let _release_status = self.spawn_groups.release(handle);
         let _removed_value = self.ai.remove(handle);
         if let Some(removed_id) = id {
+            self.release_route(&removed_id);
+            self.trigger_index.forget(handle, &removed_id);
             drop(self.physics_actors.remove(&removed_id));
             let _released_pose = self.scripted_poses.remove(&removed_id);
             self.animation_overrides
@@ -5931,7 +5975,12 @@ impl EntityWorld {
         mut frames_dirty: bool,
     ) -> bool {
         frames_dirty |= self.entity_frame_time.is_none();
-        if !self.route_states.iter().any(|state| !state.finished) && !self.any_enabled_fade() {
+        if !self
+            .route_states
+            .iter()
+            .any(|state| !state.finished && !state.paused)
+            && !self.any_enabled_fade()
+        {
             return frames_dirty;
         }
         if !self.routes.is_empty() {
@@ -5946,6 +5995,9 @@ impl EntityWorld {
                 let Some(state) = self.route_states.get_mut(index) else {
                     continue;
                 };
+                if state.paused || state.finished {
+                    continue;
+                }
                 let before = state.position;
                 let before_yaw = state.yaw;
                 let before_step = (state.step, state.blocked, state.finished);
@@ -6330,7 +6382,13 @@ impl EntityWorld {
             let cue = self
                 .animation_override(&route.instance_id)
                 .cloned()
-                .unwrap_or_else(|| state.cue.clone());
+                .unwrap_or_else(|| {
+                    if state.paused {
+                        PoseCue::Idle
+                    } else {
+                        state.cue.clone()
+                    }
+                });
             let (opacity, glow) = self.frame_visuals(&route.instance_id);
             self.entity_frames.push(EntityFrame {
                 head_target: None,
@@ -6496,6 +6554,13 @@ impl EntityWorld {
             {
                 transform.position = state.position;
                 transform.yaw_degrees = state.yaw.to_degrees();
+                if let Some(entity) = self.dynamic_key(handle) {
+                    self.commands.push(WorldCommand::SetDynamicTransform {
+                        entity,
+                        position: state.position,
+                        yaw_degrees: state.yaw.to_degrees(),
+                    });
+                }
             }
             let Some(item_index) = self.interactables.index_of(&route.instance_id) else {
                 continue;

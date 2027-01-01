@@ -77,6 +77,21 @@ impl EntityWorld {
         self.switch_clicks.clear();
     }
 
+    pub(super) fn cancel_owner_events(&mut self, handle: super::EntityHandle) {
+        self.events.cancel_owner(handle);
+        if self
+            .terminal_dispatch
+            .pending
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.event.subject == handle || pending.event.actor == Some(handle)
+            })
+        {
+            self.terminal_dispatch = TerminalDispatch::default();
+            self.events.hold_terminal_slot(false);
+        }
+    }
+
     pub(super) fn cancel_pending_events(&mut self) {
         self.events.clear();
         self.trigger_loops.clear();
@@ -178,7 +193,9 @@ impl EntityWorld {
     }
 
     fn event_is_live(&self, event: &EventRecord) -> bool {
-        event.generation == self.generation && self.store.contains(event.subject)
+        event.generation == self.generation
+            && self.store.contains(event.subject)
+            && !self.lifecycle.inactive.contains(&event.subject)
     }
 
     fn match_event_bindings(
@@ -228,7 +245,9 @@ impl EntityWorld {
             terminal && dispatch.event.kind == super::EventKind::Interact;
         self.events.active_interaction = dispatch.interaction.take();
         let mut report = DispatchReport::default();
+        self.lifecycle.dispatching = Some(dispatch.event.subject);
         let complete = self.advance_event_bindings(dispatch, &mut report, terminal);
+        self.lifecycle.dispatching = None;
         tick.record_dispatch(&report);
         dispatch.interaction = self.events.active_interaction.take();
         if let Some(source) = &dispatch.interaction {
@@ -299,7 +318,7 @@ impl EntityWorld {
                     dispatch.event.depth,
                 );
                 dispatch.next_action = dispatch.next_action.saturating_add(1);
-                if report.player_reset {
+                if report.player_reset || self.lifecycle.dispatching.is_none() {
                     return true;
                 }
             }

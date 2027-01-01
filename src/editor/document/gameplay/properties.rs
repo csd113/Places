@@ -75,7 +75,9 @@ impl Document {
             .get(setting.key())
             .cloned()
             .unwrap_or_else(|| match setting {
-                GameplaySetting::Enabled | GameplaySetting::Spatial => json!(true),
+                GameplaySetting::Enabled
+                | GameplaySetting::Spatial
+                | GameplaySetting::StartActive => json!(true),
                 GameplaySetting::Brightness
                 | GameplaySetting::Emission
                 | GameplaySetting::Gain
@@ -650,6 +652,7 @@ fn resolved_light_value(
             | GameplaySetting::NpcOnlyMovement
             | GameplaySetting::Mass
             | GameplaySetting::Solid
+            | GameplaySetting::StartActive
             | GameplaySetting::ShadowOnly
             | GameplaySetting::Bidirectional
             | GameplaySetting::EscalatorDirection

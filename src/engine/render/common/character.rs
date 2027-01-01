@@ -1726,6 +1726,8 @@ pub struct CharacterScene {
     pending_hands: bool,
     real_self_shadows: bool,
     characters: Vec<Character>,
+    // Reserved placements retain decoded resources, outside every live iterator.
+    dormant: Vec<Character>,
     /// Runtime-spawned actors, keyed by instance id. They live in their own
     /// list so a placed character keeps its stable index whatever runtime
     /// actors come and go: the GPU side keys its entries by
@@ -1762,7 +1764,12 @@ impl CharacterScene {
             return;
         }
         self.real_self_shadows = enabled;
-        for character in self.characters.iter_mut().chain(&mut self.runtime) {
+        for character in self
+            .characters
+            .iter_mut()
+            .chain(&mut self.runtime)
+            .chain(&mut self.dormant)
+        {
             if CharacterCavity::supports(&character.asset) {
                 character.albedo = tinted_albedo(&character.asset, character.albedo_tint, enabled);
                 character.albedo_revision = character.albedo_revision.wrapping_add(1);
@@ -1979,6 +1986,52 @@ impl CharacterScene {
         }
     }
 
+    /// Rebuild placed GPU membership by birth identity on the next sync.
+    pub(crate) fn set_actor_membership(&mut self, id: &str, active: bool) -> bool {
+        let matches = |actor: &Character| actor.instance_id() == Some(id);
+        let live = self.characters.iter().position(matches);
+        if active {
+            let actor = if let Some(index) = live {
+                self.characters.get_mut(index)
+            } else if let Some(index) = self.dormant.iter().position(matches) {
+                let placement = self.dormant.remove(index);
+                let slot = self
+                    .characters
+                    .partition_point(|other| other.prop_index < placement.prop_index);
+                self.characters.insert(slot, placement);
+                self.characters.get_mut(slot)
+            } else {
+                None
+            };
+            let Some(character) = actor else {
+                return false;
+            };
+            let Some(animator) = CharacterAnimator::new_shared(&character.asset) else {
+                return false;
+            };
+            character.animator = animator;
+            character.blood_identity = next_blood_identity();
+            character.transform = character.authored_transform;
+            character.previous_transform = character.transform;
+            character.ragdoll = RagdollState::for_asset(&character.asset);
+            character.pose_history.clear();
+            character.pose_delta = 0.0;
+            character.world_bounds = character_bounds(character.bind_bounds, &character.transform);
+            character.opacity = 1.0;
+            character.runtime_visible = true;
+        } else {
+            let Some(index) = live else {
+                return self.dormant.iter().any(matches);
+            };
+            self.dormant.push(self.characters.remove(index));
+        }
+        let _removed = self
+            .dynamic_lights
+            .remove(&format!("{GLOW_KEY_PREFIX}{id}"));
+        self.runtime_generation = self.runtime_generation.wrapping_add(1);
+        true
+    }
+
     /// Hides/restores a placed or spawned character and all of its passes.
     pub fn set_character_visible(&mut self, instance_id: &str, visible: bool) -> bool {
         let Some(character) = self
@@ -2053,6 +2106,24 @@ impl CharacterScene {
         // Runtime actors have no authored placement to recreate.
         self.runtime = std::mem::take(&mut previous.runtime);
         self.runtime_generation = previous.runtime_generation;
+        for id in previous
+            .characters
+            .iter()
+            .filter_map(Character::instance_id)
+        {
+            if self
+                .dormant
+                .iter()
+                .any(|actor| actor.instance_id() == Some(id))
+            {
+                let _restored = self.set_actor_membership(id, true);
+            }
+        }
+        for dormant in &previous.dormant {
+            if let Some(id) = dormant.instance_id() {
+                let _withdrawn = self.set_actor_membership(id, false);
+            }
+        }
         // Transported actors need not be dependencies of the destination
         // member. After eviction their freshly decoded allocation can differ.
         // Compare the complete model (including skin and supplemented clips)
@@ -2171,11 +2242,23 @@ impl CharacterScene {
                 occludes: prop.occludes,
             });
         }
+        let mut dormant = Vec::new();
+        for index in (0..characters.len()).rev() {
+            if characters
+                .get(index)
+                .and_then(|actor| actor.prop_index)
+                .and_then(|i| level.props.get(i))
+                .is_some_and(|prop| !prop.starts_active())
+            {
+                dormant.push(characters.remove(index));
+            }
+        }
         let claimed_models = plan.models;
         Self {
             pending_hands: false,
             real_self_shadows: false,
             characters,
+            dormant,
             runtime: Vec::new(),
             runtime_generation: 0,
             claimed_models,
@@ -2227,7 +2310,7 @@ impl CharacterScene {
             .runtime
             .iter()
             .position(|character| character.instance_id.as_deref() == Some(trimmed_id));
-        if replaced.is_none() && self.len() >= MAX_CHARACTERS {
+        if replaced.is_none() && self.len().saturating_add(self.dormant.len()) >= MAX_CHARACTERS {
             return Err(format!(
                 "the character budget ({MAX_CHARACTERS}) is full; the runtime character \
                  `{trimmed_id}` was not spawned"

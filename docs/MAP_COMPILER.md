@@ -272,6 +272,14 @@ require `celestial-visuals-v1`, and cinematic sequences require
 Luau host features even for calls that cannot be found by inspecting text.
 The engine checks these declarations against the semantics on load.
 
+The compiler declares `actor-lifecycle-v1` for scripted members, inactive
+placements, routes owned by spawn points and lifecycle actions. The
+optional prop field `start_active` defaults to true. The loader validates
+placement eligibility, the character budget, action targets and distinct
+owner lists. A route ID may resolve to a spawn point. Its template supplies
+the movement body and the point supplies the starting pose for clearance
+checks. See [actor lifetimes and encounter scopes](EDITOR.md#actor-lifetimes-and-encounter-scopes).
+
 Maps with `doors[].horde_price`, alternating Horde waves or a configured
 `game_mode.zombie_horde.round_delay_seconds` require
 `zombie-horde-progression-v1`. The compiler and loader resolve the

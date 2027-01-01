@@ -2,10 +2,40 @@
 
 use crate::engine::level::{AnimatedDoorBox, ComponentDef, LevelDef};
 
+fn validate_actor_budget(level: &LevelDef) -> Result<(), String> {
+    // Any overflow would leave a static bind-pose batch for a withdrawn actor.
+    if level.uses_actor_lifecycle()
+        && level
+            .props
+            .iter()
+            .filter(|prop| {
+                !prop.is_physics_movable()
+                    && prop.float.is_none()
+                    && crate::engine::assets::AssetCatalog::installed()
+                        .placeable(&prop.model)
+                        .is_some_and(|entry| entry.entity_type.is_some())
+            })
+            .count()
+            > crate::engine::render::MAX_CHARACTERS
+    {
+        return Err(format!(
+            "Actor lifecycle requires all placed characters to fit the {} character budget",
+            crate::engine::render::MAX_CHARACTERS
+        ));
+    }
+    Ok(())
+}
+
 /// Placed prop ids, transforms and sizes.
 pub(super) fn validate_props(level: &LevelDef, rigs: super::RigCheck) -> Result<(), String> {
+    validate_actor_budget(level)?;
     let mut span_slices = 0.0_f32;
     for (i, prop) in level.props.iter().enumerate() {
+        if !prop.starts_active() && !prop.supports_lifecycle() {
+            return Err(format!(
+                "Prop {i} can start inactive only as a non-solid character without fixed physics, lighting or a separate controller"
+            ));
+        }
         if prop.model.trim().is_empty() {
             return Err(format!("Prop {i} must reference a non-empty model id"));
         }

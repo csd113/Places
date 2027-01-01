@@ -667,6 +667,29 @@ fn world_action_fields(record: &Value) -> Vec<Field> {
             choose("Group", "group", Source::Group).optional(),
             text("Runtime name", "name").optional(),
         ],
+        "set_active" => vec![
+            Field::new("Actor IDs (| separated)", "targets", Input::Strings),
+            flag("Active", "active"),
+        ],
+        "reset_scope" => vec![Field::new(
+            "Owner IDs (| separated)",
+            "targets",
+            Input::Strings,
+        )],
+        "actor_route" => {
+            let mut fields = vec![
+                text("Spawn name or group", "target"),
+                options(
+                    "Operation",
+                    "operation",
+                    &["assign", "start", "stop", "restart"],
+                ),
+            ];
+            if tag(record, "operation") == "assign" {
+                fields.push(choose("Route", "route", Source::Route));
+            }
+            fields
+        }
         "despawn_entity" => vec![choose("Entity or group", "target", Source::Despawn)],
         "set_weather_strength" => vec![
             number("Strength", "strength"),

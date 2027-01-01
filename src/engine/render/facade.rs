@@ -1270,6 +1270,10 @@ impl Renderer {
         self.renderer.runtime_model_world_bounds(key)
     }
 
+    pub(crate) fn set_actor_membership(&mut self, id: &str, active: bool) -> bool {
+        self.renderer.set_actor_membership(id, active)
+    }
+
     /// Explicit presence of either a placed or spawned character.
     pub fn set_character_visible(&mut self, id: &str, visible: bool) -> bool {
         self.renderer.set_character_visible(id, visible)

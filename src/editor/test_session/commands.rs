@@ -238,6 +238,10 @@ impl Session {
         audio: &mut AudioSystem,
     ) -> Result<(), String> {
         match command {
+            WorldCommand::ActorMembership { id,active } => {
+                renderer.cancel_ragdoll(&id,&mut self.physics.world);
+                if !renderer.set_actor_membership(&id,active) {return Err(format!("No posed character for actor {id}"));}
+            }
             WorldCommand::PlayerHealth { action } => {
                 self.game.apply_health_action(&crate::engine::health::HealthTarget::Player, action)?;
             }

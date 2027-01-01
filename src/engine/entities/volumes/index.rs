@@ -189,6 +189,21 @@ impl TriggerIndex {
                     .any(|id| self.watch_by_id.contains_key(id)))
     }
 
+    pub fn forget(&mut self, handle: EntityHandle, id: &str) {
+        let _previous = self.npc_previous.remove(&handle);
+        if let Some(watch) = self
+            .watch_by_id
+            .get(id)
+            .and_then(|index| self.watchers.get_mut(*index))
+        {
+            watch.previous = None;
+            watch.sample = None;
+            watch.traced = false;
+            watch.path.clear();
+            watch.times.clear();
+        }
+    }
+
     pub fn begin(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {

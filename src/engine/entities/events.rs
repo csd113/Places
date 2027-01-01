@@ -338,6 +338,14 @@ impl EventQueue {
         self.records.is_empty() && self.waiting_interactions.is_empty()
     }
 
+    pub(super) fn cancel_owner(&mut self, handle: EntityHandle) {
+        let keep = |queued: &QueuedEvent| {
+            queued.event.subject != handle && queued.event.actor != Some(handle)
+        };
+        self.records.retain(keep);
+        self.waiting_interactions.retain(keep);
+    }
+
     /// Drops every queued record and resets the drop counter.
     pub fn clear(&mut self) {
         self.records.clear();

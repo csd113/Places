@@ -572,6 +572,26 @@ fn remap_action(raw: &mut Value, changes: &Changes, location: &str) -> Result<()
     // The variant owns the reference slot. In particular a future "target"
     // property on an action like show_message is not an entity reference.
     let action: ActionDef = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+    if let ActionDef::SetActive { targets, active: _ } | ActionDef::ResetScope { targets } = &action
+    {
+        for index in 0..targets.len() {
+            update_at(
+                raw,
+                &format!("/targets/{index}"),
+                changes,
+                location,
+                MatchId::Exact,
+            )?;
+        }
+    } else if matches!(
+        action,
+        ActionDef::ActorRoute {
+            target: _,
+            control: _
+        }
+    ) {
+        update_at(raw, "/route", changes, location, MatchId::Exact)?;
+    }
     if action.target().is_some() || matches!(action, ActionDef::DespawnEntity { target: _ }) {
         let path = if matches!(
             action,

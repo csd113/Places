@@ -1022,6 +1022,33 @@ emitter footprints. Manual transforms and intentional solid intersections remain
 available. Runtime visibility uses transformed prop triangles. Collision
 can use conservative transformed envelopes.
 
+### Actor lifetimes and encounter scopes
+
+Select a placed character and open **Object settings**. In Basic, clear
+**Start active** to keep the placement visible for editing and absent in
+play until activated. This control applies to non-solid characters without
+fixed lighting, item physics, carry or obstacle components, or a dedicated
+mechanism or creature controller. Actor glow and ordinary AI are supported.
+
+In **Events and actions**, use the advanced actions below. For ID lists,
+enter 1 to 64 distinct owner IDs separated by `|`.
+
+- **Activate or deactivate actors** sets the requested membership. Turning
+  an actor off releases its live state. Turning it back on starts it at its
+  authored pose. To rewind an already active actor, use reset.
+- **Control spawned actor route** targets a runtime name or the live member
+  of a spawn group. Select an entity spawn point and use **Actor route /
+  ordered steps** to author a path without placing a character. Spawning
+  there starts it automatically. **Assign** starts a selected route from
+  the instance's spawn pose. **Stop** pauses, **Start** resumes and
+  **Restart** rewinds. Use a template without AI for route movement.
+  Steps use world coordinates. Check clearance from every intended start.
+- **Reset selected owners** rewinds placed actors to **Start active**,
+  removes named live spawns and restores the selected timers, interactions,
+  triggers and object state. Include the event owner to rearm a once-only
+  action and the sequence owner to cancel an active run. Start the next run
+  explicitly. Leave persistent controls out of the list.
+
 ## Logic and linked exits
 
 Open **Tools > Environment / space** in any map. **Logic nodes** creates
@@ -1106,6 +1133,39 @@ To use a script from an event, choose the owner and event, open a linked
 module, then choose **Link handler** and its exported handler. Verify the
 owner in the picker. Configure once, cooldown, trigger filters, actions and
 conditions on the event. Complete export includes declared modules.
+
+### Scripted encounters
+
+Use one ID or an array for `api.set_active` and `api.reset_scope`. Reads
+observe the world at callback entry. Commands run in order after the
+callback succeeds. Keep the encounter clock local to its module and reset
+it explicitly in the handler that rewinds the encounter.
+
+```luau
+local elapsed = 0
+return {
+    toggle = function(api, event)
+        local enabled = not api.active("guard")
+        api.set_active({"guard", "lookout"}, enabled)
+        api.prompt(event.subject, if enabled then "Stand down" else "Call guards")
+    end,
+    rewind = function(api)
+        elapsed = 0
+        api.reset_scope({"guard", "lookout", "alarm_timer", "gate"})
+    end,
+    send_patrol = function(api)
+        api.spawn("west_entry", "scout")
+        api.route("scout", "assign", "patrol_path")
+    end,
+}
+```
+
+Use a route owner ID for the path. For a live named spawn, call
+`api.route("scout", "stop")`, then `"start"` to resume or `"restart"` to
+begin again. Each instance has its own progress. `api.despawn(id)` removes
+a runtime spawn or deactivates an eligible placement. `api.toggle_label(id)`
+changes the interaction label. `api.reset()` still reloads the whole level,
+including script locals.
 
 ## Complete projects and source recovery
 
@@ -1811,6 +1871,8 @@ Turn on **Gameplay saves** for the selected level in **Project/Export**.
 **Tools → Props / sounds / signs → Checkpoint volume** adds a named amber
 trigger. Use its transform and event controls as for any other trigger.
 Check persistent saves and Continue in the player with an exported project.
+Gameplay checkpoints cannot capture inactive placements or actors configured
+to start inactive. Use scoped resets within the current play session.
 
 ## Spawn and test here
 

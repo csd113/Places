@@ -73,7 +73,7 @@ impl Document {
         previous: &str,
         identity: &str,
     ) {
-        if matches!(owner, ObjectId::Prop(_)) {
+        if matches!(owner, ObjectId::Prop(_) | ObjectId::SpawnPoint(_)) {
             for route in raw
                 .get_mut("routes")
                 .and_then(Value::as_array_mut)
@@ -176,6 +176,9 @@ fn replace_references(root: &mut Value, previous: &str, identity: &str) {
     };
     let entity = record.get("kind").and_then(Value::as_str) == Some("entity");
     let item = record.get("match").and_then(Value::as_str) == Some("id");
+    let action = record.get("action").and_then(Value::as_str);
+    let scoped = matches!(action, Some("set_active" | "reset_scope"));
+    let route = action == Some("actor_route");
     let spawn = record.get("action").and_then(Value::as_str) == Some("spawn_entity");
     let carry = record.get("component").and_then(Value::as_str) == Some("carry");
     let pistol = record.get("component").and_then(Value::as_str) == Some("npc_pistol");
@@ -187,6 +190,7 @@ fn replace_references(root: &mut Value, previous: &str, identity: &str) {
             "id" => entity,
             "value" => item,
             "point" => spawn,
+            "route" => route,
             "item" => carry,
             _ => false,
         };
@@ -194,7 +198,7 @@ fn replace_references(root: &mut Value, previous: &str, identity: &str) {
             *value = identity.into();
         } else if (key == "actors" && conversation)
             || (key == "objects" && sight)
-            || (key == "targets" && pistol)
+            || (key == "targets" && (pistol || scoped))
         {
             replace_list(value, previous, identity);
         } else if matches!(

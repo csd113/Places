@@ -115,7 +115,7 @@ impl EntityWorld {
     }
     #[must_use]
     pub fn health_for_handle(&self, handle: EntityHandle) -> Option<HealthState> {
-        if !self.store.contains(handle) {
+        if !self.store.contains(handle) || self.lifecycle.inactive.contains(&handle) {
             return None;
         }
         match self.components.health_initial.get(handle) {

@@ -34,6 +34,8 @@ pub const MAX_LIFETIME_SECONDS: f32 = 3600.0;
 /// namespaces. See [`validate_instance_ids`].
 #[derive(Default)]
 pub(super) struct LevelIndex<'a> {
+    lifecycle: HashSet<String>,
+    routes: HashSet<&'a str>,
     transitions: HashSet<&'a str>,
     /// Entity instance ids, in authored order, mapped to their capability
     /// facts.
@@ -156,6 +158,7 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
     let mut seen: HashSet<&str> = HashSet::new();
     let mut first: HashMap<&str, String> = HashMap::new();
     let mut index = LevelIndex {
+        routes: level.routes.iter().map(|route| route.id.trim()).collect(),
         transitions: level.transitions.iter().map(String::as_str).collect(),
         named_spawns: named_spawn_ids(level),
         physics_reset_groups: level.physics_reset_groups().collect(),
@@ -174,6 +177,13 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
     let prop_ids = level.prop_instance_ids();
     for (i, id) in prop_ids.iter().enumerate() {
         validate_instance_id(&mut seen, &mut first, id, &format!("Prop {i}"), "instance")?;
+        if level
+            .props
+            .get(i)
+            .is_some_and(crate::engine::level::PropDef::supports_lifecycle)
+        {
+            let _added = index.lifecycle.insert(id.clone());
+        }
     }
     let light_ids = level.light_instance_ids();
     for (i, id) in light_ids.iter().enumerate() {
@@ -2073,6 +2083,49 @@ fn validate_action(
             };
             validate_spawn_action(action_context, &spawn, implicit, index)?;
         }
+        ActionDef::SetActive { targets, active: _ } | ActionDef::ResetScope { targets } => {
+            let lifecycle = matches!(
+                action,
+                ActionDef::SetActive {
+                    targets: _,
+                    active: _
+                }
+            );
+            if !crate::engine::level::valid_scope(targets)
+                || targets.iter().any(|id| {
+                    if lifecycle {
+                        !index.lifecycle.contains(id)
+                    } else {
+                        !index.entities.contains_key(id)
+                            && !index.named_spawns.contains(id.as_str())
+                    }
+                })
+            {
+                return Err(format!(
+                    "{} needs 1..64 distinct {} IDs",
+                    action_context_label(action_context),
+                    if lifecycle {
+                        "lifecycle actor"
+                    } else {
+                        "owner"
+                    }
+                ));
+            }
+        }
+        ActionDef::ActorRoute { target, control } => {
+            if !index.named_spawns.contains(target.as_str()) && !index.spawn_groups.contains(target)
+            {
+                return Err(format!(
+                    "{} requires a named spawn or spawn group",
+                    action_context_label(action_context)
+                ));
+            }
+            if let crate::engine::level::RouteControl::Assign { route } = control
+                && !index.routes.contains(route.as_str())
+            {
+                return Err(format!("Unknown actor route {route}"));
+            }
+        }
         ActionDef::DespawnEntity { target } => {
             let target_id = target.trim();
             if target_id.is_empty() {
@@ -2081,7 +2134,10 @@ fn validate_action(
                     action_context_label(action_context)
                 ));
             }
-            if !index.entities.contains_key(target_id) && !index.spawn_groups.contains(target_id) {
+            if !index.named_spawns.contains(target_id)
+                && !index.entities.contains_key(target_id)
+                && !index.spawn_groups.contains(target_id)
+            {
                 return Err(format!(
                     "{} targets `{target_id}`; `despawn_entity` needs an authored entity id \
                      or spawn group id",

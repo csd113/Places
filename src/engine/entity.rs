@@ -198,7 +198,7 @@ pub struct EntityRoute {
     /// Restart at step 0 after the last step completes.
     pub looped: bool,
     /// The authored steps, in order.
-    pub steps: Vec<RouteStepDef>,
+    pub steps: std::sync::Arc<[RouteStepDef]>,
     /// World position of the entity's base at spawn (floor-resolved).
     pub spawn_position: Vec3,
     /// Authored spawn yaw, in degrees.
@@ -215,10 +215,76 @@ pub struct EntityRoute {
     pub step_height: f32,
 }
 
-/// Every route a level declares, resolved against its placed props.
+/// A spawn point supplies the same path validation inputs as a placement.
+pub(crate) struct RouteOwner<'a> {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub size: [f32; 3],
+    pub components: &'a [crate::engine::level::ComponentDef],
+    pub solid: bool,
+    pub model: &'a str,
+}
+
+impl<'a> RouteOwner<'a> {
+    pub fn resolve(
+        level: &'a LevelDef,
+        surfaces: &LevelSurfaces<'_>,
+        ids: &[String],
+        id: &str,
+    ) -> Option<Self> {
+        if let Some(prop) = ids
+            .iter()
+            .position(|value| value == id)
+            .and_then(|i| level.props.get(i))
+        {
+            return Some(Self {
+                position: Vec3::new(
+                    prop.x,
+                    surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
+                    prop.z,
+                ),
+                yaw: prop.rotation_degrees,
+                size: prop.resolved_size(PROP_FALLBACK_SIZE),
+                components: &prop.components,
+                solid: prop.solid,
+                model: &prop.model,
+            });
+        }
+        let point = level.spawn_points.iter().find(|point| point.id == id)?;
+        let template = level
+            .spawn_templates
+            .iter()
+            .find(|template| template.id == point.template)?;
+        Some(Self {
+            position: Vec3::new(
+                point.x,
+                point
+                    .y
+                    .or_else(|| surfaces.floor_y_at(point.x, point.z))
+                    .unwrap_or(0.0),
+                point.z,
+            ),
+            yaw: point.yaw_degrees,
+            size: spawn_size(&template.model, template.scale),
+            components: &template.components,
+            solid: false,
+            model: &template.model,
+        })
+    }
+}
+
+pub(super) fn spawn_size(model: &str, scale: f32) -> [f32; 3] {
+    crate::engine::assets::AssetCatalog::installed()
+        .placeable(model)
+        .and_then(|entry| entry.size)
+        .unwrap_or(PROP_FALLBACK_SIZE)
+        .map(|side| side * scale)
+}
+
+/// Every route resolved against a placed actor or spawn point.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityRoutes {
-    routes: Vec<EntityRoute>,
+    pub(super) routes: Vec<EntityRoute>,
 }
 
 impl EntityRoutes {
@@ -243,24 +309,16 @@ impl EntityRoutes {
             if id.is_empty() || def.steps.is_empty() {
                 continue;
             }
-            let Some(prop_index) = ids.iter().position(|candidate| candidate == id) else {
+            let Some(owner) = RouteOwner::resolve(level, &surfaces, &ids, id) else {
                 continue;
             };
-            let Some(prop) = level.props.get(prop_index) else {
-                continue;
-            };
-            if !prop.x.is_finite()
-                || !prop.y.is_finite()
-                || !prop.z.is_finite()
-                || !prop.rotation_degrees.is_finite()
+            let size = owner.size;
+            if !owner.position.is_finite()
+                || !owner.yaw.is_finite()
+                || !size.iter().all(|value| value.is_finite() && *value > 0.0)
             {
                 continue;
             }
-            let size = prop.resolved_size(PROP_FALLBACK_SIZE);
-            if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
-                continue;
-            }
-            let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y;
             // The movement disc uses the narrower footprint axis: an elongated
             // body (a rat, a walking skeleton) must still fit doorways. Route
             // validation checks the whole authored path against the wider
@@ -269,8 +327,7 @@ impl EntityRoutes {
             // The movement body is the authored `nav_agent` when the actor
             // has one, so a route and the AI share one profile; otherwise the
             // historical size-derived disc applies.
-            let body = prop
-                .components
+            let body = owner.components
                 .iter()
                 .find_map(|component| match component {
                     crate::engine::level::ComponentDef::NavAgent {
@@ -309,9 +366,9 @@ impl EntityRoutes {
             routes.push(EntityRoute {
                 instance_id: id.to_string(),
                 looped: def.looped,
-                steps: def.steps.clone(),
-                spawn_position: Vec3::new(prop.x, base_y, prop.z),
-                spawn_yaw_degrees: prop.rotation_degrees,
+                steps: def.steps.as_slice().into(),
+                spawn_position: owner.position,
+                spawn_yaw_degrees: owner.yaw,
                 radius,
                 body_height,
                 step_height,
@@ -371,6 +428,8 @@ pub struct RouteState {
     /// True while the active step cannot make progress (wall, void or a step
     /// taller than the entity can climb). The route stalls in place.
     pub blocked: bool,
+    /// Stop holds position, step and wait time until start.
+    pub paused: bool,
     /// True once a non-looping route completed every step.
     pub finished: bool,
 }
@@ -386,6 +445,7 @@ impl EntityRoute {
             step_time: 0.0,
             cue: PoseCue::Idle,
             blocked: false,
+            paused: false,
             finished: false,
         };
         self.enter_step(&mut state, 0);
@@ -408,7 +468,7 @@ impl EntityRoute {
         world: &RouteWorld<'_>,
         mut accepted_position: impl FnMut(Vec3, f64),
     ) {
-        if state.finished {
+        if state.finished || state.paused {
             return;
         }
         let delta = if delta_seconds.is_finite() {

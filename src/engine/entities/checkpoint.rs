@@ -95,6 +95,11 @@ impl EntityWorld {
         {
             return Err("Checkpoint needs a settled event, move and sequence boundary".into());
         }
+        if !self.lifecycle.inactive.is_empty()
+            || self.lifecycle.actors.values().any(|actor| !actor.initial)
+        {
+            return Err("Checkpoint needs active placements with authored active starts".into());
+        }
         if self.store.len() != self.checkpoint_entity_count
             || !self.live_spawns.is_empty()
             || !self.fixed_mechanisms.animated_doors.is_empty()

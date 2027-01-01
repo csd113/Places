@@ -1,0 +1,1195 @@
+{
+  "ceiling_lights": [
+    {
+      "brightness": 1.2,
+      "color": [
+        1,
+        0.8,
+        0.56
+      ],
+      "fixture": "laboratory:cassette",
+      "id": "editor_light",
+      "range": 5.8,
+      "x": 4.5,
+      "z": 15.25
+    },
+    {
+      "align": "grid",
+      "brightness": 1.5,
+      "color": [
+        0.06,
+        0.88,
+        1
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_1",
+      "mount": "ceiling",
+      "range": 5.5,
+      "rotation_degrees": 0,
+      "switchable": false,
+      "ultraviolet": 0,
+      "x": 3,
+      "z": 13.5
+    },
+    {
+      "align": "grid",
+      "brightness": 1.5,
+      "color": [
+        0.61,
+        0.12,
+        1
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_2",
+      "mount": "ceiling",
+      "range": 5.5,
+      "rotation_degrees": 0,
+      "switchable": false,
+      "ultraviolet": 0,
+      "x": 6,
+      "z": 13.5
+    },
+    {
+      "align": "grid",
+      "brightness": 1.1,
+      "color": [
+        0.95,
+        0.98,
+        1
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_3",
+      "mount": "ceiling",
+      "range": 4.5,
+      "rotation_degrees": 0,
+      "switchable": true,
+      "ultraviolet": 0,
+      "x": 1.5,
+      "z": 3
+    },
+    {
+      "align": "grid",
+      "brightness": 0.46,
+      "color": [
+        0.69,
+        0.78,
+        1
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_4",
+      "mount": "ceiling",
+      "range": 4.5,
+      "rotation_degrees": 0,
+      "switchable": false,
+      "ultraviolet": 0,
+      "x": 4.5,
+      "z": 5
+    },
+    {
+      "align": "grid",
+      "brightness": 0.42,
+      "color": [
+        1,
+        0.59,
+        0.28
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_5",
+      "mount": "ceiling",
+      "range": 3.8,
+      "rotation_degrees": 0,
+      "switchable": false,
+      "ultraviolet": 0,
+      "x": 7.6,
+      "z": 9.85
+    },
+    {
+      "align": "grid",
+      "brightness": 0.24,
+      "color": [
+        0.35,
+        0.73,
+        1
+      ],
+      "enabled": true,
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_6",
+      "mount": "ceiling",
+      "range": 3.6,
+      "rotation_degrees": 0,
+      "switchable": false,
+      "ultraviolet": 0,
+      "x": 1.5,
+      "z": 6.75
+    }
+  ],
+  "decals": [
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:chamber",
+      "rotation_degrees": 0.0,
+      "surface": "wall_east",
+      "width": 0.6000000238418579,
+      "x": 0.20000000298023224,
+      "y": 1.5,
+      "z": 14.0
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:inspect",
+      "rotation_degrees": 0.0,
+      "surface": "wall_south",
+      "width": 1.2000000476837158,
+      "x": 3.0,
+      "y": 1.5,
+      "z": 0.20000000298023224
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:electric",
+      "rotation_degrees": 0.0,
+      "surface": "wall_west",
+      "width": 0.6000000238418579,
+      "x": 8.800000190734863,
+      "y": 1.5,
+      "z": 14.0
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:chamber",
+      "rotation_degrees": 0.0,
+      "surface": "wall_south",
+      "width": 0.6000000238418579,
+      "x": 6.25,
+      "y": 1.5,
+      "z": 12.100000381469727
+    }
+  ],
+  "doors": [
+    {
+      "bidirectional": true,
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "toggle"
+            }
+          ],
+          "on": "interact"
+        }
+      ],
+      "components": [
+        {
+          "component": "interactable",
+          "prompt": "Open / close"
+        }
+      ],
+      "height": 2.1500000953674316,
+      "id": "editor_6",
+      "initial_state": "closed",
+      "rotation_degrees": 0.0,
+      "width": 0.9200000166893005,
+      "x": 6.789999961853027,
+      "y": 0.0,
+      "z": 12.0
+    }
+  ],
+  "format_version": 1,
+  "id": "entity_lighting_movement",
+  "name": "Entity Lighting Movement",
+  "pillars": [
+    {
+      "material": "laboratory:panels",
+      "radius": 0.35,
+      "x": 3.15,
+      "z": 7.3
+    },
+    {
+      "material": "laboratory:panels",
+      "radius": 0.35,
+      "x": 5.85,
+      "z": 9.7
+    },
+    {
+      "material": "laboratory:panels",
+      "radius": 0.35,
+      "x": 3.15,
+      "z": 9.7
+    },
+    {
+      "material": "laboratory:panels",
+      "radius": 0.35,
+      "x": 5.85,
+      "z": 7.3
+    }
+  ],
+  "props": [
+    {
+      "components": [],
+      "id": "editor_1",
+      "model": "collection:skeleton_friend",
+      "scale": 1.0,
+      "size": [
+        0.4149549901485443,
+        1.7226519584655762,
+        0.29866400361061096
+      ],
+      "solid": false,
+      "x": 4.0,
+      "y": 0.001999970991164446,
+      "z": 3.0
+    },
+    {
+      "components": [],
+      "id": "editor_2",
+      "model": "collection:skeleton_friend",
+      "scale": 1.0,
+      "size": [
+        0.4149549901485443,
+        1.7226519584655762,
+        0.29866400361061096
+      ],
+      "solid": false,
+      "x": 5.0,
+      "y": 0.001999970991164446,
+      "z": 3.0
+    },
+    {
+      "components": [],
+      "id": "editor_3",
+      "model": "collection:skeleton_friend",
+      "scale": 1.0,
+      "size": [
+        0.4149549901485443,
+        1.7226519584655762,
+        0.29866400361061096
+      ],
+      "solid": false,
+      "x": 1.25,
+      "y": 0.001999970991164446,
+      "z": 12.0
+    },
+    {
+      "components": [],
+      "id": "editor_4",
+      "model": "mannequin",
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 2.5,
+      "y": 0.0020001058001071215,
+      "z": 14.5
+    },
+    {
+      "components": [],
+      "id": "editor_5",
+      "model": "mannequin",
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 6.5,
+      "y": 0.0020001058001071215,
+      "z": 3.5
+    },
+    {
+      "components": [],
+      "id": "editor_7",
+      "model": "collection:skeleton_friend",
+      "scale": 1.0,
+      "size": [
+        0.4149549901485443,
+        1.7226519584655762,
+        0.29866400361061096
+      ],
+      "solid": false,
+      "x": 7.25,
+      "y": 0.001999970991164446,
+      "z": 9.0
+    },
+    {
+      "components": [
+        {
+          "color": [
+            1.0,
+            0.38,
+            0.08
+          ],
+          "component": "glow",
+          "intensity": 1.55,
+          "offset": [
+            0.0,
+            1.12,
+            0.44
+          ],
+          "range": 3.75
+        }
+      ],
+      "id": "editor_8",
+      "model": "collection:skeleton_friend",
+      "scale": 1.0,
+      "size": [
+        0.4149549901485443,
+        1.7226519584655762,
+        0.29866400361061096
+      ],
+      "solid": false,
+      "x": 1.5,
+      "y": 0.001999970991164446,
+      "z": 2.0
+    },
+    {
+      "components": [
+        {
+          "component": "fade",
+          "period_seconds": 12,
+          "phase": 0
+        },
+        {
+          "color": [
+            1.0,
+            0.035,
+            0.1
+          ],
+          "component": "glow",
+          "intensity": 1.85,
+          "offset": [
+            0.75,
+            1.4,
+            0.4
+          ],
+          "range": 4.5
+        }
+      ],
+      "id": "editor_9",
+      "model": "mannequin",
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 5.75,
+      "y": 0.0020001058001071215,
+      "z": 0.6499999761581421
+    },
+    {
+      "components": [
+        {
+          "component": "fade",
+          "period_seconds": 12,
+          "phase": 0.333333
+        },
+        {
+          "color": [
+            0.02,
+            1.0,
+            0.3
+          ],
+          "component": "glow",
+          "intensity": 1.85,
+          "offset": [
+            0.0,
+            1.4,
+            0.4
+          ],
+          "range": 4.5
+        }
+      ],
+      "id": "editor_10",
+      "model": "mannequin",
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 6.5,
+      "y": 0.0020001058001071215,
+      "z": 0.6499999761581421
+    },
+    {
+      "components": [
+        {
+          "component": "fade",
+          "period_seconds": 12,
+          "phase": 0.666667
+        },
+        {
+          "color": [
+            0.06,
+            0.12,
+            1.0
+          ],
+          "component": "glow",
+          "intensity": 1.85,
+          "offset": [
+            -0.75,
+            1.4,
+            0.4
+          ],
+          "range": 4.5
+        }
+      ],
+      "id": "editor_11",
+      "model": "mannequin",
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 7.25,
+      "y": 0.0020001058001071215,
+      "z": 0.6499999761581421
+    },
+    {
+      "id": "editor_prop_1",
+      "model": "laboratory:control_desk",
+      "size": [
+        1.659999966621399,
+        0.7599999904632568,
+        0.6660000085830688
+      ],
+      "solid": true,
+      "x": 1.5,
+      "y": 0.0020000000949949026,
+      "z": 17.0
+    },
+    {
+      "id": "editor_prop_2",
+      "model": "laboratory:weighted_cube",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.8600000143051147,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 8.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "reset_group": "editor_physics_1",
+        "restitution": 0.009999999776482582,
+        "shape": {
+          "half_extents": [
+            0.1899999976158142,
+            0.13500000536441803,
+            0.14000000059604645
+          ],
+          "kind": "cuboid"
+        }
+      },
+      "size": [
+        0.3799999952316284,
+        0.27000001072883606,
+        0.2800000011920929
+      ],
+      "solid": false,
+      "x": 8.0,
+      "y": 2.1710000038146973,
+      "z": 14.0
+    },
+    {
+      "id": "editor_prop_3",
+      "model": "laboratory:specimen_case_closed",
+      "size": [
+        0.5519999861717224,
+        0.25200000405311584,
+        0.44200000166893005
+      ],
+      "solid": true,
+      "x": 8.0,
+      "y": 2.446000099182129,
+      "z": 14.0
+    },
+    {
+      "components": [
+        {
+          "component": "interactable",
+          "enabled": true,
+          "label": "Entity Lighting and Movement",
+          "prompt": "Chamber 01  /  Observe a 24 s cycle"
+        }
+      ],
+      "display_name": "Entity Lighting and Movement",
+      "id": "editor_prop_4",
+      "model": "laboratory:maintenance_hatch",
+      "size": [
+        0.800000011920929,
+        0.800000011920929,
+        0.06949999928474426
+      ],
+      "solid": true,
+      "x": 2.0,
+      "y": 0.7770000100135803,
+      "z": 11.140000343322754
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "run_script",
+              "handler": "toggle_entities",
+              "script": "scripts/entity_lighting_movement_1.luau"
+            }
+          ],
+          "on": "interact"
+        }
+      ],
+      "components": [
+        {
+          "component": "interactable",
+          "enabled": true,
+          "label": "Entities ON / OFF",
+          "prompt": "Entities ON / OFF   [ON]"
+        }
+      ],
+      "id": "editor_prop_5",
+      "model": "laboratory:terminal",
+      "rotation_degrees": 180.0,
+      "size": [
+        0.4940139949321747,
+        0.21241100132465363,
+        0.4613420069217682
+      ],
+      "solid": true,
+      "x": 1.5,
+      "y": 0.765999972820282,
+      "z": 17.0
+    },
+    {
+      "id": "editor_prop_6",
+      "model": "laboratory:workbench",
+      "rotation_degrees": 180.0,
+      "size": [
+        2.0,
+        0.8999999761581421,
+        0.8500000238418579
+      ],
+      "solid": true,
+      "x": 1.5,
+      "y": 0.0020000000949949026,
+      "z": 4.900000095367432
+    },
+    {
+      "id": "editor_prop_7",
+      "model": "laboratory:centrifuge",
+      "rotation_degrees": 180.0,
+      "size": [
+        0.4830000102519989,
+        0.31450000405311584,
+        0.4505000114440918
+      ],
+      "solid": true,
+      "x": 1.149999976158142,
+      "y": 0.9020000100135803,
+      "z": 4.900000095367432
+    },
+    {
+      "id": "editor_prop_8",
+      "model": "laboratory:microscope",
+      "rotation_degrees": 180.0,
+      "size": [
+        0.19447000324726105,
+        0.44904500246047974,
+        0.23700200021266937
+      ],
+      "solid": true,
+      "x": 2.0,
+      "y": 0.9070000052452087,
+      "z": 4.900000095367432
+    },
+    {
+      "id": "editor_prop_9",
+      "model": "laboratory:instrument_cart",
+      "size": [
+        0.8500000238418579,
+        0.9399999976158142,
+        0.5260000228881836
+      ],
+      "solid": true,
+      "x": 7.75,
+      "y": 0.0020000000949949026,
+      "z": 4.5
+    },
+    {
+      "id": "editor_prop_10",
+      "model": "laboratory:observer_chair",
+      "rotation_degrees": 210.0,
+      "size": [
+        0.557886004447937,
+        0.900970995426178,
+        0.5832229852676392
+      ],
+      "solid": true,
+      "x": 7.5,
+      "y": 0.0020000000949949026,
+      "z": 16.75
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_11",
+      "lights": [
+        {
+          "color": [
+            0.054999999701976776,
+            0.3799999952316284,
+            1.0
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 4.5,
+      "y": 0.0020000000949949026,
+      "z": 16.5
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_12",
+      "lights": [
+        {
+          "color": [
+            0.054999999701976776,
+            0.3799999952316284,
+            1.0
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "rotation_degrees": 90.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 2.6500000953674316,
+      "y": 0.0020000000949949026,
+      "z": 8.5
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_13",
+      "lights": [
+        {
+          "color": [
+            0.054999999701976776,
+            0.3799999952316284,
+            1.0
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 6.5,
+      "y": 0.0020000000949949026,
+      "z": 5.25
+    },
+    {
+      "id": "editor_prop_14",
+      "model": "laboratory:cable_tray",
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 2.25,
+      "y": 2.5820000171661377,
+      "z": 11.319999694824219
+    },
+    {
+      "id": "editor_prop_15",
+      "model": "laboratory:cable_tray",
+      "rotation_degrees": 90.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 1.9500000476837158,
+      "y": 2.5820000171661377,
+      "z": 12.475000381469727
+    },
+    {
+      "id": "editor_prop_16",
+      "model": "laboratory:conduit_drop",
+      "size": [
+        0.30000001192092896,
+        1.0,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 2.0,
+      "y": 1.5800000429153442,
+      "z": 11.220000267028809
+    },
+    {
+      "id": "editor_prop_17",
+      "model": "laboratory:cable_tray",
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 6.75,
+      "y": 2.5820000171661377,
+      "z": 12.319999694824219
+    }
+  ],
+  "rooms": [
+    {
+      "depth": 18.0,
+      "height": 2.700000047683716,
+      "material": "laboratory:floor",
+      "width": 9.0,
+      "x": 0.0,
+      "z": 0.0
+    }
+  ],
+  "routes": [
+    {
+      "id": "editor_1",
+      "loop": true,
+      "steps": [
+        {
+          "speed": 1.5,
+          "step": "move_to",
+          "x": 4,
+          "z": 12
+        },
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 5.5,
+          "z": 14
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        },
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 4,
+          "z": 12
+        },
+        {
+          "speed": 1.5,
+          "step": "move_to",
+          "x": 4,
+          "z": 3
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        }
+      ]
+    },
+    {
+      "id": "editor_2",
+      "loop": true,
+      "steps": [
+        {
+          "speed": 1.285714,
+          "step": "move_to",
+          "x": 5,
+          "z": 12
+        },
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 3.5,
+          "z": 14
+        },
+        {
+          "seconds": 2,
+          "step": "wait"
+        },
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 5,
+          "z": 12
+        },
+        {
+          "speed": 1.285714,
+          "step": "move_to",
+          "x": 5,
+          "z": 3
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        }
+      ]
+    },
+    {
+      "id": "editor_3",
+      "loop": true,
+      "steps": [
+        {
+          "speed": 0.875,
+          "step": "move_to",
+          "x": 1.25,
+          "z": 15.5
+        },
+        {
+          "speed": 0.5625,
+          "step": "move_to",
+          "x": 3.5,
+          "z": 15.5
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        },
+        {
+          "speed": 0.5625,
+          "step": "move_to",
+          "x": 1.25,
+          "z": 15.5
+        },
+        {
+          "speed": 0.875,
+          "step": "move_to",
+          "x": 1.25,
+          "z": 12
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        }
+      ]
+    },
+    {
+      "id": "editor_7",
+      "loop": true,
+      "steps": [
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 7.25,
+          "z": 14
+        },
+        {
+          "speed": 0.576222,
+          "step": "move_to",
+          "x": 5.5,
+          "z": 15.5
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        },
+        {
+          "speed": 0.576222,
+          "step": "move_to",
+          "x": 7.25,
+          "z": 14
+        },
+        {
+          "speed": 1.25,
+          "step": "move_to",
+          "x": 7.25,
+          "z": 9
+        },
+        {
+          "seconds": 4,
+          "step": "wait"
+        }
+      ]
+    },
+    {
+      "id": "editor_8",
+      "loop": true,
+      "steps": [
+        {
+          "speed": 1,
+          "step": "move_to",
+          "x": 7.5,
+          "z": 2
+        },
+        {
+          "speed": 1,
+          "step": "move_to",
+          "x": 1.5,
+          "z": 2
+        },
+        {
+          "speed": 1,
+          "step": "move_to",
+          "x": 7.5,
+          "z": 2
+        },
+        {
+          "speed": 1,
+          "step": "move_to",
+          "x": 1.5,
+          "z": 2
+        }
+      ]
+    }
+  ],
+  "schema": "places-level",
+  "scripts": [
+    "scripts/entity_lighting_movement_1.luau"
+  ],
+  "spawn": {
+    "x": 4.5,
+    "yaw_degrees": 0.0,
+    "z": 17
+  },
+  "volumes": [
+    {
+      "bindings": [],
+      "bottom_y": 0.0,
+      "depth": 12.0,
+      "dwell_seconds": 0.12,
+      "filter": {
+        "instance": "editor_1",
+        "kind": "entity"
+      },
+      "id": "editor_12",
+      "top_y": 2.0,
+      "width": 3.0,
+      "x": 3.5,
+      "z": 3.25
+    }
+  ],
+  "wall_segments": [
+    {
+      "end": [
+        3.25,
+        11
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        0.2,
+        11
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        6.75,
+        11
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        5.75,
+        11
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        8.8,
+        11
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        7.95,
+        11
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        3.25,
+        6
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        0.2,
+        6
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        8.8,
+        6
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        5.75,
+        6
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        2.15,
+        9.7
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        2.15,
+        7.3
+      ],
+      "thickness": 0.2,
+      "y": 0
+    },
+    {
+      "end": [
+        6.85,
+        9.7
+      ],
+      "material": "laboratory:panels",
+      "start": [
+        6.85,
+        7.3
+      ],
+      "thickness": 0.2,
+      "y": 0
+    }
+  ],
+  "walls": [
+    {
+      "depth": 18.0,
+      "height": 2.700000047683716,
+      "material": "laboratory:panels",
+      "width": 0.19999980926513672,
+      "x": 8.800000190734863,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 18.0,
+      "height": 2.700000047683716,
+      "material": "laboratory:panels",
+      "width": 0.20000000298023224,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999980926513672,
+      "height": 2.700000047683716,
+      "material": "laboratory:panels",
+      "width": 9.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 17.800000190734863
+    },
+    {
+      "depth": 0.20000000298023224,
+      "height": 2.700000047683716,
+      "material": "laboratory:panels",
+      "width": 9.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.20000076293945312,
+      "material": "laboratory:panels",
+      "openings": [
+        {
+          "height": 2.200000047683716,
+          "kind": "door",
+          "offset": 1.0,
+          "sill": 0.0,
+          "width": 1.0
+        }
+      ],
+      "width": 3.1499996185302734,
+      "x": 5.75,
+      "y": 0.0,
+      "z": 11.899999618530273
+    }
+  ]
+}

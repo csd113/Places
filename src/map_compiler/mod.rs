@@ -634,6 +634,9 @@ fn required_capabilities(
         required.push("encounter-groups-v1".into());
     }
     required.extend(crate::engine::package::world::mode_capabilities(level).map(str::to_owned));
+    if level.uses_actor_lifecycle() {
+        required.push("actor-lifecycle-v1".to_string());
+    }
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
     }

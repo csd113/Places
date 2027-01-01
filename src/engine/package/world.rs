@@ -1515,6 +1515,7 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
             level.stairs.iter().any(|stair| stair.reverse),
             "reverse-stairs-v1",
         ),
+        (level.uses_actor_lifecycle(), "actor-lifecycle-v1"),
         (
             requires_compound_door_actions(level),
             "animated-door-actions-v1",

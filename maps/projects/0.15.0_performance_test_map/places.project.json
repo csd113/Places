@@ -1,0 +1,17 @@
+{
+  "description": "Places 0.15.0 developer performance scenarios. Select a level to run it in isolation.",
+  "entry_level": "entity_lighting_movement",
+  "id": "entity_lighting_movement",
+  "levels": [
+    {
+      "description": "Chamber 01 / 24 s loop. Use the terminal at the entrance to switch Entities ON / OFF. Watch at the console, between the pillars and beside the instrument cart.",
+      "display_name": "Entity Lighting and Movement",
+      "id": "entity_lighting_movement",
+      "source": "levels/entity_lighting_movement.json"
+    }
+  ],
+  "name": "0.15.0_performance_test_map",
+  "package_version": "1.0.0",
+  "project_format": 1,
+  "schema": "places-project"
+}

@@ -1936,7 +1936,7 @@ fn route_preview(level: &crate::engine::level::LevelDef, id: &str) -> Vec<glam::
     let floor = crate::engine::level::WalkableFloor::from_level(level);
     let mut path = vec![route.spawn_position];
     let mut position = route.spawn_position;
-    for step in &route.steps {
+    for step in route.steps.iter() {
         if let crate::engine::level::RouteStepDef::MoveTo { x, z, speed: _ } = step {
             let start = position;
             for sample in 1_u16..=128 {
@@ -2125,7 +2125,7 @@ fn celestial_field(
 
 fn route_header_fields() -> Vec<Field> {
     vec![
-        text("/id", "Actor instance / cycle >", ""),
+        text("/id", "Actor or spawn point >", ""),
         flag("/loop", "Loop", "false"),
     ]
 }

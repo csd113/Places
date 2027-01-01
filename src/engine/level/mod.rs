@@ -1115,6 +1115,16 @@ pub enum ActionDef {
         #[serde(default)]
         name: Option<String>,
     },
+    /// Change live membership without removing any authored placement.
+    SetActive { targets: Vec<String>, active: bool },
+    /// Restore just these owners, leaving the script VM and other owners intact.
+    ResetScope { targets: Vec<String> },
+    /// Drive a named runtime instance using an authored path.
+    ActorRoute {
+        target: String,
+        #[serde(flatten)]
+        control: RouteControl,
+    },
     /// Despawn a runtime entity, a spawn group's live member, or a named spawn.
     DespawnEntity {
         /// Entity id, spawn group id or runtime name.
@@ -1356,6 +1366,15 @@ impl ActionDef {
                 group: _,
                 name: _,
             } => "spawn_entity",
+            Self::SetActive {
+                targets: _,
+                active: _,
+            } => "set_active",
+            Self::ResetScope { targets: _ } => "reset_scope",
+            Self::ActorRoute {
+                target: _,
+                control: _,
+            } => "actor_route",
             Self::DespawnEntity { target: _ } => "despawn_entity",
             Self::ResetToStart => "reset_to_start",
             Self::PlayerForm { model: _, scale: _ } => "player_form",
@@ -1447,6 +1466,7 @@ impl ActionDef {
             | Self::ReleaseItem { target }
             | Self::HandoffItem { target }
             | Self::RetireHidden { target }
+            | Self::ActorRoute { target, control: _ }
             | Self::Signal { target, input: _ }
             | Self::MannequinPins {
                 target,
@@ -1479,6 +1499,11 @@ impl ActionDef {
                 group: _,
                 name: _,
             }
+            | Self::SetActive {
+                targets: _,
+                active: _,
+            }
+            | Self::ResetScope { targets: _ }
             | Self::DespawnEntity { target: _ }
             | Self::Blood { emission: _ }
             | Self::PlayerForm { model: _, scale: _ }
@@ -3020,8 +3045,7 @@ pub const MAX_DOOR_SPEED_DEGREES: f32 = 720.0;
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntityRouteDef {
-    /// Instance id of the placed prop/entity this route drives. Required: a
-    /// route with no id could never resolve to a character.
+    /// Placed actor or spawn point whose instances follow this route.
     #[serde(default)]
     pub id: String,
     /// Restart from step 0 after the last step completes.
@@ -3029,6 +3053,27 @@ pub struct EntityRouteDef {
     pub looped: bool,
     /// The steps, in order; between 1 and [`MAX_ROUTE_STEPS`].
     pub steps: Vec<RouteStepDef>,
+}
+
+/// Assign starts at the instance's spawn. Stop holds the current step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum RouteControl {
+    Assign { route: String },
+    Start,
+    Stop,
+    Restart,
+}
+
+/// Bounded work per scoped action. Duplicate IDs are refused.
+pub(crate) fn valid_scope(targets: &[String]) -> bool {
+    (1..=64).contains(&targets.len())
+        && targets.iter().enumerate().all(|(index, id)| {
+            !id.is_empty()
+                && id.len() <= 96
+                && id.trim() == id
+                && !targets.iter().take(index).any(|other| other == id)
+        })
 }
 
 /// One step of an [`EntityRouteDef`].
@@ -7023,6 +7068,9 @@ const fn default_prop_occludes() -> bool {
 /// A placed prop / furniture / appliance instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PropDef {
+    /// Initial live membership for individually posed actors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_active: Option<bool>,
     /// Optional benevolent guide with authored routes and one movement/pose owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feltling: Option<crate::engine::feltling::Definition>,
@@ -7282,20 +7330,40 @@ impl LevelDef {
                 .any(|template| template.character_texture.is_some())
     }
 
-    /// True when any binding or sequence requests miniature lane physics.
-    #[must_use]
-    pub fn has_mannequin_pins(&self) -> bool {
+    fn authored_actions(&self) -> impl Iterator<Item = &ActionDef> {
         self.all_bindings()
             .into_iter()
             .flatten()
             .flat_map(|binding| &binding.actions)
-            .any(|action| action.kind() == "mannequin_pins")
+            .chain(
+                self.sequences
+                    .iter()
+                    .flat_map(|sequence| &sequence.steps)
+                    .flat_map(crate::engine::entities::sequences::SequenceStepDef::actions),
+            )
+    }
+
+    /// Script calls may be indirect, so every scripted member needs the host API.
+    pub(crate) fn uses_actor_lifecycle(&self) -> bool {
+        !self.script_sources.is_empty()
+            || self.props.iter().any(|prop| !prop.starts_active())
             || self
-                .sequences
+                .routes
                 .iter()
-                .flat_map(|sequence| &sequence.steps)
-                .flat_map(crate::engine::entities::sequences::SequenceStepDef::actions)
-                .any(|action| action.kind() == "mannequin_pins")
+                .any(|route| self.spawn_points.iter().any(|point| point.id == route.id))
+            || self.authored_actions().any(|action| {
+                matches!(
+                    action.kind(),
+                    "set_active" | "actor_route" | "reset_scope" | "despawn_entity"
+                )
+            })
+    }
+
+    /// True when any binding or sequence requests miniature lane physics.
+    #[must_use]
+    pub fn has_mannequin_pins(&self) -> bool {
+        self.authored_actions()
+            .any(|action| action.kind() == "mannequin_pins")
     }
 
     /// True when source semantics require hidden models with real flashlight shadows.
@@ -7310,6 +7378,37 @@ impl LevelDef {
 }
 
 impl PropDef {
+    pub(crate) fn starts_active(&self) -> bool {
+        self.start_active.unwrap_or(true)
+    }
+
+    /// Static geometry and dedicated mechanisms have different lifetime owners.
+    pub(crate) fn supports_lifecycle(&self) -> bool {
+        !self.solid
+            && self.physics.is_none()
+            && self.float.is_none()
+            && self.tall_guest.is_none()
+            && self.feltling.is_none()
+            && self.animated_door.is_none()
+            && self.escalator.is_none()
+            && self.electrical_panel.is_none()
+            && self.light_control().is_none()
+            && self.lights.is_empty()
+            && self.span.is_none()
+            && !self.components.iter().any(|component| {
+                matches!(
+                    component,
+                    ComponentDef::NavObstacle {
+                        size: _,
+                        affects_nav: _
+                    } | ComponentDef::Carry(_)
+                )
+            })
+            && crate::engine::assets::AssetCatalog::installed()
+                .placeable(&self.model)
+                .is_some_and(|entry| entry.entity_type.is_some())
+    }
+
     /// Stable controller identity after the level's fixture controls.
     pub(crate) fn light_control_index(
         &self,

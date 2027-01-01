@@ -5,7 +5,7 @@ use crate::engine::level::{ComponentDef, LevelDef, LevelSurfaces, WalkableFloor}
 use crate::engine::package::collision::CompiledCollision;
 use glam::Vec3;
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// One validation call owns at most one exact static collision derivation.
 /// This is request-local scratch, never a retained or revision-keyed cache.
@@ -193,11 +193,6 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
         return Ok(());
     }
     let ids = level.prop_instance_ids();
-    let id_index: HashMap<&str, usize> = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (id.as_str(), index))
-        .collect();
     let walls = geometry.solids();
     let collision_index = crate::engine::collision_index::CollisionIndex::build(walls);
     let floor = geometry.floor(level);
@@ -213,7 +208,8 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
                 "Entity route {route_index} duplicates instance `{id}`"
             ));
         }
-        let Some(&prop_index) = id_index.get(id) else {
+        let Some(owner) = crate::engine::entity::RouteOwner::resolve(level, &surfaces, &ids, id)
+        else {
             return Err(format!(
                 "Entity route {route_index} targets unknown instance `{id}`"
             ));
@@ -228,16 +224,13 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
                 crate::engine::level::MAX_ROUTE_STEPS
             ));
         }
-        let Some(prop) = level.props.get(prop_index) else {
-            continue;
-        };
-        if prop.solid {
+        if owner.solid {
             return Err(format!(
                 "Entity route `{id}` drives a `solid: true` prop; its own collision box \
                  would block every step. Make the entity non-solid."
             ));
         }
-        if prop
+        if owner
             .components
             .iter()
             .any(|component| matches!(component, ComponentDef::Ai(_)))
@@ -247,12 +240,12 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
                  one entity has one locomotion owner: keep the route or the AI, not both"
             ));
         }
-        let size = prop.resolved_size(crate::engine::level::PROP_FALLBACK_SIZE);
+        let size = owner.size;
         // The authored `nav_agent` body (when present) is validated exactly as
         // the mover uses it; otherwise validation uses the *wider* axis,
         // clamped to the same minimum the runtime disc uses, so an elongated
         // body can never overlap a wall the runtime disc would miss.
-        let (radius, body_height, step_height) = prop
+        let (radius, body_height, step_height) = owner
             .components
             .iter()
             .find_map(|component| match component {
@@ -320,11 +313,7 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
                     crate::engine::entity::ENTITY_STEP_HEIGHT_M,
                 )
             });
-        let position = Vec3::new(
-            prop.x,
-            surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
-            prop.z,
-        );
+        let position = owner.position;
         validate_route_steps(
             id,
             &route.steps,

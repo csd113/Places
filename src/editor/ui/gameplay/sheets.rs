@@ -538,33 +538,7 @@ pub(super) fn prop_sheet(
         MUTED,
         68,
     );
-    if let Some(profile) = prop
-        .and_then(|record| record.physics.as_ref())
-        .filter(|profile| profile.motion == crate::engine::physics::BodyMotion::Dynamic)
-    {
-        let checked = if profile.npc_only_movement {
-            "[x]"
-        } else {
-            "[ ]"
-        };
-        button(
-            vertices,
-            hits,
-            [140.0, 140.0, 240.0, 13.0],
-            &format!("{checked} Only NPCs can move this prop"),
-            Action::GameSetting(S::NpcOnlyMovement),
-            true,
-        );
-    } else {
-        text(
-            vertices,
-            "Yaw, pitch and roll allow intentional intersections.",
-            140.0,
-            140.0,
-            MUTED,
-            68,
-        );
-    }
+    prop_lifecycle(vertices, hits, prop);
     button(
         vertices,
         hits,
@@ -587,6 +561,53 @@ pub(super) fn prop_sheet(
             },
             Action::ToggleFeltlingElf,
             true,
+        );
+    }
+}
+
+fn prop_lifecycle(
+    vertices: &mut Paint<'_>,
+    hits: &mut Vec<Hit>,
+    prop: Option<&crate::engine::level::PropDef>,
+) {
+    if let Some(profile) = prop
+        .and_then(|record| record.physics.as_ref())
+        .filter(|profile| profile.motion == crate::engine::physics::BodyMotion::Dynamic)
+    {
+        let checked = if profile.npc_only_movement {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        button(
+            vertices,
+            hits,
+            [140.0, 140.0, 240.0, 13.0],
+            &format!("{checked} Only NPCs can move this prop"),
+            Action::GameSetting(S::NpcOnlyMovement),
+            true,
+        );
+    } else if let Some(actor) = prop.filter(|record| record.supports_lifecycle()) {
+        button(
+            vertices,
+            hits,
+            [140.0, 141.0, 240.0, 12.0],
+            if actor.starts_active() {
+                "[x] Start active   /   in play at load"
+            } else {
+                "[ ] Start active   /   absent until activated"
+            },
+            Action::GameSetting(S::StartActive),
+            true,
+        );
+    } else {
+        text(
+            vertices,
+            "Yaw, pitch and roll allow intentional intersections.",
+            140.0,
+            140.0,
+            MUTED,
+            68,
         );
     }
 }

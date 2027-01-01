@@ -217,6 +217,30 @@ impl Dwell {
 }
 
 impl TriggerVolume {
+    pub(super) fn forget_actor(&mut self, handle: EntityHandle) {
+        let id = OccupantId::Entity(handle);
+        let before = self.occupants.len();
+        self.occupants.retain(|occupant| occupant.id != id);
+        if self.occupants.len() != before {
+            self.inside = !self.occupants.is_empty();
+            self.visits.forget_actor(handle, !self.inside);
+            if let Some(dwell) = &mut self.dwell
+                && (!self.inside || self.occupancy == TriggerOccupancyDef::PerActor)
+            {
+                dwell.end(self.occupancy, id);
+            }
+        }
+    }
+
+    pub(super) fn reset_occupancy(&mut self) {
+        self.inside = false;
+        self.occupants.clear();
+        self.visits.clear();
+        if let Some(dwell) = &mut self.dwell {
+            dwell.visits.clear();
+        }
+    }
+
     fn sample_dwell(&mut self, now: f32, mut emit: impl FnMut(&VolumeOccupant)) {
         let Some(dwell) = &mut self.dwell else {
             return;

@@ -412,6 +412,7 @@ const fn game_setting(setting: GameplaySetting) -> &'static str {
         S::NpcOnlyMovement => "object.npc-only",
         S::Mass => "object.mass",
         S::Solid => "object.solid",
+        S::StartActive => "object.start-active",
         S::ShadowOnly => "object.shadow-only",
         S::Bidirectional => "object.bidirectional",
         S::EscalatorDirection => "escalator.direction",

@@ -266,6 +266,15 @@ impl Timers {
         was_running
     }
 
+    pub(super) fn reset_one(&mut self, id: &str) {
+        if let Some(timer) = self
+            .index_of(id)
+            .and_then(|index| self.timers.get_mut(index))
+        {
+            timer.reset();
+        }
+    }
+
     /// Restores every timer to its authored autostart state.
     ///
     /// Authored period and repeat flag, `remaining` at the authored period,
@@ -273,11 +282,7 @@ impl Timers {
     /// the state a freshly loaded world would hold.
     pub fn reset(&mut self) {
         for timer in &mut self.timers {
-            timer.period = timer.def.seconds;
-            timer.repeat = timer.def.repeat;
-            timer.remaining = timer.def.seconds;
-            timer.running = timer.def.autostart;
-            timer.fires = 0;
+            timer.reset();
         }
     }
 
@@ -326,5 +331,15 @@ impl<'a> IntoIterator for &'a Timers {
 
     fn into_iter(self) -> Self::IntoIter {
         self.timers.iter()
+    }
+}
+
+impl TimerRuntime {
+    const fn reset(&mut self) {
+        self.period = self.def.seconds;
+        self.repeat = self.def.repeat;
+        self.remaining = self.def.seconds;
+        self.running = self.def.autostart;
+        self.fires = 0;
     }
 }

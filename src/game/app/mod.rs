@@ -1901,6 +1901,12 @@ impl FrameLoop<'_> {
                 crate::engine::entities::WorldCommand::PlayerForm { model, scale } => {
                     self.apply_player_form(model, scale);
                 }
+                crate::engine::entities::WorldCommand::ActorMembership { id, active } => {
+                    self.renderer.cancel_ragdoll(&id, &mut self.items.world);
+                    if !self.renderer.set_actor_membership(&id, active) {
+                        crate::engine::logging::warn(format!("No posed character for actor {id}"));
+                    }
+                }
                 crate::engine::entities::WorldCommand::RetireRagdoll { target } => {
                     self.renderer.cancel_ragdoll(&target, &mut self.items.world);
                     let _hidden = self.renderer.set_character_visible(&target, false);

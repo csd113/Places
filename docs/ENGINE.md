@@ -611,6 +611,34 @@ storage outside the callback. No file reads, geometry queries or buffer
 allocation are needed by the callback. An absent audio device permits
 silent play and still requires valid selected content.
 
+### Actor lifecycle and route ownership
+
+The [entity world](../src/engine/entities/lifecycle.rs) reserves each placed
+actor's identity and stores its initial pose and component definitions.
+An inactive placement still resolves as an authoring target. Live queries,
+simulation and interactions skip it. Withdrawal cancels work owned by the
+actor, clears volume contacts, stops its audio and releases its components,
+AI and route cursor. Activation constructs fresh state in the same slot.
+Requesting the current membership twice has no effect.
+
+The [character scene](../src/engine/render/common/character.rs) reserves
+capacity and decoded assets for dormant placements. Only live characters
+enter animation, skinning, lighting and draw passes. A new lifetime gets
+a fresh animator and render identity. A graphics rebuild carries membership
+and playback forward, including actors first activated during play.
+
+[Routes](../src/engine/entity.rs) share immutable ordered steps. Each live
+instance supplies its own origin, navigation body, pose, step clock and
+pause state. A spawn point can supply the default path. Reassignment replaces
+the cursor, and despawning releases it. AI and route movement are mutually
+exclusive.
+
+A scoped reset cancels queued work, sequence runs, one-shot and cooldown
+state for the selected owners. It restores their authored state, including
+timer settings, interaction prompts, doors and switched lights. It leaves
+the player, other owners and the Luau VM running. See the
+[scripting examples](EDITOR.md#scripted-encounters) for local state.
+
 ### Trigger occupancy and logic
 
 [Volumes](../src/engine/entities/volumes.rs) look up swept player, item and

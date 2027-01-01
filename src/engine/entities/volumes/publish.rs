@@ -88,6 +88,14 @@ impl VisitSet {
         self.actors = Vec::new();
     }
 
+    pub(super) fn forget_actor(&mut self, handle: super::EntityHandle, empty: bool) {
+        self.actors
+            .retain(|(actor, _)| *actor != OccupantId::Entity(handle));
+        if empty {
+            self.aggregate = None;
+        }
+    }
+
     pub fn reseed_player(&mut self, player_inside: bool, inside: bool) {
         if !player_inside {
             self.actors

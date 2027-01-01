@@ -212,6 +212,15 @@ clear at the top. If this cannot work, agree on a different exit design.
    Check whether it should fire once. Use **Scripts / Luau** inside the
    editor only when needed. For actors, set the spawn, then **Actor route /
    ordered steps**. Check the actual actor's clearance.
+   For a delayed entrance, clear **Start active** on a placed character
+   and use **Activate or deactivate actors**. For repeated spawns, author
+   the route on a spawn point without AI, give each spawn a name and use
+   **Control spawned actor route**. **Reset selected owners** takes IDs
+   separated by `|`. Include the actors, timers and event owners that
+   should rewind and leave persistent switches out. Reset any local Luau
+   clock in the same handler. Check a second cycle in Test Map, including
+   waits, contacts and the switch state. See the [editor steps](EDITOR.md#actor-lifetimes-and-encounter-scopes)
+   and [Luau examples](EDITOR.md#scripted-encounters).
 3. Leave a walking tour simple. **Game modes / Zombie Horde** covers
    movement, health, equipment and Horde rules. For **Prop Hunt / teams
    and disguises**, place stationary props first. Enable the mode, set

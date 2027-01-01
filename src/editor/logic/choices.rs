@@ -9,6 +9,7 @@ pub(super) enum Source {
     Instance(BindingRole),
     Material(String),
     Despawn,
+    Route,
     Signal(String),
     Noise(Vec<Value>),
     Npc,
@@ -72,6 +73,7 @@ pub(super) fn values(
         Source::Target(role) => targets(draft, *role, false),
         Source::Instance(role) => targets(draft, *role, true),
         Source::Material(id) => material_variants(level, draft, id),
+        Source::Route => labels(level.routes.iter().map(|route| route.id.clone())),
         Source::Despawn => {
             let mut choices = targets(draft, BindingRole::Any, true);
             for group in &level.spawn_groups {
@@ -408,6 +410,9 @@ fn actions() -> Vec<Pick> {
         pick("End run", json!({"action":"end_run","won":true,"title":"","detail":""})),
         pick("Set weather strength", json!({"action":"set_weather_strength","strength":1_i32,"transition_seconds":1_i32})),
         pick("Set weather cycle", json!({"action":"set_weather_cycle","enabled":true})),
+        pick("Activate or deactivate actors", json!({"action":"set_active","targets":[],"active":true})),
+        pick("Reset selected owners", json!({"action":"reset_scope","targets":[]})),
+        pick("Control spawned actor route", json!({"action":"actor_route","target":"","operation":"assign","route":""})),
         pick("Despawn entity", json!({"action":"despawn_entity","target":""})),
         pick("Reset physics group", json!({"action":"reset_physics_group","group":""})),
         pick("Activate physics group", json!({"action":"activate_physics_group","group":""})),

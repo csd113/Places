@@ -17,6 +17,27 @@ impl mlua::FromLua for HostString {
         }
     }
 }
+struct Owners(Vec<String>);
+impl mlua::FromLua for Owners {
+    fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
+        let ids = if let Value::String(id) = value {
+            vec![text(HostString(id), 96)?]
+        } else if let Value::Table(list) = value
+            && (1..=64).contains(&list.raw_len())
+        {
+            (1..=list.raw_len())
+                .map(|i| text(list.raw_get(i)?, 96))
+                .collect::<mlua::Result<Vec<_>>>()?
+        } else {
+            return Err(error("Expected an owner ID or an array of 1..64 IDs"));
+        };
+        if !crate::engine::level::valid_scope(&ids) {
+            return Err(error("Expected distinct owner IDs"));
+        }
+        Ok(Self(ids))
+    }
+}
+
 struct Flag(bool);
 impl mlua::FromLua for Flag {
     fn from_lua(value: Value, _: &Lua) -> mlua::Result<Self> {
@@ -115,6 +136,13 @@ fn entity(world: &EntityWorld, value: HostString) -> mlua::Result<String> {
         return Err(error(format!("Unknown live entity '{id}'")));
     }
     Ok(id)
+}
+
+fn pending_spawn(queue: &Queue, target: &str) -> mlua::Result<bool> {
+    let actions = queue
+        .lock()
+        .map_err(|_problem| error("Host queue unavailable"))?;
+    Ok(actions.iter().any(|action| matches!(action,ActionDef::SpawnEntity{name:Some(name),template:_,point:_,group:_} if name==target)))
 }
 
 fn push(queue: &Queue, limit: usize, action: ActionDef) -> mlua::Result<()> {
@@ -921,9 +949,88 @@ pub(super) fn host<'scope>(
         )?,
     )?;
     api.set(
+        "active",
+        capability(scope, calls, move |_, value: HostString| {
+            world
+                .actor_active(&text(value, 96)?)
+                .ok_or_else(|| error("Expected a placed lifecycle actor"))
+        })?,
+    )?;
+    api.set(
+        "set_active",
+        capability(scope, calls, move |_, (owners, active): (Owners, Flag)| {
+            if owners.0.iter().any(|id| world.actor_active(id).is_none()) {
+                return Err(error("Expected placed lifecycle actors"));
+            }
+            push(
+                queue,
+                limit,
+                ActionDef::SetActive {
+                    targets: owners.0,
+                    active: active.0,
+                },
+            )
+        })?,
+    )?;
+    api.set(
+        "reset_scope",
+        capability(scope, calls, move |_, owners: Owners| {
+            if owners.0.iter().any(|id| !world.names().contains(id)) {
+                return Err(error("Unknown reset owner"));
+            }
+            push(queue, limit, ActionDef::ResetScope { targets: owners.0 })
+        })?,
+    )?;
+    api.set(
+        "route",
+        capability(
+            scope,
+            calls,
+            move |_, (owner, op, path): (HostString, HostString, Option<HostString>)| {
+                use crate::engine::level::RouteControl;
+                let target = text(owner, 96)?;
+                let control = match (text(op, 16)?.as_str(), path) {
+                    ("assign", Some(name)) => {
+                        let route = text(name, 96)?;
+                        if !world.has_route_path(&route) {
+                            return Err(error("Unknown route"));
+                        }
+                        RouteControl::Assign { route }
+                    }
+                    ("start", None) => RouteControl::Start,
+                    ("stop", None) => RouteControl::Stop,
+                    ("restart", None) => RouteControl::Restart,
+                    _ => return Err(error("Use assign with a route ID, or start, stop, restart")),
+                };
+                // A named spawn can precede this action in the same callback.
+                if !world.is_runtime_spawn(&target) && !pending_spawn(queue, &target)? {
+                    return Err(error("Expected a named runtime spawn"));
+                }
+                push(queue, limit, ActionDef::ActorRoute { target, control })
+            },
+        )?,
+    )?;
+    api.set(
+        "toggle_label",
+        capability(scope, calls, move |_, value: HostString| {
+            let target = Some(entity(world, value)?);
+            push(queue, limit, ActionDef::ToggleLabel { target })
+        })?,
+    )?;
+    api.set(
         "despawn",
         capability(scope, calls, move |_, value: HostString| {
             let id = text(value, 96)?;
+            if world.actor_active(&id).is_some() {
+                return push(
+                    queue,
+                    limit,
+                    ActionDef::SetActive {
+                        targets: vec![id],
+                        active: false,
+                    },
+                );
+            }
             if !world.is_runtime_spawn(&id) {
                 return Err(error("Despawn requires a live runtime spawn"));
             }

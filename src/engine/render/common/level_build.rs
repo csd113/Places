@@ -325,9 +325,7 @@ impl GraphicsTransition {
 
 /// The shipped catalog, loaded once per process for geometry-only callers.
 pub fn shipped_asset_catalog() -> &'static crate::engine::assets::AssetCatalog {
-    static CATALOG: std::sync::OnceLock<crate::engine::assets::AssetCatalog> =
-        std::sync::OnceLock::new();
-    CATALOG.get_or_init(crate::engine::assets::AssetCatalog::load_default)
+    crate::engine::assets::AssetCatalog::installed()
 }
 
 /// The logical material table for a level, resolved through the shipped

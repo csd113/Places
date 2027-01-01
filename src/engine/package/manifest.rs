@@ -16,7 +16,7 @@ pub(crate) const ORIENTED_COLLISION: &str = "oriented-collision";
 ///
 /// A package that requires a capability outside this list is rejected by name:
 /// the player must never guess at a payload it does not understand.
-pub const KNOWN_CAPABILITIES: [&str; 49] = [
+pub const KNOWN_CAPABILITIES: [&str; 50] = [
     crate::engine::game_mode::PROP_HUNT_CAPABILITY,
     ORIENTED_WALLS,
     crate::engine::rules::pistol::CAPABILITY,
@@ -36,6 +36,7 @@ pub const KNOWN_CAPABILITIES: [&str; 49] = [
     "campaign-progress-v1",
     "campaign-reset-v1",
     "script-animation-v1",
+    "actor-lifecycle-v1",
     "animated-door-v1",
     "animated-door-actions-v1",
     "tall-guest-v1",
