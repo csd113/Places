@@ -280,49 +280,61 @@ fn add_basement_letters(cabin: &mut PropModel, offset_y: f32) -> Result<(), Stri
     const BUTTON_FRONT: f32 = 0.429;
     let first_index = u32::try_from(cabin.indices.len())
         .map_err(|_conversion_error| "Elevator index budget exceeded")?;
-    for (column, letter) in (0_u16..).zip(b"BASEMENT") {
-        let Some(rows) = FONT_DATA.get(usize::from(letter.saturating_sub(FONT_FIRST_CHAR))) else {
-            continue;
-        };
-        for (row, bits) in (0_u16..).zip(rows) {
-            for bit in 0_u16..8 {
-                if bits & (0b1000_0000_u8 >> bit) == 0 {
-                    continue;
+    // Treat the whole label as one bitmap so a run can cross a glyph boundary.
+    let glyphs = b"BASEMENT".map(|letter| {
+        FONT_DATA
+            .get(usize::from(letter.saturating_sub(FONT_FIRST_CHAR)))
+            .copied()
+            .unwrap_or_default()
+    });
+    for row in 0_u16..8 {
+        let pixels = glyphs.iter().flat_map(|glyph| {
+            let bits = glyph.get(usize::from(row)).copied().unwrap_or_default();
+            (0_u8..8).map(move |bit| bits & (0x80 >> bit) != 0)
+        });
+        let top = f32::from(row).mul_add(-PIXEL, 1.587 - offset_y);
+        let bottom = top - PIXEL;
+        let mut run_start = None;
+        for (column, lit) in (0_u16..).zip(pixels.chain(std::iter::once(false))) {
+            if lit {
+                if run_start.is_none() {
+                    run_start = Some(column);
                 }
-                let left =
-                    f32::from(column.saturating_mul(8).saturating_add(bit)).mul_add(PIXEL, 0.874);
-                let top = f32::from(row).mul_add(-PIXEL, 1.587 - offset_y);
-                let right = left + PIXEL;
-                let bottom = top - PIXEL;
-                let start = u16::try_from(cabin.vertices.len())
-                    .map_err(|_conversion_error| "Elevator letter vertex budget exceeded")?;
-                let second = start
-                    .checked_add(1)
-                    .ok_or("Elevator letter index overflow")?;
-                let third = start
-                    .checked_add(2)
-                    .ok_or("Elevator letter index overflow")?;
-                let fourth = start
-                    .checked_add(3)
-                    .ok_or("Elevator letter index overflow")?;
-                cabin.vertices.extend(
-                    [
-                        [left, top, BUTTON_FRONT],
-                        [left, bottom, BUTTON_FRONT],
-                        [right, bottom, BUTTON_FRONT],
-                        [right, top, BUTTON_FRONT],
-                    ]
-                    .map(|pos| PropVertex {
-                        pos,
-                        normal: Some([0.0, 0.0, 1.0]),
-                        color: [0.88, 0.84, 0.72, 1.0],
-                        uv: [0.0, 0.0],
-                    }),
-                );
-                cabin
-                    .indices
-                    .extend([start, second, third, start, third, fourth]);
+                continue;
             }
+            let Some(first) = run_start.take() else {
+                continue;
+            };
+            let left = f32::from(first).mul_add(PIXEL, 0.874);
+            let right = f32::from(column.saturating_sub(1)).mul_add(PIXEL, 0.874) + PIXEL;
+            let start = u16::try_from(cabin.vertices.len())
+                .map_err(|_conversion_error| "Elevator letter vertex budget exceeded")?;
+            let second = start
+                .checked_add(1)
+                .ok_or("Elevator letter index overflow")?;
+            let third = start
+                .checked_add(2)
+                .ok_or("Elevator letter index overflow")?;
+            let fourth = start
+                .checked_add(3)
+                .ok_or("Elevator letter index overflow")?;
+            cabin.vertices.extend(
+                [
+                    [left, top, BUTTON_FRONT],
+                    [left, bottom, BUTTON_FRONT],
+                    [right, bottom, BUTTON_FRONT],
+                    [right, top, BUTTON_FRONT],
+                ]
+                .map(|pos| PropVertex {
+                    pos,
+                    normal: Some([0.0, 0.0, 1.0]),
+                    color: [0.88, 0.84, 0.72, 1.0],
+                    uv: [0.0, 0.0],
+                }),
+            );
+            cabin
+                .indices
+                .extend([start, second, third, start, third, fourth]);
         }
     }
     let index_count = u32::try_from(cabin.indices.len())

@@ -72,7 +72,7 @@
     ]
   },
   "entities/cockroach/model/cockroach.glb": {
-    "sha256": "2450ca9893392b1617d6aad59f74d2dbf2c4890509109ebcfad321c376a5282b",
+    "sha256": "d67f73d9938106fed5128dc4c859ad2e72ec95dafa8198dc49b3b768f4695ba8",
     "triangles": 792,
     "texture_edge": 128,
     "identities": [
@@ -2225,7 +2225,7 @@
     ]
   },
   "environments/christmas/props/candle_cream.glb": {
-    "sha256": "7508a97414297216170f28b9201865f311a7f48c81db13aa6ddc5b00f359733c",
+    "sha256": "35d3d8d92f02e65415158b12eacb3246ca0111847ac8e58509bc6d07ddd5ad05",
     "triangles": 380,
     "texture_edge": 0,
     "identities": [
@@ -2243,7 +2243,7 @@
     ]
   },
   "environments/christmas/props/candles_advent.glb": {
-    "sha256": "69ea1410c7b182b6aca7aca01926c3b9ad0362017568e3decf3a8071141b9706",
+    "sha256": "20b09e54dd22adae2922993cc50f895b7eedc5390fd6e560a046b010bdae158d",
     "triangles": 1052,
     "texture_edge": 0,
     "identities": [
@@ -2297,8 +2297,8 @@
     ]
   },
   "environments/christmas/props/gingerbread_house.glb": {
-    "sha256": "bc51add1ec76e3c71322cdc42fb3342832cc2d7d218f4ab30ec452418f1f6665",
-    "triangles": 1488,
+    "sha256": "0ad2535ef56e81c347b1a015772b5dd295a0fc2e5b1c643e5b5410bf84e47809",
+    "triangles": 1472,
     "texture_edge": 256,
     "identities": [
       "christmas:gingerbread_house"
@@ -2495,8 +2495,8 @@
     ]
   },
   "environments/christmas/props/snow_globe_spruce.glb": {
-    "sha256": "fabeaed623c274ffc09599515d78f4c0442fc9e9c87e322f62060a0c0627743b",
-    "triangles": 1442,
+    "sha256": "d51804d06c17d71d3ca6917d3ac3cac3601ba7a827bf70045e03ca53442458d3",
+    "triangles": 1426,
     "texture_edge": 256,
     "identities": [
       "christmas:snow_globe_spruce"
@@ -2513,8 +2513,8 @@
     ]
   },
   "environments/christmas/props/snow_globe_village.glb": {
-    "sha256": "0ae704ddf6d7284715d1f6f57711eb8e7db3e673302954c51921b5f08fbbe4cd",
-    "triangles": 1446,
+    "sha256": "52554d1c684b4e3eb86c8528507550e7c95a8fd08876b40054e370d6afa18f87",
+    "triangles": 1430,
     "texture_edge": 256,
     "identities": [
       "christmas:snow_globe_village"
@@ -2585,8 +2585,8 @@
     ]
   },
   "environments/christmas/props/toy_rocking_horse.glb": {
-    "sha256": "e42dc9801c7c27ba4f87f7c4c00717baae1e3a0d53bde08853b0da2fbd450e07",
-    "triangles": 1110,
+    "sha256": "a8a58ce1ad2c233294fadf08a52f4b06c1b256d13d61531fd55acc823ecd0bb2",
+    "triangles": 1001,
     "texture_edge": 256,
     "identities": [
       "christmas:toy_rocking_horse"
@@ -2621,8 +2621,8 @@
     ]
   },
   "environments/christmas/props/toy_train.glb": {
-    "sha256": "a22fdaf7077a4f57b2b85ef123d6dd980dfbddf5d24035f61789b4d2b3fdbea7",
-    "triangles": 824,
+    "sha256": "bb3a20ff8be55be935419e649004651708a1e3b5cc3dcc850b249f60ac2acab4",
+    "triangles": 792,
     "texture_edge": 256,
     "identities": [
       "christmas:toy_train"
@@ -3126,8 +3126,8 @@
     ]
   },
   "environments/home/props/ball_light.glb": {
-    "sha256": "e373dbfaa85b58ffa4485f1d6ca8d185b730da4c19a6135e8faae85232089563",
-    "triangles": 720,
+    "sha256": "80a984c4216dcd917467e41ed18df96b5d7b361abd81d629166058b41af54ea3",
+    "triangles": 576,
     "texture_edge": 2048,
     "identities": [
       "home:ball_light"
@@ -3306,8 +3306,8 @@
     ]
   },
   "environments/home/props/coffee_table.glb": {
-    "sha256": "b2f03399e8758952e0330595bd61edb6e83b2ba893fb2e8190e537e168b7d65c",
-    "triangles": 624,
+    "sha256": "151a1856d905118eb65dab668ce2516acd642aace40e986eaeca0ca51f3f0211",
+    "triangles": 396,
     "texture_edge": 2048,
     "identities": [
       "home:coffee_table"
@@ -3396,8 +3396,8 @@
     ]
   },
   "environments/home/props/dining_table.glb": {
-    "sha256": "9a4b2c996cfeb67c451e338b37de75f257050acb080ed1761332fc27d42af793",
-    "triangles": 668,
+    "sha256": "8c5bff14fb522c242ff626c2da3aed1cb3d440baf3e40fb7b648e4040f68d0f9",
+    "triangles": 460,
     "texture_edge": 2048,
     "identities": [
       "home:dining_table"
@@ -3450,8 +3450,8 @@
     ]
   },
   "environments/home/props/floor_lamp.glb": {
-    "sha256": "3595099fc454c797ce9c136862fdafe2681d3de8151f2077612105c543bd2c37",
-    "triangles": 800,
+    "sha256": "cc610ee039f87627310d2e8cf839c7deffe7f346f6837e05c627e40903f9e6c1",
+    "triangles": 710,
     "texture_edge": 2048,
     "identities": [
       "home:floor_lamp"
@@ -3522,7 +3522,7 @@
     ]
   },
   "environments/home/props/frying_pan.glb": {
-    "sha256": "9b64bc0e53df6a39aa7ee1e1960dd2bbd9b4d4c682edc6c3366161db1f19dab1",
+    "sha256": "827da2b3e5a7659427c0810d281a5ebddca3df89b3fcde88e4c5988e82a5b0ae",
     "triangles": 1060,
     "texture_edge": 2048,
     "identities": [
@@ -3684,8 +3684,8 @@
     ]
   },
   "environments/home/props/rug.glb": {
-    "sha256": "c47c71377b608da2557bd7252111586297aced506a400d9469b4fe230a7d3eb7",
-    "triangles": 296,
+    "sha256": "48de7c55d59d76a5888329528452dbc75e1190293f9d5b90fd01453445c0dd38",
+    "triangles": 224,
     "texture_edge": 2048,
     "identities": [
       "home:rug"
@@ -3757,7 +3757,7 @@
     ]
   },
   "environments/home/props/stock_pot.glb": {
-    "sha256": "6d721b4c441e0c74edef0f2a2506ab9e34ba859097dbb91b49a974ebcbad0c1e",
+    "sha256": "1db38a13da53ef6680b921ac389da826e411f13754001921865471760db29b3c",
     "triangles": 1740,
     "texture_edge": 2048,
     "identities": [
@@ -3957,8 +3957,8 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_door.glb": {
-    "sha256": "e8ca4eb6ede45aad2cee5228f301831a7cd53d1038e4975a222f37a217f0b3c0",
-    "triangles": 336,
+    "sha256": "9975697fc00f606e9867018e9fbdc0b5219feed188e9b3864ae7582f8f9bf038",
+    "triangles": 288,
     "texture_edge": 2048,
     "bounds_min": [
       -0.01141268014907837,
@@ -3993,8 +3993,8 @@
     ]
   },
   "environments/maintenance/props/warm_bulkhead.glb": {
-    "sha256": "0e07e2e2bf3a50073dd00007ac0e42d709572cb12a28b8a58af329061d8b4451",
-    "triangles": 4446,
+    "sha256": "6ee51fd0b6d12d0e45441cb1ffc9f3dd8e615777ecb674646ff4642160b010eb",
+    "triangles": 3785,
     "texture_edge": 512,
     "identities": [
       "maintenance:warm_bulkhead_housing"
@@ -4083,8 +4083,8 @@
     ]
   },
   "environments/office/props/desk.glb": {
-    "sha256": "b2b67ce61365d8276edabb4738176fa0fea5200795397098bc0588bceecfb501",
-    "triangles": 640,
+    "sha256": "e253db0981833cf1138f37c175baf6a7183accd41a5ff67055278e374a6a5920",
+    "triangles": 548,
     "texture_edge": 2048,
     "identities": [
       "core:desk"
@@ -4173,7 +4173,7 @@
     ]
   },
   "environments/office/props/office_snack_machine.glb": {
-    "sha256": "cc39044da59071fff5f33dce2939caec95ad98054ee8feea3c79451bf28e6af6",
+    "sha256": "55521518b1ba2bbefba8ba63384d56821653e143c1177b09184c78dfe0cbb641",
     "triangles": 7999,
     "texture_edge": 2048,
     "identities": [
@@ -4192,8 +4192,8 @@
     "engine_triangle_limit": 7999
   },
   "environments/office/props/vending_machine.glb": {
-    "sha256": "4d79e21fff2c3cc0ea7b542ed16064f83af710a3d61238946a2ffea6ca89d3fa",
-    "triangles": 2869,
+    "sha256": "05e4c45f5162c294be092af247e066d907ef8062b516b3710fbc2e90e2deba40",
+    "triangles": 2459,
     "texture_edge": 2048,
     "identities": [
       "core:vending_machine"
@@ -4228,8 +4228,8 @@
     ]
   },
   "environments/outdoor/props/boundary_ridge.glb": {
-    "sha256": "8b4e8f368ca858906bea26ea37f56ea9541f6a71c9a47e421591e131f9194b5d",
-    "triangles": 3699,
+    "sha256": "dbc28bf0067beab1e51f14a3c68dc171b5ace3c4cf10d130393286e256b53e5b",
+    "triangles": 3697,
     "texture_edge": 2048,
     "identities": [
       "outdoor:boundary_ridge"
@@ -4282,8 +4282,8 @@
     ]
   },
   "environments/outdoor/props/campfire_static.glb": {
-    "sha256": "81eb770e12741e8ddce34e9d88fc9f986022865a8128ebbf400091423ae12a90",
-    "triangles": 5736,
+    "sha256": "eef63d4dbb778dec3ba8ea7e72183d5d7d8c0883e143a179a2093697d5c33483",
+    "triangles": 5666,
     "texture_edge": 1024,
     "identities": [
       "outdoor:campfire_static"
@@ -5326,8 +5326,8 @@
     ]
   },
   "environments/outdoor/props/lamp_fence.glb": {
-    "sha256": "5bac4bdb9d19eaeb6d2ffb9a089a8cfe42dbeab4c9301d8b0dd1b027d520e68f",
-    "triangles": 1299,
+    "sha256": "68424f39b3a8fecea107bc01bd52c8e78b615d833fc8d8b65937ace8f14f146e",
+    "triangles": 1297,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_fence"
@@ -5344,8 +5344,8 @@
     ]
   },
   "environments/outdoor/props/lamp_stand.glb": {
-    "sha256": "ec530209e29d9d5079fd52f60596997c43a125e4b275c2e50c6472fd593fa700",
-    "triangles": 1797,
+    "sha256": "c6c1a740ada666075df03f59d774be75280a64f8b436dffd699b68d41a55a9f7",
+    "triangles": 1795,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_stand"
@@ -5362,8 +5362,8 @@
     ]
   },
   "environments/outdoor/props/lamp_wall.glb": {
-    "sha256": "a720ad45b74fee3f54576c3fb8a97afdcab171eea6ba406ddaebd37c1fa5bff1",
-    "triangles": 1514,
+    "sha256": "9c09c95ab3b2f54a94c793344596a8816bf5c5dcc71701f1550dbfbd2691b1eb",
+    "triangles": 1513,
     "texture_edge": 1024,
     "identities": [
       "outdoor:lamp_wall"
@@ -5524,8 +5524,8 @@
     ]
   },
   "environments/outdoor/props/showcase_campfire.glb": {
-    "sha256": "6ca863dab5804e0caa632e69de137b49828b8131bc6a1df53eb29abe91cd48d9",
-    "triangles": 5736,
+    "sha256": "d865b67006e4bd1f28fa0034bccdb672b5e9a65672fd3c8eaa5a4c31aa19e2b3",
+    "triangles": 5666,
     "texture_edge": 1024,
     "identities": [
       "outdoor:showcase_campfire"
@@ -5596,8 +5596,8 @@
     ]
   },
   "environments/outdoor/props/showcase_road_gate.glb": {
-    "sha256": "458c9a9b1b51f34b8bee44209461243257626464914a9303392aa9012e21be1d",
-    "triangles": 2796,
+    "sha256": "e9d0cd7796aa14de6a871419e0c9ea373b5d6a1d3765c87a277399f7648e32a4",
+    "triangles": 2424,
     "texture_edge": 2048,
     "identities": [
       "outdoor:showcase_road_gate"
@@ -5758,8 +5758,8 @@
     ]
   },
   "environments/outdoor/props/streetlight.glb": {
-    "sha256": "b36e4b5366c199b837b275f5651358d6c71ad2e3b1f5de193f7483afad8ba6e4",
-    "triangles": 2248,
+    "sha256": "6081cb066b08a82c49f96130aea5a2aba02b14cad727d00fa5ab3b231c8e6a74",
+    "triangles": 2239,
     "texture_edge": 1024,
     "identities": [
       "outdoor:streetlight"
@@ -5776,8 +5776,8 @@
     ]
   },
   "environments/outdoor/props/tree_01.glb": {
-    "sha256": "6769843bcbbc02eb5d00ca5bacabcf870242cbb89a8eb8b5df66e99cde10cbe4",
-    "triangles": 7376,
+    "sha256": "1a604f502fc63baccd4c486ce00d6574144dc1b2db83adb9269d2283cd0a39b3",
+    "triangles": 6791,
     "texture_edge": 1024,
     "identities": [
       "outdoor:tree_01"
@@ -5792,11 +5792,11 @@
       6.400000095367432,
       2.299999952316284
     ],
-    "engine_triangle_limit": 7376
+    "engine_triangle_limit": 6791
   },
   "environments/outdoor/props/tree_02.glb": {
-    "sha256": "15935ba42978d23b27e6ae89cbe65080657ddd875b465ba4b10b587c59c90266",
-    "triangles": 8036,
+    "sha256": "c2779e137811720fc5220acf98583087aeba42b5fc5b00de0c85d73c4900a317",
+    "triangles": 7284,
     "texture_edge": 1024,
     "identities": [
       "outdoor:tree_02"
@@ -5811,7 +5811,7 @@
       6.199999809265137,
       1.0
     ],
-    "engine_triangle_limit": 8036
+    "engine_triangle_limit": 7284
   },
   "environments/outdoor/props/tree_03.glb": {
     "sha256": "53ae363a9c649be735a33d3d407d74c1f2c2b093fd533bdf545280feffd778a6",
@@ -5976,8 +5976,8 @@
     ]
   },
   "environments/pool/props/pool_drain.glb": {
-    "sha256": "2bf74aedcc11f3530c8036a8b0f920ea179cdee95d0d7d0271f3289b63887690",
-    "triangles": 940,
+    "sha256": "0ff63ca495fa285cd9925dddf1dd0b111accd0c66ecbc660bac447a848c55cb5",
+    "triangles": 540,
     "texture_edge": 2048,
     "identities": [
       "pool:pool_drain"
@@ -6246,8 +6246,8 @@
     ]
   },
   "environments/winter/props/door_hood_snow.glb": {
-    "sha256": "396aa65598f78a7c433743ba54b6f505e610f9e1f4e7d037869ed1ddc230857a",
-    "triangles": 1492,
+    "sha256": "20b188a38841ddc1cadf2ca1f0883d6255c13c089ad66a497fac28628e4ffb45",
+    "triangles": 1174,
     "texture_edge": 2048,
     "identities": [
       "winter:door_hood_snow"
@@ -6570,8 +6570,8 @@
     ]
   },
   "environments/winter/props/railing_snow_straight_assembly.glb": {
-    "sha256": "b81c74c21c20c3d8f0f6344add7b5f51e3ed83e793a52ec7d08f2a83ceacc660",
-    "triangles": 1508,
+    "sha256": "f3c813ec8d3229cdc173bd48237f021c514f6218b9fe1ec9d6232f548f785f30",
+    "triangles": 1502,
     "texture_edge": 1024,
     "identities": [
       "winter:railing_snow_straight_assembly"
@@ -6642,8 +6642,8 @@
     ]
   },
   "environments/winter/props/snow_ledge.glb": {
-    "sha256": "20c2ced60a23a9f655fe923fc32eba7d7649cb73e08231dbf8af2003bee23e1a",
-    "triangles": 288,
+    "sha256": "020a9fab00900359652319e165600ba54dc0c7c28625838ec0ab45799895e1d0",
+    "triangles": 284,
     "texture_edge": 1024,
     "identities": [
       "winter:snow_ledge"
@@ -6660,8 +6660,8 @@
     ]
   },
   "environments/winter/props/snow_porch_edge.glb": {
-    "sha256": "e089fa7198e2cf16dd6772c12e5a540595050650d5b47132352d0eef1d727463",
-    "triangles": 288,
+    "sha256": "cca4b1110f70031df17205491809820137c9d437c9767b909320cb382b31e133",
+    "triangles": 286,
     "texture_edge": 1024,
     "identities": [
       "winter:snow_porch_edge"
@@ -6696,8 +6696,8 @@
     ]
   },
   "environments/winter/props/snow_rail_top.glb": {
-    "sha256": "d3fa910c750acbf9b13e5f8e904cd514f18a85819981c2cb58d273e6923cf62c",
-    "triangles": 216,
+    "sha256": "b5d95018a32616bd7928ced8a49870d9d27d042af55d1b0e62d36cb59624b5d0",
+    "triangles": 212,
     "texture_edge": 1024,
     "identities": [
       "winter:snow_rail_top"
@@ -6714,8 +6714,8 @@
     ]
   },
   "environments/winter/props/snow_roof_blanket.glb": {
-    "sha256": "7ba1ddf08f390b4fc03af768deb8cc4af275872aa5a8e24752f89f4b23794213",
-    "triangles": 400,
+    "sha256": "b033c980124f3936c2baccc52bef070c8127b47ebc953576edf1f817b7f6e973",
+    "triangles": 398,
     "texture_edge": 2048,
     "identities": [
       "winter:snow_roof_blanket"
@@ -6732,8 +6732,8 @@
     ]
   },
   "environments/winter/props/snow_roof_edge.glb": {
-    "sha256": "c85fa986e6c8b574e8c17bfd8426ae1878bcc4094b03646a0169ddfe53fcdd35",
-    "triangles": 288,
+    "sha256": "f6e5bfe98fc36b0711d37990033c46eb3982455ff46b88e60d4657903340df93",
+    "triangles": 286,
     "texture_edge": 1024,
     "identities": [
       "winter:snow_roof_edge"
@@ -6750,8 +6750,8 @@
     ]
   },
   "environments/winter/props/snow_roof_slope.glb": {
-    "sha256": "a9731c66340cbadf6c5f93d1ba4e5281f4b8055f8fa751b1b1ef77073da4ac4a",
-    "triangles": 400,
+    "sha256": "52107bc2a5b3ba157333fb4af9dd598f8801251e1e6290ba8abf48589894439e",
+    "triangles": 396,
     "texture_edge": 2048,
     "identities": [
       "winter:snow_roof_slope"
@@ -6786,8 +6786,8 @@
     ]
   },
   "environments/winter/props/stone_wall_snow.glb": {
-    "sha256": "6ecd42b9260a090b0386f92926da170c90acdb4bda92defbbcd95f2808265df7",
-    "triangles": 1672,
+    "sha256": "50459cabcdd2732b0dbb7867b822e162f456b403a6e9d270cd47f6f94df874bd",
+    "triangles": 1668,
     "texture_edge": 2048,
     "identities": [
       "winter:stone_wall_snow"
@@ -6858,8 +6858,8 @@
     ]
   },
   "environments/winter/props/timber_lantern.glb": {
-    "sha256": "267be978e682b687504470ec43a18c7e994f873be7d6a6c9bcccc8c9c29dcb3d",
-    "triangles": 1768,
+    "sha256": "3adb2befadc08f645d19c464204440aff2de9d7546ea47157a69245f26e2ae90",
+    "triangles": 1767,
     "texture_edge": 2048,
     "identities": [
       "winter:timber_lantern"
@@ -6914,8 +6914,8 @@
     "engine_triangle_limit": 3827
   },
   "environments/winter/props/window_frame.glb": {
-    "sha256": "63bed32019f5f48dccb6bc4fe99a59a1e7729a4ba8a0eeb13ba2303b49f9dbba",
-    "triangles": 1292,
+    "sha256": "2c143dd36f11c5bb40b2b13a5d11c5fd2a38784df8cbe966b670e71319f88597",
+    "triangles": 1096,
     "texture_edge": 1024,
     "identities": [
       "winter:window_frame"
@@ -7653,7 +7653,7 @@
     ]
   },
   "environments/backrooms/props/ceiling_vent.glb": {
-    "sha256": "260b16788bca6a8d9bdd13bf430e195c2a5a1002deaf0cb4be423fa00eb07cbf",
+    "sha256": "869517ad58cd444355c09530b4e54b9eeab21ec3c08cb52d5282064765f685de",
     "triangles": 522,
     "texture_edge": 0,
     "identities": [
@@ -7851,8 +7851,8 @@
     ]
   },
   "environments/backrooms/props/folding_table_institutional.glb": {
-    "sha256": "b88140fec4ed96103a8c0b25d38d16956365d9c3fdb247ea39f66f0e304cc7dd",
-    "triangles": 4148,
+    "sha256": "ee361da8ef4808d79ce8ff4dcb8c5582c6d807bdffc262f2da200e4c8546fed4",
+    "triangles": 3095,
     "texture_edge": 256,
     "identities": [
       "backrooms:folding_table_institutional"
@@ -8067,8 +8067,8 @@
     ]
   },
   "environments/winter/props/railing_snow_straight.glb": {
-    "sha256": "7c3253a38f0634560cd6c5b3d86cb9724d019db8a8c967e1439ebaa5ee969a4d",
-    "triangles": 1096,
+    "sha256": "0a47db5a8b3de85e7090b09993814c3cf655db927ec61f16e2941b005198fa80",
+    "triangles": 1090,
     "texture_edge": 1024,
     "identities": [
       "winter:railing_snow_straight"
@@ -8085,8 +8085,8 @@
     ]
   },
   "environments/winter/props/railing_snow_corner.glb": {
-    "sha256": "7820d091c20aef4d5ebc4661990c24c4472f5604f255cdb20a0334542f1c342b",
-    "triangles": 624,
+    "sha256": "a2c7c7240f6f2ba5ca8b48c93fdbbaf48fd0873a13e9a3f159a352aceca4247e",
+    "triangles": 622,
     "texture_edge": 1024,
     "identities": [
       "winter:railing_snow_corner"
@@ -8103,8 +8103,8 @@
     ]
   },
   "environments/winter/props/fence_two_rail_section_snow.glb": {
-    "sha256": "e4509001254060fbdc91e1e9e7a325bc23796b85e5d4cd1115d12cfc4084074b",
-    "triangles": 598,
+    "sha256": "c6bd8b9173ad59703c69b878fef8499de48089aa4ba2fb8241958da3f474c047",
+    "triangles": 590,
     "texture_edge": 1024,
     "identities": [
       "winter:fence_two_rail_section_snow"

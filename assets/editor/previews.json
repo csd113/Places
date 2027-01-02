@@ -1120,7 +1120,7 @@
   },
   "core:desk": {
     "path": "editor/previews/ee0b63bc1dfa8ab2b7c38ef4.webp",
-    "sha256": "b2b67ce61365d8276edabb4738176fa0fea5200795397098bc0588bceecfb501",
+    "sha256": "e253db0981833cf1138f37c175baf6a7183accd41a5ff67055278e374a6a5920",
     "source": "environments/office/props/desk.glb"
   },
   "core:diagnostic_alpha_01": {
@@ -1182,7 +1182,7 @@
   },
   "core:frying_pan": {
     "path": "editor/previews/cookware_frying_pan.webp",
-    "sha256": "9b64bc0e53df6a39aa7ee1e1960dd2bbd9b4d4c682edc6c3366161db1f19dab1",
+    "sha256": "827da2b3e5a7659427c0810d281a5ebddca3df89b3fcde88e4c5988e82a5b0ae",
     "source": "environments/home/props/frying_pan.glb"
   },
   "core:gin_bottle": {
@@ -1282,7 +1282,7 @@
   },
   "core:office_snack_machine": {
     "path": "editor/previews/9caf1ff8e744c5f19fda5d3a.webp",
-    "sha256": "cc39044da59071fff5f33dce2939caec95ad98054ee8feea3c79451bf28e6af6",
+    "sha256": "55521518b1ba2bbefba8ba63384d56821653e143c1177b09184c78dfe0cbb641",
     "source": "environments/office/props/office_snack_machine.glb"
   },
   "core:office_wastebasket": {
@@ -1431,7 +1431,7 @@
   },
   "core:stock_pot": {
     "path": "editor/previews/cookware_stock_pot.webp",
-    "sha256": "6d721b4c441e0c74edef0f2a2506ab9e34ba859097dbb91b49a974ebcbad0c1e",
+    "sha256": "1db38a13da53ef6680b921ac389da826e411f13754001921865471760db29b3c",
     "source": "environments/home/props/stock_pot.glb"
   },
   "core:stop_sign": {
@@ -1461,7 +1461,7 @@
   },
   "core:vending_machine": {
     "path": "editor/previews/a88cccd0530216627a39f424.webp",
-    "sha256": "4d79e21fff2c3cc0ea7b542ed16064f83af710a3d61238946a2ffea6ca89d3fa",
+    "sha256": "05e4c45f5162c294be092af247e066d907ef8062b516b3710fbc2e90e2deba40",
     "source": "environments/office/props/vending_machine.glb"
   },
   "core:vodka_bottle": {
@@ -1527,7 +1527,7 @@
   },
   "entity:cockroach": {
     "path": "editor/previews/61e411bc5774267cec66101a.webp",
-    "sha256": "2450ca9893392b1617d6aad59f74d2dbf2c4890509109ebcfad321c376a5282b",
+    "sha256": "d67f73d9938106fed5128dc4c859ad2e72ec95dafa8198dc49b3b768f4695ba8",
     "source": "entities/cockroach/model/cockroach.glb"
   },
   "frutiger_aero:accent_panel": {
@@ -1717,7 +1717,7 @@
   },
   "home:ball_light": {
     "path": "editor/previews/0eb0118d15ebb8f8a3330983.webp",
-    "sha256": "e373dbfaa85b58ffa4485f1d6ca8d185b730da4c19a6135e8faae85232089563",
+    "sha256": "80a984c4216dcd917467e41ed18df96b5d7b361abd81d629166058b41af54ea3",
     "source": "environments/home/props/ball_light.glb"
   },
   "home:baseboard_white_01": {
@@ -1804,7 +1804,7 @@
   },
   "home:coffee_table": {
     "path": "editor/previews/fb80a0063120cd39c9e6a1fc.webp",
-    "sha256": "b2f03399e8758952e0330595bd61edb6e83b2ba893fb2e8190e537e168b7d65c",
+    "sha256": "151a1856d905118eb65dab668ce2516acd642aace40e986eaeca0ca51f3f0211",
     "source": "environments/home/props/coffee_table.glb"
   },
   "home:crt_tv": {
@@ -1829,7 +1829,7 @@
   },
   "home:dining_table": {
     "path": "editor/previews/16f3ff4c733a0d8dce4476c4.webp",
-    "sha256": "9a4b2c996cfeb67c451e338b37de75f257050acb080ed1761332fc27d42af793",
+    "sha256": "8c5bff14fb522c242ff626c2da3aed1cb3d440baf3e40fb7b648e4040f68d0f9",
     "source": "environments/home/props/dining_table.glb"
   },
   "home:door_casing": {
@@ -1844,7 +1844,7 @@
   },
   "home:floor_lamp": {
     "path": "editor/previews/33ac5eb1a0afca451383230a.webp",
-    "sha256": "3595099fc454c797ce9c136862fdafe2681d3de8151f2077612105c543bd2c37",
+    "sha256": "cc610ee039f87627310d2e8cf839c7deffe7f346f6837e05c627e40903f9e6c1",
     "source": "environments/home/props/floor_lamp.glb"
   },
   "home:fork": {
@@ -1914,7 +1914,7 @@
   },
   "home:rug": {
     "path": "editor/previews/7c7b24d05fdaed2062870643.webp",
-    "sha256": "c47c71377b608da2557bd7252111586297aced506a400d9469b4fe230a7d3eb7",
+    "sha256": "48de7c55d59d76a5888329528452dbc75e1190293f9d5b90fd01453445c0dd38",
     "source": "environments/home/props/rug.glb"
   },
   "home:sauna_wood_01": {
@@ -2191,7 +2191,7 @@
   },
   "outdoor:boundary_ridge": {
     "path": "editor/previews/92c1ea368e0afa7f97328854.webp",
-    "sha256": "8b4e8f368ca858906bea26ea37f56ea9541f6a71c9a47e421591e131f9194b5d",
+    "sha256": "dbc28bf0067beab1e51f14a3c68dc171b5ace3c4cf10d130393286e256b53e5b",
     "source": "environments/outdoor/props/boundary_ridge.glb"
   },
   "outdoor:bush_low": {
@@ -2206,7 +2206,7 @@
   },
   "outdoor:campfire_static": {
     "path": "editor/previews/47eddbb672164c08a302e312.webp",
-    "sha256": "81eb770e12741e8ddce34e9d88fc9f986022865a8128ebbf400091423ae12a90",
+    "sha256": "eef63d4dbb778dec3ba8ea7e72183d5d7d8c0883e143a179a2093697d5c33483",
     "source": "environments/outdoor/props/campfire_static.glb"
   },
   "outdoor:collision_peg": {
@@ -2546,17 +2546,17 @@
   },
   "outdoor:lamp_fence": {
     "path": "editor/previews/152599c4f4034502a9289415.webp",
-    "sha256": "5bac4bdb9d19eaeb6d2ffb9a089a8cfe42dbeab4c9301d8b0dd1b027d520e68f",
+    "sha256": "68424f39b3a8fecea107bc01bd52c8e78b615d833fc8d8b65937ace8f14f146e",
     "source": "environments/outdoor/props/lamp_fence.glb"
   },
   "outdoor:lamp_stand": {
     "path": "editor/previews/50fd6e589c01f4f1282caf5e.webp",
-    "sha256": "ec530209e29d9d5079fd52f60596997c43a125e4b275c2e50c6472fd593fa700",
+    "sha256": "c6c1a740ada666075df03f59d774be75280a64f8b436dffd699b68d41a55a9f7",
     "source": "environments/outdoor/props/lamp_stand.glb"
   },
   "outdoor:lamp_wall": {
     "path": "editor/previews/a9c7de84fc10490bd8d4bd95.webp",
-    "sha256": "a720ad45b74fee3f54576c3fb8a97afdcab171eea6ba406ddaebd37c1fa5bff1",
+    "sha256": "9c09c95ab3b2f54a94c793344596a8816bf5c5dcc71701f1550dbfbd2691b1eb",
     "source": "environments/outdoor/props/lamp_wall.glb"
   },
   "outdoor:masonry_pier": {
@@ -2606,7 +2606,7 @@
   },
   "outdoor:showcase_campfire": {
     "path": "editor/previews/3988693a2d28cb99f6f54966.webp",
-    "sha256": "6ca863dab5804e0caa632e69de137b49828b8131bc6a1df53eb29abe91cd48d9",
+    "sha256": "d865b67006e4bd1f28fa0034bccdb672b5e9a65672fd3c8eaa5a4c31aa19e2b3",
     "source": "environments/outdoor/props/showcase_campfire.glb"
   },
   "outdoor:showcase_curb": {
@@ -2626,7 +2626,7 @@
   },
   "outdoor:showcase_road_gate": {
     "path": "editor/previews/eb515aa3e209f57fae227a21.webp",
-    "sha256": "458c9a9b1b51f34b8bee44209461243257626464914a9303392aa9012e21be1d",
+    "sha256": "e9d0cd7796aa14de6a871419e0c9ea373b5d6a1d3765c87a277399f7648e32a4",
     "source": "environments/outdoor/props/showcase_road_gate.glb"
   },
   "outdoor:showcase_road_marking": {
@@ -2676,17 +2676,17 @@
   },
   "outdoor:streetlight": {
     "path": "editor/previews/6f9bd219e2dd47dca2a8db3c.webp",
-    "sha256": "b36e4b5366c199b837b275f5651358d6c71ad2e3b1f5de193f7483afad8ba6e4",
+    "sha256": "6081cb066b08a82c49f96130aea5a2aba02b14cad727d00fa5ab3b231c8e6a74",
     "source": "environments/outdoor/props/streetlight.glb"
   },
   "outdoor:tree_01": {
     "path": "editor/previews/94d67868bef7acec44ded8d3.webp",
-    "sha256": "6769843bcbbc02eb5d00ca5bacabcf870242cbb89a8eb8b5df66e99cde10cbe4",
+    "sha256": "1a604f502fc63baccd4c486ce00d6574144dc1b2db83adb9269d2283cd0a39b3",
     "source": "environments/outdoor/props/tree_01.glb"
   },
   "outdoor:tree_02": {
     "path": "editor/previews/d9e29ad04eca657d2ee80876.webp",
-    "sha256": "15935ba42978d23b27e6ae89cbe65080657ddd875b465ba4b10b587c59c90266",
+    "sha256": "c2779e137811720fc5220acf98583087aeba42b5fc5b00de0c85d73c4900a317",
     "source": "environments/outdoor/props/tree_02.glb"
   },
   "outdoor:tree_03": {
@@ -2741,7 +2741,7 @@
   },
   "pool:pool_drain": {
     "path": "editor/previews/d6099bd00a79345c7fc35b07.webp",
-    "sha256": "2bf74aedcc11f3530c8036a8b0f920ea179cdee95d0d7d0271f3289b63887690",
+    "sha256": "0ff63ca495fa285cd9925dddf1dd0b111accd0c66ecbc660bac447a848c55cb5",
     "source": "environments/pool/props/pool_drain.glb"
   },
   "pool:pool_entry_steps": {
@@ -2806,7 +2806,7 @@
   },
   "winter:door_hood_snow": {
     "path": "editor/previews/e3bc5b6a430bdf30f43a5194.webp",
-    "sha256": "396aa65598f78a7c433743ba54b6f505e610f9e1f4e7d037869ed1ddc230857a",
+    "sha256": "20b188a38841ddc1cadf2ca1f0883d6255c13c089ad66a497fac28628e4ffb45",
     "source": "environments/winter/props/door_hood_snow.glb"
   },
   "winter:drift_fence": {
@@ -2851,7 +2851,7 @@
   },
   "winter:fence_two_rail_section_snow": {
     "path": "editor/previews/9412145beabaad60faac7f35.webp",
-    "sha256": "e4509001254060fbdc91e1e9e7a325bc23796b85e5d4cd1115d12cfc4084074b",
+    "sha256": "c6bd8b9173ad59703c69b878fef8499de48089aa4ba2fb8241958da3f474c047",
     "source": "environments/winter/props/fence_two_rail_section_snow.glb"
   },
   "winter:ice_01": {
@@ -2906,7 +2906,7 @@
   },
   "winter:railing_snow_corner": {
     "path": "editor/previews/97295c34e0faf7e755fd0678.webp",
-    "sha256": "7820d091c20aef4d5ebc4661990c24c4472f5604f255cdb20a0334542f1c342b",
+    "sha256": "a2c7c7240f6f2ba5ca8b48c93fdbbaf48fd0873a13e9a3f159a352aceca4247e",
     "source": "environments/winter/props/railing_snow_corner.glb"
   },
   "winter:railing_snow_corner_assembly": {
@@ -2921,12 +2921,12 @@
   },
   "winter:railing_snow_straight": {
     "path": "editor/previews/276e1e1285a3c940c3cdc8b8.webp",
-    "sha256": "7c3253a38f0634560cd6c5b3d86cb9724d019db8a8c967e1439ebaa5ee969a4d",
+    "sha256": "0a47db5a8b3de85e7090b09993814c3cf655db927ec61f16e2941b005198fa80",
     "source": "environments/winter/props/railing_snow_straight.glb"
   },
   "winter:railing_snow_straight_assembly": {
     "path": "editor/previews/8e628675e544b5848837485a.webp",
-    "sha256": "b81c74c21c20c3d8f0f6344add7b5f51e3ed83e793a52ec7d08f2a83ceacc660",
+    "sha256": "f3c813ec8d3229cdc173bd48237f021c514f6218b9fe1ec9d6232f548f785f30",
     "source": "environments/winter/props/railing_snow_straight_assembly.glb"
   },
   "winter:rock_face_snow": {
@@ -2951,7 +2951,7 @@
   },
   "winter:snow_ledge": {
     "path": "editor/previews/61769b4609c7d030fd5c01ab.webp",
-    "sha256": "20c2ced60a23a9f655fe923fc32eba7d7649cb73e08231dbf8af2003bee23e1a",
+    "sha256": "020a9fab00900359652319e165600ba54dc0c7c28625838ec0ab45799895e1d0",
     "source": "environments/winter/props/snow_ledge.glb"
   },
   "winter:snow_packed_01": {
@@ -2961,7 +2961,7 @@
   },
   "winter:snow_porch_edge": {
     "path": "editor/previews/c41f48ef314cd40f4b99931c.webp",
-    "sha256": "e089fa7198e2cf16dd6772c12e5a540595050650d5b47132352d0eef1d727463",
+    "sha256": "cca4b1110f70031df17205491809820137c9d437c9767b909320cb382b31e133",
     "source": "environments/winter/props/snow_porch_edge.glb"
   },
   "winter:snow_post_cap": {
@@ -2971,22 +2971,22 @@
   },
   "winter:snow_rail_top": {
     "path": "editor/previews/b92bb4473c28bf737fed8062.webp",
-    "sha256": "d3fa910c750acbf9b13e5f8e904cd514f18a85819981c2cb58d273e6923cf62c",
+    "sha256": "b5d95018a32616bd7928ced8a49870d9d27d042af55d1b0e62d36cb59624b5d0",
     "source": "environments/winter/props/snow_rail_top.glb"
   },
   "winter:snow_roof_blanket": {
     "path": "editor/previews/e1a869cb76ee026e2b82e46f.webp",
-    "sha256": "7ba1ddf08f390b4fc03af768deb8cc4af275872aa5a8e24752f89f4b23794213",
+    "sha256": "b033c980124f3936c2baccc52bef070c8127b47ebc953576edf1f817b7f6e973",
     "source": "environments/winter/props/snow_roof_blanket.glb"
   },
   "winter:snow_roof_edge": {
     "path": "editor/previews/1202854bf6ec1fd955d8f905.webp",
-    "sha256": "c85fa986e6c8b574e8c17bfd8426ae1878bcc4094b03646a0169ddfe53fcdd35",
+    "sha256": "f6e5bfe98fc36b0711d37990033c46eb3982455ff46b88e60d4657903340df93",
     "source": "environments/winter/props/snow_roof_edge.glb"
   },
   "winter:snow_roof_slope": {
     "path": "editor/previews/cc690215702fc05430b49c32.webp",
-    "sha256": "a9731c66340cbadf6c5f93d1ba4e5281f4b8055f8fa751b1b1ef77073da4ac4a",
+    "sha256": "52107bc2a5b3ba157333fb4af9dd598f8801251e1e6290ba8abf48589894439e",
     "source": "environments/winter/props/snow_roof_slope.glb"
   },
   "winter:snow_stair_edge": {
@@ -3001,7 +3001,7 @@
   },
   "winter:stone_wall_snow": {
     "path": "editor/previews/07e65da4dbf8e6e1014cea39.webp",
-    "sha256": "6ecd42b9260a090b0386f92926da170c90acdb4bda92defbbcd95f2808265df7",
+    "sha256": "50459cabcdd2732b0dbb7867b822e162f456b403a6e9d270cd47f6f94df874bd",
     "source": "environments/winter/props/stone_wall_snow.glb"
   },
   "winter:string_lights_long": {
@@ -3026,7 +3026,7 @@
   },
   "winter:timber_lantern": {
     "path": "editor/previews/4069c069938e09ba18b2abdd.webp",
-    "sha256": "267be978e682b687504470ec43a18c7e994f873be7d6a6c9bcccc8c9c29dcb3d",
+    "sha256": "3adb2befadc08f645d19c464204440aff2de9d7546ea47157a69245f26e2ae90",
     "source": "environments/winter/props/timber_lantern.glb"
   },
   "winter:tree_snow_01": {
@@ -3046,7 +3046,7 @@
   },
   "winter:window_frame": {
     "path": "editor/previews/7f20d11f8c925babf58bce42.webp",
-    "sha256": "63bed32019f5f48dccb6bc4fe99a59a1e7729a4ba8a0eeb13ba2303b49f9dbba",
+    "sha256": "2c143dd36f11c5bb40b2b13a5d11c5fd2a38784df8cbe966b670e71319f88597",
     "source": "environments/winter/props/window_frame.glb"
   },
   "core:debris_rock_wedge": {
@@ -3179,7 +3179,7 @@
   },
   "maintenance:warm_bulkhead_housing": {
     "path": "editor/previews/c2f89a67dfc6963ea031cc8.webp",
-    "sha256": "0e07e2e2bf3a50073dd00007ac0e42d709572cb12a28b8a58af329061d8b4451",
+    "sha256": "6ee51fd0b6d12d0e45441cb1ffc9f3dd8e615777ecb674646ff4642160b010eb",
     "source": "environments/maintenance/props/warm_bulkhead.glb"
   },
   "mall:terrazzo_warm_01": {
@@ -3424,7 +3424,7 @@
   },
   "core:horde_barricade_plank": {
     "path": "editor/previews/9aa9c5fff81f9cc4a081aafd.webp",
-    "sha256": "8b1f78fa80ddf732fd128bf54f5cd688615b9634b72098e2c8bad78e5c1eeff3",
+    "sha256": "ff40c31844daa220b6401d139c8b2e054bcef8ac698a7c0b947925339d2c68e8",
     "source": "shared/props/horde_barricade_plank.glb"
   },
   "core:detail_floor_grime_01": {
@@ -3454,7 +3454,7 @@
   },
   "home:extractor_hood": {
     "path": "editor/previews/ed5f88f17a73150a6eb5f164.webp",
-    "sha256": "173fca3eb3292613df384f03e061222eac7ebc61b56228055e7942eed3356929",
+    "sha256": "866f63518238fa241cfbfe432270b1a0276400e2d346dd0f3b8c3afe074e3d8a",
     "source": "environments/home/props/extractor_hood.glb"
   },
   "backrooms:ladder_chair": {
@@ -3469,7 +3469,7 @@
   },
   "backrooms:ceiling_vent": {
     "path": "editor/previews/e3078a2d00ae3fb92be5f374.webp",
-    "sha256": "260b16788bca6a8d9bdd13bf430e195c2a5a1002deaf0cb4be423fa00eb07cbf",
+    "sha256": "869517ad58cd444355c09530b4e54b9eeab21ec3c08cb52d5282064765f685de",
     "source": "environments/backrooms/props/ceiling_vent.glb"
   },
   "backrooms:breaker_panel_closed": {
@@ -3524,7 +3524,7 @@
   },
   "backrooms:folding_table_institutional": {
     "path": "editor/previews/13589f0a3befe76fb1e8b739.webp",
-    "sha256": "b88140fec4ed96103a8c0b25d38d16956365d9c3fdb247ea39f66f0e304cc7dd",
+    "sha256": "ee361da8ef4808d79ce8ff4dcb8c5582c6d807bdffc262f2da200e4c8546fed4",
     "source": "environments/backrooms/props/folding_table_institutional.glb"
   },
   "backrooms:hvac_duct_short": {
