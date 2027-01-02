@@ -9335,7 +9335,8 @@ https://creativecommons.org/publicdomain/zero/1.0/
 https://www.innerscene.com/tools/library/terms
 
 The names below identify the adapted files and their editor previews in
-assets/editor/previews.json. Each name resolves to both of these paths.
+assets/editor/previews.json. Each name identifies the runtime model and its former editable source path.
+Editable Blender masters are no longer distributed; the source paths below are retained for provenance.
   assets/environments/laboratory/props/<name>.glb
   assets/references/laboratory/source/<name>.blend
 
