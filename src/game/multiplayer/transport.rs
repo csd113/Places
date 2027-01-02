@@ -1,11 +1,11 @@
 //! Bounded, versioned frames for one local TCP session.
 
+use super::Role;
 use super::horde::{Intent, Scene};
 use super::play::Pose;
 use super::prop_hunt;
 use super::protocol::{Invitation, map_display_name};
 use super::scene::LevelScene;
-use super::session::Role;
 use super::shared_world::{Intent as WorldIntent, WorldPacket};
 use super::wave::Wave;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;

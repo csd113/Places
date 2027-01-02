@@ -6,14 +6,14 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::build::{MemberPlan, package_input_differences, read_build_inputs_from};
 use super::publication::ProjectInputs;
+use super::validation::{check_declared_hash, check_prepared_source, verify_non_world_entries};
+use crate::engine::package::manifest::Manifest;
 use crate::engine::package::{PackageReader, hash, project as package_project, world};
 use crate::engine::project::{ProjectManifest, ProjectPath};
 
-use super::{
-    AssetInputs, Manifest, MemberPlan, VerifyReport, package_input_differences, progress, project,
-    read_build_inputs_from, verify_non_world_entries,
-};
+use super::{AssetInputs, VerifyReport, progress, project};
 
 /// Recomputes the build fingerprint of `source` and compares it with a package.
 /// # Errors
@@ -304,7 +304,7 @@ impl Verification<'_> {
             differences.push("package release metadata differs from authored source".into());
         }
         let (known, forms) =
-            if differences.is_empty() && super::check_prepared_source(&manifest, &level).is_ok() {
+            if differences.is_empty() && check_prepared_source(&manifest, &level).is_ok() {
                 (Some(&level), hunt.as_deref())
             } else {
                 (None, None)
@@ -319,7 +319,7 @@ impl Verification<'_> {
             differences.push(format!("package integrity failed: {error}"));
         }
         if differences.is_empty() {
-            let admission = super::check_prepared_source(&manifest, &level).and_then(|()| {
+            let admission = check_prepared_source(&manifest, &level).and_then(|()| {
                 if reader.has_view() {
                     world::validate_semantics(reader, &manifest, &level)
                 } else {
@@ -383,7 +383,7 @@ fn verify_project_entries<'a>(
         if let Err(error) = checked {
             return Err(error.clone());
         }
-        super::check_declared_hash(entry, &actual)?;
+        check_declared_hash(entry, &actual)?;
     }
     Ok(())
 }

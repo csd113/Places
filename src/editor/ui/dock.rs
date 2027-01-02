@@ -1,6 +1,6 @@
 //! Docked authoring chrome; presentation state never enters document history.
 use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, rect, text};
-use crate::editor::{App, browser::DockLayout, construction::Tool, document::ObjectKind};
+use crate::editor::{App, browser::DockLayout, document::ObjectKind, tools::construction::Tool};
 use crate::engine::render::Vertex;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -369,7 +369,7 @@ fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 (
                     DockLayout::pair(59.0, true),
                     "Elevator",
-                    Action::Elevator(crate::editor::elevators::Command::Place),
+                    Action::Elevator(crate::editor::tools::elevators::Command::Place),
                 ),
                 (
                     DockLayout::pair(73.0, false),
@@ -407,12 +407,12 @@ fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
                 (
                     DockLayout::row(129.0),
                     "Add escalator",
-                    Action::Escalator(crate::editor::escalators::Command::Connect),
+                    Action::Escalator(crate::editor::tools::escalators::Command::Connect),
                 ),
             ] {
                 button(v, hits, bounds, label, action, open);
             }
-            crate::editor::escalators::draw_options(app, v, hits);
+            crate::editor::tools::escalators::draw_options(app, v, hits);
         }
         Tab::Assets => {
             for (x, width, label, catalog) in [
@@ -438,7 +438,7 @@ fn primary_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             hits,
             [5.0, 55.0, 94.0, 13.0],
             "Circuits / preview >",
-            Action::Lighting(crate::editor::lighting::Command::Open),
+            Action::Lighting(crate::editor::tools::lighting::Command::Open),
             open,
         ),
     }
@@ -496,12 +496,12 @@ fn basic_tools(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         (
             DockLayout::pair(129.0, true),
             "Elevator",
-            Action::Elevator(crate::editor::elevators::Command::Place),
+            Action::Elevator(crate::editor::tools::elevators::Command::Place),
         ),
     ] {
         button(v, hits, bounds, label, action, true);
     }
-    crate::editor::escalators::draw_options(app, v, hits);
+    crate::editor::tools::escalators::draw_options(app, v, hits);
 }
 
 fn footer(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {

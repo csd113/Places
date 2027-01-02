@@ -45,7 +45,7 @@ pub(in crate::editor) fn draw(
         }
         Section::Source => source(app, vertices, hits, offset),
         Section::Modes | Section::Presets => {
-            super::super::game_modes::draw(app, vertices, hits, page);
+            super::super::tools::game_modes::draw(app, vertices, hits, page);
         }
         Section::Horde => horde(app, doc, vertices, hits),
         Section::Windows => horde_windows::draw(app.selected, doc, vertices, hits, offset),
@@ -127,7 +127,7 @@ fn draw_fields(
             } else {
                 "Behaviors >"
             },
-            Action::Behavior(crate::editor::behavior::Command::Open),
+            Action::Behavior(crate::editor::tools::behavior::Command::Open),
             id.is_some_and(|owner| app.editable(owner)),
         );
     }
@@ -847,7 +847,7 @@ fn field_button(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, field: Field,
             "Normal spacing".into()
         }
         Ok(current) if current.is_null() => "Default".into(),
-        Ok(current) => crate::editor::component_actions::plain_value(current),
+        Ok(current) => crate::editor::actions::components::plain_value(current),
         Err(message) => message.clone(),
     };
     button(
@@ -996,7 +996,7 @@ pub(in crate::editor) fn draw_text(
     text(v, field.label, 140.0, 75.0, ACCENT, 65);
     text(v, value, 140.0, 98.0, INK, 68);
     if let Some(message) = error {
-        crate::editor::operation_feedback::draw_field_error(v, message, [140.0, 115.0], 57, 4);
+        crate::editor::build::feedback::draw_field_error(v, message, [140.0, 115.0], 57, 4);
     } else {
         text(
             v,

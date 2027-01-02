@@ -1,7 +1,7 @@
 //! Exact prepared-prop factoring and compressed archive size selection.
 //! Kept separate from geometry preparation, validation and publication.
 
-use super::{BlobMap, insert_blob};
+use super::build::{BlobMap, insert_blob};
 use crate::engine::package::hash::blob_name;
 use crate::engine::package::manifest::WorldEntries;
 

@@ -462,7 +462,7 @@ impl Verification {
             ("simple_mode", serde_json::json!(app.view.simple)),
             ("behavior_draft", serde_json::json!(app.behavior.as_ref().map(|d| &d.plan))),
             ("globe_snow", globe_diagnostic(app)),
-            ("audio_capture_frames", serde_json::json!(app.audio_capture.as_ref().map(crate::game::audio::Capture::frames))),
+            ("audio_capture_frames", serde_json::json!(app.audio_capture.as_ref().map(crate::game::session::audio::Capture::frames))),
             ("audio_voices", serde_json::json!(app.preview_audio.voice_snapshot())),
             ("dock",serde_json::json!({"tab":format!("{:?}",app.dock.tab),"catalog":format!("{:?}",app.dock.catalog),"page":app.dock.page,"search":app.dock.search,"advanced":!app.view.simple})),
             ("context", context(app)),
@@ -494,7 +494,7 @@ impl Verification {
                 serde_json::json!(
                     app.placement
                         .as_ref()
-                        .map(super::construction::Placement::checkpoint)
+                        .map(super::tools::construction::Placement::checkpoint)
                 ),
             ),
             ("display_scale", serde_json::json!(window.display_scale())),
@@ -718,9 +718,9 @@ fn draft_context(app: &App) -> Option<serde_json::Value> {
     let mut detail = if let Some(Popup::Physical(properties)) = &app.popup {
         properties.context()
     } else if let Some(Popup::Spawns(draft)) = &app.popup {
-        serde_json::json!({"kind":"spawns","target":draft.target(super::spawns::Command::Apply)})
+        serde_json::json!({"kind":"spawns","target":draft.target(super::tools::spawns::Command::Apply)})
     } else if let Some(Popup::PropHunt(_)) = &app.popup {
-        let target = super::prop_hunt::Command::ApplyStart.target(app)?;
+        let target = super::tools::prop_hunt::Command::ApplyStart.target(app)?;
         serde_json::json!({"kind":"prop-hunt","target":target})
     } else {
         ui::script_context(app)?
@@ -742,13 +742,15 @@ fn draft_context(app: &App) -> Option<serde_json::Value> {
 }
 
 fn scene_tool(app: &App) -> (&'static str, Option<String>) {
-    use super::{elevators, escalators, lighting, play_here::FloorTarget};
+    use super::{
+        playtest::play_here::FloorTarget, tools::elevators, tools::escalators, tools::lighting,
+    };
     use ui::Action as A;
     if let Some(super::Popup::PropHunt(panel)) = &app.popup
         && panel.input.is_none()
         && panel.start.as_ref().is_some_and(|start| start.picking)
     {
-        let pick = super::prop_hunt::Command::PickFloor;
+        let pick = super::tools::prop_hunt::Command::PickFloor;
         return (A::PropHunt(pick).command(), pick.target(app));
     }
     if let Some(placement) = &app.placement {
@@ -961,7 +963,7 @@ fn script_diagnostic(app: &App) -> Option<serde_json::Value> {
             matches!(
                 hit.action,
                 ui::Action::ScriptOpen(_)
-                    | ui::Action::ScriptScope(super::scripting::Command::Edit)
+                    | ui::Action::ScriptScope(super::tools::scripting::Command::Edit)
             ) && hit.target(app).as_deref() == problem.map(|(path, _)| path)
         })
         .or_else(|| {

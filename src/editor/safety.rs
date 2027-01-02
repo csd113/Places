@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod items;
 mod job;
 mod models;
+pub(super) mod navigation;
 pub(super) use job::Worker;
 pub(super) type Job = Worker<(super::document::EditRevision, SafetyReport)>;
 

@@ -1,6 +1,6 @@
 //! A held-item mouse edge survives only eligible captured gameplay. Observing
 //! mouse releases before menu/console consumption prevents clicks from leaking.
-use crate::game::pistol::ToolInput;
+use crate::game::session::pistol::ToolInput;
 use std::collections::VecDeque;
 
 #[derive(Default)]

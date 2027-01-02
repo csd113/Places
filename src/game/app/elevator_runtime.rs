@@ -1,6 +1,6 @@
 //! Both lift and named arrivals use the private candidate world before installation.
 use super::{FrameLoop, loading};
-use crate::game::checkpoint::Snapshot;
+use crate::game::persistence::checkpoint::Snapshot;
 
 impl FrameLoop<'_> {
     pub(super) fn elevator_notice(&mut self, problem: &str) {
@@ -18,11 +18,11 @@ impl FrameLoop<'_> {
     pub(super) fn prepare_arrival(
         &self,
         prepared: &mut loading::PreparedWorld,
-        play_here: Option<crate::game::play_spawn::Pose>,
+        play_here: Option<crate::game::session::spawn::Pose>,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
         let collision = std::mem::take(&mut prepared.collision);
         let mut candidate = crate::game::Game::from_prepared(
-            crate::game::installed_spawn(&prepared.loaded.level, collision.floor()),
+            crate::game::session::spawn::installed_spawn(&prepared.loaded.level, collision.floor()),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );
@@ -33,31 +33,11 @@ impl FrameLoop<'_> {
             candidate.arrive_elevator_from(arrival)?;
         }
         if let Some(arrival) = &self.linked_arrival {
-            let level = &prepared.loaded.level;
-            let point = level
-                .arrivals
-                .iter()
-                .find(|point| level.id == arrival.level && point.id == arrival.marker)
-                .map(|point| &point.spawn)
-                .ok_or_else(|| {
-                    format!(
-                        "Arrival '{}' not found in '{}'",
-                        arrival.marker, arrival.level
-                    )
-                })?;
-            let y = candidate
-                .floor
-                .placement_height_at(point.x, point.z)
-                .ok_or_else(|| format!("No floor at arrival '{}'", arrival.marker))?;
-            let pose = candidate
-                .play_pose_on_floor(
-                    glam::Vec3::new(point.x, y, point.z),
-                    point.yaw_degrees.to_radians(),
-                    0.0,
-                )
-                .map_err(|problem| format!("Arrival '{}': {problem}", arrival.marker))?;
-            candidate.reset_spawn_point(pose.eye, pose.yaw);
-            candidate.entities_mut().apply_arrival_flags(arrival)?;
+            crate::game::travel::apply_linked_arrival(
+                &mut candidate,
+                &prepared.loaded.level,
+                arrival,
+            )?;
         }
         if let Some(pose) = play_here {
             candidate.apply_play_pose(pose)?;

@@ -230,7 +230,7 @@ fn draw_source(
             106.0,
             70.0,
             "Link scope >",
-            Action::ScriptScope(crate::editor::scripting::Command::Open),
+            Action::ScriptScope(crate::editor::tools::scripting::Command::Open),
         )
     };
     for (x, w, label, action) in [
@@ -241,7 +241,7 @@ fn draw_source(
         (244.0, 65.0, "Diagnostics", Action::ScriptDiagnostics),
     ] {
         let enabled = action != Action::ScriptLink
-            || crate::editor::scripting::BindingTarget::capture(app).is_ok();
+            || crate::editor::tools::scripting::BindingTarget::capture(app).is_ok();
         ui::button(v, hits, [x, 53.0, w, 11.0], label, action, enabled);
     }
     ui::text(
@@ -309,7 +309,9 @@ fn draw_source(
 
 fn diagnostic_action(app: &App, path: &str) -> Option<Action> {
     if app.detached_problem() == Some(path) {
-        return Some(Action::ScriptScope(crate::editor::scripting::Command::Edit));
+        return Some(Action::ScriptScope(
+            crate::editor::tools::scripting::Command::Edit,
+        ));
     }
     app.document
         .as_ref()?
@@ -432,14 +434,14 @@ fn draw_modules(
         hits,
         [123.0, 53.0, 77.0, 11.0],
         "Event templates >",
-        Action::Template(crate::editor::templates::Command::Open),
+        Action::Template(crate::editor::tools::templates::Command::Open),
     );
     ui::popup_button(
         v,
         hits,
         [204.0, 53.0, 55.0, 11.0],
         "Scope >",
-        Action::ScriptScope(crate::editor::scripting::Command::Open),
+        Action::ScriptScope(crate::editor::tools::scripting::Command::Open),
     );
     let paths = doc.script_paths();
     let page = pagination(v, hits, requested, paths.len().div_ceil(MODULES));

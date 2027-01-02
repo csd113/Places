@@ -2,7 +2,7 @@
 
 use super::{Action, Document, Hit, INK, MUTED, Paint, button, pagination, text};
 use crate::editor::App;
-use crate::editor::construction::Tool;
+use crate::editor::tools::construction::Tool;
 use crate::engine::level::zombie_horde::{self, WindowEntry};
 
 const WINDOWS_PER_PAGE: usize = 5;

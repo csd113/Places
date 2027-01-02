@@ -5,7 +5,7 @@ use crate::editor::App;
 use crate::editor::document::{ObjectId, ObjectKind};
 
 pub(in crate::editor) fn arches_popup(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
-    use crate::editor::construction::Tool;
+    use crate::editor::tools::construction::Tool;
     use crate::engine::level::OpeningShape;
 
     text(v, "ARCHES AND OPENINGS", 140.0, 74.0, ACCENT, 32);
@@ -230,7 +230,7 @@ fn generator_choices(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         hits,
         [140.0, 222.0, 116.0, 12.0],
         "Place railing path",
-        Action::Place(crate::editor::construction::Tool::RailPath),
+        Action::Place(crate::editor::tools::construction::Tool::RailPath),
         true,
     );
     button(
@@ -238,7 +238,7 @@ fn generator_choices(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         hits,
         [264.0, 222.0, 116.0, 12.0],
         "Connect crouch tunnel",
-        Action::Place(crate::editor::construction::Tool::Tunnel),
+        Action::Place(crate::editor::tools::construction::Tool::Tunnel),
         true,
     );
     button(

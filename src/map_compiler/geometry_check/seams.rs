@@ -1,5 +1,8 @@
 //! Compare only adjacent room surfaces, never overlapping storeys or openings.
-use super::{Checker, Severity};
+use super::{
+    Checker, Severity,
+    surfaces::{clip_polygon_left, polygon_area, quantize},
+};
 use crate::engine::level::RoomDef;
 
 fn adjacency(a: &RoomDef, b: &RoomDef) -> Option<([f32; 2], bool, f32)> {
@@ -167,10 +170,10 @@ pub(super) fn wall_uv(
                 };
                 let key = (
                     [
-                        super::quantize(low.pos[0]),
-                        super::quantize(low.pos[2]),
-                        super::quantize(low.pos[1]),
-                        super::quantize(high.pos[1]),
+                        quantize(low.pos[0]),
+                        quantize(low.pos[2]),
+                        quantize(low.pos[1]),
+                        quantize(high.pos[1]),
                     ],
                     range.key.material,
                 );
@@ -276,12 +279,12 @@ fn uncovered_by_segments(
             (end_right, start_right),
             (start_right, start_left),
         ] {
-            let outside = super::clip_polygon_left(&piece, to, from);
-            if super::polygon_area(&outside).abs() > 1.0e-8 {
+            let outside = clip_polygon_left(&piece, to, from);
+            if polygon_area(&outside).abs() > 1.0e-8 {
                 pending.push((outside, remaining));
             }
-            piece = super::clip_polygon_left(&piece, from, to);
-            if piece.len() < 3 || super::polygon_area(&piece).abs() <= 1.0e-8 {
+            piece = clip_polygon_left(&piece, from, to);
+            if piece.len() < 3 || polygon_area(&piece).abs() <= 1.0e-8 {
                 break;
             }
         }

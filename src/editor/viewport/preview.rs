@@ -20,7 +20,7 @@ use crate::engine::render::{CharacterScene, LevelBuild};
 use crate::engine::resources::DecodeBudget;
 
 pub(super) struct PreparedPreview {
-    pub test: Option<crate::editor::test_prepare::PreparedTest>,
+    pub test: Option<crate::editor::playtest::prepare::PreparedTest>,
     pub geometry: crate::engine::render::PreparedGeometry,
     pub loaded: LoadedLevel,
     pub metrics: serde_json::Value,
@@ -337,7 +337,7 @@ fn prepare_test(
 ) -> Result<PreparedPreview, String> {
     let started = std::time::Instant::now();
     crate::engine::progress::stage("Checking gameplay and scripts");
-    crate::editor::test_prepare::validate(&level, catalog.assets())?;
+    crate::editor::playtest::prepare::validate(&level, catalog.assets())?;
     crate::engine::progress::stage("Preparing scene geometry");
     let mut preview = prepare_scene(level, Preview::Test, catalog, assets, textures, reuse)?;
     crate::engine::game_mode::validate_hunt_seats(
@@ -348,7 +348,7 @@ fn prepare_test(
         &preview.loaded.level,
         preview.characters.characters().len(),
     )?;
-    preview.test = Some(crate::editor::test_prepare::PreparedTest::prepare(
+    preview.test = Some(crate::editor::playtest::prepare::PreparedTest::prepare(
         &preview.loaded,
         &mut preview.assets,
         &mut reuse.test,

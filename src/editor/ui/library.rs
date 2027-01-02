@@ -6,9 +6,9 @@ use super::{
 };
 use crate::editor::{
     App,
+    actions::gameplay::GameplayChoice,
     browser::{DockLayout, Tile, choice_action, tile_bounds},
     document::ObjectId,
-    gameplay_actions::GameplayChoice,
 };
 
 pub(in crate::editor) fn draw_library(
@@ -202,7 +202,7 @@ fn draw_tile(app: &App, v: &mut Paint<'_>, tile: &Tile, id: &str) {
             (true, false) => "No image",
             (false, false) => "Loading",
         };
-        let left = (width - crate::game::ui::text_width(label, 0.5)).mul_add(0.5, x);
+        let left = (width - crate::engine::render::text::text_width(label, 0.5)).mul_add(0.5, x);
         text_px(v, label, left, (height - 7.0).mul_add(0.5, y), MUTED, width);
     }
     let chosen = app.chosen_asset() == Some(id);
@@ -230,13 +230,13 @@ fn draw_tile(app: &App, v: &mut Paint<'_>, tile: &Tile, id: &str) {
 }
 
 fn tile_caption(v: &mut Paint<'_>, name: &str, [x, y, width, height]: [f32; 4], color: [f32; 4]) {
-    if height >= 15.0 && crate::game::ui::text_width(name, 0.5) > width {
+    if height >= 15.0 && crate::engine::render::text::text_width(name, 0.5) > width {
         // Break between words. If even the first word is too wide, keep
         // the second line for the variant instead of a stray final letter.
         let mut breaks = name.match_indices(' ').map(|(i, _)| name.split_at(i));
         if let Some(first) = breaks.next() {
             let (head, tail) = breaks
-                .take_while(|(head, _)| crate::game::ui::text_width(head, 0.5) <= width)
+                .take_while(|(head, _)| crate::engine::render::text::text_width(head, 0.5) <= width)
                 .last()
                 .unwrap_or(first);
             text_px(v, head, x, y, color, width);
@@ -319,7 +319,7 @@ fn draw_dock_pages(
     );
     {
         let label = format!("{page}/{pages}");
-        let left = (width - crate::game::ui::text_width(&label, 0.5))
+        let left = (width - crate::engine::render::text::text_width(&label, 0.5))
             .max(0.0)
             .mul_add(0.5, x);
         text_px(
@@ -542,11 +542,11 @@ fn draw_popup_actions(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
             Catalog::Fixtures => Action::GamePick(GameplayChoice::Fixture),
             Catalog::Doors => Action::DoorAssets,
             Catalog::Materials => match app.material_target() {
-                crate::editor::asset_actions::MaterialTarget::WallFace(_, side) => {
+                crate::editor::actions::assets::MaterialTarget::WallFace(_, side) => {
                     Action::WallSideMaterials(side)
                 }
-                crate::editor::asset_actions::MaterialTarget::Surface
-                | crate::editor::asset_actions::MaterialTarget::Ceiling => Action::Materials,
+                crate::editor::actions::assets::MaterialTarget::Surface
+                | crate::editor::actions::assets::MaterialTarget::Ceiling => Action::Materials,
             },
         };
         if let Some((_label, name)) = super::inspector::asset_value(app, field) {
@@ -589,7 +589,7 @@ fn draw_popup_actions(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
 const fn material_surface_label(app: &App) -> &'static str {
     if matches!(
         app.material_target(),
-        crate::editor::asset_actions::MaterialTarget::Ceiling
+        crate::editor::actions::assets::MaterialTarget::Ceiling
     ) {
         "Ceiling"
     } else {

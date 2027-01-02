@@ -1,6 +1,8 @@
 //! Explicit developer replay: no renderer, rigid simulation, assets or map bake.
 use super::input::{Control, InputState, ScriptedHold};
-use super::{CollisionWorld, EYE_HEIGHT, Game, LevelDef, Settings, VERTICAL_SUBSTEP};
+use super::settings::Settings;
+use super::{CollisionWorld, EYE_HEIGHT, Game, VERTICAL_SUBSTEP};
+use crate::engine::level::LevelDef;
 use glam::{Vec2, Vec3};
 use std::io::Write;
 use std::path::Path;
@@ -96,10 +98,10 @@ pub fn run(source: &Path, out: &Path) -> Result<(), String> {
             })
             .collect();
             command.apply_move_script(&script, 1.0);
-            game.sim_delta_seconds = VERTICAL_SUBSTEP;
+            game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP);
             let _origin = game.update_playing_frame(&command, &Settings::default(), (0.0, 0.0));
             command.clear_presses();
-            let row = serde_json::json!({"tick":tick,"seconds":f32::from(tick.saturating_add(1))*VERTICAL_SUBSTEP,"eye":game.player_position.to_array(),"feet":game.feet_y,"hull_top":game.feet_y+game.body_height(),"hull_height":game.body_height(),"velocity":[game.horizontal_velocity.x,game.vertical_velocity,game.horizontal_velocity.y],"grounded":game.grounded,"crouched":game.is_crouched()});
+            let row = serde_json::json!({"tick":tick,"seconds":f32::from(tick.saturating_add(1))*VERTICAL_SUBSTEP,"eye":game.player_position.to_array(),"feet":game.feet_y(),"hull_top":game.feet_y()+game.body_height(),"hull_height":game.body_height(),"velocity":[game.horizontal_velocity.x,game.vertical_velocity,game.horizontal_velocity.y],"grounded":game.grounded,"crouched":game.is_crouched()});
             writeln!(file, "{row}").map_err(|e| e.to_string())?;
         }
     }

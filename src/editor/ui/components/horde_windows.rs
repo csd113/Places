@@ -2,8 +2,8 @@
 
 use super::{Action, Document, Hit, INK, MUTED, ObjectId, Paint, button, text};
 use crate::editor::authoring::{Command, Tool};
-use crate::editor::construction::Tool as PlacementTool;
 use crate::editor::document::wall_edit::WallSide;
+use crate::editor::tools::construction::Tool as PlacementTool;
 use crate::engine::level::zombie_horde::{
     self, ExteriorSide, MAX_SLOTS_PER_WINDOW, WindowEntry, is_empty_window,
 };

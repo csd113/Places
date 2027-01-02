@@ -1,6 +1,7 @@
 //! The editor's shared-engine viewport and its camera/input policy.
 
 mod camera;
+pub(super) mod dragging;
 mod overlay;
 mod picking;
 pub(super) mod preview;
@@ -59,7 +60,7 @@ enum ViewportError<'a> {
 fn status_text<'a>(message: &'a str, viewport_error: Option<ViewportError<'_>>) -> Cow<'a, str> {
     match viewport_error {
         Some(ViewportError::Backend(error))
-            if message.strip_prefix(super::play_here::TEST_STOPPED_PREFIX) == Some(error) =>
+            if message.strip_prefix(super::playtest::TEST_STOPPED_PREFIX) == Some(error) =>
         {
             Cow::Borrowed(message)
         }
@@ -133,7 +134,7 @@ pub(super) struct AscentGuide {
 
 pub(super) struct Viewport {
     testing: test_runtime::Testing,
-    layout: super::layout::Layout,
+    layout: super::ui::layout::Layout,
     focus: super::focus::Focus,
     identity_map: Vec<(ObjectId, ObjectId)>,
     wall_handles: BTreeMap<ObjectId, [[f32; 3]; 2]>,
@@ -157,9 +158,9 @@ pub(super) struct Viewport {
     volume_guides: Vec<overlay::VolumeGuide>,
     horde_guides: Vec<overlay::HordeGuide>,
     player_start: Option<(Vec3, f32)>,
-    duct_guides: Vec<super::ducts::Guide>,
+    duct_guides: Vec<super::tools::ducts::Guide>,
     room_handles: Vec<[[f32; 3]; 4]>,
-    navigation_coverage: Vec<super::navigation::Coverage>,
+    navigation_coverage: Vec<super::safety::navigation::Coverage>,
     navigation_route: Vec<Vec3>,
     navigation_start: Option<Vec3>,
     navigation_goal: Option<Vec3>,
@@ -205,7 +206,7 @@ impl Viewport {
         let (width, height) = window.size_in_pixels();
         Ok(Self {
             testing: test_runtime::Testing::default(),
-            layout: super::layout::Layout::for_window(window),
+            layout: super::ui::layout::Layout::for_window(window),
             focus: super::focus::Focus::default(),
             identity_map: Vec::new(),
             wall_handles: BTreeMap::new(),
@@ -261,9 +262,9 @@ impl Viewport {
         let (width, height) = window.size_in_pixels();
         self.size = DrawableSize::new(width, height);
         self.window_size = window.size();
-        self.layout = super::layout::Layout::for_window(window);
+        self.layout = super::ui::layout::Layout::for_window(window);
     }
-    pub const fn layout(&self) -> super::layout::Layout {
+    pub const fn layout(&self) -> super::ui::layout::Layout {
         self.layout
     }
     pub fn contains_ui(&self, point: [f32; 2]) -> bool {
@@ -350,7 +351,7 @@ impl Viewport {
             )
         });
         self.update_horde_guides(level);
-        self.duct_guides = super::ducts::guides(level)
+        self.duct_guides = super::tools::ducts::guides(level)
             .into_iter()
             .filter(|guide| self.focus.included(level, guide.id))
             .collect();
@@ -440,7 +441,7 @@ impl Viewport {
 
     pub fn navigation_guides(
         &mut self,
-        coverage: Vec<super::navigation::Coverage>,
+        coverage: Vec<super::safety::navigation::Coverage>,
         route: &[Vec3],
         start: Option<Vec3>,
         goal: Option<Vec3>,
@@ -676,7 +677,7 @@ impl Viewport {
     }
 
     pub fn verification_view(&mut self, eye: [f32; 3], yaw: f32, pitch: f32) -> Result<(), String> {
-        self.camera.set_pose(crate::game::play_spawn::Pose::new(
+        self.camera.set_pose(crate::game::session::spawn::Pose::new(
             Vec3::from_array(eye),
             yaw.to_radians(),
             pitch.to_radians(),
@@ -684,9 +685,9 @@ impl Viewport {
         Ok(())
     }
 
-    pub fn play_camera(&self) -> Result<crate::game::play_spawn::Pose, String> {
+    pub fn play_camera(&self) -> Result<crate::game::session::spawn::Pose, String> {
         let view = self.camera.render_camera();
-        crate::game::play_spawn::Pose::new(view.position, self.camera.yaw, self.camera.pitch)
+        crate::game::session::spawn::Pose::new(view.position, self.camera.yaw, self.camera.pitch)
     }
 
     pub fn play_floor(&self, point: [f32; 2]) -> Result<Vec3, String> {
@@ -1176,7 +1177,7 @@ impl Viewport {
     }
 
     fn within(&self, x: f32, y: f32) -> bool {
-        super::layout::window_to_ui(self.size, self.window_size, [x, y])
+        super::ui::layout::window_to_ui(self.size, self.window_size, [x, y])
             .is_some_and(|point| self.layout.contains(point))
     }
 

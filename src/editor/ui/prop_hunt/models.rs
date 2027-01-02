@@ -1,6 +1,6 @@
 //! Thumbnail coordinates are shared with the asynchronous catalog image pass.
 use super::{App, C, Field, Panel, Sheet, draw_field_error, ui, wrapped};
-use crate::editor::prop_hunt::Filter;
+use crate::editor::tools::prop_hunt::Filter;
 
 fn top(index: usize) -> f32 {
     f32::from(u16::try_from(index).unwrap_or_default()).mul_add(29.0, 84.0)

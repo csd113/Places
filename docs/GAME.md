@@ -6,7 +6,7 @@ multiplayer and the frame loop. The editor and Map Compiler can build a package
 without ever starting this application; the game's job begins when someone
 launches `places`.
 
-After [building and importing Ragdoll Lab](ARCHITECTURE.md#one-walk-through-the-whole-system),
+After [building and importing Reading Room](ARCHITECTURE.md#one-walk-through-the-whole-system),
 choose it in **Explore**. The game asks the engine
 loader for its `.placesmap`, waits while the world is decoded and uploaded,
 places the player at the authored spawn, and starts the ordinary simulation.
@@ -21,7 +21,7 @@ loop in [`src/game/app/`](../src/game/app/). The menu loads no world.
 The [previous editable menu project](../maps/archive/projects/menu.zip)
 remains archived.
 
-The [menu background](../src/game/menu_background.rs) decodes a matching
+The [menu background](../src/game/ui/menu_background.rs) decodes a matching
 poster and a silent eight-second WebP loop from
 [`assets/shared/frontend/`](../assets/shared/frontend/). Controls accept
 input while the poster loads. The movie starts when frames are available,
@@ -64,8 +64,7 @@ during refresh waits for the matching entry in the new list.
 Starting a place issues a separate load request. The
 loader runs on a worker while the game keeps its event loop responsive. The
 game waits for CPU preparation and GPU installation, then commits the world.
-The main handoff is `install_loaded_world` in
-[`src/game/app/mod.rs`](../src/game/app/mod.rs).
+The [load commit](../src/game/app/load_commit.rs) runs `install_loaded_world`.
 
 For a disk load, [`prepare_world`](../src/game/app/loading.rs) admits the
 selected member and installed catalog once per request. On a cache miss,
@@ -120,8 +119,16 @@ menu with a bounded error; it does not leave a half-installed session running.
 
 ### Saving and resuming
 
+The [checkpoint record](../src/game/persistence/checkpoint.rs) combines a
+[session player snapshot](../src/game/session/spawn.rs) with world state and
+the [travel ledger](../src/game/travel/cargo.rs). The ledger records elevator
+cargo and resident poses. The [live adapter](../src/game/app/elevator_cargo.rs)
+reads and installs physical items. The session handles movement within one
+member, while [cross-member travel](../src/game/travel/elevator.rs) coordinates
+the handoff to a new world.
+
 The [checkpoint controller](../src/game/app/checkpoints.rs) takes a snapshot
-after simulation events settle. The [writer](../src/game/campaign/writer.rs)
+after simulation events settle. The [writer](../src/game/persistence/campaign/writer.rs)
 orders checkpoints and campaign receipts together, with at most four
 outstanding requests including uncollected replies. A full queue refuses
 a checkpoint visibly. Dirty campaign progress stays with its installation
@@ -162,6 +169,21 @@ travel releases the pending arrival before another request can start.
 
 ## The play loop
 
+The [game tree](REFACTOR_TREE.md#game) separates the playable session from
+the desktop loop. The desktop [`FrameLoop`](../src/game/app/mod.rs) coordinates
+[events](../src/game/app/events.rs), [commands](../src/game/app/commands.rs),
+[menus](../src/game/app/menu.rs), [window changes](../src/game/app/window.rs),
+[presentation](../src/game/app/present.rs) and [diagnostics](../src/game/app/diagnostics.rs).
+[Editor Test Map](../src/editor/playtest/session.rs) drives the same
+[`Game`](../src/game/session/mod.rs) and [`CollisionWorld`](../src/game/session/world.rs)
+without starting the desktop loop.
+
+[Movement](../src/game/session/movement.rs) owns stance and the fixed step.
+Its [helpers](../src/game/session/movement/) resolve horizontal and vertical
+motion, floor support, ladders and water. Both drivers use shared
+[carry placement](../src/game/session/carry.rs), [player models](../src/game/session/player_model.rs)
+and [flashlight behavior](../src/game/session/flashlight.rs).
+
 The frame loop reads input, advances the player and entities, updates audio and
 presentation, and draws the scene and UI. The engine supplies collision,
 navigation, entity commands, camera math and rendering; the game supplies the
@@ -174,7 +196,7 @@ any live ragdoll before removing or rebuilding the character. A scoped
 reset keeps the player's location, camera and unrelated interactions.
 Reset to Start still restores the player and reloads the scripts.
 
-The [world label layout](../src/game/world_labels.rs) projects visible
+The [world label layout](../src/game/ui/world_labels.rs) projects visible
 interaction names onto the same viewport as the camera. A name that
 would cover another keeps its horizontal anchor and moves up to clear
 the other plate. If the upper edge leaves too little room, the layout
@@ -199,7 +221,7 @@ the renderer and collider share the resulting pose.
 Switch clicks use the position selected by the original press, so a delayed
 light change still sounds at the correct switch after the player turns away.
 
-[Player gestures](../src/game/player_model/gesture.rs) start at interaction
+[Player gestures](../src/game/session/player_model/gesture.rs) start at interaction
 dispatch. In first person a carried prop floats in front of the camera
 without visible hands. The separate weapon view appears only for an
 equipped weapon granted by the map and hides during a carry. On visible
@@ -209,7 +231,7 @@ obstructed automatic release uses the same drop feedback. A blocked manual
 release leaves the grip in place. A tool action or a new pickup can take
 over immediately without waiting for the previous gesture to finish.
 
-At load time, [ladder contact](../src/game/player_model/ladder.rs) pairs
+At load time, [ladder contact](../src/game/session/player_model/ladder.rs) pairs
 a climb area with aligned fixed geometry when a prop has upright rails
 and regular treads. Rung height, setback and rail spacing follow the
 placement, including uniform scale. Otherwise the hands use the climb
@@ -250,7 +272,7 @@ stereo, independent of world speed, spatial output mode and room reflections.
 Pausing silences the local output and freezes the score cursor even when a
 network match keeps running. Mute and Music zero let its clock continue.
 
-The [shared player and Test Map audio](../src/game/audio.rs) listens at the
+The [shared player and Test Map audio](../src/game/session/audio.rs) listens at the
 active camera for room air. Music follows the player's room even during
 camera cuts. After 1.5 seconds in a scored room the track fades in over
 6 seconds. Adjoining rooms with the same selection keep one cursor.
@@ -349,7 +371,7 @@ The policy follows the loaded member:
 - a failed load or cancelled transition leaves the current map's policy alone;
 - when a field is unlocked, each player sees their own persisted value.
 
-The authored type is [`PresentationLocks`](../src/engine/level/mod.rs). The
+The authored type is [`PresentationLocks`](../src/engine/level/schema/presentation.rs). The
 editor labels it **Map settings > Visual style: map lock** and **Texture
 filtering: map lock**. The value is presentation-only; it does not change
 resolution, screen mode, graphics quality, lighting, anti-aliasing or
@@ -421,6 +443,15 @@ waiting. A guest who loses the host leaves the session.
 
 ## LAN play
 
+[LAN integration](../src/game/app/lan/mod.rs) connects the running app to
+[multiplayer sessions](../src/game/multiplayer/session.rs). Multiplayer
+owns [peer presence and chat](../src/game/multiplayer/presence.rs). The
+[overlay](../src/game/ui/presence.rs) borrows that state for drawing.
+[Player names](../src/game/settings/player_name.rs) and [key bindings](../src/game/settings/bindings.rs)
+use shared settings rules. Horde runs [local gameplay](../src/game/session/zombie_horde.rs)
+in the session and [network checks](../src/game/multiplayer/horde.rs) in multiplayer.
+Both modes use the [same HUD](../src/game/ui/horde.rs).
+
 From **Explore**, choose **Search for Local Games** and **Host a lobby**.
 Select one to four installed maps and choose **Open lobby**. Guests join
 from the local games list. The [catalogue worker](../src/game/app/map_import.rs)
@@ -436,10 +467,10 @@ and no vote. The host broadcasts the roster, remaining whole seconds,
 totals and each recipient's own selection. At expiry it freezes one result
 and chooses uniformly among all highest counts, including all-zero ties.
 
-The [session worker](../src/game/multiplayer/lobby_session.rs) sends the
+The [session worker](../src/game/multiplayer/session/lobby.rs) sends the
 ballot and optional 16:9 previews up to 160 by 90 pixels on the admitted
 connection. No map download is needed to vote. After the three-second
-announcement the [game](../src/game/app/local_lobby.rs) stages the winning
+announcement the [game](../src/game/app/lan/lobby.rs) stages the winning
 revision through normal world admission. Only a successful host commit
 releases the package offer. Cancelling or failing preparation closes the
 lobby. Guests check the announced member and title before the usual
@@ -493,7 +524,7 @@ The [session worker](../src/game/multiplayer/session.rs) wakes on a local
 decision or readiness signal and checks for premature peer data or closure.
 The guest checks the published file and admits the offered member on the
 same open handle, which remains pinned through readiness. The
-[shared visit](../src/game/multiplayer/active.rs) resolves travel links
+[shared visit](../src/game/multiplayer/session/active.rs) resolves travel links
 against one checked project index and validates each target manifest.
 The layout and visit epoch still have to match before the players can interact.
 
@@ -538,7 +569,7 @@ downed poses for zombie bodies, then for robot bodies if needed. Neither
 fallback changes the host's simulation or the recipient's inventory.
 
 An interaction can bring the next snapshot forward at most once per 200 ms.
-The [session worker](../src/game/multiplayer/active.rs) forwards the newest
+The [session worker](../src/game/multiplayer/session/active.rs) forwards the newest
 complete scene and accounts for the 33 ms pose interval when waiting for
 socket activity. These intervals describe scheduling, not network delays.
 During a hitch, an existing avatar holds its last pose until a new sample,
@@ -554,7 +585,7 @@ at zero horizontal speed. Standing jumps and running jumps use the same
 takeoff and landing clips. The game still controls height and ground contact.
 
 The pose message
-carries [hand state](../src/game/player_model/hands.rs) with a held item key,
+carries [hand state](../src/game/session/player_model/hands.rs) with a held item key,
 target grip rotation, a short gesture and progress, travel state and tool
 phase. The owner converts the view-relative hold to R2’s forward axis.
 Observers use this rotation only to choose the same sides of the object,
@@ -607,8 +638,8 @@ Relevant implementation areas:
 - guest scene projection:
   [`src/game/multiplayer/scene.rs`](../src/game/multiplayer/scene.rs);
 - local game menus and join flow:
-  [`src/game/app/multiplayer.rs`](../src/game/app/multiplayer.rs) and
-  [`src/game/app/local_join.rs`](../src/game/app/local_join.rs).
+  [`src/game/app/lan/mod.rs`](../src/game/app/lan/mod.rs) and
+  [`src/game/app/lan/join.rs`](../src/game/app/lan/join.rs).
 
 Leaving a session stops the session, unloads the map, and clears the map policy
 before the menu returns. A transferred package is not a second
@@ -629,10 +660,10 @@ compiled packages, not the editable JSON.
 ## Reference
 
 - Application entry point: [`game::run`](../src/game/mod.rs)
-- Frame loop and world commit: [`src/game/app/mod.rs`](../src/game/app/mod.rs)
+- [Frame loop](../src/game/app/mod.rs) and [world commit](../src/game/app/load_commit.rs)
 - Player settings: [`src/game/settings.rs`](../src/game/settings.rs)
 - Effective map presentation: [`src/game/presentation.rs`](../src/game/presentation.rs)
-- Game/UI settings rows: [`src/game/ui.rs`](../src/game/ui.rs)
+- Game/UI settings rows: [`src/game/ui/settings.rs`](../src/game/ui/settings.rs)
 - LAN discovery and transfer: [`src/game/multiplayer/`](../src/game/multiplayer/)
 - Discovery and loading: [`LevelManager`](../src/engine/loader/manager.rs)
 

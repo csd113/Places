@@ -2,7 +2,11 @@
 mod members;
 pub(super) use members::Picker;
 
+use super::Document;
+use crate::engine::paths;
+use sdl3::video::Window;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
@@ -10,12 +14,12 @@ use sdl3::keyboard::Keycode;
 use super::{
     App,
     actions::Popup,
-    operation_feedback::{self, Kind as OperationKind},
+    build::feedback::{self, Kind as OperationKind},
     process::CompileJob,
     ui::{self, Action, Hit, Paint},
 };
 
-pub(super) use super::package_session::PackageSession;
+use super::build::package_session::PackageSession;
 use crate::map_compiler::job;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,7 +343,7 @@ fn draw_text(
         );
     }
     if let Some(message) = error {
-        operation_feedback::draw_field_error(v, message, [30.0, 122.0], 96, 5);
+        feedback::draw_field_error(v, message, [30.0, 122.0], 96, 5);
     } else if field.creating() {
         let preview = super::document::NewLevel::parse(value);
         let message = match preview {
@@ -1265,5 +1269,49 @@ impl App {
         .map_err(|error| error.to_string())?;
         self.dialog_open = true;
         Ok(())
+    }
+}
+
+impl App {
+    pub(super) fn create_project(&mut self, path: &Path) -> Result<(), String> {
+        let id = format!(
+            "room_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        );
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let document = Document::create(path, &id, &name)?;
+        self.install_document(document);
+        self.viewport.frame_all();
+        self.status = format!("Created {name}. Add geometry or props; click values to edit.");
+        Ok(())
+    }
+
+    pub(super) fn choose_project_folder(
+        &mut self,
+        window: &Window,
+        new: Option<super::document::NewLevel>,
+    ) {
+        if self.dialog_open {
+            return;
+        }
+        let sender = self.dialog_sender.clone();
+        let start = self
+            .document
+            .as_ref()
+            .filter(|_| self.package_session.is_none())
+            .map(|document| document.root().to_path_buf())
+            .or_else(|| paths::user().ok().map(paths::UserPaths::projects));
+        sdl3::dialog::show_open_folder_dialog(
+            start,
+            false,
+            window,
+            Box::new(move |result, _filter| {
+                let _sent = sender.send((super::DialogPurpose::Project(new.clone()), result));
+            }),
+        );
+        self.dialog_open = true;
     }
 }

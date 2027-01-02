@@ -40,6 +40,17 @@ separate member and project reports. The CLI handles terminal output, signals
 and event serialization. The editor reads the job result directly in process.
 Neither path needs a rendering device.
 
+The [compiler root](../src/map_compiler/mod.rs) exposes the request and
+report types. The private [build coordinator](../src/map_compiler/build/mod.rs)
+resolves a `MemberPlan` from one source snapshot and the job's asset inputs.
+[Validation](../src/map_compiler/validation.rs) admits the level before
+[dependency resolution](../src/map_compiler/build/dependencies.rs).
+[Identity](../src/map_compiler/build/identity.rs) and [reuse](../src/map_compiler/build/reuse.rs)
+consume the same plan. A miss moves it into [world preparation](../src/map_compiler/build/world.rs),
+then [record encoding](../src/map_compiler/build/entries.rs) and
+[capability selection](../src/map_compiler/build/capabilities.rs) feed the
+package writer. See the [compiler tree](REFACTOR_TREE.md#map-compiler).
+
 The process selects its asset installation at startup. A build cannot change
 the asset root used by another job or an open preview. Each job carries its
 own worker limit, cancellation flag and progress reporter into nested
@@ -110,8 +121,9 @@ records these inputs for each member.
 
 [`build.rs`](../build.rs) hashes sorted relative paths and contents under
 `src/engine` and `src/map_compiler`, excluding tests and the compiler's
-application, job, event and progress adapters. It also includes build and
-toolchain files, selected built-in assets, the target, target features and
+`application.rs`, `job.rs`, `events.rs` and `progress.rs` at the compiler
+root. The hash also includes build and toolchain files, selected built-in
+assets, the target, target features and
 selected Cargo features. Moving a preparation file or changing target can
 therefore affect `--require-current`. Runtime admission separately checks the
 supported format, release, capabilities, records and installed content.
@@ -327,7 +339,7 @@ Keep the original project to continue authoring after a single-level build.
 
 | Action | Input and result |
 | --- | --- |
-| **Test Map** | Plays a private snapshot including unsaved edits. It [prepares collision and navigation](../src/editor/test_prepare.rs) in memory and publishes no archive. |
+| **Test Map** | Plays a private snapshot including unsaved edits. It [prepares collision and navigation](../src/editor/playtest/prepare.rs) in memory and publishes no archive. |
 | **Check project** | Saves and checks the project's editable sources and links without producing a package. |
 | **Build Map** | Saves the project and builds the current member beside its source in a normal project folder. |
 | **Export complete project** | Saves, checks and exports every member and the exact editable sources to the chosen `.placesmap`. Use this for travel between levels. |
@@ -335,7 +347,7 @@ Keep the original project to continue authoring after a single-level build.
 | **Play export** | Imports the last successful output into an isolated player and starts the selected member. Linked play requires a complete package. **Show folder** reveals the output directory. |
 | **Recover editable project** | Creates a new source folder from a complete export. Choose a destination that does not exist. |
 
-[Build status](../src/editor/build_status.rs) distinguishes up-to-date,
+[Build status](../src/editor/build/status.rs) distinguishes up-to-date,
 rebuild required, invalid and unknown results. It shows a reason and reports
 the complete archive size on disk separately from decoded entry sizes. Each
 physical project record counts once in the size breakdown. The check uses
@@ -344,7 +356,7 @@ the last complete export path for the open project, or
 after outside edits.
 
 Opening a complete export through **Open Map** creates a
-[private working project](../src/editor/package_session.rs). Opening alone
+[private working project](../src/editor/build/package_session.rs). Opening alone
 leaves the archive unchanged. **Save Map** and **Update opened package** save the
 working sources and submit a complete update guarded by the last opened or
 successfully updated index. Single-member rebuilds are disabled in this
@@ -356,7 +368,7 @@ those edits.
 Use **Recover editable project** for a lasting copy of the sources already
 in an archive. Choose a new directory outside the private workspace.
 Recovery can finish without replacing the open document if it has newer
-edits. The [session cleanup](../src/editor/package_session/cleanup.rs)
+edits. The [session cleanup](../src/editor/build/package_session/cleanup.rs)
 tracks the recovered files and successful saves. It checks the project
 writer lock, directory identities, file names, sizes and content hashes at
 teardown. If ownership is uncertain, the editor logs the retained location
@@ -647,6 +659,11 @@ geometry tools. `places --check-geometry` runs the
 [checker](../src/map_compiler/geometry_check.rs) and `places --repair-geometry`
 produces a repair plan. Neither changes authored levels or publishes a map.
 
+The checker re-exports [`dispatch_cli`](../src/map_compiler/geometry_check/cli.rs)
+for the player. [Editor Safety](../src/editor/safety.rs) calls the checker
+directly. Both use the same collider, joint, opening, perimeter and surface
+checks and [findings](../src/map_compiler/geometry_check/findings.rs).
+
 The checker labels colliders from solid spans and compares them with the
 engine's collision shapes. It checks directed slices in their wall frame,
 including the orientation of each run. It reports a missing rectangular cut as
@@ -658,7 +675,7 @@ compares the polygon with an ideal arc.
 
 ## Reference
 
-- [Compiler API and preparation](../src/map_compiler/mod.rs)
+- [Compiler API](../src/map_compiler/mod.rs) and [build preparation](../src/map_compiler/build/mod.rs)
 - [Typed jobs and verification](../src/map_compiler/job.rs)
 - [Command-line options and reports](../src/map_compiler/application.rs)
 - [Source preparation](../src/map_compiler/source.rs)

@@ -1,6 +1,10 @@
 //! Admit a current ordinary or virtual member against the same captured input.
 //! No package is created to seed a rebuild.
 
+use super::{
+    build::{MemberPlan, read_build_inputs_from},
+    validation::{check_prepared_source, verify_non_world_entries},
+};
 use std::fs::File;
 
 use crate::engine::package::{PackageReader, world};
@@ -14,10 +18,10 @@ pub(super) use sibling::stage_current_sibling;
 pub(super) fn verify_member(
     reader: &mut PackageReader<File>,
     folder: &ProjectFolder,
-    plan: &super::MemberPlan,
+    plan: &MemberPlan,
 ) -> Result<Vec<String>, String> {
     let _budget = crate::engine::resources::batch_member_scope();
-    let manifest = super::read_manifest(reader)?;
+    let manifest = world::read_manifest(reader)?;
     let source = &plan.snapshot;
     let level = &source.level;
     if manifest.id != level.id
@@ -28,7 +32,7 @@ pub(super) fn verify_member(
     {
         return Err("Map identity or compiler target differs".into());
     }
-    let previous = super::read_build_inputs_from(reader, &manifest)?;
+    let previous = read_build_inputs_from(reader, &manifest)?;
     if !previous.matches_preparation(&plan.inputs)
         || manifest.dependencies != plan.dependencies
         || manifest.compiler_fingerprint != plan.fingerprint
@@ -38,7 +42,7 @@ pub(super) fn verify_member(
 
     // Bind the semantic record to this exact prepared source, then stream its
     // declared digest along with the other non-world records below.
-    super::check_prepared_source(&manifest, level)?;
+    check_prepared_source(&manifest, level)?;
     world::validate_semantics_for_project(&manifest, level, |id| {
         folder
             .manifest()
@@ -47,6 +51,6 @@ pub(super) fn verify_member(
             .any(|declared| declared.id == id)
     })?;
     world::prepared::inspect(reader, &manifest, Some(level), plan.hunt.as_deref())?;
-    super::verify_non_world_entries(reader, &manifest)?;
+    verify_non_world_entries(reader, &manifest)?;
     super::navigation_cache::cached_warnings(reader, &manifest, level)
 }

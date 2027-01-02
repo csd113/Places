@@ -50,6 +50,14 @@ check references in both directions, including links from unchanged members.
 If a history step would remove a destination that another level now uses,
 change the referring exit or elevator link first.
 
+In the [editor tree](REFACTOR_TREE.md#editor), [actions](../src/editor/actions.rs)
+route commands, [field edits](../src/editor/actions/fields.rs) and
+[modal input](../src/editor/actions/modal.rs). Interactive [tools](../src/editor/tools/)
+keep transient controller state. Authoring builds a [candidate](../src/editor/authoring/draft.rs)
+and [applies it](../src/editor/authoring/apply.rs) through the document.
+The [music box placement preset](../src/editor/document/physics_placement.rs)
+belongs with placement eligibility. The game owns [playback](../src/game/session/audio/christmas.rs).
+
 [Focused edits](../src/editor/focus.rs) check locks first. An exact match of
 the raw collection preserves every protected record, including duplicates.
 When a collection changes, the editor counts each protected value before and
@@ -69,6 +77,13 @@ engine is under [`src/engine/`](../src/engine/); normal editing does not start
 the game's frame loop.
 
 ## Saving and building
+
+The [build coordinator](../src/editor/build/mod.rs) submits work through
+[in-process compiler jobs](../src/editor/process.rs), polls for completion and records the
+published result. It owns [operation feedback](../src/editor/build/feedback.rs),
+[status](../src/editor/build/status.rs) and [package sessions](../src/editor/build/package_session.rs).
+[Project commands](../src/editor/projects.rs) manage the open project and
+member changes. Durable source edits still pass through the document.
 
 In a project folder, **Save Map** (Cmd/Ctrl S) saves all edited levels and
 scripts. Returning an edit to its saved value clears the corresponding dirty
@@ -111,8 +126,12 @@ Check final lighting and [LAN play](GAME.md#lan-play) there.
 
 **Test Map** and **Play Here** use the same snapshot as the script checker,
 including unsaved script buffers. The [preview worker](../src/editor/viewport/preview.rs)
-prepares this snapshot without a package or a player profile. Press **Esc**
-to discard the simulation and return to your edits.
+prepares the scene. [Playtest preparation](../src/editor/playtest/prepare.rs)
+creates a [disposable session](../src/editor/playtest/session.rs) without a
+package or a player profile. [Play Here](../src/editor/playtest/play_here.rs)
+supplies a temporary pose. The [viewport](../src/editor/viewport/test_runtime.rs)
+owns the renderer handoff. Press **Esc** to discard the simulation and return
+to your edits.
 
 The [worker](../src/editor/viewport/preview/reuse.rs) captures the visible
 scene, materials and asset inputs. It keeps one previous build within its
@@ -172,7 +191,7 @@ changing what a released package contains.
 - Document and save/build methods: [`Document`](../src/editor/document.rs)
 - Map settings fields: [`fields::map`](../src/editor/ui/components/fields.rs)
 - Preview and Quick Test: [`src/editor/viewport/`](../src/editor/viewport/) and
-  [`src/editor/test_session.rs`](../src/editor/test_session.rs)
+  [`src/editor/playtest/session.rs`](../src/editor/playtest/session.rs)
 - [In-process compiler jobs and player handoff](../src/editor/process.rs)
 - Map presentation resolution: [`src/game/presentation.rs`](../src/game/presentation.rs)
 

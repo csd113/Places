@@ -12,6 +12,7 @@ pub(crate) use cpu::props::override_material_textures as override_prop_textures;
 pub(crate) use cpu::props::{PropDraw, plan_prop_draws};
 mod facade;
 pub mod font;
+pub mod text;
 pub mod weather;
 mod wgpu;
 

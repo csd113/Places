@@ -346,7 +346,7 @@ impl Guides {
         clippy::arithmetic_side_effects,
         reason = "Finite validated connector guides use bounded metre-space offsets."
     )]
-    pub fn duct_ports(&mut self, ports: &[crate::editor::ducts::WorldPort; 2]) {
+    pub fn duct_ports(&mut self, ports: &[crate::editor::tools::ducts::WorldPort; 2]) {
         for (port, color) in ports
             .iter()
             .zip([[0.3, 1.0, 0.5, 1.0], [1.0, 0.35, 0.7, 1.0]])
@@ -413,7 +413,7 @@ impl Guides {
     )]
     pub fn navigation(
         &mut self,
-        coverage: &[crate::editor::navigation::Coverage],
+        coverage: &[crate::editor::safety::navigation::Coverage],
         route: &[Vec3],
         start: Option<Vec3>,
         goal: Option<Vec3>,

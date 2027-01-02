@@ -18,6 +18,19 @@ pub(in crate::editor) struct Options {
     pub npc_only_movement: bool,
 }
 
+pub(super) fn music_box_preset(model: &str) -> Option<Value> {
+    (model == "christmas:windup_music_box").then(|| {
+        json!({
+            "display_name": "Wind-up Music Box",
+            "components": [
+                {"component":"interactable","reach":1.8_f64,"prompt":"Wind music box"},
+                {"component":"audio","sound":"christmas_music_box_wind"}
+            ],
+            "bindings": [{"on":"interact","actions":[{"action":"play_sound"}]}]
+        })
+    })
+}
+
 pub(in crate::editor) fn defaults(catalog: &AssetCatalog, model: &str) -> Result<Options, String> {
     let profile = placement_profile(catalog, model)?;
     Ok(Options {
@@ -43,7 +56,7 @@ pub(in crate::editor) fn placement_profile(
     if model == crate::engine::escalator::MODEL
         || model == crate::engine::electrical_panel::MODEL
         || crate::engine::animated_door::preset(model).is_some()
-        || crate::game::audio::christmas::music_box_preset(model).is_some()
+        || music_box_preset(model).is_some()
     {
         return Err("Use ordinary placement for this built-in mechanism".into());
     }

@@ -1,5 +1,6 @@
 //! Cancellable, single-peer LAN session and join handshake.
 
+use super::PlayerName;
 use super::discovery::Incoming;
 use super::horde::Scene;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
@@ -10,7 +11,6 @@ use super::scene::{LevelScene, SceneUpdate, Scenes};
 use super::shared_world::{Intent, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
 use super::wave::{Mailbox, PeerWave};
-use super::{PlayerName, lobby};
 use crate::engine::{
     package::archive::{InstallLocation, InstallRoot},
     resources,
@@ -33,26 +33,19 @@ const RELIABLE_EVENTS: usize = 64;
 const WORLD_EVENTS: usize = 256;
 const PENDING_EVENTS: usize = 512;
 const EVENT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
-#[path = "active.rs"]
+
 mod active;
-#[path = "lobby_session.rs"]
-mod lobby_session;
+mod lobby;
+use crate::game::session::SessionRole as Role;
 
 pub(super) enum Target {
     Map(SourceMap),
-    Lobby(Arc<[lobby::Choice]>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::game) enum Role {
-    Host,
-    Guest,
+    Lobby(Arc<[super::lobby::Choice]>),
 }
 
 pub(in crate::game) enum Command {
     Vote(usize),
-    Lobby(lobby::Snapshot),
+    Lobby(super::lobby::Snapshot),
     Launch(Box<SourceMap>),
     Download(DownloadRetention),
     Ready,
@@ -117,8 +110,8 @@ impl Command {
 pub(in crate::game) enum SessionEvent {
     LobbyJoined(PlayerName),
     Vote(usize, Instant),
-    Ballot(Arc<[lobby::Choice]>),
-    Lobby(lobby::Snapshot),
+    Ballot(Arc<[super::lobby::Choice]>),
+    Lobby(super::lobby::Snapshot),
     Consent(PackageOffer),
     Verifying,
     Package(Box<ReadyPackage>),

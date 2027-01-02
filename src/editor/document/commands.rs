@@ -238,7 +238,7 @@ impl Document {
         if self.raw().get("walls") != raw.get("walls")
             || self.raw().get("elevators") != raw.get("elevators")
         {
-            crate::editor::elevators::shaft_faces::validate_new(self.level(), &level)?;
+            crate::editor::tools::elevators::shaft_faces::validate_new(self.level(), &level)?;
         }
         self.check_reference_changes(&raw, &level)?;
         Ok(PreparedEdit {

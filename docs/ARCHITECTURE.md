@@ -61,7 +61,7 @@ checks which products it can carry into a changed scene.
 A fixture edit can [reuse the resident scene](../src/editor/viewport/preview/lighting.rs).
 Unloading a Test or Draft clears that permission before restoration.
 Test Map runs the unsaved map without writing a package. On an exact
-repeat, the [test worker](../src/editor/test_prepare.rs) can reuse static
+repeat, the [test worker](../src/editor/playtest/prepare.rs) can reuse static
 collision and navigation while rebuilding the simulation.
 The script checker and the test use the same [snapshot routine](../src/editor/document/scripts.rs).
 Once the renderer finishes reading the snapshot, the editor hands it to the
@@ -72,7 +72,7 @@ For [builds and exports](EDITOR.md#saving-and-building), the
 from a [job context](../src/map_compiler/job.rs). The UI samples progress
 and joins the worker for the terminal result. The [terminal adapter](MAP_COMPILER.md#command-line-contract)
 offers human output, JSON and newline-delimited events. Both report the same
-publication or reuse decision. The [error log](../src/editor/operation_feedback/error_log.rs)
+publication or reuse decision. The [error log](../src/editor/build/feedback/error_log.rs)
 belongs to the retained failure and stays independent of later build receipts.
 
 ## Dependency direction
@@ -92,14 +92,22 @@ boards by entry. The engine waits for the last board to come off and samples
 the window clip from the traversal clock used for collision. The [game](GAME.md#lan-play) projects the same host
 world and individual player state to up to three guest connections.
 
-The [crate root](../src/lib.rs) exposes four modules. The engine supplies the
-shared contracts. The editor also calls the compiler directly.
+The [crate root](../src/lib.rs) exposes four subsystems in one package.
+The arrows below point from each caller to the code it uses.
 
 ```text
-engine  <-  game
-        <-  map_compiler  <-  editor
-        <-------------------- editor
+game/app         → game/session, game/multiplayer, game/persistence, game/travel, game/ui
+editor/playtest  → game/session, game/input, game/presentation, game/ui
+editor/viewport  → engine/render
+editor/build     → editor/process → map_compiler/job → map_compiler/build → engine
+game/session     → game/input, game/settings, game/locomotion, engine
 ```
+
+The [playable session](../src/game/session/mod.rs) owns the player and
+installed collision world. The native loop and [Test Map](../src/editor/playtest/session.rs)
+supply their own input, timing and lifetime. A session can run without the
+desktop app, a LAN connection or an editor document. The two interfaces
+share [bitmap text measurements](../src/engine/render/text.rs).
 
 **Places** runs the game. **Places Editor** runs the workspace and the
 [compiler](MAP_COMPILER.md). Its [entry point](../src/bin/places-editor.rs)
@@ -156,7 +164,7 @@ those chords. Archway faces and collision share the block's absolute base.
 The [editor's room and water controls](EDITOR.md#room-and-water-audio)
 store optional installed IDs. The [compiler](MAP_COMPILER.md#installed-audio)
 and package reader check the same selections and file identities.
-[WorldAudio](../src/game/audio.rs) shares contact, ambience and
+[WorldAudio](../src/game/session/audio.rs) shares contact, ambience and
 [music selection](GAME.md#listening-in-a-place) between the player and Test Map.
 The [audio engine](ENGINE.md#room-acoustics-and-playback) owns enclosure and
 opening queries, playback resources and the native output mix. Gameplay
@@ -210,7 +218,7 @@ index, shared content-addressed records, a member map for each level, and exact
 editable sources. The game can select one member. The compiler can recover the
 sources and [check their exact paths and bytes](MAP_COMPILER.md#project-verification)
 independently of each member's prepared geometry. **Open Map** uses an
-[editor-owned workspace](../src/editor/package_session.rs) for embedded
+[editor-owned workspace](../src/editor/build/package_session.rs) for embedded
 sources. **Update** checks the opened index again before replacing that
 archive. **Recover editable project** publishes a new persistent folder.
 Compiled single levels have no recovery payload.
@@ -429,7 +437,7 @@ can resolve the scene and composite the HUD in one pass before presentation.
 
 For [LAN play](GAME.md#lan-play), the optional [pre-game lobby](../src/game/multiplayer/lobby.rs)
 uses Explore's catalogue and the existing session connections. The host
-owns the ballot, deadline and result. The [load coordinator](../src/game/app/local_lobby.rs)
+owns the ballot, deadline and result. The [load coordinator](../src/game/app/lan/lobby.rs)
 admits the winning revision before those same connections offer it to guests.
 During play the game samples the host world and the session worker
 schedules framed messages on the socket. The
@@ -495,10 +503,10 @@ extra network field is needed.
 
 | Path | Contents |
 | --- | --- |
-| `src/engine/` | Shared scene, assets, loader, packages, runtime systems and renderer |
-| `src/game/` | Player application, settings, menu, LAN and frame loop |
-| `src/editor/` | Native editor documents, panels, previews, compiler jobs and player sessions |
-| `src/map_compiler/` | Offline geometry preparation, publication, source recovery, verification and CLI |
+| [`src/engine/`](REFACTOR_TREE.md#engine) | Shared scene, assets, loader, packages, runtime systems and renderer |
+| [`src/game/`](REFACTOR_TREE.md#game) | Playable session, desktop app, persistence, travel, settings, UI and LAN |
+| [`src/editor/`](REFACTOR_TREE.md#editor) | Native editor documents, panels, previews, compiler jobs and player sessions |
+| [`src/map_compiler/`](REFACTOR_TREE.md#map-compiler) | Offline geometry preparation, publication, source recovery, verification and CLI |
 | `assets/` | Installed asset catalog, models, textures and audio |
 | `maps/projects/` | Canonical editable projects |
 | `maps/compiled/` | Loose local exports; not the source of truth |

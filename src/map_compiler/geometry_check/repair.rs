@@ -3,10 +3,15 @@
 use std::fmt::Write as _;
 
 use super::{
-    BTreeMap, CheckReport, LevelDef, LevelSurfaces, PathBuf, Serialize, Severity, WallAxis,
-    WallJoint, WallJointCandidate, check_level, compute_wall_joints, quantise, resolve_source,
-    sha256_hex, wall_axis_of,
+    CheckReport, Severity, WallJoint, check_level,
+    cli::resolve_source,
+    joints::{WallJointCandidate, compute_wall_joints, wall_axis_of},
+    quantise,
 };
+use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis};
+use crate::engine::package::hash::sha256_hex;
+use serde::Serialize;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// Stable format id written into the machine-readable repair plan.
 pub const REPAIR_FORMAT: &str = "places-geometry-repair-plan";

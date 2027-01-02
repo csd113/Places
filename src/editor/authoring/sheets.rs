@@ -259,7 +259,7 @@ fn draw_trim_current(app: &App, current: &str, v: &mut Paint<'_>) {
 
 fn draw_heading(draft: &Draft, v: &mut Paint<'_>) {
     if let Some((message, _)) = draft.diagnostic() {
-        crate::editor::operation_feedback::draw_field_error(v, message, [126.0, 44.0], 82, 2);
+        crate::editor::build::feedback::draw_field_error(v, message, [126.0, 44.0], 82, 2);
     } else {
         ui::text(
             v,

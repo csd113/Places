@@ -201,7 +201,7 @@ pub struct Request {
     pub(super) recordings: Option<crate::engine::audio::RecordingPlan>,
     pub source: Source,
     pub(super) previous: Option<Displayed>,
-    pub cargo: super::elevator_cargo::Visit,
+    pub cargo: crate::game::travel::cargo::Visit,
     /// Pins a session-owned package while any worker may open it.
     pub(super) temporary_archive: Option<Arc<crate::engine::package::archive::SessionArchive>>,
 }
@@ -301,7 +301,7 @@ impl LifetimeProbe {
 /// its generation is current.
 pub struct PreparedWorld {
     pub(super) playback: Option<Box<super::audio_runtime::Playback>>,
-    pub cargo: super::elevator_cargo::Ledger,
+    pub cargo: crate::game::travel::cargo::Ledger,
     pub geometry: crate::engine::render::PreparedGeometry,
     pub caustics: Option<crate::engine::render::PreparedCaustics>,
     pub transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
@@ -311,7 +311,7 @@ pub struct PreparedWorld {
     pub canonical: Option<PathBuf>,
     pub revision: PackageRevision,
     pub build: Arc<LevelBuild>,
-    pub collision: crate::game::PreparedCollision,
+    pub collision: crate::game::session::PreparedCollision,
     pub physical: Option<super::item_runtime::PreparedItems>,
     pub characters: CharacterScene,
     pub assets: PropAssets,
@@ -1089,10 +1089,10 @@ fn prepare_world(
     };
     physical_timer.step("physical-items");
     let indexed = if recordings.is_some() {
-        crate::game::PreparedCollision::new(collision)
+        crate::game::session::PreparedCollision::new(collision)
     } else {
         // A pure graphics refresh never replaces live gameplay queries.
-        crate::game::PreparedCollision::default()
+        crate::game::session::PreparedCollision::default()
     };
     let playback = recordings
         .map(|plan| super::audio_runtime::Playback::prepare(&loaded, plan))

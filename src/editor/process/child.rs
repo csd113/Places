@@ -10,15 +10,12 @@ const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 #[cfg(unix)]
-#[path = "containment_unix.rs"]
-mod containment;
+use super::containment_unix as containment;
 #[cfg(windows)]
-#[path = "containment_windows.rs"]
-mod containment;
+use super::containment_windows as containment;
 
 #[cfg(not(any(unix, windows)))]
-#[path = "containment_unsupported.rs"]
-mod containment;
+use super::containment_unsupported as containment;
 
 struct InterruptiblePipe<R> {
     stream: R,

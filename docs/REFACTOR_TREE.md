@@ -1,13 +1,10 @@
 # Places refactor tree
 
-**Keep one Cargo package, two binaries and four public modules.** The
-[renderer](#rendering) is complete. The next step separates the playable
-session from the desktop game loop. A crate split can wait until there is
-a build or distribution requirement for one.
-
-The original audit covers `0.15.0-dev` at `c6a3582f` ([package manifest](../Cargo.toml)).
-The rendering tree shows the implementation based on `3209dbfa`. Other
-trees and the [migration order](#migration-order) retain the remaining plan.
+**All five phases are complete.** Places has [one Cargo package](../Cargo.toml),
+two native binaries and four public subsystem roots. The trees show the
+current implementation on `0.15.0-dev`, including the renderer decomposition
+already in `b3d47390`. See [Architecture](ARCHITECTURE.md) for the flow
+between subsystems.
 
 [Engine](#engine) · [Rendering](#rendering) · [Game](#game) · [Editor](#editor) · [Map compiler](#map-compiler) · [Migration order](#migration-order)
 
@@ -33,6 +30,7 @@ Places/
 │   │   ├── audio/, lighting/         Shared behavior and queries
 │   │   ├── render/
 │   │   │   ├── facade.rs             Public Renderer
+│   │   │   ├── text.rs               Bitmap measurements for both native UIs
 │   │   │   ├── cpu/                  Mesh building, previews and poses
 │   │   │   └── wgpu/                 Devices, uploads, pipelines and passes
 │   │   │       ├── renderer/         Scene lifetime and frame orchestration
@@ -67,87 +65,92 @@ Places/
 └── docs/                             Architecture index and subsystem guides
 ```
 
-The overview groups siblings on one line. The original inventory covered
-**847 files in `src/`**, including the [library](../src/lib.rs),
-[player](../src/main.rs) and [editor binary](../src/bin/places-editor.rs).
-It counted 771 Rust files, 72 WGSL files, the duct metadata, a Python tool
-and two SMAA documents. The table compares that inventory with the full plan.
-Keep everything outside `src/` at its current path.
+The overview groups siblings on one line. The detailed trees list 961 files.
+The [library](../src/lib.rs), [player](../src/main.rs) and [editor binary](../src/bin/places-editor.rs)
+bring `src/` to **964 files**, including 888 Rust files, 72 WGSL files, the
+duct metadata, a Python repair tool and two SMAA documents.
 
-| Area | Existing files | Same path | Moved | New files from splits | Target files |
+The original audit at `c6a3582f` counted 847 files. The renderer work added
+28 files before `b3d47390`. The table counts changes from that revision.
+A move keeps a file's role under a different path. A split gives an existing
+responsibility its own source file.
+
+| Area | At `b3d47390` | Same path | Moved | Added by splits | Current |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Entry points and library | 3 | 3 | 0 | 0 | 3 |
 | Engine, excluding rendering | 328 | 325 | 3 | 38 | 366 |
-| Rendering | 157 | 97 | 60 | 29 | 186 |
+| Rendering | 185 | 185 | 0 | 1 | 186 |
 | Game | 113 | 58 | 55 | 28 | 141 |
 | Editor | 222 | 130 | 92 | 7 | 229 |
 | Map compiler | 24 | 24 | 0 | 15 | 39 |
-| **Total** | **847** | **637** | **210** | **117** | **964** |
-
-The renderer now has 185 files, including 28 new Rust modules. The planned
-186th file is `render/text.rs` for shared UI measurements in step 2.
-The [rendering tree](#rendering) lists only files present today.
+| **Total** | **875** | **725** | **150** | **89** | **964** |
 
 ## Dependency direction
 
-Read each arrow as “uses.” These are the boundaries to preserve during moves.
+Each arrow points from a caller to the modules it uses.
 
 ```text
-game/app          → game/session, game/ui, game/multiplayer, game/persistence
+game/app          → game/session, game/ui, game/multiplayer, game/persistence, game/travel
 editor/playtest   → game/session, player input, presentation and HUD
-editor/build      → map_compiler/job → map_compiler/build → engine
+editor/build      → editor/process → map_compiler/job → map_compiler/build → engine
 editor/viewport   → engine/render
-game/session      → engine
+game/session      → game/input, game/settings, game/locomotion, engine
 engine/render/wgpu → engine/render/cpu, engine/lighting
 ```
 
-Keep the engine independent of the three consumers. The binaries choose when
+The engine is independent of its three consumers. The binaries choose when
 to invoke the compiler. The player frame loop and Test Map can both drive the
 same game rules without either one starting the other.
 
-## Where to start
+## Major extractions
 
-The available Git history is shallow. The counts below use the 67 non-merge
-commits touching `src/` in this checkout, including the oldest visible snapshot.
-They indicate where edits concentrate, with no claim about runtime performance.
+Line counts include comments and blank lines. Each pair compares the same
+file before and after phases 2–5. The last column links to one of the owners
+that now carries part of that file's responsibilities.
 
-| File at audit | Lines | Commits touching it | First extraction |
+| File under `src/` | At `b3d47390` | Current | Extracted responsibility |
 | --- | ---: | ---: | --- |
-| [wgpu/renderer.rs](../src/engine/render/wgpu/renderer.rs) | 10,655 | 30 | Complete · [GPU admission](../src/engine/render/wgpu/renderer/budget.rs) |
-| [wgpu/world.rs](../src/engine/render/wgpu/world.rs) | 5,076 | 21 | Complete · [Uniforms and layouts](../src/engine/render/wgpu/world/bindings.rs) |
-| [game/app/mod.rs](../src/game/app/mod.rs#L693) | 7,128 | 16 | `PendingCommit` and installation → `app/load_commit.rs` |
-| [map_compiler/mod.rs](../src/map_compiler/mod.rs#L609) | 2,055 | 13 | `required_capabilities` → `build/capabilities.rs` |
-| [entities/mod.rs](../src/engine/entities/mod.rs#L938) | 6,785 | 11 | `resolve_world` and component setup → `entities/install.rs` |
-| [game/mod.rs](../src/game/mod.rs#L254) | 4,002 | 10 | `CollisionWorld` and `PreparedCollision` → `session/world.rs` |
-| [editor/authoring.rs](../src/editor/authoring.rs#L611) | 2,195 | 9 | `Draft` and candidate construction → `authoring/draft.rs` |
-| [level/mod.rs](../src/engine/level/mod.rs#L842) | 9,887 | 8 | `ActionDef`, conditions and event bindings → `schema/actions.rs` |
+| [`game/app/mod.rs`](../src/game/app/mod.rs) | 7,128 | 1,084 | [World commit](../src/game/app/load_commit.rs) |
+| [`game/mod.rs`](../src/game/mod.rs) | 4,002 | 29 | [Playable session](../src/game/session/mod.rs) |
+| [`game/ui/menu.rs`](../src/game/ui/menu.rs) | 2,200 | 245 | [Menu layout](../src/game/ui/menu/layout.rs) |
+| [`game/ui.rs`](../src/game/ui.rs) | 2,065 | 701 | [HUD](../src/game/ui/hud.rs) |
+| [`game/settings.rs`](../src/game/settings.rs) | 1,856 | 1,560 | [Key bindings](../src/game/settings/bindings.rs) |
+| [`editor/authoring.rs`](../src/editor/authoring.rs) | 2,195 | 1,313 | [Draft and candidate construction](../src/editor/authoring/draft.rs) |
+| [`editor/actions.rs`](../src/editor/actions.rs) | 1,944 | 782 | [Modal input](../src/editor/actions/modal.rs) |
+| [`engine/level/mod.rs`](../src/engine/level/mod.rs) | 9,887 | 960 | [Authored actions](../src/engine/level/schema/actions.rs) |
+| [`engine/entities/mod.rs`](../src/engine/entities/mod.rs) | 6,785 | 1,269 | [Entity installation](../src/engine/entities/install.rs) |
+| [`engine/ai/mod.rs`](../src/engine/ai/mod.rs) | 3,554 | 2,123 | [AI decisions](../src/engine/ai/decisions.rs) |
+| [`engine/loader/validation/entities.rs`](../src/engine/loader/validation/entities.rs) | 3,367 | 758 | [Binding checks](../src/engine/loader/validation/entities/bindings.rs) |
+| [`engine/physics/world.rs`](../src/engine/physics/world.rs) | 3,017 | 1,065 | [Fixed step](../src/engine/physics/world/step.rs) |
+| [`engine/level/runtime_collision.rs`](../src/engine/level/runtime_collision.rs) | 2,835 | 1,657 | [Ceiling queries](../src/engine/level/runtime_collision/ceiling.rs) |
+| [`map_compiler/geometry_check.rs`](../src/map_compiler/geometry_check.rs) | 4,066 | 365 | [Collider checks](../src/map_compiler/geometry_check/colliders.rs) |
+| [`map_compiler/mod.rs`](../src/map_compiler/mod.rs) | 2,055 | 255 | [Member build](../src/map_compiler/build/mod.rs) |
 
 ## How to read the trees
 
-- **←** identifies the old path relative to the owner, such as `src/engine/`.
+- **←** identifies the previous path relative to the owner, such as `src/engine/`.
   A directory arrow covers its descendants unless a more specific arrow appears.
-- **+** marks a new file for existing logic or a module declaration. The
-  rendering tree records completed moves and splits. Elsewhere they are
-  proposals. Plain entries keep their names.
-- Keep each public entry point stable through explicit Rust re-exports.
-  A file such as `world.rs` can own children in `world/`. Use one module root
-  per name. Keep the coordinating type in its parent and private methods in child
-  modules when they need access to that type's fields.
+- **+** marks a new file for extracted logic or module declarations. Plain
+  entries retain their names. Rendering includes the moves from phase 1.
+- A file such as `world.rs` can own children in `world/`. The parent coordinates
+  operations and re-exports the public interface. Private modules implement
+  methods on the same owner and share its state.
 
 ## Engine
 
-Keep [`LevelDef`](../src/engine/level/mod.rs#L8204) as the single authored
-record. Move related definitions and their Serde defaults together, then
-re-export them from `level`. Keep [surface queries](../src/engine/level/surfaces.rs),
-collision generation and size estimates beside the schema. The loader validates
-inputs, the package module owns codecs, and the compiler chooses what to build.
+[`LevelDef`](../src/engine/level/mod.rs) is the single authored level record.
+The [schema](../src/engine/level/schema/) keeps definitions and Serde defaults
+together. `engine::level` exports those types and coordinates [surface queries](../src/engine/level/surfaces.rs),
+collision generation and size estimates. The [loader](../src/engine/loader/validation/mod.rs)
+validates the inputs. Package codecs and the compiler consume these contracts.
 
-Disambiguate [`entity.rs`](../src/engine/entity.rs) and
-[`entities/mod.rs`](../src/engine/entities/mod.rs). Put route playback in
-`entities/routes.rs` and neutral pose data such as `DynamicId` and `EntityFrame`
-in `scene.rs`. Keep `EntityWorld` as the only owner of handles, event queues and
-world state. Preserve the public `engine::entity` path with explicit exports
-from an inline compatibility module in `engine/mod.rs`.
+[`EntityWorld`](../src/engine/entities/mod.rs) owns the handles, event queues
+and persistent state used by its installation, action, command, interaction,
+simulation and frame methods. [Routes](../src/engine/entities/routes.rs)
+own playback. [Scene records](../src/engine/scene.rs) carry neutral pose and
+frame data. [`engine::entity`](../src/engine/mod.rs) explicitly exports both
+groups. [AI](../src/engine/ai/mod.rs) and [physics](../src/engine/physics/world.rs)
+keep their state and update order local. See the [engine guide](ENGINE.md#runtime-systems).
 
 <details>
 <summary>366 files, with rendering expanded separately</summary>
@@ -598,10 +601,11 @@ Failure or cancellation leaves the displayed world in place.
 interface. Its [pipeline builder](../src/engine/render/wgpu/world/pipelines.rs)
 assembles the shaders in order. Shared policy stays in `engine/lighting`.
 GPU allocations, dispatch and bindings stay in `render/wgpu/lighting`.
+The game and editor share [text measurement, fitting and wrapping](../src/engine/render/text.rs).
 See [renderer ownership](ENGINE.md#renderer-ownership).
 
 <details>
-<summary>185 files under engine/render</summary>
+<summary>186 files under engine/render</summary>
 
 ```text
 src/engine/render/
@@ -671,6 +675,7 @@ src/engine/render/
 │   └── view.rs
 ├── facade.rs                          Renderer API for the game and editor
 ├── font.rs
+├── text.rs                            + Shared font measurement, fitting and wrapping
 ├── weather.rs
 └── wgpu/
     ├── mod.rs
@@ -816,19 +821,19 @@ src/engine/render/
 
 ## Game
 
-Give `Game` and `CollisionWorld` a home in `game/session`. The native
-[`FrameLoop`](../src/game/app/mod.rs#L764) and editor
-[Test Map](../src/editor/test_session.rs) each drive a session. Keep the
-shared input, effective presentation and HUD functions accessible to both.
-Session code should have no imports from `game::app`, the editor or LAN transport.
+The desktop [`FrameLoop`](../src/game/app/mod.rs) and [Test Map](../src/editor/playtest/session.rs)
+drive the same [`Game`](../src/game/session/mod.rs) and [`CollisionWorld`](../src/game/session/world.rs).
+The session owns movement, stance, player models, local gameplay and same-member
+elevator transfers. It takes input and a session role without importing the
+desktop app, editor or LAN transport. See [the play loop](GAME.md#the-play-loop).
 
-| Current dependency | Proposed change |
+| Responsibility | Ownership |
 | --- | --- |
-| [Test Map carry](../src/editor/test_session/npc_carry.rs#L12) imports [game loop helpers](../src/game/app/carry_runtime.rs#L43) | Put placement, grip alignment, contact timing and reset records in `session/carry.rs`. Keep replica delivery and `FrameLoop` methods in the app. |
-| [Checkpoint snapshots](../src/game/checkpoint.rs#L238) store [an app-owned ledger](../src/game/app/elevator_cargo.rs#L18) | Move the serializable ledger and resident data to `travel/cargo.rs`. Preserve field names, defaults and validation. Keep live item access in the app. |
-| [Presence draws chat](../src/game/multiplayer/presence.rs#L163) while [UI imports lobby state](../src/game/ui.rs#L13) | Let `ui/presence.rs` read a small view of peer state. Keep message ownership, delivery and avatar sync in multiplayer. |
-| [Settings](../src/game/settings.rs#L28) read LAN names and key reservations | Put name validation and bindings in `settings/`. Retain one shared definition for the protocol and UI. |
-| [Horde](../src/game/zombie_horde.rs#L29) combines local play, network limits and HUD drawing | Leave boards and repair in the session. Move network checks to `multiplayer/horde.rs` and rendering to `ui/horde.rs`. |
+| Carry | [Shared placement and grip helpers](../src/game/session/carry.rs) serve both drivers. [The app](../src/game/app/carry_runtime.rs) coordinates replica delivery. |
+| Checkpoints and travel | [Snapshots](../src/game/persistence/checkpoint.rs) include the player pose and [cargo and resident records](../src/game/travel/cargo.rs). [Live items](../src/game/app/elevator_cargo.rs) stay with the app. |
+| LAN presence | [Multiplayer](../src/game/multiplayer/presence.rs) owns messages and avatar updates. [The UI](../src/game/ui/presence.rs) borrows a view for drawing. |
+| Settings | [Names](../src/game/settings/player_name.rs) and [bindings](../src/game/settings/bindings.rs) share one set of rules across consumers. |
+| Horde | [Gameplay](../src/game/session/zombie_horde.rs), [network checks](../src/game/multiplayer/horde.rs) and [HUD](../src/game/ui/horde.rs) have distinct owners. |
 
 <details>
 <summary>141 files under game</summary>
@@ -960,7 +965,7 @@ src/game/
 │   ├── representation.rs              ← representation.rs
 │   ├── representation_camera.rs       ← representation_camera.rs
 │   ├── runtime.rs                     ← gameplay_runtime.rs
-│   ├── spawn.rs                       ← play_spawn.rs  ·  Pose, spawn_position and installed spawn checks
+│   ├── spawn.rs                       ← play_spawn.rs  ·  Spawn, Play Here and checkpoint poses
 │   ├── tools.rs                       ← tools.rs
 │   ├── trigger_trace.rs               ← trigger_trace.rs
 │   ├── world.rs                       + CollisionWorld, PreparedCollision and world installation
@@ -1005,22 +1010,17 @@ src/game/
 
 ## Editor
 
-Keep the [document](../src/editor/document.rs) authoritative. A tool drafts
-an edit, an action routes it, and the document validates and records one
-undoable change. A viewport preview or Test Map session reads a private
-snapshot. The [viewport handoff](../src/editor/viewport/test_runtime.rs)
-stays beside the renderer. The [test preparation worker](../src/editor/test_prepare.rs)
-and disposable session move together into `playtest/`. Playtest code and
-[verification](../src/editor/verification.rs) are production features.
+[Actions](../src/editor/actions.rs) route commands to the active [tool](../src/editor/tools/)
+or [authoring form](../src/editor/authoring.rs). The [document](../src/editor/document.rs)
+validates candidate edits and owns source data, history, script buffers and
+saves. It also owns the [music box placement preset](../src/editor/document/physics_placement.rs).
+[Playback](../src/game/session/audio/christmas.rs) belongs to the game.
 
-Today 23 editor files contain `crate::game` references. Some are intentional.
-Keep the player pose, movement limits and gameplay adapters shared. Move
-[font measurement and fitting](../src/game/ui.rs#L793) into
-`engine/render/text.rs` for both UIs. Move the
-[music box placement preset](../src/game/audio/christmas.rs#L15) to
-`document/physics_placement.rs`, beside the [eligibility check](../src/editor/document/physics_placement.rs#L46).
-Its [other caller](../src/editor/document/objects.rs#L1076) is also an editor
-document operation. Keep audio playback in the game.
+[Playtest](../src/editor/playtest/mod.rs) prepares a private snapshot and
+runs the disposable session. The [viewport](../src/editor/viewport/test_runtime.rs)
+owns the renderer handoff. [Build coordination](../src/editor/build/mod.rs)
+tracks compiler results, feedback and package sessions. Native [verification](../src/editor/verification.rs)
+drives the editor's controls and observes their state. See [editor ownership](EDITOR.md#what-belongs-to-the-editor).
 
 <details>
 <summary>229 files under editor</summary>
@@ -1309,15 +1309,19 @@ src/editor/
 
 ## Map compiler
 
-Keep the [CLI](../src/map_compiler/application.rs) and [editor](../src/editor/process.rs)
-on the same [job API](../src/map_compiler/job.rs). Extract the steps of
-[`build_inner`](../src/map_compiler/mod.rs#L334) into private children of
-`build`. Preserve cancellation, the asset snapshot, read-only verification
-and the [final publication checks](../src/map_compiler/publication.rs).
+The [CLI](../src/map_compiler/application.rs) and [editor](../src/editor/process.rs)
+use the same [typed jobs](../src/map_compiler/job.rs). [`build_inner`](../src/map_compiler/build/mod.rs)
+coordinates the captured inputs, cancellation, member reuse, preparation and
+[publication checks](../src/map_compiler/publication.rs). The engine defines
+the [`BuildInputs` record](../src/engine/package/catalog_inputs.rs). The
+compiler computes and compares [identities](../src/map_compiler/build/identity.rs).
+[Verification](../src/map_compiler/verification.rs) remains read-only.
 
-Keep `geometry_check::dispatch_cli` available to [the player](../src/main.rs#L40)
-through a re-export. Editor Safety continues to call the checker directly.
-Keep the Python repair tool at its existing path.
+[`geometry_check`](../src/map_compiler/geometry_check.rs) explicitly re-exports
+[`dispatch_cli`](../src/map_compiler/geometry_check/cli.rs) for [the player](../src/main.rs).
+[Editor Safety](../src/editor/safety.rs) calls the checker directly. The
+[Python repair tool](../src/map_compiler/geometry_check/repair_alignment.py)
+stays with the checks. See [the build sequence](MAP_COMPILER.md#what-a-build-does).
 
 <details>
 <summary>39 files under map_compiler</summary>
@@ -1332,7 +1336,7 @@ src/map_compiler/
 │   ├── capabilities.rs                + required_capabilities and package declarations
 │   ├── dependencies.rs                + Material resolution, model closure and asset checks
 │   ├── entries.rs                     + prepare_entries, blob inventory and storage reporting
-│   ├── identity.rs                    + BuildInputs, fingerprint and dependency differences
+│   ├── identity.rs                    + Build input identities, fingerprint and differences
 │   ├── reuse.rs                       + reuse_current and member reuse decisions
 │   └── world.rs                       + prepare_world and navigation coordination
 ├── distribution.rs                    Complete project export
@@ -1357,9 +1361,9 @@ src/map_compiler/
 ├── package_debug.rs
 ├── progress.rs                        Per-job progress and cancellation
 ├── project.rs                         Single-member planning
-├── project_cache.rs
+├── project_cache.rs                   Project member reuse and cache admission
 ├── project_cache/
-│   └── sibling.rs
+│   └── sibling.rs                     Sibling package reuse
 ├── project_spool.rs
 ├── publication.rs                     Final source, asset and destination guards
 ├── source.rs
@@ -1372,34 +1376,32 @@ src/map_compiler/
 
 ## Migration order
 
-**Renderer complete.** Step 1 and the renderer part of step 4 are done.
-Steps 2, 3 and 5 and the level and entity work in step 4 remain planned.
-The original 40–80 hour estimate covered all five steps including validation.
+All five phases are complete. The original planning estimate no longer applies.
 
-| Step | Change | What to verify before moving on |
+| Phase | Status | Boundary |
 | --- | --- | --- |
-| 1 | **Complete.** Separate GPU budgeting, staged upload and commit, renderer passes and world encoding. | Admission still counts the displayed and incoming worlds together. Cancelling or failing an install leaves the displayed world usable. |
-| 2 | Separate the session, carry helpers, shared UI measurements and travel records. Update both Play and Test Map consumers together. | The editor and checkpoint code no longer import `game::app`. Check movement, pickup, travel and Test Map return without writing the user's profile. |
-| 3 | Separate editor action routing, drafts, tools, playtest and builds. | The same document owns undo, script buffers and saves. Preview and Test Map leave authored files untouched. |
-| 4 | **Renderer complete.** CPU geometry, characters and private renderer moves are done. Extract level definitions and entity world methods separately. | Keep Serde names, defaults, entity ordering, geometry output and GPU layouts stable. Check shader includes and test registrations after every move. |
-| 5 | Split build steps and geometry checks. | Use the native editor for a fresh build and the [CLI](MAP_COMPILER.md#command-line-contract) to verify it against the same source. Check reuse on a second unchanged build, cancellation before publication and validation without a GPU. |
+| 1 · [Rendering](#rendering) | Complete | CPU preparation and GPU installation have separate owners. Admission counts both worlds until commit. |
+| 2 · [Game](#game) | Complete | Play and Test Map share the session. Checkpoints and editor playtesting are independent of `game::app`. |
+| 3 · [Editor](#editor) | Complete | The document owns editable state. Tools and playtesting use transient state. |
+| 4 · [Engine](#engine) | Complete | Authored data, AI, entity updates, validation, physics and collision have focused modules under their original owners. |
+| 5 · [Map compiler](#map-compiler) | Complete | CLI and editor share the build, verification and geometry checks. |
 
-### Constraints on the move
+### Constraints on future moves
 
-- [`build.rs`](../build.rs#L35) hashes normalized paths and bytes under
+- [`build.rs`](../build.rs) hashes normalized paths and bytes under
   `src/engine` and `src/map_compiler`, excluding `tests` directories and four
   exact compiler paths. Keep `application.rs`, `events.rs`, `progress.rs` and
   `job.rs` at the compiler root. Moving hashed files changes
-  [compiler identity](../src/map_compiler/mod.rs#L816). Expect a fresh build
+  [compiler identity](../src/map_compiler/build/identity.rs). Expect a fresh build
   before testing cache reuse. A source move alone needs no package format bump.
-- [Development checkout detection](../src/engine/paths.rs#L81) checks
+- [Development checkout detection](../src/engine/paths.rs) checks
   `src/bin/places-editor.rs` and `src/engine/paths.rs`. Retain both paths,
-  the binary names and the [compile-before-window dispatch](../src/bin/places-editor.rs#L3).
+  the binary names and the [compile-before-window dispatch](../src/bin/places-editor.rs).
 - Review `#[path]`, `include_str!`, `include_bytes!`, module visibility and
   relative imports with each move. Keep the duct metadata beside `ducts.rs`,
   and the SMAA shaders, source note and license together. Check Rust test
-  discovery for each owner. Future editor and compiler tests belong in
-  `src/editor/tests/` and `src/map_compiler/tests/` when needed.
+  discovery for each owner. Add future editor and compiler tests under a
+  `tests/` directory in the owning subsystem.
 - Update [Architecture](ARCHITECTURE.md) and the affected [Engine](ENGINE.md),
   [Game](GAME.md), [Editor](EDITOR.md) or [Map Compiler](MAP_COMPILER.md) guide
   with each implemented change. Run focused checks first, then the required

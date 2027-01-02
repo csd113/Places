@@ -42,7 +42,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
         .filter(|_| !job.cancelling());
     let measured = work.and_then(measure);
     let count = measured.as_ref().map_or("", |(_, label)| label.as_str());
-    let count_x = (475.0 - crate::game::ui::text_width(count, 0.5)).max(239.0);
+    let count_x = (475.0 - crate::engine::render::text::text_width(count, 0.5)).max(239.0);
     context(app, job, vertices, top + 16.0, count_x - 6.0);
 
     let first = (vertices.mark(), hits.len());
@@ -116,7 +116,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
 }
 
 fn context(app: &App, job: &CompileJob, v: &mut Paint<'_>, y: f32, right: f32) {
-    use crate::editor::operation_feedback::Kind;
+    use crate::editor::build::feedback::Kind;
     let kind = app.project_operation.as_ref().map_or(
         Kind::FinalBuild,
         crate::editor::projects::Operation::feedback_kind,
@@ -138,7 +138,7 @@ fn context(app: &App, job: &CompileJob, v: &mut Paint<'_>, y: f32, right: f32) {
             &member.display_name
         };
         label.push_str("  /  ");
-        label.push_str(&crate::game::ui::fit_text(name, 92.0, 0.5));
+        label.push_str(&crate::engine::render::text::fit_text(name, 92.0, 0.5));
     }
     text_px(v, &label, 5.0, y, MUTED, right - 5.0);
 }

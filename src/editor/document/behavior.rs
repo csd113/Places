@@ -271,7 +271,7 @@ impl Document {
         } else {
             return Err("Select a placed NPC or a spawn point.".into());
         };
-        let mut references = crate::editor::logic::referenced_ids(plan);
+        let mut references = crate::editor::tools::logic::referenced_ids(plan);
         references.extend(actor.as_deref());
         objects::pin_referenced_ids(&mut raw, self.level(), &references)?;
         let old_script = self.behavior_script(id).map(str::to_owned);

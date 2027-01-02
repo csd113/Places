@@ -6,8 +6,8 @@ pub(in crate::editor) use models::image_rect;
 use super::{self as ui, Action, Hit, Paint, components, safety::wrapped};
 use crate::editor::{
     App,
-    operation_feedback::draw_field_error,
-    prop_hunt::{Command as C, Field, Panel, Phase, Section, Slot, Team, rules},
+    build::feedback::draw_field_error,
+    tools::prop_hunt::{Command as C, Field, Panel, Phase, Section, Slot, Team, rules},
 };
 use crate::engine::level::{LevelDef, zombie_horde};
 

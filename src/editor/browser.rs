@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::{
     App,
     actions::Popup,
-    gameplay_actions::GameplayChoice,
+    actions::gameplay::GameplayChoice,
     ui::{
         Action,
         dock::{Catalog, Tab},
@@ -662,7 +662,7 @@ impl App {
     pub(super) const fn dock_layout(&self) -> DockLayout {
         let compact = matches!(self.dock.tab, Tab::Build);
         let top = if compact {
-            super::escalators::options_bottom(self) + 3.0
+            super::tools::escalators::options_bottom(self) + 3.0
         } else {
             72.0
         };
@@ -902,7 +902,7 @@ impl App {
                     | Action::MaterialTarget
                     | Action::ChooseAsset(_)
                     | Action::TrimFinish(_)
-                    | Action::Physical(super::physical::Command::Choose(_))
+                    | Action::Physical(super::tools::physical::Command::Choose(_))
                     | Action::GameChoose(_, _)
                     | Action::DockChoose(_)
                     | Action::Asset(_)

@@ -1,6 +1,6 @@
 //! In-editor test chrome and paged authored messages share the native renderer.
 use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, Paint, button, rect, text};
-use crate::editor::{App, test_session::MessageView};
+use crate::editor::{App, playtest::session::MessageView};
 
 pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> usize {
     {
@@ -69,7 +69,7 @@ pub(super) fn draw(app: &App, vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) -> 
 }
 
 fn logic_overlay(vertices: &mut Paint<'_>, requested: usize, lines: &[String]) {
-    use crate::editor::test_session::LOGIC_ROWS as PAGE;
+    use crate::editor::playtest::session::LOGIC_ROWS as PAGE;
     let pages = lines.len().div_ceil(PAGE).max(1);
     let page = requested.min(pages.saturating_sub(1));
     let visible = lines.iter().skip(page.saturating_mul(PAGE)).take(PAGE);
@@ -123,7 +123,7 @@ fn horde_overlay(app: &App, vertices: &mut Paint<'_>) {
 
 fn subtitle_card(vertices: &mut Paint<'_>, speaker: &str, rows: &[String]) {
     // The queue/layout contract is shared; glyph UVs belong to the editor atlas.
-    let width = |value: &str| crate::game::ui::text_width(value, 0.5);
+    let width = |value: &str| crate::engine::render::text::text_width(value, 0.5);
     let content_width = rows
         .iter()
         .map(|row| width(row))

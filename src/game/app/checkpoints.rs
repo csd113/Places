@@ -2,9 +2,9 @@
 use super::{FrameLoop, LoadIntent, loading};
 use crate::engine::loader::LevelEntry;
 use crate::engine::package::world::PackageRevision;
-use crate::game::campaign::{Binding, CampaignSave, Installation, Notice};
-use crate::game::checkpoint::{self, Captured, PackageGuard, Snapshot, Target};
-use crate::game::save::WriteOutcome;
+use crate::game::persistence::WriteOutcome;
+use crate::game::persistence::campaign::{Binding, CampaignSave, Installation, Notice};
+use crate::game::persistence::checkpoint::{self, Captured, PackageGuard, Snapshot, Target};
 
 #[derive(Default)]
 pub(super) struct Session {
@@ -250,7 +250,7 @@ impl FrameLoop<'_> {
             std::env::var("PLACES_PLAY_HERE")
                 .ok()
                 .map(|value| {
-                    crate::game::play_spawn::Pose::parse(&value)
+                    crate::game::session::spawn::Pose::parse(&value)
                         .ok_or("Invalid Play here launch pose")
                 })
                 .transpose()?
@@ -279,7 +279,7 @@ impl FrameLoop<'_> {
         let snapshot = &resume.snapshot;
         let collision = std::mem::take(&mut prepared.collision);
         let mut candidate = crate::game::Game::from_prepared(
-            crate::game::installed_spawn(&prepared.loaded.level, collision.floor()),
+            crate::game::session::spawn::installed_spawn(&prepared.loaded.level, collision.floor()),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );

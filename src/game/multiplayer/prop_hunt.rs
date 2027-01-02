@@ -5,7 +5,7 @@ mod display;
 mod host;
 pub(in crate::game) use host::{Arena, Host, Visitor};
 
-use crate::game::prop_hunt::Body;
+use crate::game::session::prop_hunt::Body;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 use std::time::Instant;
@@ -19,7 +19,7 @@ pub struct State {
     pub awaiting_initial_scene: bool,
     pub sequence: u64,
     pub local: Option<Body>,
-    pub avatars: crate::game::prop_hunt::Avatars,
+    pub avatars: crate::game::session::prop_hunt::Avatars,
     pub humans: display::Humans,
 }
 

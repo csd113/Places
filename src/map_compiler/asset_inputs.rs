@@ -139,7 +139,7 @@ impl AssetInputs {
         path: &str,
         warnings: &mut Vec<String>,
     ) -> Result<Option<PackageDependency>, String> {
-        let key = (super::dependency_kind_name(kind), path.to_owned());
+        let key = (super::build::dependency_kind_name(kind), path.to_owned());
         let mut dependencies = self.dependencies.borrow_mut();
         let observed = dependencies.entry(key).or_insert_with(|| {
             let observed = dependencies::identity(&self.root, path, kind).map(|(bytes, sha256)| {

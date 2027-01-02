@@ -1,7 +1,7 @@
 //! Portable rule changes and level-local starts share the same candidate
 //! admission as every other editor command. Patch only the requested values.
 use super::{Document, PreparedEdit, record_array_mut};
-use crate::editor::prop_hunt::{Edit, Slot};
+use crate::editor::tools::prop_hunt::{Edit, Slot};
 use crate::engine::{
     game_mode::{self, PropHuntRules},
     level::{SpawnDef, zombie_horde},

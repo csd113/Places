@@ -18,20 +18,22 @@ mod wave;
 
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
-pub(super) use play::{ChatText, PeerPose, Pose};
-pub(super) use presence::{Companions, Presence, RegroupRequest, WaveSource, roster_key};
-pub(super) use protocol::{Availability, LocalGame};
-pub(super) use session::{Command, EndReason, Role, Session, SessionEvent};
+pub(super) use play::{ChatText, PeerPose, PeerVisit, Pose};
+pub(super) use presence::{
+    CHAT_WIDTH, Companions, Presence, PresenceView, RegroupRequest, WaveSource,
+};
+pub(super) use protocol::{Availability, LocalGame, map_display_name};
+pub(super) use session::{Command, EndReason, Session, SessionEvent};
 pub(super) use sight::MemberSight;
 pub(super) use transport::PackageOffer;
 
 use super::player_colour::PlayerColour;
-use serde::{Deserialize, Serialize};
+pub(super) use crate::game::session::SessionRole as Role;
+pub(super) use crate::game::settings::PlayerName;
+use crate::game::settings::display_character;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-pub(super) const CHAT_KEY: sdl3::keyboard::Keycode = sdl3::keyboard::Keycode::T;
 
 pub(super) const INITIAL_WORLD_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -437,52 +439,4 @@ impl LocalMultiplayer {
         }
         Ok(())
     }
-}
-
-/// A local multiplayer display name supported by the game's UI font.
-#[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
-#[serde(from = "String")]
-pub struct PlayerName(String);
-
-impl PlayerName {
-    pub(super) const MAX_BYTES: usize = 24;
-
-    /// Accepts a nonempty name with up to 24 printable ASCII characters.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let name = text.trim_matches(' ');
-        (!name.is_empty() && name.len() <= Self::MAX_BYTES && name.chars().all(display_character))
-            .then(|| Self(name.to_owned()))
-    }
-
-    pub(super) fn append_input(draft: &mut String, text: &str) {
-        draft.extend(
-            text.chars()
-                .filter(|ch| display_character(*ch))
-                .take(Self::MAX_BYTES.saturating_sub(draft.len())),
-        );
-    }
-
-    /// The text shown to other players.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Default for PlayerName {
-    fn default() -> Self {
-        Self("Player".into())
-    }
-}
-
-impl From<String> for PlayerName {
-    fn from(value: String) -> Self {
-        Self::parse(&value).unwrap_or_default()
-    }
-}
-
-// The game's UI font only has printable ASCII glyphs.
-const fn display_character(ch: char) -> bool {
-    ch.is_ascii_graphic() || ch == ' '
 }

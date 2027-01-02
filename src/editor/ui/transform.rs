@@ -2,7 +2,7 @@
 
 use super::{ACCENT, Action, Hit, INK, MUTED, Paint, exact_text, popup_button, rect, text};
 use crate::editor::document::ObjectId;
-use crate::editor::transform::{Draft, Error};
+use crate::editor::tools::transform::{Draft, Error};
 
 const fn field_labels(id: ObjectId) -> [&'static str; 9] {
     if matches!(id, ObjectId::WallSegment(_)) {
@@ -98,7 +98,7 @@ pub(in crate::editor) fn draw(
     }
     draw_field_detail(v, field_detail);
     if let Some(Error::Pose(error)) = &draft.error {
-        crate::editor::operation_feedback::draw_field_error(v, error, [126.0, 183.0], 82, 3);
+        crate::editor::build::feedback::draw_field_error(v, error, [126.0, 183.0], 82, 3);
     } else {
         text(
             v,

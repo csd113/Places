@@ -12,7 +12,6 @@ use super::collision::{add, point, pose, quaternion, scaled, subtract, vector};
 use super::world::{ItemWorld, PLAYER_LOCOMOTION_GROUP, Runtime};
 use crate::engine::gltf::PropSkin;
 
-#[path = "ragdoll_profile.rs"]
 mod profile;
 use profile::Profile;
 pub(crate) use profile::has_character_profile;

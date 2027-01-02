@@ -2,8 +2,8 @@
 
 use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, rect, text, text_px};
 use crate::editor::App;
+use crate::editor::actions::gameplay::{GameplayChoice, number_label};
 use crate::editor::document::{GameplaySetting as Setting, ObjectId, Transform};
-use crate::editor::gameplay_actions::{GameplayChoice, number_label};
 use crate::engine::level::DoorKind;
 
 const LEFT: f32 = 379.0;
@@ -138,7 +138,7 @@ fn behavior_controls(
             hits,
             top,
             "Physics & placement >",
-            Action::Physical(crate::editor::physical::Command::Open),
+            Action::Physical(crate::editor::tools::physical::Command::Open),
             editable,
         );
     }
@@ -152,7 +152,7 @@ fn behavior_controls(
             (
                 428.0,
                 "Logic >",
-                Action::Logic(crate::editor::logic::Command::Open),
+                Action::Logic(crate::editor::tools::logic::Command::Open),
             ),
         ] {
             button(v, hits, [x, *top, 47.0, 10.0], label, action, editable);
@@ -170,7 +170,7 @@ fn draw_focused_value(app: &App, vertices: &mut Paint<'_>) {
     };
     let number_field = match action {
         Action::Field(index) | Action::Nudge(index, _) => Some(index),
-        Action::GameSetting(setting) => crate::editor::gameplay_actions::number_field(setting),
+        Action::GameSetting(setting) => crate::editor::actions::gameplay::number_field(setting),
         _ => None,
     };
     let (label, value) = if let Some(field) = number_field {
@@ -200,7 +200,7 @@ pub(in crate::editor) fn asset_value(app: &App, action: Action) -> Option<(&'sta
             if app.popup.is_some()
                 && matches!(
                     app.material_target(),
-                    crate::editor::asset_actions::MaterialTarget::Ceiling
+                    crate::editor::actions::assets::MaterialTarget::Ceiling
                 )
             {
                 (
@@ -219,7 +219,7 @@ pub(in crate::editor) fn asset_value(app: &App, action: Action) -> Option<(&'sta
         }
         Action::WallSideMaterials(side) => {
             let (document, id) = app.document.as_ref().zip(app.selected)?;
-            let (_, faces) = crate::editor::asset_actions::wall_faces(document.level(), id)?;
+            let (_, faces) = crate::editor::actions::assets::wall_faces(document.level(), id)?;
             (
                 "Wall face material",
                 faces
@@ -282,7 +282,7 @@ fn advanced_controls(
         let (label, action) = if matches!(id, ObjectId::Light(_)) {
             (
                 "Flicker / glow >",
-                Action::Flicker(crate::editor::flicker::Command::Open),
+                Action::Flicker(crate::editor::tools::flicker::Command::Open),
             )
         } else {
             match id {
@@ -385,7 +385,7 @@ fn basic_next_step(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     if app
         .placement
         .as_ref()
-        .is_some_and(|draft| draft.tool == crate::editor::construction::Tool::Prop)
+        .is_some_and(|draft| draft.tool == crate::editor::tools::construction::Tool::Prop)
     {
         text(v, "Click a visible floor.", LEFT, 58.0, INK, 24);
         text(v, "Esc cancels placement.", LEFT, 70.0, MUTED, 24);
@@ -601,7 +601,7 @@ fn object_essentials(
                 }
             });
             let action = if mechanism.is_some() {
-                use crate::editor::physical::{Command, Mechanism};
+                use crate::editor::tools::physical::{Command, Mechanism};
                 Action::Physical(Command::Mechanism(Mechanism::Inspect))
             } else {
                 Action::Assets
@@ -672,7 +672,7 @@ fn wall_side_controls(
     if let Some((sides, faces)) = app
         .document
         .as_ref()
-        .and_then(|doc| crate::editor::asset_actions::wall_faces(doc.level(), id))
+        .and_then(|doc| crate::editor::actions::assets::wall_faces(doc.level(), id))
     {
         for &side in sides {
             let name = faces.get(side.key()).map_or("Inherit", |material_id| {
@@ -706,7 +706,7 @@ fn wall_side_controls(
             hits,
             top,
             "Make doorway",
-            Action::Place(crate::editor::construction::Tool::Doorway),
+            Action::Place(crate::editor::tools::construction::Tool::Doorway),
             editable,
         );
     }
@@ -755,7 +755,7 @@ fn prop_mount_control(
     let (label, action) = if panel {
         (
             "Wire lighting >",
-            Action::Lighting(crate::editor::lighting::Command::Open),
+            Action::Lighting(crate::editor::tools::lighting::Command::Open),
         )
     } else {
         ("Mount to surface", Action::MountSurface)

@@ -16,7 +16,8 @@ use crate::engine::project::{ProjectFolder, ProjectLevel};
 use super::project_spool::ProjectSpool;
 use super::publication::ProjectInputs;
 use super::{
-    AssetInputs, BuildReport, BuildRequest, CacheDecision, MemberPlan, progress, record_phase,
+    AssetInputs, BuildReport, BuildRequest, CacheDecision, build::MemberPlan, progress,
+    record_phase,
 };
 
 /// Builds all levels, deduplicates records and atomically publishes one project package.
@@ -307,7 +308,8 @@ impl Export<'_> {
             status: if self.request.force { "bypass" } else { "miss" }.into(),
             reasons: vec![reason],
         });
-        let entries = super::prepare_entries(self.request, self.assets, plan, None, &mut report)?;
+        let entries =
+            super::build::prepare_entries(self.request, self.assets, plan, None, &mut report)?;
         let spool_started = Instant::now();
         progress::stage(format!(
             "streaming {id} prepared records to owned disk staging"

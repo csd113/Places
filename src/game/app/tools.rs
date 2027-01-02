@@ -1,9 +1,11 @@
 //! Native input and physics adapters over the shared map tool state.
 use super::{AppState, FrameLoop};
-use crate::game::{audio::Handling, input::Control, multiplayer::horde::Action as HordeAction};
+use crate::game::{
+    input::Control, multiplayer::horde::Action as HordeAction, session::audio::Handling,
+};
 use crate::{
     engine::rules::pistol::Trigger,
-    game::pistol::{self, Cue, ToolInput},
+    game::session::pistol::{self, Cue, ToolInput},
 };
 
 impl FrameLoop<'_> {

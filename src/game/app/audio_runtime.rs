@@ -9,7 +9,7 @@ use crate::engine::audio::{
     AudioBus, AudioSettings, AudioSystem, Listener, PlayRequest, SourceId, TimeDomain,
 };
 
-use crate::game::audio::{Capture, HVAC_CUE, WorldAudio, prop_cue};
+use crate::game::session::audio::{Capture, HVAC_CUE, WorldAudio, prop_cue};
 use crate::game::settings::AudioVolume;
 
 /// Static geometry, environment emitters and validated samples belong to
@@ -87,7 +87,7 @@ impl Audio {
 
     pub(super) fn play_pistol(
         &mut self,
-        cue: crate::game::pistol::Cue,
+        cue: crate::game::session::pistol::Cue,
         position: Option<Vec3>,
     ) -> bool {
         self.world.play_pistol(&mut self.system, cue, position)
@@ -431,7 +431,7 @@ impl FrameLoop<'_> {
             .find_map(|(body, _, model)| (*body == key).then_some(model.as_str()))
             .or_else(|| self.console_runtime.given_model(key));
         let Some(cue) = model.and_then(prop_cue) else {
-            crate::game::audio::Handling::Grip
+            crate::game::session::audio::Handling::Grip
                 .play(&mut self.audio.system, self.items.world.body_center(key));
             return;
         };

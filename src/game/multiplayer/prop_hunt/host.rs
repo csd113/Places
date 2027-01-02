@@ -3,7 +3,7 @@
 
 use super::{Appearance, Feedback, Phase, Snapshot, Team, View, token};
 use crate::engine::game_mode::{PropHuntDef, PropHuntRules};
-use crate::game::prop_hunt::{Body, World};
+use crate::game::session::prop_hunt::{Body, World};
 use glam::Vec3;
 use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};

@@ -76,7 +76,7 @@ impl Document {
             return Err("Select a prop, door, trigger, fixture or sound".into());
         }
         let mut raw = self.raw().clone();
-        let targets = crate::editor::logic::referenced_ids(&action);
+        let targets = crate::editor::tools::logic::referenced_ids(&action);
         objects::pin_referenced_ids(&mut raw, self.level(), &targets)?;
         self.declare_transition(&mut raw, &action)?;
         let object = object_mut(&mut raw, id)?;

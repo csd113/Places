@@ -10,7 +10,20 @@ pub mod canonical_json;
 pub mod collision;
 pub mod diagnostics;
 pub mod entities;
-pub mod entity;
+
+/// Stable imports for scene records and authored route playback.
+pub mod entity {
+    pub(crate) use super::entities::routes::RouteOwner;
+    pub(super) use super::entities::routes::spawn_size;
+    pub use super::entities::routes::{
+        ENTITY_ARRIVE_EPS_M, ENTITY_BLOCK_EPS_M, ENTITY_FACE_EPS_RAD, ENTITY_MAX_STEP_S,
+        ENTITY_MIN_RADIUS_M, ENTITY_STEP_HEIGHT_M, ENTITY_SUBSTEP_S,
+        ENTITY_TURN_RATE_DEGREES_PER_SECOND, EntityRoute, EntityRoutes, RouteState, RouteWorld,
+        angle_difference, turn_toward,
+    };
+    pub use super::scene::{DynamicId, EntityFrame, GlowCue, JointPose, PoseCue};
+}
+
 pub mod gltf;
 pub mod input;
 pub mod interact;

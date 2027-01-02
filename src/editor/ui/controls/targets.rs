@@ -3,8 +3,9 @@
 use super::{Action as A, App, Hit};
 use crate::editor::document::{ObjectId, components::Target, mounting};
 use crate::editor::{
-    authoring, behavior, cinematics, construction, ducts, elevators, flicker, lighting, reuse,
-    signs, templates,
+    authoring, tools::behavior, tools::cinematics, tools::construction, tools::ducts,
+    tools::elevators, tools::flicker, tools::lighting, tools::reuse, tools::signs,
+    tools::templates,
 };
 use crate::engine::level::{OpeningShape, zombie_horde::ExteriorSide};
 
@@ -317,7 +318,7 @@ fn field_name(selected: Option<ObjectId>, i: usize) -> String {
     if let Some(edge) = crate::editor::document::room_resize::Edge::from_field(i) {
         return edge.target().into();
     }
-    if let Some((setting, _)) = crate::editor::gameplay_actions::number_setting(i) {
+    if let Some((setting, _)) = crate::editor::actions::gameplay::number_setting(i) {
         return A::GameSetting(setting).command().into();
     }
     let directed = matches!(selected, Some(ObjectId::WallSegment(_)));
@@ -344,7 +345,7 @@ fn field_name(selected: Option<ObjectId>, i: usize) -> String {
         10 => "opening-depth",
         11 => "pitch",
         12 => "roll",
-        crate::editor::escalators::LENGTH_FIELD => "escalator-length",
+        crate::editor::tools::escalators::LENGTH_FIELD => "escalator-length",
         crate::editor::document::wall_edit::SPLIT_FIELD => "wall-split",
         crate::editor::actions::CHIMNEY_HEIGHT_FIELD => "chimney-height",
         27 => "arch-at",

@@ -13,6 +13,7 @@ pub(super) mod dock;
 pub(super) mod gameplay;
 mod geometry;
 mod inspector;
+pub(super) mod layout;
 pub(super) mod library;
 mod navigation;
 pub(super) mod prop_hunt;
@@ -47,7 +48,7 @@ const LINE: [f32; 4] = [0.235, 0.30, 0.37, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
-    PropHunt(super::prop_hunt::Command),
+    PropHunt(super::tools::prop_hunt::Command),
     Workspace,
     CommandSearch,
     CommandPage(bool),
@@ -55,10 +56,10 @@ pub(super) enum Action {
     DockTab(dock::Tab),
     DockCatalog(dock::Catalog),
     DockChoose(usize),
-    Asset(super::asset_actions::Operation),
+    Asset(super::actions::assets::Operation),
     BrowserSearch,
-    Sign(super::signs::Command),
-    Place(super::construction::Tool),
+    Sign(super::tools::signs::Command),
+    Place(super::tools::construction::Tool),
     ChainWalls,
     CancelPlacement,
     ApplyPlacement,
@@ -68,14 +69,14 @@ pub(super) enum Action {
     ShowAll,
     Lock,
     ThumbnailSize,
-    Flicker(super::flicker::Command),
-    Lighting(super::lighting::Command),
-    Duct(super::ducts::Command),
-    Reuse(super::reuse::Command),
+    Flicker(super::tools::flicker::Command),
+    Lighting(super::tools::lighting::Command),
+    Duct(super::tools::ducts::Command),
+    Reuse(super::tools::reuse::Command),
     Author(super::authoring::Command),
     TrimFinish(usize),
-    Elevator(super::elevators::Command),
-    Escalator(super::escalators::Command),
+    Elevator(super::tools::elevators::Command),
+    Escalator(super::tools::escalators::Command),
     Project,
     ProjectField(super::projects::Field),
     ProjectApply,
@@ -103,12 +104,12 @@ pub(super) enum Action {
     OperationPage(bool),
     OperationDismiss,
     Scripts,
-    Behavior(super::behavior::Command),
-    Cinematic(super::cinematics::Command),
-    Template(super::templates::Command),
+    Behavior(super::tools::behavior::Command),
+    Cinematic(super::tools::cinematics::Command),
+    Template(super::tools::templates::Command),
     ScriptNew,
     ScriptOpen(usize),
-    ScriptScope(super::scripting::Command),
+    ScriptScope(super::tools::scripting::Command),
     ScriptPage(bool),
     ScriptCheck,
     ScriptDiagnostics,
@@ -178,8 +179,8 @@ pub(super) enum Action {
     CatalogFixedShape,
     AttachedLightAdd,
     AttachedLightRemove(usize),
-    GamePick(super::gameplay_actions::GameplayChoice),
-    GameChoose(super::gameplay_actions::GameplayChoice, usize),
+    GamePick(super::actions::gameplay::GameplayChoice),
+    GameChoose(super::actions::gameplay::GameplayChoice, usize),
     GameSetting(super::document::GameplaySetting),
     EmitterClock,
     EmitterReset,
@@ -213,7 +214,7 @@ pub(super) enum Action {
     PlayerPick,
     PlayerFace,
     Spawns,
-    Spawn(super::spawns::Command),
+    Spawn(super::tools::spawns::Command),
     Cancel,
     Stop,
     Add(ObjectKind),
@@ -259,8 +260,8 @@ pub(super) enum Action {
     TransformEdit,
     TransformPreview,
     TransformApply,
-    Physical(super::physical::Command),
-    Logic(super::logic::Command),
+    Physical(super::tools::physical::Command),
+    Logic(super::tools::logic::Command),
     Nudge(usize, bool),
     Assets,
     BrowserTheme,
@@ -415,7 +416,7 @@ pub(super) fn text_px(
     max_width: f32,
 ) {
     let clamped_width = max_width.min(475.0 - x).max(0.0);
-    let fitted = crate::game::ui::fit_text(value, clamped_width, 0.5);
+    let fitted = crate::engine::render::text::fit_text(value, clamped_width, 0.5);
     let mut cursor = x;
     for character in fitted.chars() {
         bitmap_glyph(paint.0, character, cursor, y, color);
@@ -453,7 +454,7 @@ fn bitmap_glyph(vertices: &mut Vec<Vertex>, character: char, x: f32, y: f32, col
 const MIN_BUTTON_INSET: f32 = 1.5;
 
 fn button_inset(label: &str, width: f32) -> Option<f32> {
-    let spare = width - crate::game::ui::text_width(label, 0.5);
+    let spare = width - crate::engine::render::text::text_width(label, 0.5);
     let inset = spare * 0.5;
     (inset >= MIN_BUTTON_INSET).then_some(inset.min(3.0))
 }
@@ -643,9 +644,9 @@ fn layout_controls(app: &App, v: &mut Paint<'_>, hits: &mut Vec<Hit>, start: usi
     } else {
         dock::shell(app, v, hits);
         let tools = hits.len();
-        super::construction::draw(app, v, hits);
+        super::tools::construction::draw(app, v, hits);
         if app.lighting.painting || app.lighting.preview_off {
-            super::lighting::toolbar(app, v, hits);
+            super::tools::lighting::toolbar(app, v, hits);
         }
         region(hits, tools, Region::Placement);
         let first = v.mark();

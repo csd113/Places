@@ -7,7 +7,8 @@ pub(in crate::editor) use targets::object_target;
 use super::{Action, App, Hit};
 use crate::editor::document::components::{Kind, Target};
 use crate::editor::{
-    Popup, authoring, behavior, cinematics, flicker, gameplay_actions, reuse, templates,
+    Popup, actions::gameplay, authoring, tools::behavior, tools::cinematics, tools::flicker,
+    tools::reuse, tools::templates,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,9 +297,7 @@ impl Hit {
             Action::Author(authoring::Command::Cycle(_)) | Action::EmitterClock => "choice",
             Action::Behavior(behavior::Command::Field(_)) => "field",
             Action::Field(_) | Action::TransformField(_) => "number",
-            Action::GameSetting(setting) if gameplay_actions::number_field(setting).is_some() => {
-                "number"
-            }
+            Action::GameSetting(setting) if gameplay::number_field(setting).is_some() => "number",
             Action::Mode
             | Action::Grid
             | Action::Snap
@@ -345,7 +344,7 @@ impl Hit {
             Action::Field(index) | Action::Nudge(index, _) => {
                 app.field(index).ok().map(|n| n.to_string())
             }
-            Action::GameSetting(setting) => gameplay_actions::number_field(setting)
+            Action::GameSetting(setting) => gameplay::number_field(setting)
                 .and_then(|index| app.field(index).ok())
                 .map(|n| n.to_string())
                 .or_else(|| Some(self.label.clone())),
@@ -401,7 +400,7 @@ impl Hit {
             Action::ComponentField(field) => app
                 .component_field_value(app.document.as_ref()?, field)
                 .ok()
-                .map(|value| crate::editor::component_actions::plain_value(&value)),
+                .map(|value| crate::editor::actions::components::plain_value(&value)),
             _ => super::inspector::asset_value(app, self.action).map(|(_, asset)| asset.to_owned()),
         }
     }
@@ -481,8 +480,9 @@ impl Hit {
                 _ => i,
             }),
             Action::ComponentField(field) => field.label,
-            Action::GameSetting(setting) => gameplay_actions::number_field(setting)
-                .map_or(&self.label, |index| app.field_label(index)),
+            Action::GameSetting(setting) => {
+                gameplay::number_field(setting).map_or(&self.label, |index| app.field_label(index))
+            }
             Action::CommandSearch => "Search commands",
             Action::BrowserSearch => "Search catalog",
             Action::ProjectFilter => "Find levels by name or ID",

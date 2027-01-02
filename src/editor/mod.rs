@@ -2,55 +2,22 @@
 //! shared; documents, history, panels and child-process lifetimes belong here.
 
 mod actions;
-mod asset_actions;
 mod audio_preview;
 mod authoring;
-mod behavior;
 mod browser;
-mod build_status;
-mod cinematics;
-mod component_actions;
-mod construction;
+mod build;
 pub mod document;
-mod dragging;
-mod ducts;
-mod electrical_panel;
-mod elevators;
-mod escalators;
-mod flicker;
 mod focus;
-mod game_modes;
-mod gameplay_actions;
-mod geometry_actions;
 mod input;
-mod layout;
-mod lighting;
-mod logic;
-mod mounting;
-mod navigation;
-mod operation_feedback;
-mod package_session;
 mod performance;
-mod physical;
-mod play_here;
+mod playtest;
 pub mod process;
 #[doc(hidden)]
 pub mod profiling;
 mod projects;
-mod prop_hunt;
-mod railings;
-mod reuse;
 pub mod safety;
-mod safety_actions;
-mod scripting;
 mod selection;
-mod signs;
-mod spawns;
-mod stairs;
-mod templates;
-mod test_prepare;
-mod test_session;
-mod transform;
+mod tools;
 mod ui;
 mod verification;
 mod viewport;
@@ -109,51 +76,51 @@ struct App {
     compile: Option<CompileJob>,
     close_after_job: bool,
     chrome: ui::Chrome,
-    last_package: Option<package_session::Published>,
+    last_package: Option<build::package_session::Published>,
     complete_export: Option<PathBuf>,
     player: Option<process::PlayJob>,
-    play_floor_pick: Option<play_here::FloorTarget>,
-    escalator: Option<escalators::Draft>,
+    play_floor_pick: Option<playtest::play_here::FloorTarget>,
+    escalator: Option<tools::escalators::Draft>,
     project_operation: Option<projects::Operation>,
     project_import: Option<PathBuf>,
     json_import: Option<PathBuf>,
-    package_session: Option<projects::PackageSession>,
+    package_session: Option<build::package_session::PackageSession>,
     sign_artwork: usize,
     selected: Option<ObjectId>,
-    translation: Option<dragging::Translation>,
-    placement: Option<construction::Placement>,
-    elevators: elevators::State,
-    wall_drag: Option<construction::WallDrag>,
+    translation: Option<viewport::dragging::Translation>,
+    placement: Option<tools::construction::Placement>,
+    elevators: tools::elevators::State,
+    wall_drag: Option<tools::construction::WallDrag>,
     focus: focus::Focus,
     status: String,
-    operation_failure: Option<operation_feedback::Failure>,
+    operation_failure: Option<build::feedback::Failure>,
     export_retry: Option<projects::ExportRetry>,
     ui_focus: Option<ui::ControlId>,
     ui_return_focus: Option<ui::ControlId>,
     dock: ui::dock::State,
     thumbnail_image: Option<std::sync::Arc<crate::engine::materials::RawImage>>,
     view: ViewOptions,
-    navigation: navigation::Inspection,
+    navigation: safety::navigation::Inspection,
     step: f32,
     object_scroll: usize,
     object_query: String,
     browser: browser::Browser,
-    build_status: build_status::Planner,
+    build_status: build::status::Planner,
     sound_cues: Vec<String>,
     sound_catalog: crate::engine::audio::AudioCatalog,
     preview_audio: crate::engine::audio::AudioSystem,
-    audio_capture: Option<crate::game::audio::Capture>,
+    audio_capture: Option<crate::game::session::audio::Capture>,
     sound_preview_until: Option<std::time::Instant>,
     popup: Option<Popup>,
-    mode_presets: Vec<game_modes::Preset>,
+    mode_presets: Vec<tools::game_modes::Preset>,
     script_feedback: String,
-    script_status: scripting::CheckStatus,
-    behavior: Option<behavior::Draft>,
-    cinematics: Option<cinematics::Draft>,
-    template: Option<templates::Draft>,
-    flicker: Option<flicker::Draft>,
-    lighting: lighting::Draft,
-    component_selection: component_actions::Selection,
+    script_status: tools::scripting::CheckStatus,
+    behavior: Option<tools::behavior::Draft>,
+    cinematics: Option<tools::cinematics::Draft>,
+    template: Option<tools::templates::Draft>,
+    flicker: Option<tools::flicker::Draft>,
+    lighting: tools::lighting::Draft,
+    component_selection: actions::components::Selection,
     safety_report: Option<safety::SafetyReport>,
     safety_job: Option<safety::Job>,
     safety_index: usize,
@@ -186,7 +153,7 @@ impl App {
 
     fn install_document(&mut self, document: Document) {
         self.script_feedback.clear();
-        self.script_status = scripting::CheckStatus::Unchecked;
+        self.script_status = tools::scripting::CheckStatus::Unchecked;
         self.package_session = None;
         self.last_package = None;
         self.complete_export = None;
@@ -195,7 +162,7 @@ impl App {
         self.play_floor_pick = None;
         self.escalator = None;
         self.reset_circuit_view();
-        self.lighting = lighting::Draft::default();
+        self.lighting = tools::lighting::Draft::default();
         self.build_status.invalidate();
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
@@ -245,15 +212,15 @@ impl App {
         self.ui_return_focus = None;
         self.popup = None;
         self.translation = None;
-        self.elevators = elevators::State::default();
+        self.elevators = tools::elevators::State::default();
         self.placement = None;
         self.wall_drag = None;
         self.behavior = None;
         self.cinematics = None;
         self.template = None;
         self.flicker = None;
-        self.component_selection = component_actions::Selection::default();
-        self.lighting = lighting::Draft::default();
+        self.component_selection = actions::components::Selection::default();
+        self.lighting = tools::lighting::Draft::default();
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
     }
@@ -338,7 +305,7 @@ impl App {
             {
                 return;
             }
-            self.retain_operation_failure(operation_feedback::Kind::Operation, error.clone());
+            self.retain_operation_failure(build::feedback::Kind::Operation, error.clone());
             self.status = error;
         }
     }
@@ -360,15 +327,15 @@ impl App {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        self.save_for(operation_feedback::Kind::Save)
+        self.save_for(build::feedback::Kind::Save)
     }
 
-    fn save_for(&mut self, operation: operation_feedback::Kind) -> Result<(), String> {
+    fn save_for(&mut self, operation: build::feedback::Kind) -> Result<(), String> {
         let result = self.save_sources();
         match &result {
-            Ok(()) => self.clear_operation_failure(operation_feedback::Kind::Save),
+            Ok(()) => self.clear_operation_failure(build::feedback::Kind::Save),
             Err(error) => {
-                let message = if operation == operation_feedback::Kind::Save {
+                let message = if operation == build::feedback::Kind::Save {
                     error.clone()
                 } else {
                     format!(
@@ -737,7 +704,7 @@ fn create_app(
         tools,
         catalog,
         browser,
-        build_status: build_status::Planner::default(),
+        build_status: build::status::Planner::default(),
         compile: None,
         close_after_job: false,
         chrome: ui::Chrome::default(),
@@ -755,7 +722,7 @@ fn create_app(
         selected: None,
         translation: None,
         placement: None,
-        elevators: elevators::State::default(),
+        elevators: tools::elevators::State::default(),
         wall_drag: None,
         focus: focus::Focus::default(),
         ui_focus: None,
@@ -770,24 +737,24 @@ fn create_app(
             snap: true,
             simple: true,
         },
-        navigation: navigation::Inspection::default(),
+        navigation: safety::navigation::Inspection::default(),
         step: 0.25,
         object_scroll: 0,
         object_query: String::new(),
         sound_cues,
         sound_catalog,
         preview_audio,
-        audio_capture: crate::game::audio::Capture::new(),
+        audio_capture: crate::game::session::audio::Capture::new(),
         sound_preview_until: None,
         popup: None,
         script_feedback: String::new(),
-        script_status: scripting::CheckStatus::Unchecked,
+        script_status: tools::scripting::CheckStatus::Unchecked,
         behavior: None,
         cinematics: None,
         template: None,
         flicker: None,
-        lighting: lighting::Draft::default(),
-        component_selection: component_actions::Selection::default(),
+        lighting: tools::lighting::Draft::default(),
+        component_selection: actions::components::Selection::default(),
         safety_report: None,
         safety_job: None,
         safety_index: 0,

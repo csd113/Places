@@ -7,8 +7,8 @@ use sheets::{
 
 use super::{ACCENT, Action, Hit, INK, MUTED, Paint, button, text};
 use crate::editor::App;
+use crate::editor::actions::gameplay::GameplayChoice as C;
 use crate::editor::document::{GameplaySetting as S, ObjectId, ObjectKind};
-use crate::editor::gameplay_actions::GameplayChoice as C;
 
 pub(in crate::editor) fn create_popup(vertices: &mut Paint<'_>, hits: &mut Vec<Hit>) {
     text(vertices, "ADD TO SCENE", 140.0, 73.0, ACCENT, 60);
@@ -59,7 +59,7 @@ pub(in crate::editor) fn create_popup(vertices: &mut Paint<'_>, hits: &mut Vec<H
         hits,
         [263.0, 204.0, 117.0, 12.0],
         "Sign artwork >",
-        Action::Sign(crate::editor::signs::Command::Pick),
+        Action::Sign(crate::editor::tools::signs::Command::Pick),
         true,
     );
     button(
@@ -67,7 +67,7 @@ pub(in crate::editor) fn create_popup(vertices: &mut Paint<'_>, hits: &mut Vec<H
         hits,
         [140.0, 204.0, 117.0, 12.0],
         "Add Wall Sign",
-        Action::Sign(crate::editor::signs::Command::Add),
+        Action::Sign(crate::editor::tools::signs::Command::Add),
         true,
     );
     button(

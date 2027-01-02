@@ -39,17 +39,38 @@ impl State {
         self.run
     }
 
-    pub(in crate::game) fn status_label(self, points: u32) -> String {
-        crate::game::zombie_horde::round_label(
-            RoundStatus {
-                number: self.round,
-                total: self.total,
-                defeated: self.defeated,
-                stalled: self.stalled,
-            },
-            points,
-        )
+    pub(in crate::game) const fn round_status(self) -> RoundStatus {
+        RoundStatus {
+            number: self.round,
+            total: self.total,
+            defeated: self.defeated,
+            stalled: self.stalled,
+        }
     }
+}
+
+use crate::game::session::zombie_horde::validate_character_slots;
+
+pub(in crate::game) fn validate_lan_character_capacity(
+    level: &crate::engine::level::LevelDef,
+    placed: usize,
+) -> Result<(), String> {
+    if level.doors.len() > super::scene::MAX_SCENE_DOORS
+        && level.doors.iter().any(|door| door.horde_price.is_some())
+    {
+        return Err("Too many doors to share this Horde level on LAN".into());
+    }
+    validate_character_slots(level, placed, 1)
+}
+
+/// LAN admission checks the minimum viable pair. A four-player host also
+/// needs room for both later arrivals before advertising an open lobby.
+pub(in crate::game) fn validate_horde_host(
+    level: &crate::engine::level::LevelDef,
+    placed: usize,
+) -> Result<(), String> {
+    validate_lan_character_capacity(level, placed)?;
+    validate_character_slots(level, placed, 3)
 }
 
 #[derive(Default)]

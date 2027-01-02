@@ -1,7 +1,12 @@
 //! Navigation reuse follows physical authoring inputs, independently of light
 //! quality, project menus and final archive encoding. No unverified cache data
 //! can enter a package. A failed cache check prepares navigation from source.
-use super::{BlobMap, BlobRecord, BuildRequest, navigation::NavBakeReport};
+use super::{
+    BuildRequest,
+    build::{BlobMap, BlobRecord, insert_record},
+    navigation::NavBakeReport,
+    validation::{open_package, read_declared_entry, verify_declared_entries},
+};
 use crate::engine::level::LevelDef;
 use crate::engine::package::{
     PackageReader,
@@ -9,6 +14,7 @@ use crate::engine::package::{
     manifest::Manifest,
     navigation::{self, NavGrid},
 };
+use crate::engine::package::{hash::sha256_checked, world::read_manifest};
 use serde::{Deserialize, Serialize};
 
 pub(super) const ENTRY: &str = "navigation-inputs.json";
@@ -40,7 +46,7 @@ impl CollisionRecords {
             return Err("Directed wall collision is incomplete".into());
         }
         let record = |bytes: Vec<u8>, role: &str| -> Result<BlobRecord, String> {
-            let sha256 = super::sha256_checked(&bytes)?;
+            let sha256 = sha256_checked(&bytes)?;
             Ok(BlobRecord {
                 bytes,
                 sha256,
@@ -65,7 +71,7 @@ impl CollisionRecords {
     pub(super) fn publish(self, blobs: &mut BlobMap) -> (String, Option<String>) {
         let mut insert = |record: BlobRecord| {
             let name = format!("blobs/{}.{}", record.sha256, record.role);
-            super::insert_record(blobs, name, record.bytes, record.role, record.sha256)
+            insert_record(blobs, name, record.bytes, record.role, record.sha256)
         };
         (insert(self.axis), self.directed.map(insert))
     }
@@ -143,7 +149,7 @@ fn read_current<R: std::io::Read + std::io::Seek>(
     if entry.bytes > crate::engine::package::MAX_MANIFEST_BYTES || entry.role != "compiler-inputs" {
         return Err("Invalid navigation input identity record".into());
     }
-    let bytes = super::read_declared_entry(reader, entry)?;
+    let bytes = read_declared_entry(reader, entry)?;
     let cached: Cached = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if cached.fingerprint != fingerprint {
         return Err("Navigation inputs changed".into());
@@ -231,11 +237,11 @@ pub(super) fn prepare(
     if !request.force {
         for path in std::iter::once(request.out.as_path()).chain(exported) {
             let result = (|| {
-                let mut reader = super::open_package(path)?;
+                let mut reader = open_package(path)?;
                 crate::engine::package::project::select(&mut reader, Some(&level.id))?;
-                let manifest = super::read_manifest(&mut reader)?;
+                let manifest = read_manifest(&mut reader)?;
                 let current = read_current(&mut reader, &manifest, &fingerprint, &solids)?;
-                super::verify_declared_entries(path, &manifest)?;
+                verify_declared_entries(path, &manifest)?;
                 Ok::<_, String>(current)
             })();
             if let Ok((bytes, cached, grid)) = result {

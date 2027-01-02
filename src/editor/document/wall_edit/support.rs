@@ -4,7 +4,7 @@
 use super::{Document, ObjectId};
 use crate::editor::{
     document::{EditRevision, mounting},
-    lighting::WALL_SWITCH,
+    tools::lighting::WALL_SWITCH,
     viewport::Viewport,
 };
 use crate::engine::{

@@ -11,8 +11,8 @@ use crate::engine::{
     physics::{AimedItemAction, ContactHistory, PlayerContext},
     scene::GestureKind,
 };
-use crate::game::audio::Handling;
-use crate::game::{AppState, CarriedItemTarget};
+use crate::game::session::audio::Handling;
+use crate::game::{AppState, session::CarriedItemTarget};
 
 #[derive(Clone, Copy)]
 pub enum InteractionTarget {
@@ -58,7 +58,7 @@ pub struct Items {
     simulation_delta: Option<f32>,
     trace_bodies: bool,
     pub(super) carry: super::carry_runtime::CarryRuntime,
-    pub(super) pistol: crate::game::pistol::Scene,
+    pub(super) pistol: crate::game::session::pistol::Scene,
 }
 
 /// Prepared on the single loading worker. Cancellation drops this entire new
@@ -215,7 +215,7 @@ impl Items {
             release_blocked: false,
             simulation_delta: diagnostic_delta(),
             carry: super::carry_runtime::CarryRuntime::default(),
-            pistol: crate::game::pistol::Scene::default(),
+            pistol: crate::game::session::pistol::Scene::default(),
             trace_bodies: std::env::var("PLACES_BENCH").as_deref() == Ok("1")
                 && std::env::var("PLACES_PHYSICS_TRACE").as_deref() == Ok("1"),
         }
@@ -252,7 +252,7 @@ impl FrameLoop<'_> {
         self.items.miniatures = None;
         self.items.trigger_bodies = Vec::new();
         self.items.carry = super::carry_runtime::CarryRuntime::default();
-        self.items.pistol = crate::game::pistol::Scene::default();
+        self.items.pistol = crate::game::session::pistol::Scene::default();
         self.items.input.invalidate();
         self.items.target = None;
         self.items.release_blocked = false;
@@ -651,8 +651,8 @@ impl FrameLoop<'_> {
             self.items
                 .pistol
                 .collect(self.game, self.renderer, |position| {
-                    let played =
-                        audio.play_pistol(crate::game::pistol::Cue::Pickup, Some(position));
+                    let played = audio
+                        .play_pistol(crate::game::session::pistol::Cue::Pickup, Some(position));
                     if trace.will_record("pistol_pickup") {
                         trace.record(
                             "pistol_pickup",
@@ -873,8 +873,10 @@ impl FrameLoop<'_> {
         );
         self.renderer
             .sync_prop_fractures(&mut self.items.world, |position| {
-                let _played =
-                    crate::game::audio::play_bottle_shatter(&mut self.audio.system, position);
+                let _played = crate::game::session::audio::play_bottle_shatter(
+                    &mut self.audio.system,
+                    position,
+                );
             });
         for recovery in self.items.world.take_recoveries() {
             if recovery.released_held {

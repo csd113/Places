@@ -1,7 +1,7 @@
 //! Selection-specific capability layouts.
 
 use super::{Action, App, C, Hit, MUTED, ObjectId, Paint, S, button, property, text};
-use crate::editor::gameplay_actions::number_label;
+use crate::editor::actions::gameplay::number_label;
 
 pub(super) fn light_sheet(
     app: &App,
@@ -69,7 +69,7 @@ pub(super) fn light_sheet(
         hits,
         [140.0, 181.0, 117.0, 11.0],
         "Flicker / glow >",
-        Action::Flicker(crate::editor::flicker::Command::Open),
+        Action::Flicker(crate::editor::tools::flicker::Command::Open),
         true,
     );
     button(

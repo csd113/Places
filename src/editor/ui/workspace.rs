@@ -158,12 +158,12 @@ fn core_commands(app: &App) -> Vec<Row> {
         ("Surface material", Action::Materials, surface),
         (
             "Surface grime / reuse",
-            Action::Reuse(crate::editor::reuse::Command::Open),
+            Action::Reuse(crate::editor::tools::reuse::Command::Open),
             true,
         ),
         (
             "Light circuits",
-            Action::Lighting(crate::editor::lighting::Command::Open),
+            Action::Lighting(crate::editor::tools::lighting::Command::Open),
             true,
         ),
         (
@@ -175,18 +175,18 @@ fn core_commands(app: &App) -> Vec<Row> {
         (context, action, editable && available),
         (
             "Physics and placement",
-            Action::Physical(crate::editor::physical::Command::Open),
+            Action::Physical(crate::editor::tools::physical::Command::Open),
             prop,
         ),
         (
             "Events and actions",
-            Action::Logic(crate::editor::logic::Command::Open),
+            Action::Logic(crate::editor::tools::logic::Command::Open),
             true,
         ),
         ("Scripts / Luau", Action::Scripts, true),
         (
             "Cinematics",
-            Action::Cinematic(crate::editor::cinematics::Command::Open),
+            Action::Cinematic(crate::editor::tools::cinematics::Command::Open),
             true,
         ),
         (
@@ -196,7 +196,7 @@ fn core_commands(app: &App) -> Vec<Row> {
         ),
         (
             "Prop Hunt / teams and disguises",
-            Action::PropHunt(crate::editor::prop_hunt::Command::Open),
+            Action::PropHunt(crate::editor::tools::prop_hunt::Command::Open),
             true,
         ),
         ("Navigation inspection", Action::Navigation, true),
@@ -217,7 +217,7 @@ fn core_commands(app: &App) -> Vec<Row> {
 }
 
 fn wall_commands(app: &App, rows: &mut Vec<Row>, selected: bool) {
-    use crate::editor::construction::Tool;
+    use crate::editor::tools::construction::Tool;
     rows.extend([
         ("Add room", Action::Add(ObjectKind::Room), true),
         ("Draw wall", Action::Place(Tool::Wall), true),
@@ -245,7 +245,7 @@ fn wall_commands(app: &App, rows: &mut Vec<Row>, selected: bool) {
 }
 
 fn more_commands(app: &App, rows: &mut Vec<Row>) {
-    use crate::editor::construction::Tool;
+    use crate::editor::tools::construction::Tool;
     let selected = app.selected.is_some_and(|id| app.editable(id));
     wall_commands(app, rows, selected);
     rows.extend([
@@ -287,12 +287,12 @@ fn more_commands(app: &App, rows: &mut Vec<Row>) {
         ),
         (
             "Place elevator",
-            Action::Elevator(crate::editor::elevators::Command::Place),
+            Action::Elevator(crate::editor::tools::elevators::Command::Place),
             true,
         ),
         (
             "Connect escalator",
-            Action::Escalator(crate::editor::escalators::Command::Connect),
+            Action::Escalator(crate::editor::tools::escalators::Command::Connect),
             true,
         ),
         ("Connect floors with stairs", Action::StairWizard, true),
@@ -532,7 +532,7 @@ fn selection_tool(app: &App) -> (&'static str, Action, bool) {
     match app.selected {
         Some(ObjectId::Light(_)) => (
             "Light flicker >",
-            Action::Flicker(crate::editor::flicker::Command::Open),
+            Action::Flicker(crate::editor::tools::flicker::Command::Open),
             true,
         ),
         Some(ObjectId::Prop(index))
@@ -540,22 +540,22 @@ fn selection_tool(app: &App) -> (&'static str, Action, bool) {
                 .document
                 .as_ref()
                 .and_then(|d| d.level().props.get(index))
-                .is_some_and(|p| crate::editor::ducts::supported(&p.model)) =>
+                .is_some_and(|p| crate::editor::tools::ducts::supported(&p.model)) =>
         {
             (
                 "Duct joins >",
-                Action::Duct(crate::editor::ducts::Command::Open),
+                Action::Duct(crate::editor::tools::ducts::Command::Open),
                 true,
             )
         }
         Some(ObjectId::Prop(_)) => (
             "NPC behavior >",
-            Action::Behavior(crate::editor::behavior::Command::Open),
+            Action::Behavior(crate::editor::tools::behavior::Command::Open),
             true,
         ),
         Some(ObjectId::Decal(_)) => (
             "Wall sign / decal >",
-            Action::Sign(crate::editor::signs::Command::Open),
+            Action::Sign(crate::editor::tools::signs::Command::Open),
             true,
         ),
         Some(ObjectId::WallSegment(_)) => (

@@ -11,207 +11,7 @@ use super::actions::{Pending, Popup};
 use super::ui::{Action, ControlId, Hit, Press};
 
 impl App {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        clippy::rest_pattern_accessible_field,
-        reason = "Only numeric entry owns these text keys. Tab, button activation and pointer events use normal focus routing."
-    )]
-    fn numeric_event(&mut self, event: &Event) -> bool {
-        let button_focused = matches!(
-            self.focused_action(),
-            Some(Action::NumberApply | Action::NumberCancel)
-        );
-        let Some(Popup::Number {
-            field: _,
-            value,
-            touched,
-            error,
-        }) = &mut self.popup
-        else {
-            return false;
-        };
-        match event {
-            Event::TextInput { text, .. } => {
-                if !text.is_empty()
-                    && !text.chars().any(char::is_control)
-                    && value.len().saturating_add(text.len()) <= 64
-                {
-                    value.push_str(text);
-                    *touched = true;
-                    *error = None;
-                }
-            }
-            Event::KeyDown {
-                keycode: Some(Keycode::Backspace),
-                ..
-            } => {
-                *touched |= value.pop().is_some();
-                *error = None;
-            }
-            Event::KeyDown {
-                keycode: Some(Keycode::A),
-                keymod,
-                ..
-            } if command(*keymod) => {
-                *touched |= !value.is_empty();
-                value.clear();
-                *error = None;
-            }
-            Event::KeyDown {
-                keycode: Some(key @ (Keycode::Escape | Keycode::Return)),
-                repeat: false,
-                ..
-            } => {
-                if *key == Keycode::Return && button_focused {
-                    return false;
-                }
-                let action = if *key == Keycode::Escape {
-                    Action::NumberCancel
-                } else {
-                    Action::NumberApply
-                };
-                if let Err(message) = self.number_action(action) {
-                    self.report(Err(message));
-                }
-                return true;
-            }
-            _ => return false,
-        }
-        self.ui_focus = None;
-        true
-    }
-
-    pub(super) fn number_action(&mut self, action: Action) -> Result<bool, String> {
-        let Some(Popup::Number {
-            field,
-            value,
-            touched,
-            error: _,
-        }) = &self.popup
-        else {
-            return Err("Reopen the numeric field before applying a value.".into());
-        };
-        if action == Action::NumberCancel {
-            self.close_number(*field);
-        } else if action == Action::NumberApply {
-            self.apply_number(*field, value.parse::<f32>(), *touched);
-        } else {
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
-    fn close_number(&mut self, field: usize) {
-        self.popup = if field >= 100 && !self.dock.numeric {
-            Some(Popup::Gameplay { page: 0 })
-        } else if (7..=10).contains(&field) {
-            Some(Popup::Shape)
-        } else {
-            None
-        };
-    }
-    fn apply_number(
-        &mut self,
-        field: usize,
-        parsed: Result<f32, std::num::ParseFloatError>,
-        touched: bool,
-    ) {
-        let applied = parsed
-            .map_err(|_error| "Enter a finite number such as 2.5.".to_string())
-            .and_then(|number| {
-                // Closing an untouched value field leaves the authored value intact.
-                // Tool arguments such as the wall split midpoint still execute on Enter.
-                if !touched
-                    && number.is_finite()
-                    && matches!(field, 0..=12 | super::actions::CHIMNEY_HEIGHT_FIELD | 100..)
-                {
-                    Ok(())
-                } else {
-                    self.apply_field(field, number)
-                }
-            });
-        match applied {
-            Ok(()) => self.close_number(field),
-            Err(message) => {
-                if let Some(Popup::Number {
-                    field: _,
-                    value: _,
-                    touched: _,
-                    error,
-                }) = &mut self.popup
-                {
-                    crate::engine::logging::warn(&message);
-                    *error = Some(message);
-                } else {
-                    self.report(Err(message));
-                }
-            }
-        }
-    }
-
-    fn modal_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
-        // Finish captured manipulation before the dock can consume Tab, Enter
-        // or a wheel event and transfer focus to a different command.
-        if self.translation.is_some() {
-            return self.drag_event(event, window);
-        }
-        if self.wall_drag.is_some() {
-            return self.construction_event(event, window);
-        }
-        if self.viewport.drag_camera(event) {
-            return true;
-        }
-        if self.command_search_event(event, window, hits) {
-            return true;
-        }
-        if self.popup.is_none()
-            && !(self.escalator.is_some()
-                && matches!(
-                    event,
-                    Event::MouseMotion {
-                        timestamp: _,
-                        window_id: _,
-                        which: _,
-                        mousestate: _,
-                        x: _,
-                        y: _,
-                        xrel: _,
-                        yrel: _,
-                    }
-                ))
-            && pointer_on_control(event, window, hits)
-        {
-            return false;
-        }
-        self.browser_event(event, window)
-            || (self.popup.is_none() && self.focus_event(event, window, hits))
-            || self.elevator_event(event, window)
-            || (self.popup.is_none() && self.escalator_event(event, window))
-            || self.reuse_event(event)
-            || (self.popup.is_none() && self.construction_event(event, window))
-            || self.prop_hunt_event(event, window)
-            || self.flicker_event(event)
-            || self.template_event(event)
-            || self.behavior_event(event, window, hits)
-            || self.cinematic_event(event, window, hits)
-            || self.stair_event(event)
-            || self.drag_event(event, window)
-            || self.frosting_event(event, window, hits)
-            || self.authoring_event(event)
-            || self.project_picker_event(event)
-            || self.project_text_event(event, window)
-            || self.script_event(event, window)
-            || self.component_text_event(event)
-            || self.physical_event(event)
-            || self.logic_event(event)
-            || self.spawn_event(event)
-            || self.transform_event(event)
-            || self.search_event(event)
-            || self.numeric_event(event)
-            || self.focus_event(event, window, hits)
-    }
-
-    fn focus_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
+    pub(super) fn focus_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
         if let Event::KeyDown {
             keycode: Some(key),
             keymod,
@@ -320,10 +120,10 @@ impl App {
     fn cancel_scene_pick(&mut self) {
         if let Some(target) = self.play_floor_pick.take() {
             self.status = match target {
-                super::play_here::FloorTarget::Start => {
+                super::playtest::play_here::FloorTarget::Start => {
                     "Player Start placement cancelled. Start unchanged."
                 }
-                super::play_here::FloorTarget::Test => {
+                super::playtest::play_here::FloorTarget::Test => {
                     "Play Here cancelled. Player Start unchanged."
                 }
             }
@@ -391,7 +191,7 @@ impl App {
 
     fn click(&mut self, window: &Window, hits: &[Hit], window_point: [f32; 2]) {
         let physical = window.size_in_pixels();
-        if let Some(point) = super::layout::window_to_ui(
+        if let Some(point) = super::ui::layout::window_to_ui(
             DrawableSize::new(physical.0, physical.1),
             window.size(),
             window_point,
@@ -910,7 +710,7 @@ impl App {
 
 pub(super) fn ui_point(window: &Window, point: [f32; 2]) -> Option<[f32; 2]> {
     let (width, height) = window.size_in_pixels();
-    super::layout::window_to_ui(DrawableSize::new(width, height), window.size(), point)
+    super::ui::layout::window_to_ui(DrawableSize::new(width, height), window.size(), point)
 }
 pub(super) fn command(modifiers: Mod) -> bool {
     modifiers.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD)
@@ -965,7 +765,7 @@ fn shortcut(key: Keycode, modifiers: Mod) -> Option<Action> {
     clippy::rest_pattern_accessible_field,
     reason = "Only left-pointer edges can activate controls; other SDL events and metadata belong to their existing handlers."
 )]
-fn pointer_on_control(event: &Event, window: &Window, hits: &[Hit]) -> bool {
+pub(super) fn pointer_on_control(event: &Event, window: &Window, hits: &[Hit]) -> bool {
     let point = match event {
         Event::MouseButtonDown {
             mouse_btn: MouseButton::Left,
@@ -1004,7 +804,7 @@ const fn close_requested(event: &Event) -> bool {
 fn feedback_pointer(
     event: &Event,
     window: &Window,
-    layout: super::layout::Layout,
+    layout: super::ui::layout::Layout,
     hits: &[Hit],
     height: f32,
 ) -> bool {

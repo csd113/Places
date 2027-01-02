@@ -2,6 +2,12 @@
 //! Only the player needs a child process.
 
 mod child;
+#[cfg(unix)]
+mod containment_unix;
+#[cfg(not(any(unix, windows)))]
+mod containment_unsupported;
+#[cfg(windows)]
+mod containment_windows;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};

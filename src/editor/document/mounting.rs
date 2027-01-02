@@ -746,7 +746,7 @@ impl Document {
         let (mut raw, id) = self.catalog_add_candidate(
             super::ObjectKind::Prop,
             [position.x, offset, position.z],
-            Some(crate::editor::lighting::WALL_SWITCH),
+            Some(crate::editor::tools::lighting::WALL_SWITCH),
             catalog,
         )?;
         if yaw != 0.0 {

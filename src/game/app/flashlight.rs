@@ -1,8 +1,8 @@
-//! Player attachment for the renderer's shared local-light path.
+//! Desktop power controls and scripted camera targeting.
+
+use crate::game::session::flashlight::update;
 
 use glam::Vec3;
-
-use crate::engine::render::Renderer;
 
 #[derive(Default)]
 pub enum Power {
@@ -22,26 +22,6 @@ impl Power {
             Self::On => Self::Off,
         };
     }
-}
-
-pub fn update(
-    renderer: &mut Renderer,
-    enabled: bool,
-    eye: Vec3,
-    yaw: f32,
-    pitch: f32,
-    observe: impl FnOnce(&mut dyn FnMut(&str, Vec3) -> f32),
-) {
-    let attachment = enabled.then(|| {
-        let forward = Vec3::new(
-            yaw.sin() * pitch.cos(),
-            pitch.sin(),
-            -yaw.cos() * pitch.cos(),
-        );
-        let right = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        (eye, forward, right)
-    });
-    renderer.update_flashlight(attachment, observe);
 }
 
 impl crate::game::app::FrameLoop<'_> {

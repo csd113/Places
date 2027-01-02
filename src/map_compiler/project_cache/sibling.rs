@@ -3,7 +3,7 @@ use std::fs::File;
 
 use crate::engine::package::{PackageReader, archive, project};
 use crate::engine::project::{ProjectFolder, ProjectLevel};
-use crate::map_compiler::{self as compiler, MemberPlan, progress};
+use crate::map_compiler::{self as compiler, build::MemberPlan, progress};
 
 pub(in crate::map_compiler) struct VerifiedSibling {
     pub(in crate::map_compiler) reader: PackageReader<File>,

@@ -2,9 +2,9 @@
 use std::time::Instant;
 
 use super::{EditorPreview, Viewport};
-use crate::editor::{test_prepare::PreparedTest, test_session::Session};
+use crate::editor::{playtest::prepare::PreparedTest, playtest::session::Session};
 use crate::engine::{audio::AudioSystem, level::LevelDef};
-use crate::game::play_spawn::Pose;
+use crate::game::session::spawn::Pose;
 
 pub(in crate::editor) enum TestReturn {
     NotRunning,
@@ -58,7 +58,7 @@ impl Viewport {
         self.testing
             .session
             .as_deref()
-            .is_some_and(crate::editor::test_session::Session::cinematic_controls_blocked)
+            .is_some_and(crate::editor::playtest::session::Session::cinematic_controls_blocked)
     }
     pub const fn runtime_preparing(&self) -> bool {
         self.testing.requested.is_some() && self.testing.session.is_none()
@@ -122,7 +122,7 @@ impl Viewport {
                     .then_some(self.testing.progress.as_str())
             })
     }
-    pub fn runtime_message(&self) -> Option<crate::editor::test_session::MessageView<'_>> {
+    pub fn runtime_message(&self) -> Option<crate::editor::playtest::session::MessageView<'_>> {
         self.testing
             .session
             .as_ref()

@@ -31,6 +31,16 @@ rooms, walls, floors, props, lights, doors, water, triggers, scripts, transition
 and optional presentation locks. Unknown fields are preserved by editor saves,
 but the typed fields are validated before load.
 
+The [engine tree](REFACTOR_TREE.md#engine) groups authored records and their
+Serde defaults by feature in [`level/schema`](../src/engine/level/schema/).
+`engine::level` exports the types and keeps one `LevelDef`. Derived data
+lives alongside that schema. [Wall slices](../src/engine/level/wall_slices.rs)
+describe solid runs around openings, [collider generation](../src/engine/level/colliders.rs)
+produces collision shapes and [estimates](../src/engine/level/estimates.rs)
+bound geometry work. Runtime [ceiling](../src/engine/level/runtime_collision/ceiling.rs),
+[ladder](../src/engine/level/runtime_collision/ladders.rs) and
+[water](../src/engine/level/runtime_collision/water.rs) queries use the installed world.
+
 [LevelSurfaces and RoomFloorGrid](../src/engine/level/surfaces.rs) borrow
 the level's records or derive cells from them. Both types are available
 through `engine::level`. The room lists on `LevelDef` delegate to these
@@ -217,10 +227,10 @@ finish. Where damage changes the relief, the normal map follows the same
 cut lines. In tangent space, increasing V runs down the image. For relief from a
 height map, use the negative height slope in each texture direction.
 A worn arcade carpet also has a matching UV response mask so exposed
-backing stays dark under ultraviolet light. The [layered GIMP sources](../assets/references/environments/damage/)
-group the wear masks by surface type.
+backing stays dark under ultraviolet light. Group wear masks by surface type
+in the layered GIMP sources.
 
-The [ribbed glass check](../src/engine/level/mod.rs) recognizes both
+The [ribbed glass check](../src/engine/level/schema/walls.rs) recognizes both
 forms of the window pane. The editor's frosting control and the
 [refraction pass](../src/engine/render/wgpu/refraction.rs) use it for
 the same optical profile. [Reflection routing](../src/engine/render/cpu/reflections.rs)
@@ -241,9 +251,8 @@ the editor.
 
 The crab, fish and gull live under `assets/entities/beach_*`. Their
 existing rigs play the authored clips in place. Keep the skinned mesh,
-bind transforms and clip targets together when editing [the source
-scenes](../assets/references/environments/beach/). The same folder holds
-the layered surface artwork and static prop sources.
+bind transforms and clip targets together when editing the source scenes.
+Keep the layered surface artwork and static prop sources with them.
 
 ### Frutiger Aero assets
 
@@ -270,9 +279,9 @@ palettes and atlases once per installation.
 ### Laboratory assets
 
 The [Laboratory catalog](../assets/catalog.json) resolves `laboratory:` IDs
-under [the environment folder](../assets/environments/laboratory/). Editable
-[Blender sources](../assets/references/laboratory/source/) match the GLB
-filenames. Each prop uses a 256 × 256 embedded WebP colour atlas. The
+under [the environment folder](../assets/environments/laboratory/). Keep editable
+Blender source filenames aligned with the GLB filenames. Each prop uses a
+256 × 256 embedded WebP colour atlas. The
 [source credits](../THIRD_PARTY_LICENSES.txt) list the CC0 models and surface
 maps. Keep the pivot at the centre of the base and measure the entire model
 when setting catalog bounds. The two-channel oscilloscope uses
@@ -381,11 +390,29 @@ source set.
 
 ## Runtime systems
 
+Both native UIs use [`render::text`](../src/engine/render/text.rs) to
+measure, fit and wrap bitmap text at the same glyph scale. Those functions
+need no renderer instance.
+
 The **entity runtime** under [`src/engine/entities/`](../src/engine/entities/)
 owns components and the map-driven event vocabulary. Doors, lights, elevators,
 timers, sequences, triggers, spawns and interactions are authored data; the
 engine executes them. The game supplies the player and decides when a session
 starts or ends.
+
+[`EntityWorld`](../src/engine/entities/mod.rs) owns handles, queues and
+persistent state. [Installation](../src/engine/entities/install.rs),
+[interaction](../src/engine/entities/interaction.rs), [commands](../src/engine/entities/commands.rs),
+[actions](../src/engine/entities/actions.rs), [simulation](../src/engine/entities/simulation.rs)
+and [frame generation](../src/engine/entities/frames.rs) operate on that same
+world. [Route playback](../src/engine/entities/routes.rs) advances an actor’s
+route state. The renderer receives [scene and pose records](../src/engine/scene.rs)
+from the frame builder. Callers can still use the explicit [`engine::entity` exports](../src/engine/mod.rs).
+
+AI keeps [authored definitions](../src/engine/ai/definition.rs) separate
+from [agent memory](../src/engine/ai/agent.rs) and [decisions](../src/engine/ai/decisions.rs).
+The [physics world](../src/engine/physics/world.rs) coordinates admission,
+checkpoint restoration, reset and stepping through its [private modules](../src/engine/physics/world/).
 
 Local Interact bindings share the entity event queue and its 256-event pump
 limit. If the 4,096 slots are full, up to 16 presses can wait for admission.
@@ -522,7 +549,7 @@ release can settle upright. The installed fit applies in Test and Play to
 pickups with either stock shape. Custom colliders keep their own balance.
 Ballast stays in the installed profile and is never written to level files.
 
-[Character profiles](../src/engine/physics/ragdoll_profile.rs) describe which
+[Character profiles](../src/engine/physics/ragdoll/profile.rs) describe which
 bones move and which follow them. For shapes fitted to the mesh, the engine
 limits how easily a thin limb can spin by setting a minimum radius of gyration
 of 4% of the model span. Mass and contact geometry stay the same. The
@@ -650,7 +677,7 @@ enter animation, skinning, lighting and draw passes. A new lifetime gets
 a fresh animator and render identity. A graphics rebuild carries membership
 and playback forward, including actors first activated during play.
 
-[Routes](../src/engine/entity.rs) share immutable ordered steps. Each live
+[Routes](../src/engine/entities/routes.rs) share immutable ordered steps. Each live
 instance supplies its own origin, navigation body, pose, step clock and
 pause state. A spawn point can supply the default path. Reassignment replaces
 the cursor, and despawning releases it. AI and route movement are mutually
@@ -1679,7 +1706,7 @@ each frame. Sharing still requires an exact palette and albedo match. A
 character that loses its match refreshes its own output before drawing.
 
 Visual style and texture filtering are presentation inputs to the renderer.
-The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the
+The authored side is [`PresentationLocks`](../src/engine/level/schema/presentation.rs); the
 player-facing setting is owned by the game. The engine does not choose between
 them; that resolution belongs to the game's settings layer.
 
@@ -1780,6 +1807,10 @@ checks the level header, geometry budgets, rooms and walls, props, lights,
 doors, triggers, bindings, scripts, water and other authored systems. The editor
 adds its own save checks; the compiler adds source-preparation and package
 checks; the player adds manifest, dependency and runtime admission checks.
+
+The [entity validator](../src/engine/loader/validation/entities.rs) groups
+the checks for [actions, bindings, components, sequences and volumes](../src/engine/loader/validation/entities/).
+The entry point controls their order and shares the same level context.
 
 The result is deliberate redundancy: the editor refuses an invalid edit early,
 the compiler refuses an invalid source before baking, and the player refuses an

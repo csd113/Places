@@ -11,15 +11,12 @@ use crate::engine::props::PropAssets;
 use crate::engine::props::extractor_hood;
 use crate::engine::spatial::Aabb;
 
-#[path = "terrain_picking.rs"]
 mod terrain;
 use terrain::terrain_objects;
-#[path = "play_picking.rs"]
-mod play_picking;
-pub(super) use play_picking::play_floor_hit;
-#[path = "wall_picking.rs"]
-mod wall_picking;
-pub(in crate::editor) use wall_picking::WallPicking;
+mod play;
+pub(super) use play::play_floor_hit;
+mod wall;
+pub(in crate::editor) use wall::WallPicking;
 
 // Wall tools can retain a snapshot of the accepted pose without copying any
 // model triangles. Indices here belong to the filtered level before ID remap.

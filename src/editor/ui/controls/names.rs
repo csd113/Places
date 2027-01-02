@@ -1,13 +1,23 @@
 //! Stable command names. Each entry binds an internal command to its public
 //! spelling and optional keyboard hint. Region and target live outside the key.
 use super::Action as A;
+use crate::editor::actions::gameplay::GameplayChoice;
 use crate::editor::document::components::VariantCommand;
 use crate::editor::document::{GameplaySetting, ObjectKind};
-use crate::editor::gameplay_actions::GameplayChoice;
 use crate::editor::{
-    asset_actions::Operation,
-    authoring, behavior, cinematics, construction, ducts, elevators, escalators, flicker, lighting,
-    projects, reuse, signs, templates,
+    actions::assets::Operation,
+    authoring, projects,
+    tools::behavior,
+    tools::cinematics,
+    tools::construction,
+    tools::ducts,
+    tools::elevators,
+    tools::escalators,
+    tools::flicker,
+    tools::lighting,
+    tools::reuse,
+    tools::signs,
+    tools::templates,
     ui::dock::{Catalog, Tab},
 };
 
@@ -588,8 +598,8 @@ const fn escalator(command: escalators::Command) -> &'static str {
     }
 }
 
-const fn spawn(command: crate::editor::spawns::Command) -> &'static str {
-    use crate::editor::spawns::{Command as C, Page};
+const fn spawn(command: crate::editor::tools::spawns::Command) -> &'static str {
+    use crate::editor::tools::spawns::{Command as C, Page};
     match command {
         C::Page(Page::Point) => "spawns.points",
         C::Page(Page::Template) => "spawns.templates",
@@ -701,8 +711,8 @@ const fn template(command: templates::Command) -> &'static str {
     }
 }
 
-const fn logic(command: crate::editor::logic::Command) -> &'static str {
-    use crate::editor::logic::Command as C;
+const fn logic(command: crate::editor::tools::logic::Command) -> &'static str {
+    use crate::editor::tools::logic::Command as C;
     match command {
         C::Open => "logic.open",
         C::Owner(false) => "logic.previous-owner",

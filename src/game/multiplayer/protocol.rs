@@ -111,7 +111,7 @@ impl LocalGame {
     }
 }
 
-pub(super) fn map_display_name(map: &str) -> String {
+pub(in crate::game) fn map_display_name(map: &str) -> String {
     let display: String = map
         .trim()
         .chars()

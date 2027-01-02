@@ -215,7 +215,7 @@ fn check_elevator_destinations(
             .filter(|s| s.is_landing())
             .map(|s| s.y)
             .fold(f32::NEG_INFINITY, f32::max);
-        crate::editor::elevators::footprint(lift, low, high)
+        crate::editor::tools::elevators::footprint(lift, low, high)
     };
     let overlaps = |a: [(f32, f32); 3], b: [(f32, f32); 3]| {
         a.into_iter()
