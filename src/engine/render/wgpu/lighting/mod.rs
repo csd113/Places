@@ -22,8 +22,8 @@ use crate::engine::lighting::flashlight::Flashlight;
 use crate::engine::lighting::indirect::{Change, Field, Profile};
 use crate::engine::lighting::shadows::ShadowCache;
 use crate::engine::lighting::sources::{Emitter, LightId, Sources, Spotlight};
-use crate::engine::render::common::character::CharacterScene;
-use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+use crate::engine::render::cpu::character::CharacterScene;
+use crate::engine::render::cpu::dynamic_visibility::DynamicVisibility;
 
 /// Pipelines outlive map-sized buffers. Cloning a wgpu handle keeps the
 /// native program and its inferred layout, without recompiling WGSL.
@@ -476,7 +476,7 @@ impl Lighting {
     pub fn move_prop_lights(
         &mut self,
         actors: &CharacterScene,
-        dynamic: &crate::engine::render::common::dynamic::DynamicScene,
+        dynamic: &crate::engine::render::cpu::dynamic::DynamicScene,
     ) -> Result<(), String> {
         if !self.sources.has_prop_lights() {
             return Ok(());

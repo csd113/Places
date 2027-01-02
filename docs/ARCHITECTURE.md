@@ -4,7 +4,7 @@ Places is a first-person sandbox engine. One Rust crate supplies two application
 **Places** and **Places Editor**. Four modules share the work.
 
 - the **engine**, which owns the shared scene, assets, simulation and
-  [renderer](ENGINE.md#runtime-systems);
+  [renderer](ENGINE.md#renderer-ownership);
 - the **game**, whose [play loop](GAME.md#the-play-loop) handles input and
   coordinates movement, interaction and presentation;
 - the **editor**, which lets an author change the editable source; and
@@ -56,7 +56,7 @@ to follow one Places 0.15.0 level through the editor, compiler and game.
 The [editor preview worker](../src/editor/viewport/preview.rs) prepares
 visible objects for editing or a scene for lighting preview and Test Map.
 Drawing and picking use the same [fixture placement](../src/engine/lighting/placement.rs).
-The worker retains one scene. The [common builder](../src/engine/render/common/preview_cache.rs)
+The worker retains one scene. The [preview cache](../src/engine/render/cpu/preview_cache.rs)
 checks which products it can carry into a changed scene.
 A fixture edit can [reuse the resident scene](../src/editor/viewport/preview/lighting.rs).
 Unloading a Test or Draft clears that permission before restoration.
@@ -107,7 +107,14 @@ dispatches `compile` before window, graphics or user-session initialization.
 Both compiler entry points use [typed jobs](../src/map_compiler/job.rs) with
 per-operation progress, cancellation and a CPU budget. The engine owns scene
 and package types, placement, visibility, light sources and real-time shading.
-Compilation and verification work without a GPU.
+Compilation and verification work without a GPU. The compiler and editor
+share the [CPU geometry builder](../src/engine/render/cpu/level_build.rs).
+The native [renderer](../src/engine/render/wgpu/renderer.rs) consumes its
+products through the [facade](../src/engine/render/facade.rs) and coordinates
+[world drawing](../src/engine/render/wgpu/world.rs). Shared lighting policy
+lives in [engine lighting](../src/engine/lighting/mod.rs). The
+[GPU implementation](../src/engine/render/wgpu/lighting/mod.rs) owns its
+buffers, bindings and dispatches.
 
 Both [workspaces](EDITOR.md#basic-and-advanced-authoring) share one [document](../src/editor/document.rs) and
 revision. A raw tree preserves the source and a validated view supplies
@@ -128,7 +135,7 @@ with two endpoints. The level frame also drives [oriented collision](MAP_COMPILE
 material assignment, mounting, trim, navigation, sight and sound. [Admission](MAP_COMPILER.md#what-a-build-does)
 keeps the section order for height, finish and contact ownership. The level
 selects the roof on the wall's storey before rendering combines compatible
-exposed faces. [Contact clipping](../src/engine/render/common/contact.rs)
+exposed faces. [Contact clipping](../src/engine/render/cpu/geometry/contact.rs)
 keeps the original section's frame on slopes and arches and checks
 triangle winding against the source face.
 Admission accounts for wall crossings and cuts in floors and ceilings.
@@ -166,7 +173,7 @@ an installed visit.
 walking pitch. The floor model checks flight barriers along the swept path.
 Level geometry also projects decal corners for the loader, editor and renderer. Test and
 compiler admission check receivers after the ceiling grid snap. The
-[mesh packer](../src/engine/render/common/mesh.rs) preserves triangle order
+[mesh packer](../src/engine/render/cpu/mesh.rs) preserves triangle order
 when a world or decal draw crosses a GPU buffer boundary.
 The [level trim planner](../src/engine/level/trim.rs) checks explicit
 attachments and clips bands at openings. Compiler preparation applies the
@@ -255,7 +262,8 @@ checks the [map GPU budget](ENGINE.md#graphics-budgets-and-residency) for the in
 displayed worlds together, including during live graphics changes. The
 renderer counts shared texture handles once and uses the same
 [receiver plan](../src/engine/render/wgpu/lighting/receivers.rs) for target
-sizing and allocation. Staged uploads wait for retiring work to finish
+sizing and allocation. [Staged uploads](../src/engine/render/wgpu/renderer/upload.rs)
+wait for retiring work to finish
 before rechecking the live budget. [Prepared world installation](ENGINE.md#prepared-world-installation)
 includes movable props and barricades at their restored poses. The game
 keeps the displayed world until the renderer accepts the complete scene.
@@ -385,8 +393,8 @@ a larger main-view index, smaller workgroups for the first pass and a
 specialized [opaque shader](../src/engine/render/wgpu/world_fragment.wgsl)
 that reads the receiver pass's material normals and diffuse answers.
 
-Shared geometry code matches [clipped grid edges](../src/engine/render/common/contact.rs),
-splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/common/doors.rs)
+Shared geometry code matches [clipped grid edges](../src/engine/render/cpu/geometry/contact.rs),
+splits ceilings at the final wall tops and closes [door panel joints](../src/engine/render/cpu/doors.rs)
 for drawing and lighting. The [direct pass](../src/engine/render/wgpu/lighting/direct.wgsl)
 can use complete local shadow maps for both opaque and translucent
 architecture in the main view. Reflection captures use this path
@@ -414,7 +422,7 @@ from the prepared volume definitions and indexed mesh. The GPU upload
 keeps distinct wet and dry corners even on a shared edge. The renderer
 checks individual sheet bounds when choosing a visible reflection plane
 and uses its padded footprint to cull draws in the reflected view.
-[Reflection routing](../src/engine/render/common/reflections.rs) keeps
+[Reflection routing](../src/engine/render/cpu/reflections.rs) keeps
 fixture and decal sheet indices separate from level material indices.
 The [post-processing pipeline](../src/engine/render/wgpu/postprocess.rs)
 can resolve the scene and composite the HUD in one pass before presentation.
@@ -436,7 +444,7 @@ stream deadline. The game shares wave requests, stance and
 uses the [hold solver’s](../src/engine/physics/hold.rs) target orientation
 and fits visible hands to the displayed item after gameplay resolves sockets.
 First-person carry shows the prop alone. Only the separate
-[weapon view](../src/engine/render/wgpu/tool_view.rs) can draw local arms.
+[weapon view](../src/engine/render/wgpu/renderer/tool_view.rs) can draw local arms.
 The [R2 export guide](../assets/entities/mannequin/README.md#hand-animation-source-and-export)
 describes the source, bone mapping and supported actions.
 [Quick Test](EDITOR.md#quick-test) shares the player's hand and

@@ -3,7 +3,6 @@ use crate::engine::{
     gltf::{PropModel, PropSubmesh, PropVertex},
     materials::{MaterialAlpha, MaterialEmission, MaterialResponse},
     props::LoadedPropAsset,
-    render::common::dynamic::DynamicMesh,
 };
 
 // Two upright rails and a transparent pane touching both. The second triangle

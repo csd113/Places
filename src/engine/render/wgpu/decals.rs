@@ -13,7 +13,7 @@
 //! it before linear shading. Quality reduction and the CPU mip chain both
 //! average in linear light, weighting RGB by alpha coverage.
 //!
-//! The neutral geometry already lifts a decal [`crate::engine::render::common::DECAL_SURFACE_OFFSET_M`]
+//! The neutral geometry already lifts a decal [`crate::engine::render::cpu::DECAL_SURFACE_OFFSET_M`]
 //! along its surface normal; that near-field separation and this pass's
 //! depth-buffer bias are the two halves of one contract and neither replaces
 //! the other.
@@ -30,11 +30,11 @@ use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
 use crate::engine::materials::{BuiltinImage, RawImage};
 use crate::engine::quality::TextureQuality;
-use crate::engine::render::common::decals::{
+use crate::engine::render::cpu::geometry::decals::{
     DECAL_EXTERNAL_BASE, decal_blend_sheets, decal_external_sheet_ids, decal_sheet_is_blend,
 };
-use crate::engine::render::common::mesh::{LevelMesh, MaterialIndex, SurfaceKind, Vertex};
-use crate::engine::render::common::{MeshChunk, MeshPacker};
+use crate::engine::render::cpu::mesh::{LevelMesh, MaterialIndex, SurfaceKind, Vertex};
+use crate::engine::render::cpu::{MeshChunk, MeshPacker};
 use crate::engine::spatial::Aabb;
 
 /// The decal shader, from the file next to this module.
@@ -150,7 +150,7 @@ struct DecalChunk {
 ///
 /// Holds the chunk plus the index range, the range's cull bounds and its sheet.
 /// The sheet is the neutral key's material, which for a decal is the sheet index
-/// ([`crate::engine::render::common::decal_sheet_index`]) for the atlas or an external sheet.
+/// ([`crate::engine::render::cpu::decal_sheet_index`]) for the atlas or an external sheet.
 struct DecalDraw {
     /// Which [`DecalChunk`] the range lives in.
     chunk: usize,
@@ -258,7 +258,7 @@ pub struct DecalPipeline {
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct DecalCamera {
     camera: CameraUniform,
-    storm: crate::engine::render::common::storm::StormUniform,
+    storm: crate::engine::render::cpu::storm::StormUniform,
     fog: DecalFog,
 }
 #[repr(C)]
@@ -1269,8 +1269,8 @@ impl WgpuDecals {
         &self,
         frame: &super::world::WorldFrame,
         cull: bool,
-    ) -> crate::engine::render::common::stats::GeometryVisibility {
-        let mut result = crate::engine::render::common::stats::GeometryVisibility::default();
+    ) -> crate::engine::render::cpu::stats::GeometryVisibility {
+        let mut result = crate::engine::render::cpu::stats::GeometryVisibility::default();
         for draw in self.draws.iter().filter(|draw| draw.index_count > 0) {
             result.record(
                 usize::try_from(draw.vertex_count).unwrap_or(usize::MAX),

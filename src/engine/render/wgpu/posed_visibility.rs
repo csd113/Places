@@ -10,8 +10,8 @@ use crate::engine::lighting::posed_topology::{Node, Topology, Triangle};
 use crate::engine::lighting::posed_visibility::{
     GeometryKey, PoseKey, ambient_changed, ambient_reach, materials_changed,
 };
-use crate::engine::render::common::CharacterScene;
-use crate::engine::render::common::character::Character;
+use crate::engine::render::cpu::CharacterScene;
+use crate::engine::render::cpu::character::Character;
 use crate::engine::spatial::Aabb;
 
 struct GeometryCache {
@@ -171,17 +171,14 @@ impl PosedVisibility {
         (self.error.is_none() && cached.key == key).then_some(cached.geometry.points.as_slice())
     }
 
-    pub fn root_for(&self, character: &crate::engine::render::common::character::Character) -> f32 {
+    pub fn root_for(&self, character: &crate::engine::render::cpu::character::Character) -> f32 {
         self.roots
             .get(&character.blood_identity())
             .copied()
             .unwrap_or(0.0)
     }
 
-    pub fn ambient_for(
-        &self,
-        character: &crate::engine::render::common::character::Character,
-    ) -> f32 {
+    pub fn ambient_for(&self, character: &crate::engine::render::cpu::character::Character) -> f32 {
         self.ambient_bases
             .get(&character.blood_identity())
             .copied()
@@ -526,7 +523,7 @@ impl PosedVisibility {
             let root = plan_transform(topology, character, &mut frame, dirty)?;
             if dirty {
                 let new = topology.nodes.first().filter(|_| root > 0.0).map(|node| {
-                    crate::engine::render::common::props::transform_bounds(
+                    crate::engine::render::cpu::props::transform_bounds(
                         &Aabb {
                             min: node.minimum,
                             max: node.maximum,
@@ -685,7 +682,7 @@ fn pack_geometry(
     } = actor;
     for source in &topology.nodes {
         let mut node = *source;
-        let bounds = crate::engine::render::common::props::transform_bounds(
+        let bounds = crate::engine::render::cpu::props::transform_bounds(
             &Aabb {
                 min: node.minimum,
                 max: node.maximum,
@@ -802,7 +799,7 @@ fn fill_ambient(
     }
     let reach = ambient_reach(&bounds);
     let mut normals =
-        crate::engine::render::common::character::SkinNormalCache::new(character.animator());
+        crate::engine::render::cpu::character::SkinNormalCache::new(character.animator());
     for (index, vertex) in model.vertices.iter().enumerate() {
         let joints = model.joints.get(index).copied().unwrap_or([0; 4]);
         let weights = model.weights.get(index).copied().unwrap_or([0.0; 4]);

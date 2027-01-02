@@ -1,6 +1,6 @@
 //! Shared source meshes with one transform and material tint per placement.
 
-use crate::engine::render::common::prop_vertices::SharedVertices;
+use crate::engine::render::cpu::prop_vertices::SharedVertices;
 use crate::engine::spatial::Aabb;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -106,7 +106,7 @@ impl SharedChunk {
     pub fn append_slice(
         &mut self,
         queue: &wgpu::Queue,
-        placements: &[crate::engine::render::common::canonical_props::CanonicalPlacement],
+        placements: &[crate::engine::render::cpu::canonical_props::CanonicalPlacement],
     ) -> std::ops::Range<u32> {
         let first = u32::try_from(self.bounds.len()).unwrap_or(u32::MAX);
         let records: Vec<Instance> = placements

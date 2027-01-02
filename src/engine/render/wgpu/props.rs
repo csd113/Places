@@ -13,8 +13,8 @@ use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::materials::TextureOrigin;
 use crate::engine::quality::{TextureClass, TextureQuality};
-use crate::engine::render::common::materials::BatchPass;
-use crate::engine::render::common::props::PropMeshBatch;
+use crate::engine::render::cpu::materials::BatchPass;
+use crate::engine::render::cpu::props::PropMeshBatch;
 use crate::engine::spatial::Aabb;
 
 /// One 16-bit-indexable source or fallback buffer pair.
@@ -101,7 +101,7 @@ struct PropEmissionControl {
     material: usize,
     enabled: bool,
     scale: f32,
-    animation: Option<crate::engine::render::common::animation::EmissionAnimation>,
+    animation: Option<crate::engine::render::cpu::animation::EmissionAnimation>,
     applied: f32,
 }
 
@@ -143,7 +143,7 @@ struct PropMaterialIdentity {
 
 impl PropMaterialIdentity {
     fn new(
-        submesh: &crate::engine::render::common::props::PropSubmeshBatch,
+        submesh: &crate::engine::render::cpu::props::PropSubmeshBatch,
         texture_slots: &[usize],
         texture_count: usize,
         light_control: Option<u32>,
@@ -342,7 +342,7 @@ impl PropUpload {
         &mut self,
         ctx: &mut staged::Context<'_>,
         batch: &PropMeshBatch,
-        submesh: &crate::engine::render::common::props::PropSubmeshBatch,
+        submesh: &crate::engine::render::cpu::props::PropSubmeshBatch,
         texture_slots: &[usize],
     ) -> (usize, usize, bool) {
         let device = ctx.device;
@@ -560,7 +560,7 @@ impl WgpuProps {
         controller: u32,
         enabled: bool,
         scale: f32,
-        animation: Option<crate::engine::render::common::animation::EmissionAnimation>,
+        animation: Option<crate::engine::render::cpu::animation::EmissionAnimation>,
     ) {
         if animation.is_some_and(|value| value.is_active()) {
             let _inserted = self.animated_controllers.insert(controller);
@@ -655,8 +655,8 @@ impl WgpuProps {
         &self,
         frame: &super::world::WorldFrame,
         cull: bool,
-    ) -> crate::engine::render::common::stats::GeometryVisibility {
-        let mut result = crate::engine::render::common::stats::GeometryVisibility::default();
+    ) -> crate::engine::render::cpu::stats::GeometryVisibility {
+        let mut result = crate::engine::render::cpu::stats::GeometryVisibility::default();
         for draw in self.draws.iter().filter(|draw| draw.index_count > 0) {
             let shared = self
                 .chunk(draw.chunk)

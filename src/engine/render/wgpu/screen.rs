@@ -5,7 +5,7 @@ use super::gpu_timing::GpuTimer;
 use super::postprocess::SCENE_FORMAT;
 use super::world::WorldFrame;
 use crate::engine::lighting::screen::Budget;
-use crate::engine::render::common::view::DrawableSize;
+use crate::engine::render::cpu::view::DrawableSize;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SOURCE: &str = concat!(

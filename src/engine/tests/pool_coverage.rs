@@ -1,5 +1,5 @@
 use super::{DrawableSize, Mat4, PoolFootprint, Surface, Vec3};
-use crate::engine::render::common::occlusion::clip_polygon;
+use crate::engine::render::cpu::occlusion::clip_polygon;
 
 #[test]
 fn diagonal_pool_keeps_ripple_taps_across_strips() -> Result<(), &'static str> {

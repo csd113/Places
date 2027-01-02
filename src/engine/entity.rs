@@ -36,7 +36,7 @@ use crate::engine::level::{
 };
 use crate::engine::logging;
 
-/// Stable handle to one object inside a [`DynamicScene`](crate::engine::render::common::dynamic::DynamicScene).
+/// Stable handle to one object inside a [`DynamicScene`](crate::engine::render::DynamicScene).
 ///
 /// Handles are never reused: despawning increments the scene's id counter, so a
 /// stale handle resolves to `None` instead of silently addressing a new object.

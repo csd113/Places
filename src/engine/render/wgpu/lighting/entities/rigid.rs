@@ -4,7 +4,7 @@
 
 use super::Shape;
 use crate::engine::materials::AlphaMode;
-use crate::engine::render::common::{Vertex, dynamic::DynamicMesh};
+use crate::engine::render::cpu::{Vertex, dynamic::DynamicMesh};
 use crate::engine::spatial::Aabb;
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};

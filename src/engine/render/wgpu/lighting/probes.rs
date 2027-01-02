@@ -12,7 +12,7 @@ use crate::engine::lighting::indirect::{
 };
 use crate::engine::lighting::sources::LiveLight;
 use crate::engine::lighting::transport::tracing::bodies::{Branch, Tree};
-use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+use crate::engine::render::cpu::dynamic_visibility::DynamicVisibility;
 
 pub(super) const REGION: [u32; 3] = [24, 12, 24];
 const CELL: f32 = 4.0;

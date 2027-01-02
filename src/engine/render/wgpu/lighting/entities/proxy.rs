@@ -4,7 +4,7 @@
 use super::Shape;
 use crate::engine::gltf::{PropModel, PropSkin};
 use crate::engine::level::LevelSurfaces;
-use crate::engine::render::common::character::Character;
+use crate::engine::render::cpu::character::Character;
 use crate::engine::spatial::Aabb;
 use glam::{Mat3, Vec3, Vec3Swizzles};
 

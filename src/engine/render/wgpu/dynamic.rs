@@ -14,8 +14,8 @@ use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::materials::{MaterialEmission, TextureOrigin};
 use crate::engine::quality::{TextureClass, TextureQuality};
-use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
-use crate::engine::render::common::materials::BatchPass;
+use crate::engine::render::cpu::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
+use crate::engine::render::cpu::materials::BatchPass;
 use crate::engine::spatial::Aabb;
 
 fn mesh_id(mesh: &Arc<DynamicMesh>) -> usize {
@@ -1080,7 +1080,7 @@ impl WgpuDynamic {
     pub fn update_storm(
         &mut self,
         queue: &wgpu::Queue,
-        storm: &crate::engine::render::common::storm::StormUniform,
+        storm: &crate::engine::render::cpu::storm::StormUniform,
     ) {
         self.environment.set_storm(storm);
         for entry in &mut self.objects {
@@ -1361,8 +1361,8 @@ impl WgpuDynamic {
         &self,
         frame: &super::world::WorldFrame,
         cull: bool,
-    ) -> crate::engine::render::common::stats::GeometryVisibility {
-        let mut result = crate::engine::render::common::stats::GeometryVisibility::default();
+    ) -> crate::engine::render::cpu::stats::GeometryVisibility {
+        let mut result = crate::engine::render::cpu::stats::GeometryVisibility::default();
         for (index, object) in self
             .objects
             .iter()

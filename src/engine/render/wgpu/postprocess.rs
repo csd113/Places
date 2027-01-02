@@ -32,16 +32,15 @@ use super::lighting::receivers;
 use super::surface::{DEPTH_FORMAT, surface_format_is_srgb};
 use crate::engine::logging;
 use crate::engine::quality::{AntiAliasing, QualityLevel, RenderScale};
-use crate::engine::render::common::framebuffer::scene_target_size;
-use crate::engine::render::common::postprocess::{PostSettings, bloom_target_size};
-use crate::engine::render::common::view::{DrawableSize, dimension_f32};
-
-#[path = "smaa.rs"]
-mod smaa;
+use crate::engine::render::cpu::framebuffer::scene_target_size;
+use crate::engine::render::cpu::postprocess::{PostSettings, bloom_target_size};
+use crate::engine::render::cpu::view::{DrawableSize, dimension_f32};
 
 #[cfg(feature = "visual-diagnostics")]
-#[path = "postprocess_probe.rs"]
+mod bloom_probe;
+#[cfg(feature = "visual-diagnostics")]
 mod probe;
+mod smaa;
 
 /// Explicit native developer control; the renderer gates the call on both
 /// benchmark and presentation-probe switches before using its existing device.
@@ -52,10 +51,6 @@ mod probe;
 pub(super) fn run_present_probe(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
     probe::run(device, queue)
 }
-
-#[cfg(feature = "visual-diagnostics")]
-#[path = "bloom_probe.rs"]
-mod bloom_probe;
 
 #[cfg(feature = "visual-diagnostics")]
 pub(super) fn run_bloom_probe(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), String> {
@@ -732,7 +727,7 @@ impl PostProcess {
     ) {
         // The CRT grid stays tied to the presentation reference width.
         let crt = if settings.visual_style > 0.5 && settings.visual_style < 1.5 {
-            crate::engine::render::common::framebuffer::crt_grid(drawable)
+            crate::engine::render::cpu::framebuffer::crt_grid(drawable)
         } else {
             DrawableSize::new(0, 0)
         };

@@ -8,7 +8,6 @@
 
 pub mod caustics;
 pub mod character;
-mod character_transparency;
 mod compute;
 pub mod decals;
 #[cfg(feature = "visual-diagnostics")]

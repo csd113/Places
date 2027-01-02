@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::engine::render::common::stats::{GpuTiming, GpuTimingSample, GpuTimingUnavailable};
+use crate::engine::render::cpu::stats::{GpuTiming, GpuTimingSample, GpuTimingUnavailable};
 
 const READBACK_SLOTS: usize = 3;
 // Includes deformation, shadows, assignment and all secondary views.

@@ -1,5 +1,5 @@
 //! Ambient effect billboards on wgpu: the GPU side of
-//! [`EffectScene`](crate::engine::render::common::effects::EffectScene).
+//! [`EffectScene`](crate::engine::render::cpu::effects::EffectScene).
 //!
 //! The neutral scene owns the emitters, resolves their materials and evaluates
 //! every particle's pose as a pure function of the animation clock. This
@@ -29,7 +29,7 @@ use super::surface::DEPTH_FORMAT;
 use super::texture::{CacheOutcome, GpuTexture, TextureCache, TextureFiltering, TextureSemantic};
 use super::world::{CAMERA_UNIFORM_SIZE, CameraUniform, camera_uniform_changed};
 use crate::engine::quality::{QualityLevel, TextureQuality};
-use crate::engine::render::common::effects::{
+use crate::engine::render::cpu::effects::{
     EffectScene, EffectVertex, INDICES_PER_PARTICLE, MAX_EFFECT_INDICES_PER_LEVEL,
     MAX_EFFECT_VERTICES_PER_LEVEL, VERTS_PER_PARTICLE,
 };
@@ -473,7 +473,7 @@ impl WgpuEffects {
             count
         });
         let snow = scene.snow().map_or_else(
-            crate::engine::render::common::snow::SnowStats::default,
+            crate::engine::render::cpu::snow::SnowStats::default,
             |weather| {
                 let stats = weather.append(
                     scene.clock(),
@@ -524,7 +524,7 @@ impl WgpuEffects {
         &mut self,
         scene: &EffectScene,
         camera_position: [f32; 3],
-        snow: &crate::engine::render::common::snow::SnowStats,
+        snow: &crate::engine::render::cpu::snow::SnowStats,
         started: Option<std::time::Instant>,
         capacity_growth: usize,
     ) {
@@ -657,22 +657,22 @@ impl WgpuBlood {
         Self {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("places-blood-geometry"),
-                size: u64::try_from(crate::engine::render::common::blood::MAX_VERTICES)
+                size: u64::try_from(crate::engine::render::cpu::blood::MAX_VERTICES)
                     .unwrap_or(8192)
                     .saturating_mul(EFFECT_VERTEX_STRIDE),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             texture,
-            vertices: Vec::with_capacity(crate::engine::render::common::blood::MAX_VERTICES),
+            vertices: Vec::with_capacity(crate::engine::render::cpu::blood::MAX_VERTICES),
         }
     }
     pub fn sync(
         &mut self,
         queue: &wgpu::Queue,
-        scene: &crate::engine::render::common::blood::BloodScene,
-        characters: &crate::engine::render::common::character::CharacterScene,
-        dynamic: &crate::engine::render::common::dynamic::DynamicScene,
+        scene: &crate::engine::render::cpu::blood::BloodScene,
+        characters: &crate::engine::render::cpu::character::CharacterScene,
+        dynamic: &crate::engine::render::cpu::dynamic::DynamicScene,
         eye: glam::Vec3,
     ) {
         scene.vertices(characters, dynamic, eye, &mut self.vertices);
@@ -681,9 +681,9 @@ impl WgpuBlood {
     pub fn sync_pistol(
         &mut self,
         queue: &wgpu::Queue,
-        scene: &mut crate::engine::render::common::blood::BloodScene,
-        characters: &crate::engine::render::common::character::CharacterScene,
-        dynamic: &crate::engine::render::common::dynamic::DynamicScene,
+        scene: &mut crate::engine::render::cpu::blood::BloodScene,
+        characters: &crate::engine::render::cpu::character::CharacterScene,
+        dynamic: &crate::engine::render::cpu::dynamic::DynamicScene,
     ) {
         scene.pistol_vertices(characters, dynamic, &mut self.vertices);
         self.write_queue(queue);

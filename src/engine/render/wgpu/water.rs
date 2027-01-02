@@ -8,7 +8,7 @@ use wgpu::util::DeviceExt;
 
 use crate::engine::level::{LevelDef, WaterVolumes};
 use crate::engine::lighting::reflections::{NearestPlane, ReflectionRouting};
-use crate::engine::render::common::dynamic::{DynamicId, WaterMotion};
+use crate::engine::render::cpu::dynamic::{DynamicId, WaterMotion};
 use crate::engine::spatial::Aabb;
 
 use super::refraction::{CopyRegion, PoolFootprint, Surface, planar_capture_region};
@@ -227,7 +227,7 @@ impl Interactions {
                 continue;
             }
             if self.disturb(motion.previous, current, seconds, delta) {
-                if self.tracks.len() >= super::super::common::dynamic::MAX_DYNAMIC_OBJECTS
+                if self.tracks.len() >= super::super::cpu::dynamic::MAX_DYNAMIC_OBJECTS
                     && !self.tracks.contains_key(&motion.id)
                 {
                     let oldest = self

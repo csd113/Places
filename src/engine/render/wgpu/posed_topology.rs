@@ -3,7 +3,7 @@ use crate::engine::gltf::PropModel;
 use crate::engine::lighting::posed_topology::Topology;
 use crate::engine::lighting::transport::{TransportTextureAddress, tracing::PoseMaterials};
 use crate::engine::lighting::transport_surfaces::{alpha_surface, triangle_albedo};
-use crate::engine::render::common::character::{Character, CharacterAnimator};
+use crate::engine::render::cpu::character::{Character, CharacterAnimator};
 use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -26,12 +26,12 @@ use std::sync::Arc;
 
 use glam::Mat4;
 
-#[path = "character_arms.rs"]
 mod arms;
-#[path = "character_blend.rs"]
+#[cfg(feature = "visual-diagnostics")]
+mod audit;
 pub(super) mod blend;
+mod transparency;
 
-use super::character_transparency::{BlendTriangle, CharacterSpan, CharacterTransparency};
 use super::environment::{EnvironmentBindings, FrameEnvironment, Receiver, SharedEnvironment};
 use super::material::{EmissionRecord, GpuMaterial};
 use super::skinning::{GpuPose, SkinPipeline, SkinSource};
@@ -40,12 +40,14 @@ use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::lighting::character_cavity::CharacterCavity;
 use crate::engine::materials::TextureOrigin;
 use crate::engine::quality::{TextureClass, TextureQuality};
-use crate::engine::render::common::character::{
+use crate::engine::render::cpu::character::{
     Character, CharacterScene, SkinNormalCache, character_vertex,
 };
-use crate::engine::render::common::materials::BatchPass;
+use crate::engine::render::cpu::materials::BatchPass;
 use crate::engine::scene::ArmView;
 use crate::engine::spatial::Aabb;
+pub(super) use transparency::CharacterSpan;
+use transparency::{BlendTriangle, CharacterTransparency};
 
 /// Only explicit camera draws can select a hidden character's arm geometry.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,7 +301,7 @@ const fn draw_opacity(character: &Character, arms: Option<ArmView>) -> f32 {
 /// to one character, so equal vertex counts in different models cannot alias it.
 struct CharacterVertexState {
     gpu: Option<GpuPose>,
-    triangle_normals: Option<crate::engine::render::common::posed_normals::PosedNormals>,
+    triangle_normals: Option<crate::engine::render::cpu::posed_normals::PosedNormals>,
     revision: Option<u64>,
     albedo_revision: u64,
     bounds: Aabb,
@@ -311,9 +313,7 @@ impl CharacterVertexState {
     fn new(model: &crate::engine::gltf::PropModel) -> Self {
         Self {
             gpu: None,
-            triangle_normals: crate::engine::render::common::posed_normals::PosedNormals::new(
-                model,
-            ),
+            triangle_normals: crate::engine::render::cpu::posed_normals::PosedNormals::new(model),
             revision: None,
             albedo_revision: 0,
             bounds: Aabb::EMPTY,
@@ -494,7 +494,7 @@ pub struct CharacterUploadContext<'a> {
 /// matrix rounding. The absolute term is 0.1 mm; the relative term covers a
 /// few float operations when placements use larger world coordinates.
 fn posed_world_bounds(pose: &Aabb, transform: &Mat4) -> Aabb {
-    let mut bounds = crate::engine::render::common::props::transform_bounds(pose, transform);
+    let mut bounds = crate::engine::render::cpu::props::transform_bounds(pose, transform);
     if !bounds.is_empty() {
         for (min, max) in bounds.min.iter_mut().zip(bounds.max.iter_mut()) {
             let margin = min.abs().max(max.abs()).mul_add(8.0 * f32::EPSILON, 1.0e-4);
@@ -958,9 +958,7 @@ impl WgpuCharacters {
     fn fill_posed_vertices(
         character: &Character,
         shared: Option<&[glam::Vec3]>,
-        mut triangle_normals: Option<
-            &mut crate::engine::render::common::posed_normals::PosedNormals,
-        >,
+        mut triangle_normals: Option<&mut crate::engine::render::cpu::posed_normals::PosedNormals>,
         out: &mut Vec<WorldVertex>,
         cpu_owned: bool,
     ) -> (Aabb, std::ops::Range<usize>) {
@@ -1077,7 +1075,7 @@ impl WgpuCharacters {
     pub fn update_storm(
         &mut self,
         queue: &wgpu::Queue,
-        storm: &crate::engine::render::common::storm::StormUniform,
+        storm: &crate::engine::render::cpu::storm::StormUniform,
     ) {
         self.environment.set_storm(storm);
         for entry in &mut self.characters {
@@ -1673,18 +1671,14 @@ impl WgpuCharacters {
     }
 }
 
-#[cfg(feature = "visual-diagnostics")]
-#[path = "character_audit.rs"]
-mod audit;
-
 impl WgpuCharacters {
     /// Source geometry visibility, independent of instancing and alpha-class commands.
     pub fn geometry_visibility(
         &self,
         frame: &super::world::WorldFrame,
         cull: bool,
-    ) -> crate::engine::render::common::stats::GeometryVisibility {
-        let mut result = crate::engine::render::common::stats::GeometryVisibility::default();
+    ) -> crate::engine::render::cpu::stats::GeometryVisibility {
+        let mut result = crate::engine::render::cpu::stats::GeometryVisibility::default();
         for (index, character) in self
             .characters
             .iter()

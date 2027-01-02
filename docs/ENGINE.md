@@ -49,7 +49,7 @@ Collision, picking and attachment searches use the maximum at the endpoints
 of each span and any ridge inside the thickness. The public callback form
 estimates that maximum for callers without level data. Rendering follows
 the actual roof on each face. Only matching rigid frames can share rectangular cells.
-The [contact tree](../src/engine/render/common/contact.rs) subtracts sloped
+The [contact tree](../src/engine/render/cpu/geometry/contact.rs) subtracts sloped
 wall volumes and arch facets before batching. A later overlapping finish
 wins on a shared face. At a crossing, the first group of collinear
 sections owns the cap. Reveals between roofs follow both planes across
@@ -223,7 +223,7 @@ group the wear masks by surface type.
 The [ribbed glass check](../src/engine/level/mod.rs) recognizes both
 forms of the window pane. The editor's frosting control and the
 [refraction pass](../src/engine/render/wgpu/refraction.rs) use it for
-the same optical profile. [Reflection routing](../src/engine/render/common/reflections.rs)
+the same optical profile. [Reflection routing](../src/engine/render/cpu/reflections.rs)
 recognizes either pool water finish on an actual water range.
 
 ### Beach assets
@@ -433,12 +433,12 @@ midair, so it blends directly without triggering a landing. During ground
 transitions the visual pelvis can rise to keep the
 feet clear. This leaves the physical player position and gait clock intact.
 
-For a player wave, the [character animator](../src/engine/render/common/character.rs)
+For a player wave, the [character animator](../src/engine/render/cpu/character/pose.rs)
 samples locomotion first, then blends in `upper_arm.R`, `forearm.R` and
 `hand.R` rotations from `Waving_Both_Arms`. Ordinary one-shots still sample the
 whole clip. The player wave can advance independently of a stopped gait.
 
-The [R2 hand layer](../src/engine/render/common/character/hands.rs) samples
+The [R2 hand layer](../src/engine/render/cpu/character/hands.rs) samples
 the installed [finger masks](../assets/entities/mannequin/README.md#action-mapping)
 through the same clip tracks as the body. It builds a draw palette from
 the current pose. The body palette continues to drive socket queries,
@@ -454,7 +454,7 @@ in their respective pivot frames. Looking away fades the reach. The hand
 does not rotate a door or provide a second interaction ray.
 
 A player reaches from the animated shoulder to a displayed prop, including
-an interpolated replica. The [mesh section](../src/engine/render/common/dynamic/grip.rs)
+an interpolated replica. The [mesh section](../src/engine/render/cpu/dynamic/grip.rs)
 is measured once per picked mesh. Width, depth and shape determine the
 grip and whether both hands are needed. For a physics pickup,
 [`ItemWorld::held_grip`](../src/engine/physics/hold.rs) exposes the solver’s
@@ -473,8 +473,8 @@ contacts are known.
 
 The first-person world pass hides the entire local mannequin. A carried
 prop stays at its physical pose in front of the camera. Only the separate
-[tool pass](../src/engine/render/wgpu/tool_view.rs) can draw the mannequin’s
-[arm ranges](../src/engine/render/wgpu/character_arms.rs) for an equipped
+[tool pass](../src/engine/render/wgpu/renderer/tool_view.rs) can draw the mannequin’s
+[arm ranges](../src/engine/render/wgpu/character/arms.rs) for an equipped
 weapon, including the support hand during reload. It uses private depth
 and the installed rigid arm when the skin is unavailable.
 Visible bodies use the same skin in the world. Player tool parts and
@@ -539,13 +539,36 @@ rotation and scale. Stock never replaces non-solid placements, an explicit
 collider, or a nonstandard collision size. A bare fixed marker on a stock
 coffee table or bookshelf is equivalent to an ordinary solid placement.
 
-The **renderer** is split deliberately. [`src/engine/render/common/`](../src/engine/render/common/)
-prepares renderer-neutral geometry, material state, camera data and atmosphere.
-[`src/engine/render/facade.rs`](../src/engine/render/facade.rs) is the one
-`Renderer` type the rest of the engine names, and
-[`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
-Game code talks to the facade, never to wgpu directly.
-The [mesh packer](../src/engine/render/common/mesh.rs) rebases whole
+### Renderer ownership
+
+The game and editor use the [`Renderer` facade](../src/engine/render/facade.rs).
+The [CPU modules](../src/engine/render/cpu/mod.rs) prepare geometry, materials,
+camera data, visibility and poses without a GPU. The compiler and viewport
+share [level preparation](../src/engine/render/cpu/level_build.rs).
+[Static geometry](../src/engine/render/cpu/geometry.rs) fixes the emission order.
+[Wall layout](../src/engine/render/cpu/geometry/walls.rs) resolves coincident
+walls and material runs. The [face emitter](../src/engine/render/cpu/geometry/walls/emit.rs)
+clips reveals and caps before [ceilings](../src/engine/render/cpu/geometry/floors.rs)
+use the final wall tops. [Architecture](../src/engine/render/cpu/geometry/architecture.rs)
+dispatches curved walls, flights, passages and trim.
+
+[`WgpuRenderer`](../src/engine/render/wgpu/renderer.rs) owns the device and
+scene resources. Follow `render_scene` from
+[moving geometry](../src/engine/render/wgpu/renderer/dynamic.rs) through
+[lighting](../src/engine/render/wgpu/renderer/scene_lighting.rs),
+[reflection captures](../src/engine/render/wgpu/renderer/captures.rs) and
+[main-view passes](../src/engine/render/wgpu/renderer/passes.rs).
+The [world pipeline](../src/engine/render/wgpu/world.rs) encodes opaque and
+cutout draws before transparency. Its children own
+[bindings](../src/engine/render/wgpu/world/bindings.rs),
+[shader variants](../src/engine/render/wgpu/world/pipelines.rs),
+[visibility](../src/engine/render/wgpu/world/visibility.rs) and
+[draw encoding](../src/engine/render/wgpu/world/draw.rs).
+[Postprocessing](../src/engine/render/wgpu/postprocess.rs) owns the display
+targets, [SMAA](../src/engine/render/wgpu/postprocess/smaa.rs) and native
+presentation and bloom probes.
+
+The [mesh packer](../src/engine/render/cpu/mesh.rs) rebases whole
 triangles into buffers with 65,536 local vertex slots. A repeated corner
 can still use slot 65,535 in a full buffer. The world and both decal
 upload paths share this rule. A stored PMW1 vertex takes 64 bytes. The
@@ -621,7 +644,7 @@ actor, clears volume contacts, stops its audio and releases its components,
 AI and route cursor. Activation constructs fresh state in the same slot.
 Requesting the current membership twice has no effect.
 
-The [character scene](../src/engine/render/common/character.rs) reserves
+The [character scene](../src/engine/render/cpu/character/scene.rs) reserves
 capacity and decoded assets for dormant placements. Only live characters
 enter animation, skinning, lighting and draw passes. A new lifetime gets
 a fresh animator and render identity. A graphics rebuild carries membership
@@ -683,10 +706,18 @@ used for room absorption and transmission.
 
 ### Character movement and visibility
 
+The [character](../src/engine/render/cpu/character.rs) keeps its animator
+state across frames. [Rig construction](../src/engine/render/cpu/character/rig.rs)
+prepares joint order and rest transforms. [Clip playback](../src/engine/render/cpu/character/clips.rs)
+samples local poses and morphs. [Pose cues](../src/engine/render/cpu/character/cues.rs)
+control explicit playback, gestures and gaze. The
+[GPU character set](../src/engine/render/wgpu/character.rs) uses the resulting
+palettes and maintains [view-dependent blend order](../src/engine/render/wgpu/character/transparency.rs).
+
 The [leg solver](../src/engine/entities/tall_guest/terrain.rs) reuses a
 support window over the full correction range. It evaluates the original
 sole samples against candidates in world order, including moving decks.
-The [animator](../src/engine/render/common/character.rs) recomposes the
+The [animator](../src/engine/render/cpu/character/pose.rs) recomposes the
 affected descendants after each edit and computes the skin and normal
 palettes together at the end. A rejected movement can recover the accepted
 collision vertices and bounds from the matching trial. Other checkpoint
@@ -719,10 +750,10 @@ its true orientation.
 
 ### Arched passage shading
 
-The [architecture emitter](../src/engine/render/common/architecture.rs)
+The [passage emitter](../src/engine/render/cpu/geometry/architecture/passages.rs)
 uses one elliptical profile for the inner walls and vault. The wall tint
 continues through the spring line and blends into the underside tint at the
-crown. The [mesh builder](../src/engine/render/common/mesh.rs) joins
+crown. The [mesh builder](../src/engine/render/cpu/mesh.rs) joins
 shading normals across coincident lining vertices. Mouths and outer faces
 keep hard edges. The planar facets define visibility.
 
@@ -752,7 +783,7 @@ level fits. It evaluates up to four trailing attachments directly and
 includes larger groups in the grid. Hits outside the grid test every
 applicable source.
 
-The [interior door](../src/engine/render/common/doors.rs) extends each
+The [interior door](../src/engine/render/cpu/doors.rs) extends each
 recessed panel into the rails and stiles. If two panels cannot fit, a
 solid centre fills the leaf. The same closed joints block camera rays,
 shadow rays and indirect light.
@@ -957,7 +988,7 @@ order.
 
 The [receiver passes](../src/engine/render/wgpu/lighting/receivers.rs)
 record the actual surface position and normals before shading. The
-[opaque colour pass](../src/engine/render/wgpu/renderer.rs) loads the
+[opaque colour pass](../src/engine/render/wgpu/renderer/passes.rs) loads the
 depth from that prepass in the game and reflection captures. The passes
 use invariant projected positions and matching cutout gradients.
 In reflections the receiver pass clips geometry to the plane. Both planar
@@ -1041,7 +1072,7 @@ accesses while the camera moves. Refinement runs the same wider search
 serially within each thread. Other devices use 16 × 16 workgroups
 and check for motion at runtime. The pipeline constant and dispatch
 dimensions come from the same choice. With full-size answers bound, the
-[opaque program](../src/engine/render/wgpu/world.rs) for gameplay geometry
+[opaque program](../src/engine/render/wgpu/world/pipelines.rs) for gameplay geometry
 and two-sided models can omit the forward diffuse search on Apple GPUs
 in both the main scene and reflection captures.
 Targets without these answers keep the general shader. Direct shadow
@@ -1327,7 +1358,7 @@ The group counts are ceilings per scheduled pass. Each group covers
 64 directions. Actual traversal depends on early rejection and reuse of
 unchanged hits. The maintenance interval applies only to a settled field.
 
-[Quality changes](../src/engine/render/wgpu/scene_lighting.rs) stage buffers,
+[Quality changes](../src/engine/render/wgpu/renderer/scene_lighting.rs) stage buffers,
 targets and shadow depth against device and memory limits. The displayed
 world remains active until publication. The scene shares its geometry
 between lighting presets. When both grids keep the same dimensions and
@@ -1430,14 +1461,14 @@ request a fresh capture. Reuse skips both the visibility mask and reflected
 scene. The original projection addresses the stored image. Uncovered
 texels fall back to the environment using coverage in the capture's alpha.
 
-[Reflection routing](../src/engine/render/common/reflections.rs) matches
+[Reflection routing](../src/engine/render/cpu/reflections.rs) matches
 upward-facing ranges of either pool water finish to authored water volumes.
 Only floor, wall and ceiling ranges index the level material table. Fixture
 and decal sheets have independent indices and cannot claim a reflection.
 When [validating the footprint](../src/engine/loader/validation/geometry.rs),
 samples on an adjoining room seam use the room datum. A raised bank affects
 water height only where a sample actually lies inside its footprint.
-[Water surfaces](../src/engine/render/common/water.rs) keep separate draws
+[Water surfaces](../src/engine/render/cpu/geometry/water.rs) keep separate draws
 for each surface height and for dry floors, even in a single material and
 spatial cell. The mesh format stays the same. Installation matches
 ordered triangle corners, material, surface height and resolved opacity
@@ -1483,9 +1514,9 @@ reflection has no information. Capture and filtering require no package records.
 
 ### Prepared world installation
 
-The [common geometry builder](../src/engine/render/common/level_build.rs)
+The [shared geometry builder](../src/engine/render/cpu/level_build.rs)
 prepares a complete world for compilation. For previews it can also compare
-the [dependencies](../src/engine/render/common/preview_cache.rs) of the
+the [dependencies](../src/engine/render/cpu/preview_cache.rs) of the
 previous mesh, prop set and individual planned batches. A fallback prop
 can change the world mesh. Fixture model coverage must also agree before
 the builder shares that mesh. The mesh comparison includes resolved
@@ -1495,14 +1526,15 @@ requires a fresh conduit fit. Unchanged cabinet batches remain reusable.
 
 The [renderer facade](../src/engine/render/facade.rs) accepts a shared
 loaded level from the player through `admit_shared`. The editor passes a
-borrowed level through `admit_prepared`. Both check whether incoming and
-displayed worlds can overlap. The returned `AdmittedWorld` owns the build,
+borrowed level through `admit_prepared`. Both use the
+[GPU budget](../src/engine/render/wgpu/renderer/budget.rs) to check whether
+incoming and displayed worlds can overlap. The returned `AdmittedWorld` owns the build,
 assets, geometry and texture plan. Its `install` method consumes that plan.
 No other device or request can reuse the admission.
 
 For a new play session or level change, Game supplies keyed physical draws
 from the prepared bodies, including barricade boards. The
-[renderer](../src/engine/render/wgpu/renderer.rs) builds them into the same
+[installer](../src/engine/render/wgpu/renderer/install.rs) builds them into the same
 private dynamic scene as doors, elevators, panels and floating props.
 The scene supplies the meshes, visibility data and texture sources for
 upload. Shared meshes count once. The renderer checks the actual buffers
@@ -1515,7 +1547,8 @@ The plan resolves each surface and fixture slot in order while staging
 distinct missing images, including eligible prop and spawn template sheets.
 The [texture worker](../src/engine/render/wgpu/texture/worker.rs) borrows
 unchanged base pixels. Its batches account for fitted sizes and mip levels.
-The upload window charges outstanding transfers until the queue reports
+The [upload window](../src/engine/render/wgpu/renderer/upload.rs) charges
+outstanding transfers until the queue reports
 completion, including on cancellation. CPU conversion can proceed without
 issuing a queue fence. Publication still waits for all required GPU work.
 
@@ -1579,7 +1612,7 @@ the other changes. Lighting can wait for shadow prefill. The player commits
 filtering with the rest of a selection, while a map lock or editor preview can
 switch the live sampler immediately.
 
-[Scene sizing](../src/engine/render/common/framebuffer.rs) rounds each physical
+[Scene sizing](../src/engine/render/cpu/framebuffer.rs) rounds each physical
 drawable dimension at 75%, 85% or 100%. The HUD and presentation stay native.
 The CRT grid retains its 480-pixel reference width. A scale change releases
 receiver history and retires size-dependent targets behind a queue fence.
@@ -1633,7 +1666,7 @@ invalidate the relevant records. Movement updates the aligned placement
 range and the CPU mirror used for instancing. The lower binding limit
 keeps individual draws.
 
-The main eye's [transparent order](../src/engine/render/wgpu/world.rs) lives
+The main eye's [transparent order](../src/engine/render/wgpu/world/transparency.rs) lives
 in frame scratch. The Blend receiver, colour and bloom emission passes
 borrow the same ranges and posed spans, including non-emitting coverage.
 After giving a water sheet priority in the receiver pass, the renderer

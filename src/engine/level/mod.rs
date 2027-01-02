@@ -7758,7 +7758,7 @@ const fn default_sky_brightness() -> f32 {
 /// The renderer uploads a fixed-size uniform array of this many regions, so the
 /// cap is a shader-budget bound rather than a parse bound: a level above it is
 /// genuinely outside the verified envelope. The quality presets upload only a
-/// prefix of the authored list (see `render::common::atmosphere`).
+/// prefix of the authored list (see `render::cpu::atmosphere`).
 pub const MAX_FOG_REGIONS: usize = 16;
 
 /// Largest per-metre extinction one fog region may author.

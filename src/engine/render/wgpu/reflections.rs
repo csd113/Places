@@ -27,10 +27,8 @@ use crate::engine::lighting::reflection_probe::mip_levels_for;
 use crate::engine::lighting::reflection_probe::{CUBE_FACE_DIRECTIONS, CUBE_FACE_UPS};
 use crate::engine::lighting::reflections::refresh::{Face, PoolCapture};
 use crate::engine::quality::{QualityLevel, ReflectionQuality};
-use crate::engine::render::common::reflections::{
-    ReflectionPlane, mirror_matrix, planar_target_size,
-};
-use crate::engine::render::common::view::{DrawableSize, MAX_REFLECTION_PROBES};
+use crate::engine::render::cpu::reflections::{ReflectionPlane, mirror_matrix, planar_target_size};
+use crate::engine::render::cpu::view::{DrawableSize, MAX_REFLECTION_PROBES};
 use crate::engine::spatial::{DepthRange, Frustum};
 
 /// The format every reflection target uses.
@@ -152,7 +150,7 @@ impl CaptureFrame {
     pub fn planar(frame: &super::world::WorldFrame, plane: &ReflectionPlane) -> Self {
         let mut capture = Self::new(
             planar_view_projection(frame.view_projection, plane),
-            glam::Vec3::from_array(crate::engine::render::common::reflections::mirror_point(
+            glam::Vec3::from_array(crate::engine::render::cpu::reflections::mirror_point(
                 plane.normal,
                 plane.offset,
                 frame.eye.to_array(),
@@ -192,7 +190,7 @@ impl CaptureFrame {
             view_projection: self.view_projection,
             frustum: self.frustum,
             eye: self.eye,
-            occlusion: crate::engine::render::common::occlusion::OcclusionView::EMPTY,
+            occlusion: crate::engine::render::cpu::occlusion::OcclusionView::EMPTY,
             clip_plane: [0.0; 4],
         }
     }

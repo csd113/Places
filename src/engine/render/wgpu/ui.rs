@@ -26,8 +26,8 @@ use super::world::{
     world_vertex_layout,
 };
 use crate::engine::font::{font_atlas_dimensions, generate_font_atlas};
-use crate::engine::render::common::mesh::Vertex;
-use crate::engine::render::common::view::{DrawableSize, dimension_f32};
+use crate::engine::render::cpu::mesh::Vertex;
+use crate::engine::render::cpu::view::{DrawableSize, dimension_f32};
 
 /// The UI shader, from the file next to this module.
 pub const UI_SHADER_SRC: &str = include_str!("ui.wgsl");

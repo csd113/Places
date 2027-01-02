@@ -76,7 +76,7 @@ possible. Headless jobs use the [CLI worker budget](#options).
    reconstructed from installed packs. Repacking those bytes preserves their
    identity. Re-encoding an image can change it even if the pixels match.
 4. **Prepare one world on a miss.** Collision supplies the physical inputs to
-   navigation. The [mesh builder](../src/engine/render/common/geometry.rs)
+   navigation. The [mesh builder](../src/engine/render/cpu/geometry.rs)
    resolves walls before ceilings to align edge splits at wall tops. Routes
    and navigation use supporting surfaces. Water retains distinct ranges by
    height and dry surfaces stay separate. The compiler emits neutral mesh

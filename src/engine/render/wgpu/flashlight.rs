@@ -112,7 +112,7 @@ pub(super) fn beam_frame(matrix: glam::Mat4, eye: Vec3) -> WorldFrame {
         view_projection: super::world::clip_correction().mul_mat4(&matrix),
         frustum: Frustum::from_view_projection(&matrix, DepthRange::NegativeOneToOne),
         eye,
-        occlusion: crate::engine::render::common::occlusion::OcclusionView::EMPTY,
+        occlusion: crate::engine::render::cpu::occlusion::OcclusionView::EMPTY,
         clip_plane: [0.0; 4],
     }
 }

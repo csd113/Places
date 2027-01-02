@@ -1,15 +1,15 @@
 //! Renderer-neutral scene preparation and the public rendering facade.
 //!
-//! Common code prepares geometry and material references for both the compiler
+//! CPU code prepares geometry and material references for both the compiler
 //! and the renderer. The native backend installs those assets, constructs the
 //! live lighting resources, and renders the player or editor viewport.
 
-mod common;
-pub(crate) use common::canonical_props::share_canonical_props;
-pub use common::prop_vertices::PropVertices;
-pub(crate) use common::props::override_material_textures as override_prop_textures;
-pub(crate) use common::props::{PropDraw, plan_prop_draws};
-pub(crate) use common::subtract_rectangles;
+mod cpu;
+pub(crate) use cpu::canonical_props::share_canonical_props;
+pub(crate) use cpu::geometry::subtract_rectangles;
+pub use cpu::prop_vertices::PropVertices;
+pub(crate) use cpu::props::override_material_textures as override_prop_textures;
+pub(crate) use cpu::props::{PropDraw, plan_prop_draws};
 mod facade;
 pub mod font;
 pub mod weather;
@@ -17,22 +17,22 @@ mod wgpu;
 
 pub use crate::engine::level::{decal_quad_points, decal_quad_points_rotated};
 pub use crate::engine::lighting::flashlight::Flashlight;
-pub use common::blood::ShotImpact;
-pub use common::blood::{BloodEmission, MAX_REQUESTS as MAX_BLOOD_REQUESTS};
-pub use common::camera::RenderCamera;
-pub(crate) use common::character::PhysicalCharacterPose;
-pub(crate) use common::level_build::prepare_compiled_level_geometry;
-use common::light_transport::prepare_runtime_transport;
-pub use common::materials::MaterialRenderState;
-pub use common::reflections::routing_from_mesh;
-pub use common::stats::{
+pub use cpu::blood::ShotImpact;
+pub use cpu::blood::{BloodEmission, MAX_REQUESTS as MAX_BLOOD_REQUESTS};
+pub use cpu::camera::RenderCamera;
+pub(crate) use cpu::character::PhysicalCharacterPose;
+pub(crate) use cpu::level_build::prepare_compiled_level_geometry;
+use cpu::light_transport::prepare_runtime_transport;
+pub use cpu::materials::MaterialRenderState;
+pub use cpu::reflections::routing_from_mesh;
+pub use cpu::stats::{
     GpuTiming, GpuTimingSample, GpuTimingUnavailable, LevelBuildStats, RenderStats,
 };
-pub use common::view::{
+pub use cpu::view::{
     DrawableSize, UI_REFERENCE_HEIGHT, UI_REFERENCE_WIDTH, UiViewport, reference_aspect_ratio,
     vertical_fov_for_aspect,
 };
-pub use common::{
+pub use cpu::{
     AnimationEffect, BLEND_TIME_CONSTANT_S, BatchRange, BuildTimings, CHARACTER_BOUNDS_EXPANSION,
     CHARACTER_BOUNDS_MARGIN_M, Character, CharacterAnimator, CharacterScene, CharacterUpdate,
     DECAL_ALPHA_CUTOFF, DECAL_EXTERNAL_BASE, DECAL_MATERIALS, DECAL_POLYGON_OFFSET,
@@ -64,5 +64,5 @@ pub struct UiImage {
     pub image: std::sync::Arc<crate::engine::materials::RawImage>,
 }
 
-pub(crate) use common::level_build::build_authoring_preview_reusing;
-pub(crate) use common::preview_cache::{PreviewDependencies, PreviewRequest};
+pub(crate) use cpu::level_build::build_authoring_preview_reusing;
+pub(crate) use cpu::preview_cache::{PreviewDependencies, PreviewRequest};

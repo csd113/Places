@@ -12,8 +12,8 @@ use crate::engine::lighting::shadows::{
     Budget, GUARD, NEAR, Projection, SUN_DEPTH, ShadowCache, sun_frame, sun_tile,
 };
 use crate::engine::render::DrawableSize;
-use crate::engine::render::common::character::CharacterScene;
-use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+use crate::engine::render::cpu::character::CharacterScene;
+use crate::engine::render::cpu::dynamic_visibility::DynamicVisibility;
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -259,7 +259,7 @@ fn view(projection: Projection, face: u32) -> WorldFrame {
         view_projection: clip_correction() * matrix,
         frustum: Frustum::from_view_projection(&matrix, DepthRange::NegativeOneToOne),
         eye,
-        occlusion: crate::engine::render::common::occlusion::OcclusionView::EMPTY,
+        occlusion: crate::engine::render::cpu::occlusion::OcclusionView::EMPTY,
         clip_plane: [0.0; 4],
     }
 }
@@ -459,7 +459,7 @@ impl Atlas {
         let _ = uploaded;
     }
 
-    pub fn cull(&mut self, occluders: &mut crate::engine::render::common::occlusion::Occluders) {
+    pub fn cull(&mut self, occluders: &mut crate::engine::render::cpu::occlusion::Occluders) {
         for face in &mut self.faces {
             face.frame.occlusion =
                 occluders.shadow_view(face.frame.view_projection, face.edge, !face.handheld);

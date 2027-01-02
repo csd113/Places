@@ -6,7 +6,7 @@
 use super::super::compute::{group, pipeline, pipeline_with_constants};
 use super::super::{gpu_timing::GpuTimer, lighting_visibility::StaticVisibility};
 use super::probes::Motion;
-use crate::engine::render::common::view::DrawableSize;
+use crate::engine::render::cpu::view::DrawableSize;
 use wgpu::BindingResource::{Sampler, TextureView};
 
 macro_rules! paths {

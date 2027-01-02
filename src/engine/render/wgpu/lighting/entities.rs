@@ -13,7 +13,7 @@ use super::super::{buffer_element_bytes, compute, gpu_timing::GpuTimer};
 use super::probes::Motion;
 use crate::engine::level::{LevelDef, LevelSurfaces};
 use crate::engine::lighting::sources::{LightId, LiveLight, Spotlight};
-use crate::engine::render::common::{
+use crate::engine::render::cpu::{
     character::{Character, MAX_CHARACTERS},
     dynamic::MAX_DYNAMIC_OBJECTS,
 };

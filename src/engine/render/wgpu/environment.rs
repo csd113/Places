@@ -119,7 +119,7 @@ impl SharedEnvironment {
     /// Reflection weather writes reach every binding, including hidden ones.
     pub(super) const fn set_storm(
         &mut self,
-        storm: &crate::engine::render::common::storm::StormUniform,
+        storm: &crate::engine::render::cpu::storm::StormUniform,
     ) {
         if let Some(value) = self.previous.as_mut() {
             value.storm = *storm;
@@ -228,7 +228,7 @@ impl EnvironmentBindings {
     pub fn update_storm(
         &mut self,
         queue: &wgpu::Queue,
-        storm: &crate::engine::render::common::storm::StormUniform,
+        storm: &crate::engine::render::cpu::storm::StormUniform,
     ) {
         if bytemuck::bytes_of(&self.uploaded.storm) != bytemuck::bytes_of(storm) {
             let _work =

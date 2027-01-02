@@ -121,7 +121,7 @@ const EXIT_PRESS_PROBE_M: f32 = PLAYER_RADIUS + 0.05;
 /// the swim step may carry the body across it, in metres.
 ///
 /// The projection's near plane is `SCENE_NEAR_M` (0.1 m, in
-/// `src/render/common/mod.rs`): with the eye any closer to the rim top, the
+/// `src/engine/render/cpu/mod.rs`): with the eye any closer to the rim top, the
 /// camera clips into the deck surface the player is climbing onto. The
 /// upright pull-up clears the feet over the rim. The swimming disc also
 /// keeps its distance from any box whose vertical span is within this

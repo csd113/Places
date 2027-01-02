@@ -32,10 +32,10 @@ use super::texture::{
 };
 use crate::engine::materials::MaterialTable;
 use crate::engine::quality::TextureQuality;
-use crate::engine::render::common::materials::{
+use crate::engine::render::cpu::materials::{
     BatchPass, MaterialRenderState, ResolvedSurfaceMaterial, resolve_surface_material,
 };
-use crate::engine::render::common::mesh::{MaterialIndex, SurfaceKey, SurfaceKind};
+use crate::engine::render::cpu::mesh::{MaterialIndex, SurfaceKey, SurfaceKind};
 
 /// Bit 0 of [`MaterialUniform::flags`]: the material's normal map is bound and
 /// may be sampled.
@@ -492,14 +492,12 @@ fn resolver_emission(
     material: MaterialIndex,
     inputs: &WorldMaterialInputs<'_>,
 ) -> EmissionRecord {
-    match crate::engine::render::common::materials::emission_routing(
+    match crate::engine::render::cpu::materials::emission_routing(
         kind,
-        material != crate::engine::render::common::mesh::MATERIAL_NONE,
+        material != crate::engine::render::cpu::mesh::MATERIAL_NONE,
     ) {
-        crate::engine::render::common::materials::EmissionRouting::Vertex => {
-            EmissionRecord::vertex()
-        }
-        crate::engine::render::common::materials::EmissionRouting::Material => {
+        crate::engine::render::cpu::materials::EmissionRouting::Vertex => EmissionRecord::vertex(),
+        crate::engine::render::cpu::materials::EmissionRouting::Material => {
             let emission = inputs
                 .materials
                 .emissions
@@ -519,7 +517,7 @@ fn resolver_emission(
                 EmissionRecord::NONE
             }
         }
-        crate::engine::render::common::materials::EmissionRouting::None => EmissionRecord::NONE,
+        crate::engine::render::cpu::materials::EmissionRouting::None => EmissionRecord::NONE,
     }
 }
 
@@ -537,7 +535,7 @@ pub struct WorldMaterials {
     reflection_state: Option<(Option<usize>, bool, bool)>,
     animations: Vec<(
         usize,
-        crate::engine::render::common::animation::EmissionAnimation,
+        crate::engine::render::cpu::animation::EmissionAnimation,
     )>,
     stats: WorldMaterialStats,
 }
@@ -563,7 +561,7 @@ pub type MaterialIdentity = (SurfaceKey, SurfaceKind, Option<usize>);
 #[must_use]
 pub fn material_identities(
     draws: &[super::world::WorldDraw],
-    routing: &crate::engine::render::common::reflections::ReflectionRouting,
+    routing: &crate::engine::render::cpu::reflections::ReflectionRouting,
 ) -> (Vec<MaterialIdentity>, Vec<usize>) {
     let mut seen: HashMap<MaterialIdentity, usize> = HashMap::new();
     let mut entries: Vec<MaterialIdentity> = Vec::new();
@@ -596,12 +594,12 @@ pub struct WorldMaterialInputs<'a> {
     /// The active texture quality level.
     pub level: TextureQuality,
     /// Per-material emission animations, indexed by material index.
-    pub animations: &'a [Option<crate::engine::render::common::animation::EmissionAnimation>],
+    pub animations: &'a [Option<crate::engine::render::cpu::animation::EmissionAnimation>],
     /// Fixture-face animations in their separate sheet-slot namespace.
     pub fixture_animations:
-        &'a [Option<crate::engine::render::common::animation::EmissionAnimation>],
+        &'a [Option<crate::engine::render::cpu::animation::EmissionAnimation>],
     /// The level's reflection routing, for the planar/probe gates.
-    pub routing: &'a crate::engine::render::common::reflections::ReflectionRouting,
+    pub routing: &'a crate::engine::render::cpu::reflections::ReflectionRouting,
 }
 
 /// Ordinary materials and fixture sheets have independent numeric namespaces.
@@ -609,9 +607,9 @@ pub struct WorldMaterialInputs<'a> {
 fn animation_for_surface(
     kind: SurfaceKind,
     material: MaterialIndex,
-    materials: &[Option<crate::engine::render::common::animation::EmissionAnimation>],
-    fixtures: &[Option<crate::engine::render::common::animation::EmissionAnimation>],
-) -> Option<crate::engine::render::common::animation::EmissionAnimation> {
+    materials: &[Option<crate::engine::render::cpu::animation::EmissionAnimation>],
+    fixtures: &[Option<crate::engine::render::cpu::animation::EmissionAnimation>],
+) -> Option<crate::engine::render::cpu::animation::EmissionAnimation> {
     let animations = match kind {
         SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall => materials,
         SurfaceKind::Light => fixtures,

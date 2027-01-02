@@ -3,7 +3,7 @@ use glam::{Mat4, UVec2, Vec2, Vec3};
 
 use crate::engine::materials::MaterialTable;
 use crate::engine::render::DrawableSize;
-use crate::engine::render::common::{
+use crate::engine::render::cpu::{
     materials::BatchPass,
     mesh::{SurfaceKey, SurfaceKind},
     occlusion::ClippedPolygon,
@@ -93,7 +93,7 @@ impl Surface {
         };
         let matrix = frame.view_projection.transpose();
         let [x, y, z, w] = matrix.to_cols_array_2d().map(glam::Vec4::from_array);
-        let Some(clipped) = crate::engine::render::common::occlusion::clip_polygon(
+        let Some(clipped) = crate::engine::render::cpu::occlusion::clip_polygon(
             &triangle.map(Vec3::from_array),
             &[w + x, w - x, w + y, w - y, z, w - z],
         ) else {
@@ -233,8 +233,7 @@ impl PoolFootprint {
                 reason = "Homogeneous clipping planes use only floating-point vector arithmetic"
             )]
             let planes = [y - row_w * lower, row_w * upper - y];
-            let Some(strip) =
-                crate::engine::render::common::occlusion::clip_polygon(points, &planes)
+            let Some(strip) = crate::engine::render::cpu::occlusion::clip_polygon(points, &planes)
             else {
                 self.uncertain = true;
                 return;

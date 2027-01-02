@@ -6,11 +6,11 @@ pub use super::wgpu::caustics::PreparedCaustics;
 
 use sdl3::video::Window;
 
-use super::common::character::{CharacterScene, EntityFrame};
-use super::common::dynamic::{DynamicScene, DynamicUpdate};
-use super::common::level_build::GraphicsTransition;
-use super::common::stats::{GpuTiming, LevelBuildStats, RenderStats};
-use super::common::view::DrawableSize;
+use super::cpu::character::{CharacterScene, EntityFrame};
+use super::cpu::dynamic::{DynamicScene, DynamicUpdate};
+use super::cpu::level_build::GraphicsTransition;
+use super::cpu::stats::{GpuTiming, LevelBuildStats, RenderStats};
+use super::cpu::view::DrawableSize;
 use super::wgpu::WgpuRenderer;
 use super::{RenderCamera, SurfaceKind, Vertex};
 use crate::engine::level::LevelDef;
@@ -47,7 +47,7 @@ pub struct PreparedGeometry {
 pub struct VisibilitySource {
     build: std::sync::Weak<super::LevelBuild>,
     transport: std::sync::Weak<crate::engine::lighting::transport::TransportScene>,
-    occluders: super::common::occlusion::OccluderSource,
+    occluders: super::cpu::occlusion::OccluderSource,
 }
 
 impl VisibilitySource {
@@ -115,7 +115,7 @@ impl PreparedGeometry {
                 .vertex_count
                 .saturating_mul(std::mem::size_of::<super::Vertex>())
                 .saturating_mul(2)
-                .saturating_add(super::common::water::WaterSheets::scratch_bytes(
+                .saturating_add(super::cpu::geometry::water::WaterSheets::scratch_bytes(
                     &loaded.level,
                 )),
         )?;
@@ -126,7 +126,7 @@ impl PreparedGeometry {
             (source.and_then(|prior| prior.transport.upgrade()), volumes)
         {
             let _hit = crate::engine::perf::workload::span("transport_hit", 1);
-            let water = super::common::water::WaterSheets::from_volumes(
+            let water = super::cpu::geometry::water::WaterSheets::from_volumes(
                 &loaded.level,
                 &build.mesh,
                 &loaded.materials,
@@ -259,12 +259,12 @@ impl Renderer {
     }
 
     /// Sets the renderer-neutral handheld spotlight; invalid values are refused.
-    pub fn set_flashlight(&mut self, light: Option<super::common::Flashlight>) -> bool {
+    pub fn set_flashlight(&mut self, light: Option<super::cpu::Flashlight>) -> bool {
         self.renderer.set_flashlight(light)
     }
 
     /// Sets the peer's visible beam; invalid values are refused.
-    pub fn set_remote_flashlight(&mut self, light: Option<super::common::Flashlight>) -> bool {
+    pub fn set_remote_flashlight(&mut self, light: Option<super::cpu::Flashlight>) -> bool {
         self.renderer.set_remote_flashlight(light)
     }
 
@@ -274,7 +274,7 @@ impl Renderer {
         &mut self,
         from: [f32; 3],
         to: [f32; 3],
-        excluded: Option<super::common::DynamicId>,
+        excluded: Option<super::cpu::DynamicId>,
     ) -> f32 {
         self.renderer.light_transmittance(from, to, excluded)
     }

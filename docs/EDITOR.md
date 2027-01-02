@@ -120,7 +120,7 @@ budget and can borrow a larger build while the viewport displays it.
 The budget includes scene and dependency keys. If those keys alone exceed
 the limit, the next geometry request starts fresh.
 It checks for a complete match and handles lighting updates. For a changed
-scene the [engine](../src/engine/render/common/preview_cache.rs) checks
+scene the [engine](../src/engine/render/cpu/preview_cache.rs) checks
 the mesh and prop dependencies before reusing any part. Opening a document
 rechecks assets even over a resident lighting draft. The worker compares
 the decoded file contents of packed models and appearances, including

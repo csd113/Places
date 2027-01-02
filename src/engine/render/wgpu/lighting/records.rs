@@ -42,7 +42,7 @@ impl Cabin {
         use crate::engine::elevator::{
             CABIN_DOOR_Z, DEPTH, DOOR_HEIGHT, HEIGHT, LANDING_DOOR_Z, WIDTH,
         };
-        use crate::engine::render::common::elevators::{LEAF_SURFACE_BACK, LEAF_SURFACE_FRONT};
+        use crate::engine::render::cpu::elevators::{LEAF_SURFACE_BACK, LEAF_SURFACE_FRONT};
         let jamb = crate::engine::lighting::elevator::JAMB_CLEAR_HALF_WIDTH;
         Self {
             bounds: [WIDTH * 0.5, HEIGHT, DEPTH, 0.360],

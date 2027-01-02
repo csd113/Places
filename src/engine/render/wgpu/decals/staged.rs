@@ -6,7 +6,7 @@ use super::{
 use std::sync::Arc;
 
 pub struct DecalUpload {
-    packer: crate::engine::render::common::MeshPacker,
+    packer: crate::engine::render::cpu::MeshPacker,
     value: WgpuDecals,
     chunk: Option<DecalChunk>,
     chunk_cursor: usize,
@@ -25,7 +25,7 @@ impl DecalUpload {
     /// CPU-only packing, performed by the existing preparation worker.
     pub fn prepare(
         loaded: &crate::engine::loader::LoadedLevel,
-        mesh: &crate::engine::render::common::mesh::LevelMesh,
+        mesh: &crate::engine::render::cpu::mesh::LevelMesh,
     ) -> Self {
         let (packer, mut draws) = pack_decal_ranges(mesh);
         let blends = decal_blend_sheets(&loaded.level, loaded.catalog.assets());
@@ -180,7 +180,7 @@ impl DecalUpload {
             if let Some(chunk) = self.chunk.take() {
                 self.value.chunks.push(chunk);
             }
-            *source = crate::engine::render::common::MeshChunk::default();
+            *source = crate::engine::render::cpu::MeshChunk::default();
             self.chunk_cursor = self.chunk_cursor.saturating_add(1);
             self.vertex_cursor = 0;
             self.index_cursor = 0;
