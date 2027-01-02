@@ -1087,8 +1087,8 @@ changes power, colour, reach or shadow depth. It checks both the old and
 new bounds of a moving light. Invalid bounds or an overflowing change
 list trigger a refresh for all receivers. The world vertex shader reads
 only the sample heights and combined coefficients. For shadow projection,
-the three samples also share a weighted direction, angular emitter size
-and colour. The gather gives the middle sample half the weight and each
+the three samples also share a weighted direction, inverse source distance,
+angular emitter size and colour. The gather gives the middle sample half the weight and each
 end a quarter. Opposing directions reduce the length of the combined
 vector and fade the projection as the dominant light changes.
 
@@ -1150,8 +1150,9 @@ directional footprint to capsules and then to the projected mesh outline.
 On walls the projection follows the full posed axis of each part but
 limits shear across its thickness. This keeps spaces between limbs and
 the torso readable in grazing light. The shader blends the signed distances
-to the capsule and mesh outlines before computing coverage. Rigid props
-and unrigged models keep a footprint that contracts in diffuse light.
+to the capsule and mesh outlines before computing coverage. Small or distant
+subjects and unrigged characters retain a footprint that contracts in
+diffuse light. [Movable props](#movable-prop-lighting) use a rigid approximation.
 
 The sign of the opaque HDR alpha excludes lightweight actors and emitting
 pixels from projection. Its magnitude still carries the ambient share.
@@ -1344,6 +1345,26 @@ include `direct`, `indirect`, `validity`, `world-normal` and `ssr`.
 `PLACES_CAPTURE` saves a single native frame. `PLACES_CAPTURE_FRAME` selects
 the ready frame.
 
+
+#### Movable prop lighting
+
+Movable props always use directional probes, including while held, asleep
+or at their initial placement. Their physical geometry still participates
+in gameplay visibility. Resting never inserts them into the world lighting
+tree or depth atlas. Fixed scenery keeps its ordinary world lighting.
+The placement's occlusion flag controls shadow casting.
+
+The [renderer](../src/engine/render/wgpu/dynamic.rs) fits a [rigid proxy](../src/engine/render/wgpu/lighting/entities/rigid.rs)
+once per shared mesh. It groups opaque triangles by projected area and
+enclosed volume, then fits up to twelve parts. Boxes, cylinders and
+ellipsoids describe solid pieces. Spare parts follow tight bends with
+connected capsules. The draw transform places each part directly.
+The [projection](../src/engine/lighting/entity_shadows.wgsl) uses the
+blended source distance to estimate perspective on the receiving plane.
+Its depth slope keeps contacts sharper than raised edges. The middle
+probe's bounce colour preserves ambient tint under a nearly white lamp.
+Small holes and intricate profiles can merge within the part budget.
+Thin transparent surfaces do not fill gaps in the proxy.
 
 ### Pool reflections
 

@@ -967,6 +967,10 @@ the existing shared idle/wander/follow/flee components and navigation agent.
 Use **Test Map** to check paths and collisions. Check the compiled navigation
 in the standalone player after building.
 
+In play, [movable props](ENGINE.md#movable-prop-lighting) cast lightweight
+projected shadows both in motion and at rest. Fixed scenery keeps world
+lighting. The placement's occlusion setting still controls shadow casting.
+
 Doors use hinge coordinates, width/height/thickness and closed-leaf yaw. Place a
 leaf in an existing wall opening; creation defaults closed with an E interaction
 binding. The capability sheet exposes two-way opening, locked state, swing angle

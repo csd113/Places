@@ -26,6 +26,11 @@
       "display_name": "Barricade",
       "id": "barricade",
       "source": "levels/barricade.json"
+    },
+    {
+      "display_name": "Movable Prop Shadows",
+      "id": "movable_prop_shadows",
+      "source": "levels/movable_prop_shadows.json"
     }
   ],
   "name": "0.15.0_performance_test_map",

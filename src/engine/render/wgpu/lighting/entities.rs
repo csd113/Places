@@ -3,9 +3,11 @@
 
 mod proxy;
 mod receivers;
+mod rigid;
 
 pub(in crate::engine::render::wgpu) use proxy::Proxy;
 use receivers::{Blockers, Cell};
+pub(in crate::engine::render::wgpu) use rigid::Rigid;
 
 use super::super::{buffer_element_bytes, compute, gpu_timing::GpuTimer};
 use super::probes::Motion;
@@ -24,7 +26,8 @@ const COUNT: usize = MAX_CHARACTERS + MAX_DYNAMIC_OBJECTS;
 // sample, with separate fields for the fused result and the cached light.
 type EntityLight = [[f32; 4]; 1 + 3 * 3 + 3 * 4 + 2];
 pub(in crate::engine::render::wgpu) const LIGHT_BYTES: u64 = buffer_element_bytes::<EntityLight>();
-const SHAPES: usize = COUNT + MAX_CHARACTERS * proxy::PARTS * 2;
+const SHAPES: usize =
+    COUNT + MAX_CHARACTERS * proxy::PARTS * 2 + MAX_DYNAMIC_OBJECTS * rigid::PARTS;
 pub(super) const SHAPE_BYTES: u64 = buffer_element_bytes::<[Shape; SHAPES]>();
 const RECEIVER_BYTES: u64 = buffer_element_bytes::<[Receiver; COUNT]>();
 pub(super) const INPUT_BYTES: u64 = RECEIVER_BYTES + SHAPE_BYTES;
@@ -78,7 +81,19 @@ pub(in crate::engine::render::wgpu) struct Subject<'a> {
     pub slot: u32,
     pub bounds: Aabb,
     pub opacity: f32,
-    pub pose: Option<(&'a Proxy, &'a Character)>,
+    pub caster: Option<Caster<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::engine::render::wgpu) enum Caster<'a> {
+    Character(&'a Proxy, &'a Character),
+    Prop(&'a Rigid, Mat4),
+}
+
+#[derive(PartialEq)]
+enum Pose {
+    Character(u64, u64, Mat4),
+    Prop(Rigid, Mat4),
 }
 
 #[derive(PartialEq)]
@@ -86,7 +101,7 @@ struct Key {
     slot: u32,
     bounds: Aabb,
     alpha: f32,
-    pose: Option<(u64, u64, Mat4)>,
+    pose: Option<Pose>,
 }
 
 #[repr(C)]
@@ -107,6 +122,9 @@ impl Shape {
     const BODY: u32 = 1;
     const SOLE: u32 = 2;
     const FOOT: u32 = 3;
+    const RIGID: u32 = 4;
+    const CYLINDER: u32 = 5;
+    const ELLIPSOID: u32 = 6;
 
     fn sole(index: u32, a: Vec3, b: Vec3, radius: f32, weight: f32) -> Self {
         Self {
@@ -132,12 +150,13 @@ impl Subject<'_> {
             slot: self.slot,
             bounds: self.bounds,
             alpha: self.opacity,
-            pose: self.pose.map(|(_, actor)| {
-                (
+            pose: self.caster.map(|caster| match caster {
+                Caster::Character(_, actor) => Pose::Character(
                     actor.blood_identity(),
                     actor.animator().revision(),
                     actor.transform(),
-                )
+                ),
+                Caster::Prop(proxy, model) => Pose::Prop(proxy.clone(), model),
             }),
         }
     }
@@ -171,10 +190,20 @@ impl Subject<'_> {
             sample.span[3] = self.opacity;
             sample.cell = blockers.cell(Vec2::new(mid.x, mid.z), floor, high.y);
             if sample.cell.reach > 0.01 && lift < 2.5 {
-                if let Some((proxy, actor)) = self.pose {
-                    proxy.pose(actor, surfaces, index, shapes);
+                match self.caster {
+                    Some(Caster::Character(proxy, actor)) => {
+                        proxy.pose(actor, surfaces, index, shapes);
+                    }
+                    Some(Caster::Prop(proxy, model)) => proxy.place(model, index, shapes),
+                    None => {}
                 }
-                sample.cell.detailed = u32::from(!shapes.is_empty());
+                if !shapes.is_empty() {
+                    sample.cell.detailed = if matches!(self.caster, Some(Caster::Prop(..))) {
+                        2
+                    } else {
+                        1
+                    };
+                }
                 shapes.push(Shape {
                     index,
                     weight: (1.0 - lift / (radius * 2.0).clamp(0.18, 0.85)).max(0.0),

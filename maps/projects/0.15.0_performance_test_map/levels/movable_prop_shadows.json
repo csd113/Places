@@ -1,0 +1,155 @@
+{
+  "ceiling_lights": [
+    {
+      "brightness": 1.899999976158142,
+      "fixture": "core:fluorescent_panel_01",
+      "id": "editor_light",
+      "range": 8.0,
+      "rotation_degrees": 0.0,
+      "x": 2.25,
+      "y": 2.700000047683716,
+      "z": 4.25
+    }
+  ],
+  "format_version": 1,
+  "id": "movable_prop_shadows",
+  "name": "Movable Prop Shadows",
+  "props": [
+    {
+      "id": "editor_prop_1",
+      "model": "home:dining_chair",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.6000000238418579,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 1.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "reset_group": "editor_physics_1",
+        "restitution": 0.05000000074505806
+      },
+      "rotation_degrees": -14.0,
+      "scale": 1.25,
+      "size": [
+        0.5,
+        0.9020000100135803,
+        0.49000000953674316
+      ],
+      "solid": true,
+      "x": 3.75,
+      "y": 0.0020000000949949026,
+      "z": 0.75
+    },
+    {
+      "id": "editor_prop_2",
+      "model": "core:crate",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.6000000238418579,
+        "linear_damping": 0.05000000074505806,
+        "mass_kg": 8.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "reset_group": "editor_physics_2",
+        "restitution": 0.05000000074505806,
+        "shape": {
+          "half_extents": [
+            0.30000001192092896,
+            0.30000001192092896,
+            0.30000001192092896
+          ],
+          "kind": "cuboid"
+        }
+      },
+      "rotation_degrees": 21.0,
+      "size": [
+        0.6000000238418579,
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "solid": true,
+      "x": 2.5,
+      "y": 0.0020000000949949026,
+      "z": 1.5
+    },
+    {
+      "id": "editor_prop_3",
+      "model": "laboratory:microscope",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.6000000238418579,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 1.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "reset_group": "editor_physics_3",
+        "restitution": 0.05000000074505806
+      },
+      "rotation_degrees": -65.0,
+      "scale": 1.5499999523162842,
+      "size": [
+        0.19447000324726105,
+        0.44904500246047974,
+        0.23700200021266937
+      ],
+      "solid": true,
+      "x": 1.25,
+      "y": 0.0020000000949949026,
+      "z": 0.5
+    }
+  ],
+  "rooms": [
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "material": "home:hardwood_oak_01",
+      "width": 6.0,
+      "x": 0.0,
+      "z": 0.0
+    }
+  ],
+  "schema": "places-level",
+  "spawn": {
+    "x": 3.0,
+    "yaw_degrees": 0.0,
+    "z": 4.5
+  },
+  "walls": [
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "material": "home:wall_paint_offwhite_01",
+      "width": 0.19999980926513672,
+      "x": 5.800000190734863,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 6.0,
+      "height": 2.700000047683716,
+      "material": "home:wall_paint_offwhite_01",
+      "width": 0.20000000298023224,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999980926513672,
+      "height": 2.700000047683716,
+      "material": "home:wall_paint_offwhite_01",
+      "width": 6.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 5.800000190734863
+    },
+    {
+      "depth": 0.20000000298023224,
+      "height": 2.700000047683716,
+      "material": "home:wall_paint_offwhite_01",
+      "width": 6.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    }
+  ]
+}

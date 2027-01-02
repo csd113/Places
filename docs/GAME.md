@@ -284,10 +284,14 @@ field of view, character self-shadows, visual style and VSync keep their own val
 Characters and movable props use the [world's live diffuse field](ENGINE.md#real-time-lighting),
 directional shading from nearby lights and material highlights by default.
 Nearby characters cast animated shadows on floors and walls, with separate
-contacts under each foot. Distant characters and movable props use soft
-directional footprints. **Real character self shadows** restores per-pixel
-direct lighting, posed visibility and full geometry shadows for characters
-at a higher rendering cost. Movable props keep the lightweight path.
+contacts under each foot. Distant characters use soft directional footprints.
+**Real character self shadows** restores per-pixel direct lighting, posed
+visibility and full geometry shadows for characters at a higher rendering cost.
+
+[Movable props](ENGINE.md#movable-prop-lighting) use directional lighting
+and cast lightweight silhouettes on nearby floors and walls, including
+when held or completely still. Small or distant props use soft footprints.
+The character shadow setting leaves prop lighting unchanged.
 
 | Preset | Scale per axis | Scene at 1920 × 1080 | Texture edge | Filter | Lighting | Reflections |
 | --- | ---: | ---: | ---: | ---: | --- | --- |

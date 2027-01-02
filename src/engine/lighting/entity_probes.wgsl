@@ -28,6 +28,8 @@ fn consider_light(key: ptr<function,DominantLight>, slot: u32, p: vec3<f32>) {
     let score = max(rgb.r,max(rgb.g,rgb.b));
     let squared = score*score;
     let axis = lamp.incoming*squared;
+    let offset = light.position_range.xyz-p;
+    (*key).inverse_distance += squared*score*inverseSqrt(max(0.01,dot(offset,offset)));
     (*key).peak = max((*key).peak,score);
     (*key).weight += squared*score;
     (*key).incident += vec4<f32>(lamp.incoming, lamp.extent)*(squared*score);
@@ -58,7 +60,7 @@ fn dominant_light(p: vec3<f32>) -> DominantLight {
     for (var slot=view.clustered; slot<sources.counts.x; slot++) {
         consider_light(&key,slot,p);
     }
-    key.valid = 1u;
+    if key.weight==0.0 {key.inverse_distance = -1.0;}
     return key;
 }
 
@@ -114,11 +116,13 @@ fn gather_entity(p: vec3<f32>, outer: bool) -> Bands {
 // Reduce all three visible samples, favouring the torso. A short
 // resultant means the lamps disagree. Avoid selecting a winner by ID.
 var<workgroup> shadow_keys: array<DominantLight,3>;
+var<workgroup> bounce: vec3<f32>;
 
-fn shadow_light(index: u32) {
+fn shadow_light(index: u32, rigid: bool) {
     var incident = vec4<f32>(0.0);
     var colours = mat3x3<f32>();
     var power = 0.0;
+    var inverse_distance = 0.0;
     for (var i=0u; i<3u; i++) {
         let k = shadow_keys[i];
         let intensity = select(0.25,0.5,i==1u)*k.peak/(0.12+k.peak);
@@ -126,13 +130,29 @@ fn shadow_light(index: u32) {
         incident += k.incident*weight;
         colours += mat3x3<f32>(k.red,k.green,k.blue)*weight;
         power += intensity;
+        inverse_distance += max(0.0,k.inverse_distance)*weight;
     }
     let strength = length(incident.xyz);
     let axis = incident.xyz/max(strength,1e-6);
     let hue = max(axis*colours,vec3<f32>(0.0));
     let agreement = smoothstep(0.35,0.95,strength/max(power,1e-6));
-    let fraction = hue/max(0.001,max(hue.r,max(hue.g,hue.b)));
+    var fraction = hue/max(0.001,max(hue.r,max(hue.g,hue.b)));
+    if rigid {
+        // The receiver stores one ambient fraction. In a warm room the
+        // bounce can be considerably warmer than the lamp. Estimate the
+        // relative direct share of each channel from the middle probe.
+        // Keep the original mask for saturated keys with unrelated fill.
+        let luma = vec3<f32>(0.2126,0.7152,0.0722);
+        let diffuse = dot(bounce,luma);
+        let broadband = smoothstep(0.3,0.8,min(fraction.r,min(fraction.g,fraction.b)));
+        let primary = hue / max(0.001,dot(hue,luma));
+        let fill = bounce / max(0.001,diffuse);
+        let ratio = 2.0*primary / max(vec3<f32>(0.001),primary+fill);
+        fraction = mix(fraction,clamp(ratio,vec3<f32>(0.7),vec3<f32>(1.3)),
+                       broadband*smoothstep(0.0,0.01,diffuse));
+    }
     lighting[index].direction = vec4<f32>(axis,incident.w/max(power,1e-6));
+    lighting[index].span.z = inverse_distance*agreement/max(power,1e-6);
     lighting[index].blocked = vec4<f32>(fraction,agreement*smoothstep(0.02,0.68,power));
 }
 
@@ -154,7 +174,7 @@ fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
         if blend<1.0 {coarse = gather_entity(p,true);}
     }
     var key = lighting[index].dominant[anchor];
-    if (actor.index & 0x80000000u)!=0u || key.valid==0u {
+    if (actor.index & 0x80000000u)!=0u || key.inverse_distance==0.0 {
         key = dominant_light(p);
         lighting[index].dominant[anchor] = key;
     }
@@ -174,6 +194,7 @@ fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     lighting[index].bands[offset+1u] = entity_band(g,scale*key.green,share);
     lighting[index].bands[offset+2u] = entity_band(b,scale*key.blue,share);
     shadow_keys[anchor] = key;
+    if anchor==1u {bounce = max(vec3<f32>(r.x,g.x,b.x),vec3<f32>(0.0));}
     workgroupBarrier();
-    if anchor==0u { shadow_light(index); }
+    if anchor==0u { shadow_light(index,actor.detailed==2u); }
 }

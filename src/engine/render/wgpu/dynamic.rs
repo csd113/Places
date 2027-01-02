@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::environment::{EnvironmentBindings, Receiver, SharedEnvironment};
+use super::lighting::entities::{Caster, Rigid, Subject};
 use super::material::{EmissionRecord, GpuMaterial};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
@@ -349,6 +350,7 @@ impl std::fmt::Display for GeometryCopyError {
 /// One distinct model uploaded in model space.
 struct DynamicMeshGpu {
     source: Arc<DynamicMesh>,
+    shadow: Option<Rigid>,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     vertex_count: u32,
@@ -697,6 +699,11 @@ impl WgpuDynamic {
                 continue;
             };
             let entity_slot = if ctx.world_scene && object.probe_lit() {
+                if object.occludes
+                    && let Some(mesh) = value.meshes.get_mut(mesh_index)
+                {
+                    let _proxy = mesh.shadow.get_or_insert_with(|| Rigid::new(&mesh.source));
+                }
                 super::lighting::entities::prop_slot(value.objects.len())
             } else {
                 0
@@ -707,6 +714,7 @@ impl WgpuDynamic {
                     && entry.emission_scale.to_bits() == object.emission_scale().to_bits()
             }) {
                 retained.mesh = mesh_index;
+                retained.occludes = object.occludes;
                 retained.environment.set_entity_slot(ctx.queue, entity_slot);
                 for slot in &mut retained.materials {
                     if let Some(material) = old_materials.get_mut(*slot).and_then(Option::take) {
@@ -1024,6 +1032,7 @@ impl WgpuDynamic {
     ) -> DynamicMeshGpu {
         DynamicMeshGpu {
             source: Arc::clone(mesh),
+            shadow: None,
             vertex_buffer: buffers.vertex,
             index_buffer: buffers.index,
             vertex_count: u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX),
@@ -1082,16 +1091,19 @@ impl WgpuDynamic {
         }
     }
 
-    pub(super) fn probe_receivers(
-        &self,
-    ) -> impl Iterator<Item = super::lighting::entities::Subject<'_>> {
+    pub(super) fn probe_receivers(&self) -> impl Iterator<Item = Subject<'_>> {
         self.objects.iter().filter_map(|object| {
-            let slot = object.environment.uploaded_uniform().entity_slot;
-            (object.visible && slot != 0).then_some(super::lighting::entities::Subject {
-                slot,
+            let uniform = object.environment.uploaded_uniform();
+            if !object.visible || uniform.entity_slot == 0 {
+                return None;
+            }
+            Some(Subject {
+                slot: uniform.entity_slot,
                 bounds: object.world_bounds,
                 opacity: f32::from(object.occludes),
-                pose: None,
+                caster: self.meshes.get(object.mesh)?.shadow.as_ref().map(|proxy| {
+                    Caster::Prop(proxy, glam::Mat4::from_cols_array_2d(&uniform.model))
+                }),
             })
         })
     }
@@ -1212,6 +1224,7 @@ impl WgpuDynamic {
         let uniform = self.diagnostic_uniform(slot)?;
         Some(serde_json::json!({
             "visible": self.objects.get(slot)?.visible,
+            "entity_slot": uniform.entity_slot,
             "model": uniform.model,
             "normal_model": uniform.normal_model,
         }))

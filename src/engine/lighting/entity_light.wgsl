@@ -1,7 +1,9 @@
 // Three colour moments let opposing lamps tint different sides of a model.
 // A valid black result is reusable, unlike a missing light grid.
 struct DominantLight {
-    red: vec3<f32>, valid: u32,
+    // Weighted reciprocal source distance. Zero is uninitialized and
+    // a negative value records a valid sample with no visible local key.
+    red: vec3<f32>, inverse_distance: f32,
     green: vec3<f32>, peak: f32,
     blue: vec3<f32>, weight: f32,
     // Same cubic weights for direction and angular emitter radius.

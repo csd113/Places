@@ -1384,11 +1384,14 @@ impl WgpuCharacters {
                 slot: uniform.entity_slot,
                 bounds: entry.world_bounds,
                 opacity: if casts { uniform.opacity } else { 0.0 },
-                pose: self
+                caster: self
                     .meshes
                     .get(entry.mesh)
                     .map(|mesh| &mesh.shadow)
-                    .zip(entry.key.resolve(scene)),
+                    .zip(entry.key.resolve(scene))
+                    .map(|(proxy, actor)| {
+                        super::lighting::entities::Caster::Character(proxy, actor)
+                    }),
             })
         })
     }

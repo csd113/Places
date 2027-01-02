@@ -333,11 +333,13 @@ the combined RGB gradients across views. The [material shader](../src/engine/ren
 uses those gradients for diffuse shading and sheen. The same gather
 estimates the visible light blocked by each actor. The main screen pass
 [projects shadows](../src/engine/lighting/entity_shadows.wgsl) onto nearby
-floors and walls using [posed proxies](../src/engine/render/wgpu/lighting/entities/proxy.rs)
+floors and walls using [posed proxies](../src/engine/render/wgpu/lighting/entities/proxy.rs),
+[rigid prop silhouettes](../src/engine/render/wgpu/lighting/entities/rigid.rs)
 and [local blocker planes](../src/engine/render/wgpu/lighting/entities/receivers.rs).
 It combines overlapping silhouettes before resolving ambient occlusion
-and reflections. By default, moving a mesh leaves world lighting and
-reflection caches intact. Its attached lights still report changes.
+and reflections. [Movable props](ENGINE.md#movable-prop-lighting) stay on
+the probe path at rest and in motion. By default, moving a mesh leaves
+world lighting and reflection caches intact. Its attached lights still report changes.
 The [shadow classifier](../src/engine/render/wgpu/lighting/shadow_classify.wgsl)
 can reuse exact visibility for stationary point lights independently of
 changes to their radiance. With real character self shadows enabled,
